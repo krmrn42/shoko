@@ -13,6 +13,8 @@ import { and, eq, isNull } from "drizzle-orm";
 import { sendEmail } from "./email";
 import { LIBRARIES_READ_SCOPE, OAUTH_SCOPES } from "./constants";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
+import { revokeToken } from "./revocation";
+import { createTokenVerifier } from "./verify";
 
 /** Drop a person's group memberships in an organization they no longer belong to. */
 async function removeFromAllGroups(
@@ -48,6 +50,13 @@ export function createAuth({
   nextjs = true,
 }: CreateAuthOptions = {}) {
   const webUrl = config.web.publicUrl;
+  // Revocation inspects JWT access tokens with the same keys the MCP verifier uses.
+  const tokens = createTokenVerifier({
+    db,
+    issuer: config.auth.issuer,
+    resource: config.mcp.resource,
+    apiKeyPepper: config.auth.apiKeyPepper,
+  });
 
   const auth = betterAuth({
     appName: "Shoko",
@@ -123,6 +132,22 @@ export function createAuth({
     },
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        // RFC 7009 revocation for public MCP clients; see revocation.ts for why Better
+        // Auth's own endpoint is not used.
+        if (ctx.path === "/oauth2/revoke") {
+          const result = await revokeToken(db, tokens, {
+            body: ctx.body as Record<string, unknown> | undefined,
+            authorization: ctx.headers?.get("authorization") ?? null,
+          });
+          return new Response(result.body === null ? null : JSON.stringify(result.body), {
+            status: result.status,
+            headers: {
+              "Cache-Control": "no-store",
+              ...(result.body === null ? {} : { "Content-Type": "application/json" }),
+              ...result.headers,
+            },
+          });
+        }
         // Research 1.4 / risk 4: without `resource`, the provider issues an opaque token
         // that the MCP server cannot verify. Refuse up front with RFC 8707 invalid_target.
         if (ctx.path === "/oauth2/authorize") {

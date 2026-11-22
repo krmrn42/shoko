@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, lt, or } from "drizzle-orm";
+import { and, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
 import {
   createLocalJWKSet,
   createRemoteJWKSet,
@@ -107,21 +107,39 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
     return current.keySet;
   }
 
+  async function verifySignature(token: string, audience: string[] | undefined) {
+    const header = JSON.parse(
+      Buffer.from(token.split(".")[0] ?? "", "base64url").toString("utf8"),
+    ) as {
+      kid?: string;
+    };
+    const key = remote ?? (await keySetFor(header.kid));
+    const { payload } = await jwtVerify(token, key, {
+      issuer: opts.issuer,
+      ...(audience ? { audience } : {}),
+      algorithms: SIGNING_ALGS,
+      requiredClaims: ["sub", "exp", "azp", "iat"],
+    });
+    return payload;
+  }
+
+  /**
+   * Signature, issuer and expiry only (any audience), for revocation: the payload of a
+   * live token this server signed, or null.
+   */
+  async function inspectAccessToken(token: string): Promise<JWTPayload | null> {
+    try {
+      return await verifySignature(token, undefined);
+    } catch (error) {
+      if (error instanceof joseErrors.JOSEError || error instanceof SyntaxError) return null;
+      throw error;
+    }
+  }
+
   async function verifyAccessToken(token: string): Promise<VerifiedCaller> {
     let payload: JWTPayload;
     try {
-      const header = JSON.parse(
-        Buffer.from(token.split(".")[0] ?? "", "base64url").toString("utf8"),
-      ) as {
-        kid?: string;
-      };
-      const key = remote ?? (await keySetFor(header.kid));
-      ({ payload } = await jwtVerify(token, key, {
-        issuer: opts.issuer,
-        audience: audiences,
-        algorithms: SIGNING_ALGS,
-        requiredClaims: ["sub", "exp", "azp", "iat"],
-      }));
+      payload = await verifySignature(token, audiences);
     } catch (error) {
       if (error instanceof joseErrors.JOSEError || error instanceof SyntaxError) {
         throw new InvalidTokenError();
@@ -145,8 +163,17 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
     // than at expiry. No cache is needed: the consent check is a join on the membership
     // lookup that already ran on every request (both use indexed columns).
     const clientId = String(payload.azp);
+    // RFC 7009: a revoked access token's jti is listed until it expires.
+    const jti = typeof payload.jti === "string" ? payload.jti : null;
+    const R = schema.oauthRevokedAccessTokens;
     const [row] = await db
-      .select({ memberId: schema.members.id, consentedAt: schema.oauthConsents.createdAt })
+      .select({
+        memberId: schema.members.id,
+        consentedAt: schema.oauthConsents.createdAt,
+        revoked: jti
+          ? sql<boolean>`exists (select 1 from ${R} where ${R.jti} = ${jti})`
+          : sql<boolean>`false`,
+      })
       .from(schema.members)
       .leftJoin(
         schema.oauthConsents,
@@ -175,6 +202,7 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
       payload.iat! < Math.floor(row.consentedAt.getTime() / 1000) - CONSENT_CLOCK_SKEW_S
     )
       throw new InvalidTokenError("The connection was revoked");
+    if (row.revoked) throw new InvalidTokenError("The access token was revoked");
 
     return {
       principal: { type: "user", id: payload.sub!, organizationId },
@@ -250,7 +278,7 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
     return token.startsWith(API_KEY_PREFIX) ? verifyApiKey(token) : verifyAccessToken(token);
   }
 
-  return { verifyAccessToken, verifyApiKey, verifyBearer };
+  return { verifyAccessToken, verifyApiKey, verifyBearer, inspectAccessToken };
 }
 
 export type TokenVerifier = ReturnType<typeof createTokenVerifier>;

@@ -5,15 +5,16 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import {
-  oauthProviderAuthServerMetadata,
-  oauthProviderOpenIdConfigMetadata,
-} from "@better-auth/oauth-provider";
 import { parseConfig } from "@shoko/config";
 import { createLogger } from "@shoko/config/logger";
 import { schema } from "@shoko/db";
 import { fixtures, setupTestDatabase } from "@shoko/db/testing";
-import { createAgentApiKey, createAuth } from "@shoko/auth";
+import {
+  authServerMetadata,
+  createAgentApiKey,
+  createAuth,
+  openIdConfigMetadata,
+} from "@shoko/auth";
 import {
   createFakeEmbedder,
   createLibraryIndex,
@@ -41,8 +42,9 @@ const config = parseConfig({
   MCP_PUBLIC_URL: MCP,
 });
 const auth = createAuth({ config, db: t.db, nextjs: false });
-const asMetadata = oauthProviderAuthServerMetadata(auth);
-const oidcMetadata = oauthProviderOpenIdConfigMetadata(auth);
+// The web app's discovery routes (apps/web/app/.well-known/*).
+const asMetadata = authServerMetadata(auth);
+const oidcMetadata = openIdConfigMetadata(auth);
 
 // Route requests the way production hosts do: stillshoko.com -> web, mcp.* -> mcp.
 const http: Http = async (url, init) => {
@@ -421,5 +423,133 @@ describe("agent API keys", () => {
       body: "{}",
     });
     expect(res.status).toBe(401);
+  });
+});
+
+/**
+ * Token revocation (RFC 7009) exactly as Claude Code sends it: a public client (CIMD or
+ * DCR, no secret), form-encoded `token`, `token_type_hint` and `client_id`. Claude Code
+ * revokes the replaced refresh and access tokens after every refresh, and on
+ * `claude mcp logout` revokes the refresh token, then the access token.
+ */
+describe("token revocation from a public client", () => {
+  const revoke = (
+    endpoint: string,
+    fields: { token: string; token_type_hint?: string; client_id?: string },
+  ) =>
+    http(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams(fields as Record<string, string>),
+    });
+  const mcpStatus = async (bearer: string) =>
+    (
+      await http(`${MCP}/mcp`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${bearer}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      })
+    ).status;
+  const refresh = (c: Awaited<ReturnType<typeof runOAuthFlow>>, token: string) =>
+    http(c.tokenEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: token,
+        client_id: c.clientId,
+        resource: `${MCP}/mcp`,
+      }),
+    });
+  const liveRefreshTokens = async (c: Awaited<ReturnType<typeof runOAuthFlow>>) =>
+    (
+      await t.db
+        .select()
+        .from(schema.oauthRefreshTokens)
+        .where(eq(schema.oauthRefreshTokens.clientId, c.clientId))
+    ).filter((r) => r.userId === c.userId);
+
+  it("advertises a revocation endpoint that accepts public clients", async () => {
+    const as = (await (await http(`${WEB}/.well-known/oauth-authorization-server`)).json()) as {
+      revocation_endpoint: string;
+      revocation_endpoint_auth_methods_supported: string[];
+    };
+    expect(as.revocation_endpoint).toBe(`${WEB}/api/auth/oauth2/revoke`);
+    expect(as.revocation_endpoint_auth_methods_supported).toContain("none");
+  });
+
+  it("revoking the replaced tokens after a refresh keeps the new ones working", async () => {
+    const c = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const old = await revoke(c.revocationEndpoint!, {
+      token: c.rotatedRefreshToken,
+      token_type_hint: "refresh_token",
+      client_id: c.clientId,
+    });
+    expect(old.status).toBe(200);
+    const oldAccess = await revoke(c.revocationEndpoint!, {
+      token: c.accessToken,
+      token_type_hint: "access_token",
+      client_id: c.clientId,
+    });
+    expect(oldAccess.status).toBe(200);
+    // The replaced access token is dead, the current one still works...
+    expect(await mcpStatus(c.accessToken)).toBe(401);
+    expect(await mcpStatus(c.refreshedAccessToken)).toBe(200);
+    // ...and the current refresh token still refreshes (no family invalidation).
+    const next = await refresh(c, c.refreshToken);
+    expect(next.status).toBe(200);
+  });
+
+  it("logout ends the grant: 200 for both tokens, refresh token gone, access refused", async () => {
+    const c = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    expect(await mcpStatus(c.refreshedAccessToken)).toBe(200);
+    const r1 = await revoke(c.revocationEndpoint!, {
+      token: c.refreshToken,
+      token_type_hint: "refresh_token",
+      client_id: c.clientId,
+    });
+    expect(r1.status).toBe(200);
+    // RFC 7009 2.1: revoking the refresh token invalidates the access tokens of its grant.
+    expect(await mcpStatus(c.refreshedAccessToken)).toBe(401);
+    const r2 = await revoke(c.revocationEndpoint!, {
+      token: c.refreshedAccessToken,
+      token_type_hint: "access_token",
+      client_id: c.clientId,
+    });
+    expect(r2.status).toBe(200);
+    expect(await liveRefreshTokens(c)).toEqual([]);
+    expect((await refresh(c, c.refreshToken)).status).toBe(400);
+    const consents = await t.db
+      .select()
+      .from(schema.oauthConsents)
+      .where(eq(schema.oauthConsents.clientId, c.clientId));
+    expect(consents).toEqual([]);
+  });
+
+  it("answers 200 for unknown or foreign tokens, and 401 without a client id", async () => {
+    const c = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    for (const hint of ["refresh_token", "access_token", undefined]) {
+      const res = await revoke(c.revocationEndpoint!, {
+        token: "not-a-token-this-server-issued",
+        ...(hint ? { token_type_hint: hint } : {}),
+        client_id: c.clientId,
+      });
+      expect(res.status, `hint ${hint}`).toBe(200);
+    }
+    // Another client cannot revoke this client's tokens (and learns nothing).
+    const other = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const foreign = await revoke(c.revocationEndpoint!, {
+      token: c.refreshToken,
+      token_type_hint: "refresh_token",
+      client_id: other.clientId,
+    });
+    expect(foreign.status).toBe(200);
+    expect((await refresh(c, c.refreshToken)).status).toBe(200);
+    const anonymous = await revoke(c.revocationEndpoint!, { token: c.refreshToken });
+    expect(anonymous.status).toBe(401);
   });
 });

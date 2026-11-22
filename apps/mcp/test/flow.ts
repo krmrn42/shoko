@@ -354,6 +354,12 @@ export async function runOAuthFlow(opts: FlowOptions) {
     organizationId,
     accessToken: tokens.access_token,
     refreshedAccessToken: refreshed.access_token,
+    /** The first refresh token, already rotated (revoked) by the refresh above. */
+    rotatedRefreshToken: tokens.refresh_token,
+    /** The live refresh token after rotation. */
+    refreshToken: refreshed.refresh_token,
+    tokenEndpoint: as.token_endpoint as string,
+    revocationEndpoint: as.revocation_endpoint as string | undefined,
     cookie: jar.header(),
     wwwAuthenticate,
   };
