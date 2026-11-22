@@ -156,7 +156,7 @@ describe("tick", () => {
   it("writes one usage_days row per organization per day, keeping the day's peak", async () => {
     const org = await makeOrg(db);
     await db.insert(schema.subscriptions).values({ organizationId: org, plan: "paid" });
-    const GB = 1024 ** 3;
+    const GB = 1_000_000_000;
     const lib = await makeLibrary(db, org, {
       storedBytes: GB,
       syncFrequency: "hourly",
@@ -250,6 +250,67 @@ describe("worker HTTP", () => {
 
     const del = await post({ authorization: `Bearer ${SECRET}` }, "/internal/delete-library", body);
     expect(del.status).toBe(409);
+  });
+
+  it("reports closed days of paid organizations to the meter from the tick, once", async () => {
+    const org = await makeOrg(db);
+    await db.insert(schema.subscriptions).values({
+      organizationId: org,
+      plan: "paid",
+      stripeCustomerId: "cus_tick",
+      stripeSubscriptionId: "sub_tick",
+      paidSince: new Date(Date.now() - 5 * 86_400_000),
+    });
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    await db
+      .insert(schema.usageDays)
+      .values({ organizationId: org, day: yesterday, weightedGbDays: "1.25" });
+    const sent: Array<{ identifier: string; value: string }> = [];
+    let failNext = true;
+    const app = createWorkerApp({
+      config: parseConfig(baseEnv),
+      db,
+      logger: silentLogger,
+      index: new MemoryLibraryIndex(),
+      enqueue: async () => {},
+      meterSink: {
+        send: async (e) => {
+          if (failNext) {
+            failNext = false;
+            throw new Error("stripe is down");
+          }
+          sent.push(e);
+        },
+      },
+    });
+    const tick = async () =>
+      (await (
+        await app.request("/internal/tick", {
+          method: "POST",
+          headers: { authorization: `Bearer ${SECRET}` },
+        })
+      ).json()) as { usageReport: { reported: number; failed: number } };
+    expect((await tick()).usageReport).toMatchObject({ reported: 0, failed: 1 });
+    expect((await tick()).usageReport).toMatchObject({ reported: 1, failed: 0 });
+    expect((await tick()).usageReport).toMatchObject({ reported: 0, failed: 0 });
+    expect(sent).toEqual([
+      expect.objectContaining({ identifier: `shoko_${org}_${yesterday}`, value: "1.25" }),
+    ]);
+  });
+
+  it("does not report usage without Stripe configured", async () => {
+    const app = createWorkerApp({
+      config: parseConfig(baseEnv),
+      db,
+      logger: silentLogger,
+      index: new MemoryLibraryIndex(),
+      enqueue: async () => {},
+    });
+    const res = await app.request("/internal/tick", {
+      method: "POST",
+      headers: { authorization: `Bearer ${SECRET}` },
+    });
+    expect(await res.json()).toMatchObject({ usageReport: null });
   });
 
   it("accepts a Google OIDC token for TASKS_INVOKER_SA with the worker audience, and nothing else", async () => {

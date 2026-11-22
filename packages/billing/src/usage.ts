@@ -1,19 +1,16 @@
-import { eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
-import { weightedGbDays, type SyncFrequency } from "./index";
+import { dailyUnits, roundUnits, usageDay } from "./pricing";
+import type { SyncFrequency } from "./units";
 
 /**
- * Usage recording (D18): one `usage_days` row per organization per UTC day. The worker
- * adds ingested bytes as it indexes, and the 5-minute tick writes the storage snapshot.
- * A day already reported to Stripe is never changed.
+ * Usage recording (D18): one `usage_days` row per organization per UTC day and one
+ * `library_usage_days` row per library per day. The worker adds ingested bytes as it
+ * indexes, and the 5-minute tick writes the storage snapshot. A day already reported to
+ * Stripe is never changed.
  */
 
-/** `YYYY-MM-DD` of the UTC day containing `at`. */
-export function usageDay(at: Date = new Date()): string {
-  return at.toISOString().slice(0, 10);
-}
-
-/** Add bytes extracted and indexed today (new and changed documents). */
+/** Add bytes extracted and indexed today (new and changed documents). Not billed. */
 export async function recordIngestedBytes(
   db: Database,
   organizationId: string,
@@ -33,45 +30,87 @@ export async function recordIngestedBytes(
 }
 
 /**
- * Record the organization's stored bytes and weighted GB-days for the day. Safe to call
- * repeatedly: the day keeps its peak, so deleting a library late in the day does not
- * erase the storage it used earlier that day.
+ * Record each library's size for the day and the organization's total. Safe to call
+ * repeatedly: every library keeps its peak for the day, so deleting a library late in the
+ * day does not erase the storage it used earlier that day. The organization's weighted
+ * GB-days for the day is the sum of its libraries' peaks.
  */
 export async function recordStorageSnapshot(
   db: Database,
   organizationId: string,
   options: { at?: Date; effectiveFrequency?: (f: SyncFrequency) => SyncFrequency } = {},
 ): Promise<{ storedBytes: number; weightedGbDays: number }> {
-  const libs = await db
-    .select({
-      storedBytes: schema.libraries.storedBytes,
-      syncFrequency: schema.libraries.syncFrequency,
-    })
-    .from(schema.libraries)
-    .where(eq(schema.libraries.organizationId, organizationId));
+  const day = usageDay(options.at);
   const effective = options.effectiveFrequency ?? ((f) => f);
-  const storedBytes = libs.reduce((s, l) => s + l.storedBytes, 0);
-  const weighted = weightedGbDays(
-    libs.map((l) => ({ storedBytes: l.storedBytes, syncFrequency: effective(l.syncFrequency) })),
-  );
-  const u = schema.usageDays;
-  const weightedText = weighted.toFixed(6);
-  await db
-    .insert(u)
-    .values({
-      organizationId,
-      day: usageDay(options.at),
-      storedBytes,
-      weightedGbDays: weightedText,
-    })
-    .onConflictDoUpdate({
-      target: [u.organizationId, u.day],
-      set: {
-        storedBytes: sql`GREATEST(${u.storedBytes}, ${storedBytes})`,
-        weightedGbDays: sql`GREATEST(${u.weightedGbDays}, ${weightedText}::numeric)`,
-        updatedAt: new Date(),
-      },
-      setWhere: isNull(u.reportedToStripeAt),
-    });
-  return { storedBytes, weightedGbDays: weighted };
+  const L = schema.libraries;
+  const U = schema.usageDays;
+  const LU = schema.libraryUsageDays;
+
+  return db.transaction(async (tx) => {
+    const [reported] = await tx
+      .select({ at: U.reportedToStripeAt })
+      .from(U)
+      .where(and(eq(U.organizationId, organizationId), eq(U.day, day)));
+    const libs = await tx
+      .select({
+        id: L.id,
+        name: L.name,
+        storedBytes: L.storedBytes,
+        syncFrequency: L.syncFrequency,
+      })
+      .from(L)
+      .where(and(eq(L.organizationId, organizationId), ne(L.status, "deleting")));
+    const storedBytes = libs.reduce((s, l) => s + l.storedBytes, 0);
+    if (reported?.at) {
+      return { storedBytes, weightedGbDays: 0 };
+    }
+
+    if (libs.length) {
+      await tx
+        .insert(LU)
+        .values(
+          libs.map((l) => {
+            const frequency = effective(l.syncFrequency);
+            return {
+              organizationId,
+              libraryId: l.id,
+              day,
+              libraryName: l.name,
+              syncFrequency: frequency,
+              storedBytes: l.storedBytes,
+              weightedGbDays: roundUnits(dailyUnits(l.storedBytes, frequency)).toFixed(6),
+            };
+          }),
+        )
+        .onConflictDoUpdate({
+          target: [LU.libraryId, LU.day],
+          set: {
+            libraryName: sql`excluded.library_name`,
+            syncFrequency: sql`CASE WHEN excluded.weighted_gb_days > ${LU.weightedGbDays} THEN excluded.sync_frequency ELSE ${LU.syncFrequency} END`,
+            storedBytes: sql`GREATEST(${LU.storedBytes}, excluded.stored_bytes)`,
+            weightedGbDays: sql`GREATEST(${LU.weightedGbDays}, excluded.weighted_gb_days)`,
+            updatedAt: new Date(),
+          },
+        });
+    }
+
+    const [sum] = await tx
+      .select({ weighted: sql<string>`coalesce(sum(${LU.weightedGbDays}), 0)::text` })
+      .from(LU)
+      .where(and(eq(LU.organizationId, organizationId), eq(LU.day, day)));
+    const weighted = sum?.weighted ?? "0";
+    await tx
+      .insert(U)
+      .values({ organizationId, day, storedBytes, weightedGbDays: weighted })
+      .onConflictDoUpdate({
+        target: [U.organizationId, U.day],
+        set: {
+          storedBytes: sql`GREATEST(${U.storedBytes}, ${storedBytes})`,
+          weightedGbDays: sql`${weighted}::numeric`,
+          updatedAt: new Date(),
+        },
+        setWhere: isNull(U.reportedToStripeAt),
+      });
+    return { storedBytes, weightedGbDays: Number(weighted) };
+  });
 }

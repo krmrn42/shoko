@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
-import { AppShell, Sidebar, ToastProvider, Wordmark } from "@shoko/ui";
+import { AppShell, Notice, Sidebar, ToastProvider, Wordmark } from "@shoko/ui";
+import { billingSummary } from "@/lib/dashboard/billing";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { listMyOrganizations } from "@/lib/dashboard/organization";
 import { onboardingState } from "@/lib/dashboard/overview";
@@ -21,6 +22,8 @@ export default async function DashboardLayout({ children }: { children: ReactNod
     limit: 1,
   });
   const onboarding = await onboardingState(ctx);
+  // D18: payment failed, spending limit reached, over the free limits. Everyone sees it.
+  const urgent = (await billingSummary(ctx)).notices.filter((n) => n.tone === "error");
 
   return (
     <ToastProvider>
@@ -58,6 +61,15 @@ export default async function DashboardLayout({ children }: { children: ReactNod
         }
       >
         {user && !user.emailVerified ? <VerifyEmailBanner email={user.email} /> : null}
+        {urgent.length ? (
+          <div className="mb-8 space-y-2">
+            {urgent.map((n) => (
+              <Notice key={n.title} tone="error" title={n.title}>
+                <Link href="/app/billing">Billing</Link>
+              </Notice>
+            ))}
+          </div>
+        ) : null}
         {children}
       </AppShell>
     </ToastProvider>

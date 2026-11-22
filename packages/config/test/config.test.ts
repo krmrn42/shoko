@@ -2,7 +2,13 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ConfigError, loadLocalEnvFiles, parseConfig } from "../src/index";
+import {
+  ConfigError,
+  billingAvailable,
+  billingAvailableFromEnv,
+  loadLocalEnvFiles,
+  parseConfig,
+} from "../src/index";
 
 const base = {
   DATABASE_URL: "postgres://u:p@localhost:5432/db",
@@ -227,5 +233,50 @@ describe("loadLocalEnvFiles", () => {
     expect(used.map((f) => f.slice(root.length))).toEqual(["/.env.local", "/.env"]);
     expect(target).toMatchObject({ A: "from-env", B: "from-local", C: "from-process", MASKED: "" });
     expect(parseConfig({ ...base, RESEND_API_KEY: target.MASKED }).email).toBeNull();
+  });
+});
+
+describe("Stripe settings (D18)", () => {
+  it("turns billing on only with the key, the price and the webhook secret", () => {
+    const full = {
+      ...base,
+      STRIPE_SK: "sk_test_x",
+      STRIPE_PRICE_ID: "price_x",
+      STRIPE_WEBHOOK_SECRET: "whsec_x",
+    };
+    const c = parseConfig(full);
+    expect(c.stripe).toMatchObject({
+      secretKey: "sk_test_x",
+      priceId: "price_x",
+      meterEventName: "shoko_gb_days",
+      portalConfigurationId: null,
+      automaticTax: false,
+      mode: "test",
+    });
+    expect(billingAvailable(c)).toBe(true);
+    expect(billingAvailableFromEnv(full)).toBe(true);
+    expect(billingAvailable(parseConfig({ ...full, STRIPE_WEBHOOK_SECRET: "" }))).toBe(false);
+    expect(billingAvailableFromEnv({ ...full, STRIPE_PRICE_ID: " " })).toBe(false);
+    expect(billingAvailableFromEnv({})).toBe(false);
+    expect(parseConfig({ ...full, STRIPE_AUTOMATIC_TAX: "true" }).stripe?.automaticTax).toBe(true);
+    expect(() => parseConfig({ ...full, STRIPE_AUTOMATIC_TAX: "yes" })).toThrow(
+      /STRIPE_AUTOMATIC_TAX/,
+    );
+  });
+
+  it("refuses a live key outside production", () => {
+    expect(() => parseConfig({ ...base, STRIPE_SECRET_KEY: "sk_live_x" })).toThrow(
+      /STRIPE_SECRET_KEY: a live Stripe key/,
+    );
+    expect(() => parseConfig({ ...base, STRIPE_SK: "rk_live_x" })).toThrow(/live Stripe key/);
+    const prod = parseConfig({
+      ...base,
+      NODE_ENV: "production",
+      EMBEDDING_PROVIDER: "voyage",
+      VOYAGE_API_KEY: "v",
+      TOKEN_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
+      STRIPE_SECRET_KEY: "rk_live_x",
+    });
+    expect(prod.stripe?.mode).toBe("live");
   });
 });

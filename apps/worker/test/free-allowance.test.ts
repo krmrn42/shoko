@@ -16,7 +16,7 @@ beforeAll(async () => {
   h = await setupDashboardTest();
 });
 
-const MB = 1024 * 1024;
+const MB = 1_000_000;
 const repo = (r: string) => ({ sourceType: "github_public", values: { repo: r } });
 
 describe("organizations per person (H2)", () => {

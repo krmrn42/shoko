@@ -1,3 +1,5 @@
+import { billingAvailableFromEnv, loadLocalEnvFiles } from "@shoko/config";
+
 /**
  * Site-wide facts for the public pages. Everything the owner must fill in or switch lives
  * in this file.
@@ -24,18 +26,23 @@ export function mcpEndpoint(): string {
   return `${mcpOrigin()}/mcp`;
 }
 
+/**
+ * Paid plans can be bought: the Stripe key, price and webhook secret are configured
+ * (D18). Read at request time, so it follows the deployment's real configuration instead
+ * of a constant. Only pages rendered per request may show it (the pricing page and the
+ * raw-markdown route); prerendered pages would freeze the build machine's answer.
+ */
+export function billingAvailable(): boolean {
+  loadLocalEnvFiles();
+  return billingAvailableFromEnv(process.env);
+}
+
 export const siteConfig = {
   name: "Shoko",
   tagline: "Let your agent search your docs.",
   subhead: "GitHub, Confluence, Jira, Notion, Linear. Read-only. One link.",
   description:
     "Shoko gives AI agents read-only search over a team's GitHub, Confluence, Jira, Notion and Linear through one remote MCP server.",
-
-  /**
-   * Paid plans cannot be bought until billing ships. While this is false the pricing page
-   * says so plainly and no page offers checkout. Switch to true when Stripe checkout works.
-   */
-  billingAvailable: false,
 
   contact: {
     hello: "hello@stillshoko.com",

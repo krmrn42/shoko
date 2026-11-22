@@ -136,11 +136,7 @@ const envObject = z.object({
    */
   FREE_DAILY_EMBED_BYTES: z.preprocess(
     emptyToUndefined,
-    z.coerce
-      .number()
-      .int()
-      .positive()
-      .default(200 * 1024 * 1024),
+    z.coerce.number().int().positive().default(200_000_000),
   ),
   /** Service account whose OIDC token Cloud Tasks attaches when calling the worker. */
   TASKS_INVOKER_SA: optionalString,
@@ -161,11 +157,23 @@ const envObject = z.object({
   RESEND_API_KEY: optionalString,
   EMAIL_FROM: z.preprocess(emptyToUndefined, z.string().default("Shoko <hello@stillshoko.com>")),
 
+  /**
+   * D18. Billing is on only when the secret key, the price and the webhook secret are all
+   * set (scripts in packages/billing create the price and endpoint). A restricted key
+   * (`rk_`) works; see docs. Live keys are refused outside production.
+   */
   STRIPE_SECRET_KEY: optionalString,
   STRIPE_PUBLISHABLE_KEY: optionalString,
   STRIPE_WEBHOOK_SECRET: optionalString,
   STRIPE_PRICE_ID: optionalString,
   STRIPE_METER_EVENT_NAME: z.preprocess(emptyToUndefined, z.string().default("shoko_gb_days")),
+  /** Customer portal configuration made by the setup script; Stripe's default when unset. */
+  STRIPE_PORTAL_CONFIGURATION_ID: optionalString,
+  /**
+   * Stripe Tax in Checkout. Off until the owner has decided where to register (tax
+   * registrations and the head-office address must exist in Stripe first).
+   */
+  STRIPE_AUTOMATIC_TAX: z.preprocess(emptyToUndefined, z.enum(["true", "false"]).default("false")),
 
   /** Cloudflare origin lock (hosting doc 4.4). When set, requests without it are rejected. */
   EDGE_SECRET: optionalString,
@@ -222,6 +230,8 @@ function envSchemaFor(forced?: Service) {
           "TURBOPUFFER_NAMESPACE_PREFIX",
           "lib_ is production's prefix; use another one outside production (default dev_lib_)",
         );
+      if (env.NODE_ENV !== "production" && isLiveStripeKey(env.STRIPE_SECRET_KEY))
+        issue("STRIPE_SECRET_KEY", "a live Stripe key is only accepted with NODE_ENV=production");
       const tasks = [env.TASKS_QUEUE, env.TASKS_INVOKER_SA];
       if (tasks.some(Boolean) && !(tasks.every(Boolean) && env.GCP_PROJECT_ID)) {
         issue(
@@ -309,12 +319,16 @@ export interface Config {
   freeDailyEmbedBytes: number;
   email: { resendApiKey: string; from: string } | null;
   emailFrom: string;
+  /** Null without a secret key: every organization is on the free plan. */
   stripe: {
     secretKey: string;
     publishableKey: string | null;
     webhookSecret: string | null;
     priceId: string | null;
     meterEventName: string;
+    portalConfigurationId: string | null;
+    automaticTax: boolean;
+    mode: "test" | "live";
   } | null;
   edgeSecret: string | null;
 }
@@ -347,6 +361,30 @@ function applyAliases(
     if (alias) out[canonical] = out[alias];
   }
   return out;
+}
+
+function isLiveStripeKey(key: string | undefined): boolean {
+  return Boolean(key && /^(sk|rk)_live_/.test(key.trim()));
+}
+
+/**
+ * Paid plans can be bought: Stripe key, price and webhook secret are all configured.
+ * Without them every organization stays on the free plan and nothing calls Stripe.
+ */
+export function billingAvailable(config: Pick<Config, "stripe">): boolean {
+  return Boolean(config.stripe?.secretKey && config.stripe.priceId && config.stripe.webhookSecret);
+}
+
+/**
+ * The same answer from raw environment variables, for pages that must not fail when the
+ * rest of the configuration is absent (the public pricing page). Never throws.
+ */
+export function billingAvailableFromEnv(
+  source: Record<string, string | undefined> = process.env,
+): boolean {
+  const env = applyAliases(source);
+  const set = (k: string) => Boolean(env[k]?.trim());
+  return set("STRIPE_SECRET_KEY") && set("STRIPE_PRICE_ID") && set("STRIPE_WEBHOOK_SECRET");
 }
 
 /** HKDF-derived pepper, used when API_KEY_PEPPER is not set. */
@@ -466,6 +504,9 @@ export function parseConfig(
           webhookSecret: e.STRIPE_WEBHOOK_SECRET ?? null,
           priceId: e.STRIPE_PRICE_ID ?? null,
           meterEventName: e.STRIPE_METER_EVENT_NAME,
+          portalConfigurationId: e.STRIPE_PORTAL_CONFIGURATION_ID ?? null,
+          automaticTax: e.STRIPE_AUTOMATIC_TAX === "true",
+          mode: isLiveStripeKey(e.STRIPE_SECRET_KEY) ? "live" : "test",
         }
       : null,
     edgeSecret: e.EDGE_SECRET ?? null,

@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  boolean,
   check,
   customType,
   date,
@@ -375,6 +376,11 @@ export const syncRuns = pgTable(
 // Billing (D5, D18)
 // ---------------------------------------------------------------------------
 
+/**
+ * One row per organization per UTC day (D18). `weighted_gb_days` is the sum of the day's
+ * per-library peaks (`library_usage_days`) and is what goes to the Stripe meter once the
+ * day has closed. 1 GB = 10^9 bytes.
+ */
 export const usageDays = pgTable(
   "usage_days",
   {
@@ -382,13 +388,39 @@ export const usageDays = pgTable(
     day: date("day", { mode: "string" }).notNull(),
     storedBytes: bytes("stored_bytes"),
     ingestedBytes: bytes("ingested_bytes"),
-    /** Stored GB x frequency weight (daily 1, hourly 1.6, live 2.4 relative to $5). */
+    /** Sum of the day's library peaks of stored GB x weight (daily 1, hourly 1.6, live 2.4). */
     weightedGbDays: numeric("weighted_gb_days", { precision: 14, scale: 6 }).notNull().default("0"),
     reportedToStripeAt: timestamp("reported_to_stripe_at", { withTimezone: true }),
+    /** The value sent to the Stripe meter for this day, in weighted GB-days. */
+    reportedUnits: numeric("reported_units", { precision: 14, scale: 6 }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [primaryKey({ name: "usage_days_pk", columns: [t.organizationId, t.day] })],
+);
+
+/**
+ * Each library's peak for the day. No foreign key to `libraries`: a library deleted
+ * mid-month still counts for the days it was stored, and the bill keeps its name.
+ */
+export const libraryUsageDays = pgTable(
+  "library_usage_days",
+  {
+    organizationId: orgId(),
+    libraryId: text("library_id").notNull(),
+    day: date("day", { mode: "string" }).notNull(),
+    libraryName: text("library_name").notNull(),
+    /** The frequency the library was billed at (free plans: always daily). */
+    syncFrequency: syncFrequency("sync_frequency").notNull(),
+    storedBytes: bytes("stored_bytes"),
+    weightedGbDays: numeric("weighted_gb_days", { precision: 14, scale: 6 }).notNull().default("0"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({ name: "library_usage_days_pk", columns: [t.libraryId, t.day] }),
+    index("library_usage_days_org_day_idx").on(t.organizationId, t.day),
+  ],
 );
 
 export const subscriptions = pgTable(
@@ -400,10 +432,19 @@ export const subscriptions = pgTable(
     state: subscriptionState("state").notNull().default("active"),
     stripeCustomerId: text("stripe_customer_id"),
     stripeSubscriptionId: text("stripe_subscription_id"),
+    /** Stripe's own status (`active`, `past_due`, `unpaid`, ...), kept for support. */
+    stripeStatus: text("stripe_status"),
     /** Monthly ceiling the customer set, in US cents. Null = no ceiling. */
     spendCeilingCents: integer("spend_ceiling_cents"),
     currentPeriodStart: timestamp("current_period_start", { withTimezone: true }),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
+    /** Start of the Stripe subscription: days that close after it are reported to the meter. */
+    paidSince: timestamp("paid_since", { withTimezone: true }),
+    /** The subscription ends at `cancel_at` and the organization returns to free. */
+    cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
+    cancelAt: timestamp("cancel_at", { withTimezone: true }),
+    /** When the subscription went past due; syncing stops after the grace period. */
+    pastDueSince: timestamp("past_due_since", { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -413,6 +454,24 @@ export const subscriptions = pgTable(
     uniqueIndex("subscriptions_stripe_subscription_uq").on(t.stripeSubscriptionId),
   ],
 );
+
+/**
+ * Stripe webhook events already processed: idempotency by event id. A system table, so
+ * `organization_id` is nullable here (an ignored event may belong to no organization),
+ * unlike every tenant table.
+ */
+export const stripeEvents = pgTable("stripe_events", {
+  id: text("id").primaryKey(),
+  type: text("type").notNull(),
+  organizationId: text("organization_id").references(() => organizations.id, {
+    onDelete: "set null",
+  }),
+  /** Stripe's `created` time of the event. */
+  eventCreatedAt: timestamp("event_created_at", { withTimezone: true }).notNull(),
+  /** What the handler did with it, for support. */
+  outcome: text("outcome").notNull(),
+  processedAt: timestamp("processed_at", { withTimezone: true }).defaultNow().notNull(),
+});
 
 // ---------------------------------------------------------------------------
 // Organization lifecycle and counters (security review H1, H2)

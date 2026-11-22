@@ -196,7 +196,7 @@ describe("libraries", () => {
     await deleteLibrary(t.asOwner, ids[2]!, "three");
     await db
       .update(schema.libraries)
-      .set({ storedBytes: 100 * 1024 * 1024 })
+      .set({ storedBytes: 100_000_000 })
       .where(eq(schema.libraries.id, ids[0]!));
     await expect(createLibrary(t.asOwner, publicRepo("octo/four"))).rejects.toThrow(/100 MB/);
 

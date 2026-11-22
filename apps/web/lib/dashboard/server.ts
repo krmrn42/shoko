@@ -9,6 +9,7 @@ import { getDb } from "@shoko/db";
 import { createConnector, type SourceType } from "@shoko/connectors";
 import { enqueueLibraryDeletion, enqueueSync } from "@shoko/jobs";
 import { createLogger } from "@shoko/config/logger";
+import { getBillingGateway } from "../billing";
 import { ActionError, ValidationError, type DashboardContext } from "./context";
 import type { ActionResult } from "./result";
 
@@ -25,9 +26,11 @@ export async function getDashboardContext(returnTo = "/app"): Promise<DashboardC
   if (!session) redirect(`/sign-in?next=${encodeURIComponent(returnTo)}`);
   const organizationId = session.session.activeOrganizationId;
   if (!organizationId) redirect("/no-organization");
+  const config = getConfig();
   return {
     db: getDb(),
-    config: getConfig(),
+    config,
+    billing: getBillingGateway(config),
     auth,
     headers: requestHeaders,
     actor: { userId: session.user.id, organizationId },

@@ -35,10 +35,10 @@ If the source suddenly returns nothing for a library that had documents, Shoko k
 
 | Limit                       | Value                                                             |
 | --------------------------- | ----------------------------------------------------------------- |
-| Free plan size              | {{freeMb}} MB of extracted text                                   |
+| Free plan size              | {{freeMb}} MB (100,000,000 bytes) of extracted text               |
 | Free plan libraries         | {{freeLibraries}}                                                 |
 | Free plan sync frequency    | Daily                                                             |
-| Largest document indexed    | 1 MB of text                                                      |
+| Largest document indexed    | 1 MB (1,000,000 bytes) of text                                    |
 | Tool calls                  | About 60 in a burst, then 1 per second, per person or agent       |
 | Tool calls per organization | About 300 in a burst, then 5 per second; 2 `grep` calls at a time |
 | Searches                    | Not metered                                                       |
@@ -47,6 +47,8 @@ If the source suddenly returns nothing for a library that had documents, Shoko k
 The free plan's {{freeMb}} MB and {{freeLibraries}} libraries belong to the person who created the organization: they are shared by all the free organizations that person created, not given again to each one.
 
 Free-plan indexing also shares a daily capacity across all free accounts. On a busy day it can run out; then free-plan syncs pause until 00:00 UTC with a note on the library, what is already indexed stays searchable, and the sync resumes by itself. Paid plans are not affected.
+
+Sizes are decimal: 1 MB is 1,000,000 bytes and 1 GB is 1,000,000,000 bytes.
 
 ## At the free limit
 
@@ -60,13 +62,19 @@ When a sync would take them over {{freeMb}} MB, Shoko keeps syncing that library
 
 The sync finishes normally and the library shows **Limit reached** with a message saying how many new or grown documents were not added. Everything that is indexed stays searchable, and agents see `limit_reached` in `list_libraries` and a note under their results. The library keeps syncing daily, so deletions and changes that fit keep being applied, and each sync tries the left-out documents again. To make room, delete a library, narrow this one to fewer repositories, projects, spaces or teams, or upgrade. The next sync after that adds what fits, and the library shows **Ready** again once nothing is left out.
 
-A paid plan with a monthly spending limit behaves the same way when a sync would pass the limit, with a message pointing to Billing to raise it.
-
 If there are more than {{freeLibraries}} libraries on the free plan, for example after a paid plan ends, only the {{freeLibraries}} oldest sync. The others keep what they had indexed and show why they do not sync.
+
+If the free organizations you created hold more than {{freeMb}} MB, which can only happen after a paid plan ends, their libraries keep syncing the same way: deletions and changes that do not grow are applied, nothing new is added, and the libraries show **Limit reached** until the total is under {{freeMb}} MB again.
+
+## On the paid plan
+
+There is no size limit, only the monthly spending limit the owner sets in Billing ($50 to start). When the projected bill for the month would pass it, a sync adds only what fits and the library shows **Limit reached**, the same way as at the free plan's {{freeMb}} MB. Raise the limit to index the rest.
+
+If a payment fails, libraries keep syncing for 7 days, then stop until the payment goes through. Search keeps working. See [Billing](/docs/billing).
 
 ## What is skipped
 
-- Documents over 1 MB of text, empty documents, and documents whose path is longer than 4,000 bytes.
+- Documents over 1 MB (1,000,000 bytes) of text, empty documents, and documents whose path is longer than 4,000 bytes.
 - From GitHub: binary files, lockfiles, generated and minified files, dependency, vendored and build directories, symbolic links, submodules and Git LFS files. [GitHub](/docs/sources/github) lists them.
 - Attachments, images and files in every source.
 

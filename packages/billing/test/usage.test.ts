@@ -1,0 +1,271 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { and, eq } from "drizzle-orm";
+import { schema } from "@shoko/db";
+import { fixtures, setupTestDatabase } from "@shoko/db/testing";
+import {
+  FREE_TIER,
+  addDays,
+  loadOrgLimits,
+  recordStorageSnapshot,
+  reportUsage,
+  usageDay,
+  type MeterEventInput,
+} from "../src/index";
+
+let t: Awaited<ReturnType<typeof setupTestDatabase>>;
+beforeAll(async () => {
+  t = await setupTestDatabase();
+});
+afterAll(async () => t.close());
+beforeEach(async () => t.truncateAll());
+
+const GB = 1_000_000_000;
+
+async function library(
+  orgId: string,
+  storedBytes: number,
+  syncFrequency: "daily" | "hourly" | "live" = "daily",
+) {
+  const l = await fixtures(t.db).library(orgId);
+  await t.db
+    .update(schema.libraries)
+    .set({ storedBytes, syncFrequency })
+    .where(eq(schema.libraries.id, l.id));
+  return l;
+}
+
+async function paid(orgId: string, extra: Partial<typeof schema.subscriptions.$inferInsert> = {}) {
+  await t.db.insert(schema.subscriptions).values({
+    organizationId: orgId,
+    plan: "paid",
+    state: "active",
+    stripeCustomerId: `cus_${orgId.slice(0, 8)}`,
+    stripeSubscriptionId: `sub_${orgId.slice(0, 8)}`,
+    paidSince: new Date("2026-11-10T09:30:00Z"),
+    currentPeriodStart: new Date("2026-11-10T09:30:00Z"),
+    currentPeriodEnd: new Date("2026-12-10T09:30:00Z"),
+    ...extra,
+  });
+}
+
+async function day(orgId: string, d: string, units: string) {
+  await t.db
+    .insert(schema.usageDays)
+    .values({ organizationId: orgId, day: d, weightedGbDays: units });
+}
+
+describe("storage snapshot", () => {
+  it("keeps each library's peak for the day and sums them for the organization", async () => {
+    const org = await fixtures(t.db).organization();
+    await paid(org.id);
+    const a = await library(org.id, GB, "hourly");
+    const b = await library(org.id, GB / 2, "daily");
+    const at = new Date("2026-11-21T10:00:00Z");
+    expect(await recordStorageSnapshot(t.db, org.id, { at })).toEqual({
+      storedBytes: 1.5 * GB,
+      weightedGbDays: 2.1,
+    });
+    // Later the same day: a is deleted, b grows. a keeps its peak; b takes its new peak.
+    await t.db.delete(schema.libraries).where(eq(schema.libraries.id, a.id));
+    await t.db
+      .update(schema.libraries)
+      .set({ storedBytes: GB })
+      .where(eq(schema.libraries.id, b.id));
+    await recordStorageSnapshot(t.db, org.id, { at: new Date("2026-11-21T20:00:00Z") });
+    const [u] = await t.db
+      .select()
+      .from(schema.usageDays)
+      .where(eq(schema.usageDays.organizationId, org.id));
+    expect(Number(u!.weightedGbDays)).toBeCloseTo(2.6);
+    expect(u!.storedBytes).toBe(1.5 * GB);
+    const perLib = await t.db
+      .select()
+      .from(schema.libraryUsageDays)
+      .where(eq(schema.libraryUsageDays.organizationId, org.id));
+    expect(
+      perLib.map((r) => [r.libraryId, r.syncFrequency, Number(r.weightedGbDays)]).sort(),
+    ).toEqual(
+      [
+        [a.id, "hourly", 1.6],
+        [b.id, "daily", 1],
+      ].sort(),
+    );
+  });
+
+  it("bills a free organization at daily weight whatever the library says", async () => {
+    const org = await fixtures(t.db).organization();
+    await library(org.id, 50_000_000, "live");
+    const r = await recordStorageSnapshot(t.db, org.id, {
+      at: new Date("2026-11-21T10:00:00Z"),
+      effectiveFrequency: () => "daily",
+    });
+    expect(r.weightedGbDays).toBeCloseTo(0.05);
+  });
+
+  it("never changes a day already reported to Stripe", async () => {
+    const org = await fixtures(t.db).organization();
+    await library(org.id, GB);
+    await t.db.insert(schema.usageDays).values({
+      organizationId: org.id,
+      day: "2026-11-21",
+      weightedGbDays: "0.5",
+      reportedToStripeAt: new Date(),
+    });
+    await recordStorageSnapshot(t.db, org.id, { at: new Date("2026-11-21T23:00:00Z") });
+    const [u] = await t.db
+      .select()
+      .from(schema.usageDays)
+      .where(eq(schema.usageDays.organizationId, org.id));
+    expect(u!.weightedGbDays).toBe("0.500000");
+  });
+});
+
+describe("usage reporting to the meter", () => {
+  const now = new Date("2026-11-22T00:07:00Z");
+
+  function sink(fail?: (e: MeterEventInput) => boolean) {
+    const sent: MeterEventInput[] = [];
+    return {
+      sent,
+      send: async (e: MeterEventInput) => {
+        if (fail?.(e)) throw new Error("stripe unavailable");
+        sent.push(e);
+      },
+    };
+  }
+
+  it("reports each closed day once, from the day the subscription started, with its close as timestamp", async () => {
+    const org = await fixtures(t.db).organization();
+    await paid(org.id);
+    await day(org.id, "2026-11-09", "1"); // before the subscription: free
+    await day(org.id, "2026-11-10", "1.6"); // the day it started
+    await day(org.id, "2026-11-20", "0"); // nothing stored
+    await day(org.id, "2026-11-21", "2.4"); // yesterday
+    await day(org.id, "2026-11-22", "9"); // today: not closed
+    const s = sink();
+    expect(await reportUsage(t.db, s, { now })).toEqual({ reported: 2, empty: 1, failed: 0 });
+    expect(s.sent).toEqual([
+      {
+        identifier: `shoko_${org.id}_2026-11-10`,
+        customerId: `cus_${org.id.slice(0, 8)}`,
+        value: "1.6",
+        timestamp: Date.parse("2026-11-11T00:00:00Z") / 1000,
+      },
+      {
+        identifier: `shoko_${org.id}_2026-11-21`,
+        customerId: `cus_${org.id.slice(0, 8)}`,
+        value: "2.4",
+        timestamp: Date.parse("2026-11-22T00:00:00Z") / 1000,
+      },
+    ]);
+    const rows = await t.db
+      .select()
+      .from(schema.usageDays)
+      .where(eq(schema.usageDays.organizationId, org.id));
+    const byDay = Object.fromEntries(rows.map((r) => [r.day, r]));
+    expect(byDay["2026-11-09"]!.reportedToStripeAt).toBeNull();
+    expect(byDay["2026-11-10"]!.reportedUnits).toBe("1.600000");
+    expect(byDay["2026-11-20"]!.reportedToStripeAt).not.toBeNull();
+    expect(byDay["2026-11-22"]!.reportedToStripeAt).toBeNull();
+
+    // Running again sends nothing.
+    const again = sink();
+    expect(await reportUsage(t.db, again, { now })).toEqual({ reported: 0, empty: 0, failed: 0 });
+    expect(again.sent).toHaveLength(0);
+  });
+
+  it("retries a failed day on the next run", async () => {
+    const org = await fixtures(t.db).organization();
+    await paid(org.id);
+    await day(org.id, "2026-11-20", "1");
+    await day(org.id, "2026-11-21", "1");
+    const flaky = sink((e) => e.identifier.endsWith("2026-11-20"));
+    expect(await reportUsage(t.db, flaky, { now })).toEqual({ reported: 1, empty: 0, failed: 1 });
+    const ok = sink();
+    expect(await reportUsage(t.db, ok, { now })).toEqual({ reported: 1, empty: 0, failed: 0 });
+    expect(ok.sent.map((e) => e.identifier)).toEqual([`shoko_${org.id}_2026-11-20`]);
+  });
+
+  it("reports nothing for free, cancelled or never-subscribed organizations, or days Stripe would refuse", async () => {
+    const free = await fixtures(t.db).organization();
+    await day(free.id, "2026-11-21", "1");
+    const cancelled = await fixtures(t.db).organization();
+    await paid(cancelled.id, { plan: "free", state: "canceled" });
+    await day(cancelled.id, "2026-11-21", "1");
+    const old = await fixtures(t.db).organization();
+    await paid(old.id, { paidSince: new Date("2026-09-01T00:00:00Z") });
+    await day(old.id, addDays(usageDay(now), -35), "1");
+    await day(old.id, addDays(usageDay(now), -34), "1");
+    const s = sink();
+    expect(await reportUsage(t.db, s, { now })).toEqual({ reported: 1, empty: 0, failed: 0 });
+    expect(s.sent[0]!.identifier).toBe(`shoko_${old.id}_${addDays(usageDay(now), -34)}`);
+  });
+
+  it("keeps reporting while a payment is past due", async () => {
+    const org = await fixtures(t.db).organization();
+    await paid(org.id, { state: "past_due", pastDueSince: new Date("2026-11-15T00:00:00Z") });
+    await day(org.id, "2026-11-21", "1");
+    expect((await reportUsage(t.db, sink(), { now })).reported).toBe(1);
+  });
+});
+
+describe("limits", () => {
+  const now = new Date("2026-11-22T12:00:00Z");
+
+  it("stops a paid organization's growth where the projected month would pass the limit", async () => {
+    const org = await fixtures(t.db).organization();
+    // $50 limit = 300 units. 12 closed days used 10 units a day = 120; 18 days remain.
+    await paid(org.id, { spendCeilingCents: 5000 });
+    for (let i = 10; i <= 21; i++) await day(org.id, `2026-11-${i}`, "10");
+    await day(org.id, "2026-11-09", "1000"); // before the period: not counted
+    const other = await library(org.id, 2 * GB, "hourly"); // 3.2 units a day
+    const self = await library(org.id, 0, "daily");
+    const limits = await loadOrgLimits(t.db, org.id, self.id, now);
+    // 300 - 120 - 18 * 3.2 = 122.4 units over 18 days at weight 1 = 6.8 GB.
+    expect(limits.plan).toBe("paid");
+    expect(limits.otherLibrariesBytes).toBe(2 * GB);
+    expect(limits.maxOrgBytes! - 2 * GB).toBe(6.8 * GB);
+    expect(limits.capMessage(1)).toMatch(/spending limit of \$50\.00/);
+    expect(limits.blocked).toBeNull();
+    // The other library at its own price: hourly, 1.6 per GB-day.
+    const forOther = await loadOrgLimits(t.db, org.id, other.id, now);
+    expect(forOther.maxOrgBytes).toBe(Math.floor(((300 - 120) / 18 / 1.6) * GB));
+  });
+
+  it("has no size limit on a paid plan without a spending limit", async () => {
+    const org = await fixtures(t.db).organization();
+    await paid(org.id);
+    const lib = await library(org.id, 5 * GB);
+    expect((await loadOrgLimits(t.db, org.id, lib.id, now)).maxOrgBytes).toBeNull();
+  });
+
+  it("gives the free plan 100,000,000 bytes and three libraries", async () => {
+    const org = await fixtures(t.db).organization();
+    const lib = await library(org.id, 60_000_000);
+    const limits = await loadOrgLimits(t.db, org.id, lib.id, now);
+    expect(limits).toMatchObject({
+      plan: "free",
+      maxOrgBytes: FREE_TIER.maxStoredBytes,
+      blocked: null,
+    });
+    expect(limits.capMessage(1)).toMatch(/free plan.s 100 MB/);
+  });
+
+  it("counts closed days only from usage of this organization", async () => {
+    const a = await fixtures(t.db).organization();
+    const b = await fixtures(t.db).organization();
+    await paid(a.id, { spendCeilingCents: 500 });
+    await paid(b.id);
+    for (let i = 10; i <= 21; i++) await day(b.id, `2026-11-${i}`, "100");
+    const lib = await library(a.id, 0);
+    // $5 limit = 30 units over the 18 remaining days for a: 30/18 GB.
+    expect((await loadOrgLimits(t.db, a.id, lib.id, now)).maxOrgBytes).toBe(
+      Math.floor((30 / 18) * GB),
+    );
+    const rows = await t.db
+      .select()
+      .from(schema.usageDays)
+      .where(and(eq(schema.usageDays.organizationId, a.id)));
+    expect(rows).toHaveLength(0);
+  });
+});

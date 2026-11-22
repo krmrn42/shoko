@@ -38,7 +38,7 @@ Text files in the repository: documentation, configuration and source code, at t
 - Files in dependency, vendored and build directories: `node_modules`, `vendor`, `bower_components`, `jspm_packages`, `Pods`, `Carthage`, `.yarn`, `.pnpm-store`, `.venv`, `venv`, `site-packages`, `__pycache__`, `.tox`, `.bundle`, `elm-stuff`, `.terraform`, `dist`, `build`, `out`, `target`, `obj`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.parcel-cache`, `.cache`, `.gradle`, `coverage`, `.nyc_output`, `DerivedData`, `__snapshots__`, and `.git`, `.hg`, `.svn`, `.idea`. A directory with one of these names is skipped wherever it is in the tree.
 - Lockfiles, such as `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `poetry.lock` and `go.sum`, and `.DS_Store`.
 - Generated files: names ending in `.min.js`, `.min.mjs`, `.min.css`, `.bundle.js`, `.chunk.js`, `.map`, `.snap`, `.pb.go`, `_pb2.py` or `.designer.cs`, and JavaScript or CSS files whose lines average over 300 characters.
-- Files larger than 1 MB, and empty files.
+- Files larger than 1 MB (1,000,000 bytes), and empty files.
 - Files that are not valid UTF-8.
 - Symbolic links, submodules, and Git LFS files (only the pointer is in the repository).
 

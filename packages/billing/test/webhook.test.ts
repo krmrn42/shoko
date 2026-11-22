@@ -1,0 +1,429 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { schema } from "@shoko/db";
+import { fixtures, setupTestDatabase } from "@shoko/db/testing";
+import {
+  DEFAULT_SPEND_CEILING_CENTS,
+  SUSPENDED_MESSAGE,
+  handleStripeEvent,
+  loadBillingState,
+  loadOrgLimits,
+} from "../src/index";
+import {
+  checkoutCompleted,
+  fakeEvent,
+  fakeStripeApi,
+  fakeSubscription,
+  invoiceFor,
+  subscriptionOf,
+} from "./support";
+
+let t: Awaited<ReturnType<typeof setupTestDatabase>>;
+beforeAll(async () => {
+  t = await setupTestDatabase();
+});
+afterAll(async () => t.close());
+beforeEach(async () => t.truncateAll());
+
+const DAY = 24 * 60 * 60_000;
+
+async function paidOrg() {
+  const org = await fixtures(t.db).organization();
+  const api = fakeStripeApi();
+  api.subscriptions.set(
+    "sub_1",
+    fakeSubscription({ id: "sub_1", customer: "cus_1", status: "active", organizationId: org.id }),
+  );
+  // Shoko creates the customer before Checkout.
+  await t.db
+    .insert(schema.subscriptions)
+    .values({ organizationId: org.id, stripeCustomerId: "cus_1" });
+  const r = await handleStripeEvent(
+    t.db,
+    fakeEvent(
+      "checkout.session.completed",
+      checkoutCompleted({ organizationId: org.id, customer: "cus_1", subscription: "sub_1" }),
+    ),
+    api.deps,
+  );
+  expect(r).toEqual({ outcome: "applied", organizationId: org.id });
+  return { org, api };
+}
+
+describe("Stripe webhook handling", () => {
+  it("marks the organization paid on checkout completion, with the default spending limit", async () => {
+    const { org } = await paidOrg();
+    const row = await subscriptionOf(t.db, org.id);
+    expect(row).toMatchObject({
+      plan: "paid",
+      state: "active",
+      stripeStatus: "active",
+      stripeCustomerId: "cus_1",
+      stripeSubscriptionId: "sub_1",
+      spendCeilingCents: DEFAULT_SPEND_CEILING_CENTS,
+      cancelAtPeriodEnd: false,
+      pastDueSince: null,
+    });
+    expect(row!.paidSince?.toISOString()).toBe("2026-11-10T09:30:00.000Z");
+    expect(row!.currentPeriodEnd?.toISOString()).toBe("2026-12-10T09:30:00.000Z");
+  });
+
+  it("brings libraries forward so the upgrade takes effect at once", async () => {
+    const org = await fixtures(t.db).organization();
+    const lib = await fixtures(t.db).library(org.id);
+    await t.db
+      .update(schema.libraries)
+      .set({ nextSyncAt: new Date(Date.now() + 20 * 3600_000) })
+      .where(eq(schema.libraries.id, lib.id));
+    const api = fakeStripeApi();
+    api.subscriptions.set(
+      "sub_9",
+      fakeSubscription({ id: "sub_9", customer: "cus_9", status: "active" }),
+    );
+    await handleStripeEvent(
+      t.db,
+      fakeEvent(
+        "checkout.session.completed",
+        checkoutCompleted({ organizationId: org.id, customer: "cus_9", subscription: "sub_9" }),
+      ),
+      api.deps,
+    );
+    const [l] = await t.db.select().from(schema.libraries).where(eq(schema.libraries.id, lib.id));
+    expect(l!.nextSyncAt!.getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("is idempotent by event id", async () => {
+    const { org, api } = await paidOrg();
+    const e = fakeEvent("customer.subscription.updated", { id: "sub_1" }, { id: "evt_same" });
+    expect((await handleStripeEvent(t.db, e, api.deps)).outcome).toBe("applied");
+    const before = api.calls.retrieve;
+    expect(await handleStripeEvent(t.db, e, api.deps)).toEqual({ outcome: "duplicate_event" });
+    expect(api.calls.retrieve).toBe(before);
+    const rows = await t.db
+      .select()
+      .from(schema.stripeEvents)
+      .where(eq(schema.stripeEvents.id, "evt_same"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ outcome: "applied", organizationId: org.id });
+  });
+
+  it("handles concurrent duplicate deliveries once", async () => {
+    const { api } = await paidOrg();
+    const e = fakeEvent("customer.subscription.updated", { id: "sub_1" }, { id: "evt_race" });
+    const results = await Promise.all([
+      handleStripeEvent(t.db, e, api.deps),
+      handleStripeEvent(t.db, e, api.deps),
+      handleStripeEvent(t.db, e, api.deps),
+    ]);
+    expect(results.map((r) => r.outcome).sort()).toEqual([
+      "applied",
+      "duplicate_event",
+      "duplicate_event",
+    ]);
+  });
+
+  it("rolls back a failed event so Stripe's retry is processed", async () => {
+    const { org, api } = await paidOrg();
+    const e = fakeEvent("customer.subscription.updated", { id: "sub_missing" }, { id: "evt_fail" });
+    await expect(handleStripeEvent(t.db, e, api.deps)).rejects.toThrow(/no such subscription/);
+    const rows = await t.db
+      .select()
+      .from(schema.stripeEvents)
+      .where(eq(schema.stripeEvents.id, "evt_fail"));
+    expect(rows).toHaveLength(0);
+    api.subscriptions.set(
+      "sub_missing",
+      fakeSubscription({ id: "sub_missing", customer: "cus_1", status: "active" }),
+    );
+    // Same customer, different subscription while sub_1 pays: the duplicate is cancelled.
+    expect(await handleStripeEvent(t.db, e, api.deps)).toEqual({
+      outcome: "duplicate_subscription",
+      organizationId: org.id,
+    });
+    expect(api.calls.cancelled).toEqual(["sub_missing"]);
+  });
+
+  it("is not moved back by events that arrive late or out of order", async () => {
+    const { org, api } = await paidOrg();
+    // Stripe's current state: cancelled. The deletion event arrives first...
+    api.subscriptions.set(
+      "sub_1",
+      fakeSubscription({ id: "sub_1", customer: "cus_1", status: "canceled" }),
+    );
+    await handleStripeEvent(
+      t.db,
+      fakeEvent(
+        "customer.subscription.deleted",
+        { id: "sub_1" },
+        { created: new Date(Date.now()) },
+      ),
+      api.deps,
+    );
+    // ...then an older "updated: active" and an older "invoice.paid" are delivered late.
+    await handleStripeEvent(
+      t.db,
+      fakeEvent(
+        "customer.subscription.updated",
+        { id: "sub_1", status: "active" },
+        { created: new Date(Date.now() - 3600_000) },
+      ),
+      api.deps,
+    );
+    await handleStripeEvent(
+      t.db,
+      fakeEvent("invoice.paid", invoiceFor("sub_1"), { created: new Date(Date.now() - 7200_000) }),
+      api.deps,
+    );
+    expect(await subscriptionOf(t.db, org.id)).toMatchObject({ plan: "free", state: "canceled" });
+  });
+
+  it("applies a subscription event that arrives before checkout completion", async () => {
+    const org = await fixtures(t.db).organization();
+    await t.db
+      .insert(schema.subscriptions)
+      .values({ organizationId: org.id, stripeCustomerId: "cus_7" });
+    const api = fakeStripeApi();
+    api.subscriptions.set(
+      "sub_7",
+      fakeSubscription({ id: "sub_7", customer: "cus_7", status: "active" }),
+    );
+    expect(
+      await handleStripeEvent(
+        t.db,
+        fakeEvent("customer.subscription.created", { id: "sub_7" }),
+        api.deps,
+      ),
+    ).toEqual({ outcome: "applied", organizationId: org.id });
+    expect(
+      await handleStripeEvent(
+        t.db,
+        fakeEvent(
+          "checkout.session.completed",
+          checkoutCompleted({ organizationId: org.id, customer: "cus_7", subscription: "sub_7" }),
+        ),
+        api.deps,
+      ),
+    ).toEqual({ outcome: "applied", organizationId: org.id });
+    expect(await subscriptionOf(t.db, org.id)).toMatchObject({
+      plan: "paid",
+      stripeSubscriptionId: "sub_7",
+    });
+  });
+
+  it("starts the grace period on a failed payment and ends it when paid", async () => {
+    const { org, api } = await paidOrg();
+    api.subscriptions.set(
+      "sub_1",
+      fakeSubscription({ id: "sub_1", customer: "cus_1", status: "past_due" }),
+    );
+    await handleStripeEvent(
+      t.db,
+      fakeEvent("invoice.payment_failed", invoiceFor("sub_1")),
+      api.deps,
+    );
+    const row = await subscriptionOf(t.db, org.id);
+    expect(row).toMatchObject({ plan: "paid", state: "past_due" });
+    const since = row!.pastDueSince!;
+    // A second failure keeps the first date.
+    await handleStripeEvent(
+      t.db,
+      fakeEvent("invoice.payment_failed", invoiceFor("sub_1")),
+      api.deps,
+    );
+    expect((await subscriptionOf(t.db, org.id))!.pastDueSince).toEqual(since);
+
+    const lib = await fixtures(t.db).library(org.id);
+    const within = await loadBillingState(t.db, org.id, new Date(since.getTime() + 6 * DAY));
+    expect(within).toMatchObject({ plan: "paid", syncSuspended: false });
+    expect(
+      (await loadOrgLimits(t.db, org.id, lib.id, new Date(since.getTime() + 6 * DAY))).blocked,
+    ).toBeNull();
+    const after = new Date(since.getTime() + 7 * DAY + 1000);
+    expect((await loadBillingState(t.db, org.id, after)).syncSuspended).toBe(true);
+    expect((await loadOrgLimits(t.db, org.id, lib.id, after)).blocked).toBe(SUSPENDED_MESSAGE);
+
+    api.subscriptions.set(
+      "sub_1",
+      fakeSubscription({ id: "sub_1", customer: "cus_1", status: "active" }),
+    );
+    await handleStripeEvent(t.db, fakeEvent("invoice.paid", invoiceFor("sub_1")), api.deps);
+    expect(await subscriptionOf(t.db, org.id)).toMatchObject({
+      state: "active",
+      pastDueSince: null,
+    });
+  });
+
+  it("records a cancellation at period end, then returns the organization to free", async () => {
+    const { org, api } = await paidOrg();
+    const end = new Date("2026-12-10T09:30:00Z");
+    api.subscriptions.set(
+      "sub_1",
+      fakeSubscription({
+        id: "sub_1",
+        customer: "cus_1",
+        status: "active",
+        cancelAtPeriodEnd: true,
+        cancelAt: end,
+      }),
+    );
+    await handleStripeEvent(
+      t.db,
+      fakeEvent("customer.subscription.updated", { id: "sub_1" }),
+      api.deps,
+    );
+    expect(await subscriptionOf(t.db, org.id)).toMatchObject({
+      plan: "paid",
+      cancelAtPeriodEnd: true,
+      cancelAt: end,
+    });
+
+    // Four libraries, 300 MB in all, then the period ends.
+    const f = fixtures(t.db);
+    const libs = [];
+    for (let i = 0; i < 4; i++) {
+      const l = await f.library(org.id, `lib-${i}`);
+      await t.db
+        .update(schema.libraries)
+        .set({ storedBytes: 75_000_000, createdAt: new Date(Date.now() - (10 - i) * 1000) })
+        .where(eq(schema.libraries.id, l.id));
+      libs.push(l);
+    }
+    api.subscriptions.set(
+      "sub_1",
+      fakeSubscription({ id: "sub_1", customer: "cus_1", status: "canceled" }),
+    );
+    await handleStripeEvent(
+      t.db,
+      fakeEvent("customer.subscription.deleted", { id: "sub_1" }),
+      api.deps,
+    );
+    const row = await subscriptionOf(t.db, org.id);
+    expect(row).toMatchObject({ plan: "free", state: "canceled", cancelAtPeriodEnd: false });
+    // The customer stays linked for a later upgrade; nothing is deleted.
+    expect(row!.stripeCustomerId).toBe("cus_1");
+    expect(
+      await t.db.select().from(schema.libraries).where(eq(schema.libraries.organizationId, org.id)),
+    ).toHaveLength(4);
+
+    // Over 100 MB on the free plan: the three oldest libraries keep syncing (deletions and
+    // changes that do not grow are applied, nothing is added); the fourth is over the count.
+    const oldest = await loadOrgLimits(t.db, org.id, libs[0]!.id);
+    expect(oldest.blocked).toBeNull();
+    expect(oldest).toMatchObject({ plan: "free", maxOrgBytes: 100_000_000 });
+    expect(oldest.otherLibrariesBytes).toBe(225_000_000);
+    expect(oldest.capMessage(2)).toMatch(/did not add 2 new or grown documents/);
+    expect((await loadOrgLimits(t.db, org.id, libs[3]!.id)).blocked).toMatch(/3 libraries/);
+    // Deleting two libraries frees the count and the space: the oldest has room again.
+    await t.db.delete(schema.libraries).where(eq(schema.libraries.id, libs[2]!.id));
+    await t.db.delete(schema.libraries).where(eq(schema.libraries.id, libs[3]!.id));
+    await t.db
+      .update(schema.libraries)
+      .set({ storedBytes: 20_000_000 })
+      .where(eq(schema.libraries.id, libs[1]!.id));
+    const after = await loadOrgLimits(t.db, org.id, libs[0]!.id);
+    expect(after.blocked).toBeNull();
+    expect(after.otherLibrariesBytes).toBe(20_000_000);
+  });
+
+  it("adopts a new subscription after an earlier one ended", async () => {
+    const { org, api } = await paidOrg();
+    api.subscriptions.set(
+      "sub_1",
+      fakeSubscription({ id: "sub_1", customer: "cus_1", status: "canceled" }),
+    );
+    await handleStripeEvent(
+      t.db,
+      fakeEvent("customer.subscription.deleted", { id: "sub_1" }),
+      api.deps,
+    );
+    api.subscriptions.set(
+      "sub_2",
+      fakeSubscription({
+        id: "sub_2",
+        customer: "cus_1",
+        status: "active",
+        start: new Date("2026-12-20T00:00:00Z"),
+      }),
+    );
+    await handleStripeEvent(
+      t.db,
+      fakeEvent(
+        "checkout.session.completed",
+        checkoutCompleted({ organizationId: org.id, customer: "cus_1", subscription: "sub_2" }),
+      ),
+      api.deps,
+    );
+    const row = await subscriptionOf(t.db, org.id);
+    expect(row).toMatchObject({ plan: "paid", stripeSubscriptionId: "sub_2" });
+    expect(row!.paidSince?.toISOString()).toBe("2026-12-20T00:00:00.000Z");
+    // A late event about the old subscription changes nothing.
+    expect(
+      (
+        await handleStripeEvent(
+          t.db,
+          fakeEvent("customer.subscription.updated", { id: "sub_1" }),
+          api.deps,
+        )
+      ).outcome,
+    ).toBe("other_subscription");
+    expect(await subscriptionOf(t.db, org.id)).toMatchObject({
+      plan: "paid",
+      stripeSubscriptionId: "sub_2",
+    });
+  });
+
+  it("refuses a Checkout session for another organization's customer", async () => {
+    const { api } = await paidOrg();
+    const other = await fixtures(t.db).organization();
+    await t.db
+      .insert(schema.subscriptions)
+      .values({ organizationId: other.id, stripeCustomerId: "cus_other" });
+    expect(
+      await handleStripeEvent(
+        t.db,
+        fakeEvent(
+          "checkout.session.completed",
+          checkoutCompleted({ organizationId: other.id, customer: "cus_1", subscription: "sub_1" }),
+        ),
+        api.deps,
+      ),
+    ).toEqual({ outcome: "customer_mismatch", organizationId: other.id });
+    expect(await subscriptionOf(t.db, other.id)).toMatchObject({
+      plan: "free",
+      stripeSubscriptionId: null,
+    });
+  });
+
+  it("ignores events it does not handle and subscriptions of no known organization", async () => {
+    const api = fakeStripeApi();
+    expect(
+      await handleStripeEvent(t.db, fakeEvent("customer.created", { id: "cus_x" }), api.deps),
+    ).toEqual({ outcome: "ignored" });
+    expect(
+      await handleStripeEvent(
+        t.db,
+        fakeEvent("checkout.session.completed", { mode: "payment" }),
+        api.deps,
+      ),
+    ).toEqual({ outcome: "ignored" });
+    expect(
+      await handleStripeEvent(
+        t.db,
+        fakeEvent("invoice.paid", { id: "in_1", parent: null }),
+        api.deps,
+      ),
+    ).toEqual({ outcome: "ignored" });
+    api.subscriptions.set(
+      "sub_x",
+      fakeSubscription({ id: "sub_x", customer: "cus_x", status: "active" }),
+    );
+    expect(
+      await handleStripeEvent(
+        t.db,
+        fakeEvent("customer.subscription.created", { id: "sub_x" }),
+        api.deps,
+      ),
+    ).toEqual({ outcome: "unknown_organization" });
+    expect(await t.db.select().from(schema.subscriptions)).toHaveLength(0);
+  });
+});

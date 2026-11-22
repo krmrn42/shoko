@@ -73,7 +73,8 @@ export function Calculator() {
           </>
         )}
         <p className="mt-4 text-xs text-muted">
-          An estimate. It does not subtract the free {pricing.freeMegabytes} MB from larger sizes.
+          An estimate for a {pricing.daysPerMonth}-day month. The paid plan has no free part: the $
+          {pricing.minimumMonthly} minimum covers the first GB at daily sync.
         </p>
       </div>
     </form>

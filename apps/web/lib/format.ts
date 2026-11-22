@@ -1,17 +1,11 @@
 /** Display helpers shared by server and client components. */
 
-const UNITS = ["bytes", "KB", "MB", "GB", "TB"];
+/** Decimal units, the same ones billing uses: 1 GB = 1,000,000,000 bytes. */
+export { formatBytes } from "@shoko/billing/units";
 
-export function formatBytes(bytes: number): string {
-  if (!bytes) return "0 MB";
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < UNITS.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  if (unit === 0) return `${value} bytes`;
-  return `${value >= 100 || unit === 1 ? Math.round(value) : value.toFixed(1)} ${UNITS[unit]}`;
+/** US dollars from cents: $5.00, $12.34. */
+export function formatCents(cents: number): string {
+  return `$${(Math.round(cents) / 100).toFixed(2)}`;
 }
 
 const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" });

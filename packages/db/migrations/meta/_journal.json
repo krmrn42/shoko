@@ -29,6 +29,13 @@
       "when": 1795347123162,
       "tag": "0003_security_review",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795347438016,
+      "tag": "0004_billing",
+      "breakpoints": true
     }
   ]
 }

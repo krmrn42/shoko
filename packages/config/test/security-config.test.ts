@@ -27,7 +27,7 @@ describe("L6: trusted proxy hops", () => {
 
 describe("H2: free-plan budget and queue", () => {
   it("defaults the daily free embedding budget to 200 MB", () => {
-    expect(parseConfig(base).freeDailyEmbedBytes).toBe(200 * 1024 * 1024);
+    expect(parseConfig(base).freeDailyEmbedBytes).toBe(200_000_000);
     expect(parseConfig({ ...base, FREE_DAILY_EMBED_BYTES: "1000" }).freeDailyEmbedBytes).toBe(1000);
     expect(() => parseConfig({ ...base, FREE_DAILY_EMBED_BYTES: "0" })).toThrow(ConfigError);
   });

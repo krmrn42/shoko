@@ -1,0 +1,347 @@
+import { and, eq, gte, like, lte, ne, sql } from "drizzle-orm";
+import {
+  DEFAULT_SPEND_CEILING_CENTS,
+  FREE_TIER,
+  MAX_SPEND_CEILING_CENTS,
+  MIN_SPEND_CEILING_CENTS,
+  PAID_MINIMUM_CENTS,
+  PRICE_CENTS_PER_GB_MONTH,
+  SUSPENDED_MESSAGE,
+  accruedUnits,
+  applyCheckout,
+  calendarMonthWindow,
+  closedDays,
+  dailyUnits,
+  effectiveFrequency,
+  formatBytes,
+  loadBillingState,
+  projectWindow,
+  remainingDays,
+  usageCents,
+  windowFor,
+  type BillingState,
+  type SyncFrequency,
+} from "@shoko/billing";
+import { billingAvailable } from "@shoko/config";
+import { schema } from "@shoko/db";
+import { ActionError, ValidationError, type DashboardContext } from "./context";
+import { requireManage, requireMember } from "./roles";
+
+/**
+ * The Billing page and its actions (D5, D6, D18). Reading is open to every member;
+ * changing anything (upgrade, portal, spending limit) is owner-only (`billing.manage`).
+ * Without Stripe configured, every organization is free and the actions say so.
+ */
+
+export interface LibraryBill {
+  id: string;
+  name: string;
+  deleted: boolean;
+  storedBytes: number;
+  /** The frequency it is billed at (free plans: daily). */
+  frequency: SyncFrequency;
+  /** Closed days this period, in cents, before the minimum. */
+  costSoFarCents: number;
+  /** A 30-day month at today's size and frequency, in cents. */
+  monthlyCents: number;
+}
+
+export interface Notice {
+  tone: "info" | "error";
+  title: string;
+  body?: string;
+}
+
+const PERCENT_WARN = 0.8;
+
+function gb(bytes: number) {
+  return bytes / 1e9;
+}
+
+export async function billingSummary(ctx: DashboardContext, now = new Date()) {
+  const me = await requireMember(ctx);
+  const orgId = ctx.actor.organizationId;
+  const available = billingAvailable(ctx.config) && Boolean(ctx.billing);
+  const state = await loadBillingState(ctx.db, orgId, now);
+  const paid = state.plan === "paid";
+  const row = state.row;
+
+  const L = schema.libraries;
+  const libs = await ctx.db
+    .select({ id: L.id, name: L.name, storedBytes: L.storedBytes, syncFrequency: L.syncFrequency })
+    .from(L)
+    .where(and(eq(L.organizationId, orgId), ne(L.status, "deleting")))
+    .orderBy(sql`${L.storedBytes} desc`, L.name);
+
+  const window = paid ? windowFor(row, now) : calendarMonthWindow(now);
+  const { firstDay, lastDay } = closedDays(window, now);
+  const LU = schema.libraryUsageDays;
+  const history =
+    lastDay < firstDay
+      ? []
+      : await ctx.db
+          .select({
+            libraryId: LU.libraryId,
+            name: sql<string>`max(${LU.libraryName})`,
+            units: sql<string>`sum(${LU.weightedGbDays})::text`,
+          })
+          .from(LU)
+          .where(and(eq(LU.organizationId, orgId), gte(LU.day, firstDay), lte(LU.day, lastDay)))
+          .groupBy(LU.libraryId);
+  const accruedByLibrary = new Map(history.map((h) => [h.libraryId, Number(h.units)]));
+
+  const libraries: LibraryBill[] = libs.map((l) => {
+    const frequency = effectiveFrequency(paid, l.syncFrequency);
+    return {
+      id: l.id,
+      name: l.name,
+      deleted: false,
+      storedBytes: l.storedBytes,
+      frequency,
+      costSoFarCents: usageCents(accruedByLibrary.get(l.id) ?? 0),
+      monthlyCents: gb(l.storedBytes) * PRICE_CENTS_PER_GB_MONTH[frequency],
+    };
+  });
+  const live = new Set(libs.map((l) => l.id));
+  for (const h of history) {
+    if (live.has(h.libraryId) || Number(h.units) <= 0) continue;
+    libraries.push({
+      id: h.libraryId,
+      name: h.name,
+      deleted: true,
+      storedBytes: 0,
+      frequency: "daily",
+      costSoFarCents: usageCents(Number(h.units)),
+      monthlyCents: 0,
+    });
+  }
+
+  const storedBytes = libs.reduce((s, l) => s + l.storedBytes, 0);
+  const todayUnits = libs.reduce(
+    (s, l) => s + dailyUnits(l.storedBytes, effectiveFrequency(paid, l.syncFrequency)),
+    0,
+  );
+  const accrued = await accruedUnits(ctx.db, orgId, window, now);
+  const projection = projectWindow({
+    accruedUnits: accrued,
+    dailyUnits: todayUnits,
+    remainingDays: remainingDays(window, now),
+  });
+  const ceilingCents = paid ? (row?.spendCeilingCents ?? null) : null;
+
+  return {
+    canManage: me.can("billing.manage"),
+    available,
+    plan: state.plan,
+    state,
+    window,
+    libraries,
+    usage: { storedBytes, libraries: libs.length },
+    accruedCents: usageCents(accrued),
+    projection,
+    ceilingCents,
+    minimumCents: PAID_MINIMUM_CENTS,
+    limits: FREE_TIER,
+    prices: PRICE_CENTS_PER_GB_MONTH,
+    notices: billingNotices({ state, storedBytes, projectedCents: projection.cents, ceilingCents }),
+  };
+}
+
+/** What the owner must know now, most urgent first. Shown on Billing and as a banner. */
+export function billingNotices(input: {
+  state: BillingState;
+  storedBytes: number;
+  projectedCents: number;
+  ceilingCents: number | null;
+}): Notice[] {
+  const { state } = input;
+  const notices: Notice[] = [];
+  const date = (d: Date) =>
+    d.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+  const free = formatBytes(FREE_TIER.maxStoredBytes);
+
+  if (state.plan === "free") {
+    if (input.storedBytes > FREE_TIER.maxStoredBytes) {
+      notices.push({
+        tone: "error",
+        title: `Over the free plan's ${free}. Libraries do not sync.`,
+        body: `Everything indexed stays searchable. Upgrade, or delete libraries until the total is under ${free}.`,
+      });
+    }
+    return notices;
+  }
+  if (state.syncSuspended) {
+    notices.push({
+      tone: "error",
+      title: "Payment failed. Libraries do not sync.",
+      body: SUSPENDED_MESSAGE,
+    });
+  } else if (state.graceEndsAt) {
+    notices.push({
+      tone: "error",
+      title: "Payment failed.",
+      body: `Update the card in Manage billing by ${date(state.graceEndsAt)}, or syncing stops. Search keeps working.`,
+    });
+  }
+  if (input.ceilingCents !== null) {
+    if (input.projectedCents >= input.ceilingCents) {
+      notices.push({
+        tone: "error",
+        title: "The monthly spending limit is reached.",
+        body: "New and changed content is not indexed this period. Search keeps working. Raise the limit to index the rest.",
+      });
+    } else if (input.projectedCents >= input.ceilingCents * PERCENT_WARN) {
+      notices.push({
+        tone: "info",
+        title: "Close to the monthly spending limit.",
+        body: "When the projected bill reaches it, new content stops being indexed.",
+      });
+    }
+  }
+  const cancelAt = state.row?.cancelAtPeriodEnd ? state.row.cancelAt : null;
+  if (cancelAt) {
+    notices.push({
+      tone: "info",
+      title: `The paid plan ends on ${date(cancelAt)}.`,
+      body: `Then the free plan applies: ${free}, ${FREE_TIER.maxLibraries} libraries, daily sync. Nothing is deleted; libraries over the limits stay searchable but stop syncing.`,
+    });
+  }
+  return notices;
+}
+
+// ---------------------------------------------------------------------------
+// Actions (owner only)
+// ---------------------------------------------------------------------------
+
+function gateway(ctx: DashboardContext) {
+  if (!billingAvailable(ctx.config) || !ctx.billing) {
+    throw new ActionError("Paid plans are not available yet.");
+  }
+  return ctx.billing;
+}
+
+async function subscriptionRow(ctx: DashboardContext) {
+  const [row] = await ctx.db
+    .select()
+    .from(schema.subscriptions)
+    .where(eq(schema.subscriptions.organizationId, ctx.actor.organizationId));
+  return row ?? null;
+}
+
+/** Upgrade: a Checkout session for this organization's own Stripe customer. Returns its URL. */
+export async function startCheckout(ctx: DashboardContext): Promise<string> {
+  await requireManage(ctx, "billing.manage");
+  const stripe = gateway(ctx);
+  const orgId = ctx.actor.organizationId;
+  const state = await loadBillingState(ctx.db, orgId);
+  if (state.plan === "paid")
+    throw new ActionError("This organization is already on the paid plan.");
+
+  let customerId = (await subscriptionRow(ctx))?.stripeCustomerId ?? null;
+  if (!customerId) {
+    const [org] = await ctx.db
+      .select({ name: schema.organizations.name })
+      .from(schema.organizations)
+      .where(eq(schema.organizations.id, orgId));
+    const [user] = await ctx.db
+      .select({ email: schema.users.email })
+      .from(schema.users)
+      .where(eq(schema.users.id, ctx.actor.userId));
+    customerId = await stripe.createCustomer({
+      organizationId: orgId,
+      name: org?.name ?? orgId,
+      email: user?.email ?? "",
+    });
+    const S = schema.subscriptions;
+    await ctx.db
+      .insert(S)
+      .values({ organizationId: orgId, stripeCustomerId: customerId })
+      .onConflictDoUpdate({
+        target: S.organizationId,
+        set: {
+          stripeCustomerId: sql`coalesce(${S.stripeCustomerId}, excluded.stripe_customer_id)`,
+        },
+      });
+    customerId = (await subscriptionRow(ctx))!.stripeCustomerId!;
+  }
+  const base = ctx.config.web.publicUrl;
+  return stripe.createCheckoutSession({
+    customerId,
+    organizationId: orgId,
+    successUrl: `${base}/app/billing?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+    cancelUrl: `${base}/app/billing?checkout=cancelled`,
+  });
+}
+
+/** Manage billing: the Stripe customer portal (card, invoices, cancel). Returns its URL. */
+export async function openPortal(ctx: DashboardContext): Promise<string> {
+  await requireManage(ctx, "billing.manage");
+  const stripe = gateway(ctx);
+  const customerId = (await subscriptionRow(ctx))?.stripeCustomerId;
+  if (!customerId) throw new ActionError("There is no billing account yet. Upgrade first.");
+  return stripe.createPortalSession({
+    customerId,
+    returnUrl: `${ctx.config.web.publicUrl}/app/billing`,
+  });
+}
+
+/** The monthly spending limit, in whole dollars from the form. */
+export async function setSpendCeiling(ctx: DashboardContext, dollarsText: string): Promise<number> {
+  await requireManage(ctx, "billing.manage");
+  const text = dollarsText.trim().replace(/^\$/, "");
+  const dollars = Number(text);
+  const min = MIN_SPEND_CEILING_CENTS / 100;
+  const max = MAX_SPEND_CEILING_CENTS / 100;
+  if (!/^\d+$/.test(text) || dollars < min || dollars > max) {
+    throw new ValidationError({
+      ceiling: `Enter whole dollars from ${min} to ${max.toLocaleString("en")}.`,
+    });
+  }
+  const cents = dollars * 100;
+  const S = schema.subscriptions;
+  await ctx.db
+    .insert(S)
+    .values({ organizationId: ctx.actor.organizationId, spendCeilingCents: cents })
+    .onConflictDoUpdate({ target: S.organizationId, set: { spendCeilingCents: cents } });
+  // Libraries stopped by the old limit try again on the next tick.
+  await ctx.db
+    .update(schema.libraries)
+    .set({ nextSyncAt: new Date() })
+    .where(
+      and(
+        eq(schema.libraries.organizationId, ctx.actor.organizationId),
+        eq(schema.libraries.status, "error"),
+        like(schema.libraries.lastError, "%monthly spending limit%"),
+      ),
+    );
+  return cents;
+}
+
+/**
+ * The success page: confirm the Checkout session with Stripe and apply it at once, so the
+ * plan shows as paid even if the webhook is slow. The session must belong to this
+ * organization and its customer.
+ */
+export async function confirmCheckout(ctx: DashboardContext, sessionId: string): Promise<boolean> {
+  await requireMember(ctx);
+  if (!/^cs_(test|live)_[A-Za-z0-9]+$/.test(sessionId)) return false;
+  const stripe = gateway(ctx);
+  const session = await stripe.retrieveCheckoutSession(sessionId);
+  const orgId = ctx.actor.organizationId;
+  if (session.organizationId !== orgId || !session.complete) return false;
+  if (!session.subscriptionId || !session.customerId) return false;
+  const result = await ctx.db.transaction((tx) =>
+    applyCheckout(
+      tx,
+      {
+        organizationId: orgId,
+        subscriptionId: session.subscriptionId!,
+        customerId: session.customerId!,
+      },
+      stripe.webhookDeps(),
+    ),
+  );
+  return result.outcome === "applied";
+}
+
+export { DEFAULT_SPEND_CEILING_CENTS };
