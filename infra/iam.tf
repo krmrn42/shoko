@@ -40,13 +40,10 @@ resource "google_service_account_iam_member" "act_as_tasks_invoker" {
   member             = "serviceAccount:${local.sa_email[each.value]}"
 }
 
-# Vertex AI (fallback embeddings): mcp embeds queries, worker embeds chunks.
-resource "google_project_iam_member" "vertex_user" {
-  for_each = toset(["mcp", "worker"])
-  project  = var.project_id
-  role     = "roles/aiplatform.user"
-  member   = "serviceAccount:${local.sa_email[each.value]}"
-}
+# Vertex AI (the fallback embedder, D13) is not used: production embeds with Voyage
+# (var.embedding_provider). The roles/aiplatform.user bindings for mcp and worker were
+# removed (second security review, I-4). Switching EMBEDDING_PROVIDER to vertex needs them
+# back, for mcp (query vectors) and worker (document vectors); see kb/infra.md.
 
 # ---- deployer (GitHub Actions) ----
 

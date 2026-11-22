@@ -13,6 +13,7 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   attribute_mapping = {
     "google.subject"             = "assertion.sub"
     "attribute.repository"       = "assertion.repository"
+    "attribute.repository_id"    = "assertion.repository_id"
     "attribute.repository_owner" = "assertion.repository_owner"
     "attribute.ref"              = "assertion.ref"
     "attribute.environment"      = "assertion.environment"
@@ -21,9 +22,12 @@ resource "google_iam_workload_identity_pool_provider" "github" {
 
   # Only the deploy workflow, from main, in the `production` environment. The deployer
   # can roll out any image as a runtime account (which reads that account's secrets),
-  # so no other branch, workflow or repository may get a token at all.
+  # so no other branch, workflow or repository may get a token at all. The repository is
+  # pinned by its numeric id as well as its name (second security review, I-4): a name can
+  # be freed and taken by someone else after a rename or deletion; the id cannot.
   attribute_condition = join(" && ", [
     "assertion.repository == \"${var.github_repository}\"",
+    "assertion.repository_id == \"${var.github_repository_id}\"",
     "assertion.ref == \"refs/heads/main\"",
     "assertion.environment == \"production\"",
     "assertion.job_workflow_ref == \"${local.deploy_workflow_ref}\"",

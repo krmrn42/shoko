@@ -24,6 +24,12 @@ variable "github_repository" {
   default     = "krmrn42/shoko"
 }
 
+variable "github_repository_id" {
+  description = "Numeric id of github_repository (gh api repos/<owner>/<name> --jq .id); WIF accepts only this id."
+  type        = string
+  default     = "1467317431"
+}
+
 variable "budget_usd" {
   type    = number
   default = 5
