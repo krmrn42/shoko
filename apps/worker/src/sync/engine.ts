@@ -175,6 +175,15 @@ interface EngineCursor {
   from?: DeltaState;
   /** The last `deltaCursor` a page reported; saved for the next delta on success. */
   deltaCursor?: Record<string, unknown> | null;
+  /**
+   * Most documents per batch for the rest of this run. Halved whenever a batch of several
+   * documents hit the embedding provider's rate limit: such a batch is not written, and the
+   * next slice would otherwise build the same batch and hit the same limit forever (seen in
+   * production on 2026-11-22: a public repository whose first batch held an SVG never
+   * progressed under Voyage's 10K tokens a minute). It shrinks to single documents, which
+   * are indexed or deferred.
+   */
+  batchDocs?: number;
 }
 
 /** Keep the cursor small: remember at most this many deferred ids. */
@@ -531,6 +540,10 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       now,
       isDelta: () => state.kind === "delta",
       heartbeat: guard,
+      batchDocs: () => state.batchDocs ?? null,
+      shrinkBatches: (size) => {
+        state.batchDocs = Math.max(1, Math.min(state.batchDocs ?? size, Math.floor(size / 2)));
+      },
     };
 
     /** Turn this run into a full one (decided, or a delta the connector could not do). */
@@ -869,6 +882,10 @@ interface PageContext {
    * Called right before every index write.
    */
   heartbeat: () => Promise<void>;
+  /** Most documents per batch for the rest of the run (EngineCursor.batchDocs), or null. */
+  batchDocs: () => number | null;
+  /** A batch of `size` documents was rate limited: halve batches for the rest of the run. */
+  shrinkBatches: (size: number) => void;
 }
 
 interface Pending {
@@ -965,7 +982,7 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
 
   let batch: Pending[] = [];
   let batchBytes = 0;
-  const maxDocs = p.deps.batchDocs ?? 32;
+  const maxDocs = Math.min(p.deps.batchDocs ?? 32, p.batchDocs() ?? Infinity);
   const maxBytes = p.deps.batchBytes ?? 4 * 1024 * 1024;
   const hashOnly: Array<{ sourceId: string; version: string | null; firstSeen: boolean }> = [];
 
@@ -1266,7 +1283,9 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
       if (!(error instanceof EmbeddingRateLimitedError)) throw error;
       if (accepted.length > 1) {
         // Nothing of this batch was written. Hand off; the next slice re-lists the page and
-        // retries these documents once the provider's window has room again.
+        // retries these documents once the provider's window has room again, in batches half
+        // this size, so a batch the limit can never take does not block the run.
+        p.shrinkBatches(accepted.length);
         throw new StopSlice("rate_limited", error.retryAfterMs);
       }
       // One document needs more embedding requests than one wait budget allows under the

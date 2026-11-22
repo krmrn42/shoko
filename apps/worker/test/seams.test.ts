@@ -285,6 +285,34 @@ describe("embedding rate limit", () => {
     expect([...(await manifest(lib.id)).keys()].sort()).toEqual(["a", "c"]);
     expect(await library(lib.id)).toMatchObject({ status: "error", documentCount: 2 });
   });
+
+  // Production, 2026-11-22: under Voyage's 10K tokens a minute, a public repository's first
+  // batch (small files plus a 40 KB SVG) was rate limited in every slice, and every next
+  // slice built the same batch again: nothing was ever indexed.
+  it("shrinks a batch the limit never takes instead of retrying it forever", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.pageSize = 10;
+    for (const id of ["a", "b", "c", "d", "e"]) source.put(id, `small ${id}`);
+    source.put("svg", "HUGE path data");
+    source.put("f", "small f");
+    // Any batch of more than one document is refused, as is the big one alone.
+    const index = new LimitedIndex(1);
+    const deps = engineDeps(db, source, { index, batchDocs: 8 });
+
+    const outcomes: string[] = [];
+    let job: SyncRequest | undefined = req(lib);
+    for (let slice = 0; job && slice < 10; slice++) {
+      const outcome = await runSyncSlice(deps, job);
+      outcomes.push(outcome.outcome);
+      job = outcome.outcome === "continued" ? deps.jobs.shift() : undefined;
+    }
+    // 7 -> 3 -> 1 document per batch, then everything but the big one goes in.
+    expect(outcomes).toEqual(["continued", "continued", "failed"]);
+    expect([...(await manifest(lib.id)).keys()].sort()).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(await library(lib.id)).toMatchObject({ status: "error", documentCount: 6 });
+  });
 });
 
 describe("deletion while syncing", () => {
