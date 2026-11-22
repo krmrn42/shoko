@@ -1,5 +1,10 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import { EVERYONE_GROUP, ensureEveryoneGroup, readableLibraries } from "@shoko/access";
+import {
+  EVERYONE_GROUP,
+  ensureEveryoneGroup,
+  readableLibraries,
+  readableLibraryIds,
+} from "@shoko/access";
 import { schema } from "@shoko/db";
 import { audit, type Executor } from "./audit";
 import { ActionError, NotFoundError, ValidationError, type DashboardContext } from "./context";
@@ -39,10 +44,28 @@ export async function findGroup(db: Executor, organizationId: string, groupId: s
 // Reads
 // ---------------------------------------------------------------------------
 
+/**
+ * Libraries the viewer may see named or counted on group, member and agent pages
+ * (security review L4): null for owners and admins (they read everything), otherwise the
+ * viewer's own readable set from @shoko/access. A plain member never learns the name,
+ * status or size of a library they cannot read from someone else's grants.
+ */
+export async function viewerLibraryScope(ctx: DashboardContext): Promise<Set<string> | null> {
+  const me = await requireMember(ctx);
+  if (me.isAdmin) return null;
+  return new Set(
+    await readableLibraryIds(ctx.db, {
+      type: "user",
+      id: ctx.actor.userId,
+      organizationId: ctx.actor.organizationId,
+    }),
+  );
+}
+
 export async function listGroups(ctx: DashboardContext) {
-  await requireMember(ctx);
+  const scope = await viewerLibraryScope(ctx);
   const orgId = ctx.actor.organizationId;
-  return ctx.db
+  const rows = await ctx.db
     .select({
       id: schema.groups.id,
       name: schema.groups.name,
@@ -54,10 +77,20 @@ export async function listGroups(ctx: DashboardContext) {
     .from(schema.groups)
     .where(eq(schema.groups.organizationId, orgId))
     .orderBy(sql`${schema.groups.name} <> ${EVERYONE}`, sql`lower(${schema.groups.name})`);
+  if (!scope) return rows;
+  // A plain member's library counts include only libraries they can read themselves.
+  const grants = await ctx.db
+    .select({ groupId: schema.libraryGrants.groupId, libraryId: schema.libraryGrants.libraryId })
+    .from(schema.libraryGrants)
+    .where(eq(schema.libraryGrants.organizationId, orgId));
+  return rows.map((g) => ({
+    ...g,
+    libraries: grants.filter((x) => x.groupId === g.id && scope.has(x.libraryId)).length,
+  }));
 }
 
 export async function getGroupDetail(ctx: DashboardContext, groupId: string) {
-  await requireMember(ctx);
+  const scope = await viewerLibraryScope(ctx);
   const orgId = ctx.actor.organizationId;
   const group = await findGroup(ctx.db, orgId, groupId);
   if (!group) return null;
@@ -123,7 +156,12 @@ export async function getGroupDetail(ctx: DashboardContext, groupId: string) {
       .orderBy(sql`lower(${schema.libraries.name})`),
   ]);
 
-  return { group, people, agents, libraries };
+  return {
+    group,
+    people,
+    agents,
+    libraries: scope ? libraries.filter((l) => scope.has(l.id)) : libraries,
+  };
 }
 
 /** Groups a principal belongs to, in the actor's organization. */
@@ -151,12 +189,20 @@ export async function groupsOf(
     .orderBy(asc(schema.groups.name));
 }
 
-/** What a person or agent can read, resolved by @shoko/access (D16), never re-derived. */
-export function librariesReadableBy(
+/**
+ * What a person or agent can read, resolved by @shoko/access (D16), never re-derived. A
+ * plain member viewing someone else sees only the part they can read themselves (L4).
+ */
+export async function librariesReadableBy(
   ctx: DashboardContext,
   principal: { type: "user" | "agent"; id: string },
 ) {
-  return readableLibraries(ctx.db, { ...principal, organizationId: ctx.actor.organizationId });
+  const scope = await viewerLibraryScope(ctx);
+  const libraries = await readableLibraries(ctx.db, {
+    ...principal,
+    organizationId: ctx.actor.organizationId,
+  });
+  return scope ? libraries.filter((l) => scope.has(l.id)) : libraries;
 }
 
 // ---------------------------------------------------------------------------

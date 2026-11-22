@@ -149,12 +149,24 @@ export async function getLibrary(ctx: DashboardContext, libraryId: string) {
   };
 }
 
+/** Owners and admins see every library; a member only one they can read (L4). */
+async function requireVisibleLibrary(ctx: DashboardContext, libraryId: string) {
+  const me = await requireMember(ctx);
+  if (me.isAdmin) return;
+  const ids = await readableLibraryIds(ctx.db, {
+    type: "user",
+    id: ctx.actor.userId,
+    organizationId: ctx.actor.organizationId,
+  });
+  if (!ids.includes(libraryId)) throw new NotFoundError("That library");
+}
+
 /**
  * Who can read a library, as @shoko/access resolves it for every person and agent in the
  * organization (D16): nothing here decides access, it only asks.
  */
 export async function readersOf(ctx: DashboardContext, libraryId: string) {
-  await requireMember(ctx);
+  await requireVisibleLibrary(ctx, libraryId);
   const orgId = ctx.actor.organizationId;
   const [people, agents, grantedGroups] = await Promise.all([
     ctx.db
@@ -238,7 +250,7 @@ export async function readersOf(ctx: DashboardContext, libraryId: string) {
 
 /** Groups granted this library, and the organization's other groups (to add). */
 export async function libraryGroups(ctx: DashboardContext, libraryId: string) {
-  await requireMember(ctx);
+  await requireVisibleLibrary(ctx, libraryId);
   const all = await ctx.db
     .select({
       id: schema.groups.id,
