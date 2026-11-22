@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { NextConfig } from "next";
+import { STATIC_SECURITY_HEADERS } from "./lib/security-headers";
 
 const nextConfig: NextConfig = {
   output: "standalone",
@@ -21,6 +22,15 @@ const nextConfig: NextConfig = {
   typedRoutes: false,
   // Markdown content is read from disk by the raw-markdown route at request time.
   outputFileTracingIncludes: { "/**": ["./content/**/*"] },
+  // Pages get these (and the CSP with its nonce) from proxy.ts; this covers build assets.
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: Object.entries(STATIC_SECURITY_HEADERS).map(([key, value]) => ({ key, value })),
+      },
+    ];
+  },
   async rewrites() {
     return {
       // Every docs page and every trust page is also served as raw markdown at the same
