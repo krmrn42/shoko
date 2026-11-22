@@ -10,7 +10,7 @@ import type { LibraryIndex } from "./library-index";
 import { createSearchService, type SearchService } from "./search-service";
 import { createTurbopufferClient } from "./turbopuffer";
 
-export { namespaceForLibrary } from "./namespace";
+export { namespaceForLibrary, PRODUCTION_NAMESPACE_PREFIX } from "./namespace";
 export { createFakeEmbedder, type EmbedKind, type Embedder } from "./embedder";
 export {
   createEmbedder,
@@ -68,6 +68,7 @@ export function createSearchServiceFromConfig(config: Config): SearchService | n
   if (!config.turbopuffer) return null;
   return createSearchService({
     client: createTurbopufferClient(config.turbopuffer),
+    namespacePrefix: config.turbopuffer.namespacePrefix,
     // A query waits at most a few seconds for the embedding API; hybrid then falls back
     // to keyword (searchLibraries) instead of holding the agent for minutes.
     embedderFor: embedderResolver(config.embedding, {
@@ -116,6 +117,7 @@ export function createLibraryIndexFromConfig(
   const configured = embeddingSpecFromConfig(config);
   return createLibraryIndex({
     client: createTurbopufferClient(config.turbopuffer),
+    namespacePrefix: config.turbopuffer.namespacePrefix,
     embedder: async (libraryId) => resolve(specFor ? await specFor(libraryId) : configured),
     ...rest,
   });

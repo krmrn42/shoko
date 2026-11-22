@@ -1,0 +1,39 @@
+/** Configuration added by the security review fixes (kb/security-review.md). */
+import { describe, expect, it } from "vitest";
+import { ConfigError, parseConfig } from "../src/index";
+
+const base = {
+  DATABASE_URL: "postgres://u:p@localhost:5432/db",
+  BETTER_AUTH_SECRET: "x".repeat(40),
+  WORKER_SHARED_SECRET: "y".repeat(20),
+  TURBOPUFFER_API_KEY: "tpuf_test",
+};
+const production = {
+  ...base,
+  NODE_ENV: "production",
+  EMBEDDING_PROVIDER: "voyage",
+  VOYAGE_API_KEY: "pa-test",
+  TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+};
+
+describe("I5: turbopuffer namespace prefix", () => {
+  it("keeps production's lib_ and gives every other environment dev_lib_", () => {
+    expect(parseConfig(production).turbopuffer?.namespacePrefix).toBe("lib_");
+    expect(parseConfig(base).turbopuffer?.namespacePrefix).toBe("dev_lib_");
+    expect(parseConfig({ ...base, NODE_ENV: "test" }).turbopuffer?.namespacePrefix).toBe(
+      "dev_lib_",
+    );
+  });
+
+  it("accepts an explicit prefix but refuses production's outside production", () => {
+    expect(
+      parseConfig({ ...base, TURBOPUFFER_NAMESPACE_PREFIX: "alice_" }).turbopuffer?.namespacePrefix,
+    ).toBe("alice_");
+    expect(() => parseConfig({ ...base, TURBOPUFFER_NAMESPACE_PREFIX: "lib_" })).toThrow(
+      /production's prefix/,
+    );
+    expect(() => parseConfig({ ...base, TURBOPUFFER_NAMESPACE_PREFIX: "Bad Prefix" })).toThrow(
+      ConfigError,
+    );
+  });
+});

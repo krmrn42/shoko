@@ -64,6 +64,18 @@ const envSchema = z
 
     TURBOPUFFER_API_KEY: optionalString,
     TURBOPUFFER_REGION: z.preprocess(emptyToUndefined, z.string().default("gcp-us-central1")),
+    /**
+     * I5: prefix of every library namespace. Production uses `lib_` (D12); every other
+     * environment defaults to `dev_lib_` and may not use `lib_`, so a dev or test run can
+     * never read, overwrite or clean up production's namespaces even with the same key.
+     */
+    TURBOPUFFER_NAMESPACE_PREFIX: z.preprocess(
+      emptyToUndefined,
+      z
+        .string()
+        .regex(/^[a-z][a-z0-9_-]{0,30}$/, "lowercase letters, digits, _ and -, at most 31")
+        .optional(),
+    ),
 
     EMBEDDING_PROVIDER: z.preprocess(emptyToUndefined, z.enum(embeddingProviders).default("fake")),
     VOYAGE_API_KEY: optionalString,
@@ -156,6 +168,14 @@ const envSchema = z
         });
       }
     }
+    if (env.NODE_ENV !== "production" && env.TURBOPUFFER_NAMESPACE_PREFIX === "lib_") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["TURBOPUFFER_NAMESPACE_PREFIX"],
+        message:
+          "lib_ is production's prefix; use another one outside production (default dev_lib_)",
+      });
+    }
     const tasks = [env.TASKS_QUEUE, env.TASKS_INVOKER_SA];
     if (tasks.some(Boolean) && !(tasks.every(Boolean) && env.GCP_PROJECT_ID)) {
       ctx.addIssue({
@@ -193,7 +213,12 @@ export interface Config {
     issuer: string;
     apiKeyPepper: string;
   };
-  turbopuffer: { apiKey: string; region: string } | null;
+  turbopuffer: {
+    apiKey: string;
+    region: string;
+    /** Library namespaces are `<prefix><libraryId>`: `lib_` in production (I5). */
+    namespacePrefix: string;
+  } | null;
   embedding:
     | {
         provider: "voyage";
@@ -320,6 +345,8 @@ export function parseConfig(source: Record<string, string | undefined>): Config 
       ? {
           apiKey: e.TURBOPUFFER_API_KEY,
           region: e.TURBOPUFFER_REGION,
+          namespacePrefix:
+            e.TURBOPUFFER_NAMESPACE_PREFIX ?? (e.NODE_ENV === "production" ? "lib_" : "dev_lib_"),
         }
       : null,
     embedding,

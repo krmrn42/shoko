@@ -7,8 +7,9 @@
  *
  * SHOKO_LIVE_REPORT=<file> writes timings and billed bytes as JSON.
  *
- * Every namespace it creates is `lib_test-<random>` and is deleted in afterAll; the last
- * test lists the `lib_test-` prefix to prove nothing is left behind.
+ * Every namespace it creates is `dev_lib_test-<random>` (I5: never production's `lib_`) and is
+ * deleted in afterAll; the last
+ * test lists the `dev_lib_test-` prefix to prove nothing is left behind.
  */
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -38,6 +39,7 @@ const spec = { provider: "voyage" as const, model: "voyage-4-lite", dimensions: 
 const LIB = `test-${randomBytes(6).toString("hex")}`;
 const LIB2 = `test-${randomBytes(6).toString("hex")}`;
 const PROBE = `test-${randomBytes(6).toString("hex")}`;
+const PREFIX = "dev_lib_";
 
 const timings: Record<string, number[]> = {};
 async function timed<T>(name: string, fn: () => Promise<T>): Promise<T> {
@@ -88,8 +90,13 @@ describe.skipIf(!LIVE)("live turbopuffer + Voyage", { timeout: 240_000 }, () => 
         return voyage.embed(texts, kind);
       },
     };
-    index = createLibraryIndex({ client, embedder, onWrite: (r) => writes.push(r) });
-    search = createSearchService({ client, embedderFor: () => embedder });
+    index = createLibraryIndex({
+      client,
+      embedder,
+      namespacePrefix: PREFIX,
+      onWrite: (r) => writes.push(r),
+    });
+    search = createSearchService({ client, namespacePrefix: PREFIX, embedderFor: () => embedder });
     await timed("index fixture", () => index.upsertDocuments(LIB, FIXTURE));
   }, 180_000);
 
@@ -266,7 +273,7 @@ describe.skipIf(!LIVE)("live turbopuffer + Voyage", { timeout: 240_000 }, () => 
   });
 
   it("probe: delete_by_filter and upsert in one write apply delete first", async () => {
-    const ns = raw.namespace(namespaceForLibrary(PROBE));
+    const ns = raw.namespace(namespaceForLibrary(PROBE, PREFIX));
     const row = (id: string, chunk: number, content: string) => ({
       id,
       doc_id: "d",
@@ -335,7 +342,7 @@ describe.skipIf(!LIVE)("live turbopuffer + Voyage", { timeout: 240_000 }, () => 
     for (const lib of [LIB, LIB2, PROBE]) await index.deleteLibrary(lib);
     expect((await search.glob(LIB, "**")).entries).toEqual([]);
     const left: string[] = [];
-    for await (const ns of raw.namespaces({ prefix: "lib_test-" })) left.push(ns.id);
+    for await (const ns of raw.namespaces({ prefix: `${PREFIX}test-` })) left.push(ns.id);
     for await (const ns of raw.namespaces({ prefix: "shoko-test-" })) left.push(ns.id);
     expect(left.filter((id) => [LIB, LIB2, PROBE].some((l) => id.endsWith(l)))).toEqual([]);
     console.log("test namespaces remaining (all prefixes):", JSON.stringify(left));

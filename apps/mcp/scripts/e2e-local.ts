@@ -233,7 +233,9 @@ const runSummary = (r: Awaited<ReturnType<typeof waitForSync>>) =>
 
 async function namespaceExists(libraryId: string) {
   try {
-    await tpuf.namespace(namespaceForLibrary(libraryId)).metadata();
+    await tpuf
+      .namespace(namespaceForLibrary(libraryId, config.turbopuffer!.namespacePrefix))
+      .metadata();
     return true;
   } catch (error) {
     if (isNotFound(error)) return false;
@@ -292,7 +294,8 @@ try {
       check(r.queued, "initial sync was not queued");
       return r;
     },
-    (r) => `library ${r.id} (namespace ${namespaceForLibrary(r.id)}), queued`,
+    (r) =>
+      `library ${r.id} (namespace ${namespaceForLibrary(r.id, config.turbopuffer!.namespacePrefix)}), queued`,
   );
 
   const first = await step(
@@ -549,9 +552,14 @@ try {
   // Safety net: drop every namespace this script created (also on failure).
   for (const id of created) {
     try {
-      await tpuf.namespace(namespaceForLibrary(id)).deleteAll();
+      await tpuf
+        .namespace(namespaceForLibrary(id, config.turbopuffer!.namespacePrefix))
+        .deleteAll();
     } catch (error) {
-      if (!isNotFound(error)) console.log(`could not delete ${namespaceForLibrary(id)}`);
+      if (!isNotFound(error))
+        console.log(
+          `could not delete ${namespaceForLibrary(id, config.turbopuffer!.namespacePrefix)}`,
+        );
     }
   }
   console.log("\n| step | observed | ms |\n|---|---|---|");
