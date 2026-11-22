@@ -64,6 +64,13 @@
       "when": 1795354076801,
       "tag": "0008_billing_credit_control",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795354343116,
+      "tag": "0009_no_unverified_sessions",
+      "breakpoints": true
     }
   ]
 }

@@ -29,6 +29,8 @@ const APPLIED_IN_PRODUCTION: Record<string, string> = {
   "0003_incremental_sync": "911c89a973185cf44ea3a88d29b817816c309d395045e2b38b13fb436a49f650",
   "0004_security_review": "8729fa8f44d5bda746084b0bdf4bb0716645adc714d016e38161d3e3db923f23",
   "0005_billing": "df54ebd3a6d8e459446a51a0e90c48d3644d2cc53442f3dd481cd5c32f95334e",
+  // Applied in production with the launch deploy that followed (launch head 560557c).
+  "0006_jwks_expiry": "5e4aaa50277d9a8caeabf7ae273a20739ab758ddf39ac9a458843c6fb352ab65",
 };
 
 interface Journal {
@@ -121,17 +123,20 @@ async function schemaOf(url: string): Promise<string[]> {
 describe("migration chain", () => {
   const fresh = dbName("mig_fresh");
   const step = dbName("mig_step");
+  const step6 = dbName("mig_step6");
   const tmpDirs: string[] = [];
 
   beforeAll(async () => {
     await recreate(fresh);
     await recreate(step);
+    await recreate(step6);
   });
   afterAll(async () => {
     for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
     await admin(async (c) => {
       await c.query(`DROP DATABASE IF EXISTS "${fresh}" WITH (FORCE)`);
       await c.query(`DROP DATABASE IF EXISTS "${step}" WITH (FORCE)`);
+      await c.query(`DROP DATABASE IF EXISTS "${step6}" WITH (FORCE)`);
     });
   });
 
@@ -147,6 +152,7 @@ describe("migration chain", () => {
       "0006_jwks_expiry",
       "0007_sec2_sync_engine",
       "0008_billing_credit_control",
+      "0009_no_unverified_sessions",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -262,6 +268,41 @@ describe("migration chain", () => {
         `SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations`,
       );
       expect(again[0]!.n).toBe(journal().entries.length);
+    } finally {
+      await after.end();
+    }
+  });
+
+  it("from production today (through 0006) ends with the fresh schema, and ends unverified sessions (0009)", async () => {
+    await migrateTo(urlFor(fresh), migrationsFolder);
+    const through0006 = folderThrough("0006_jwks_expiry");
+    tmpDirs.push(through0006);
+    await migrateTo(urlFor(step6), through0006);
+    const c = new pg.Client({ connectionString: urlFor(step6) });
+    await c.connect();
+    try {
+      await c.query(
+        `INSERT INTO users (id, name, email, email_verified, created_at, updated_at) VALUES
+           ('u-verified', 'V', 'v@example.test', true, now(), now()),
+           ('u-pending', 'P', 'p@example.test', false, now(), now())`,
+      );
+      await c.query(
+        `INSERT INTO sessions (id, token, user_id, expires_at, created_at, updated_at) VALUES
+           ('s-verified', 't-verified', 'u-verified', now() + interval '1 day', now(), now()),
+           ('s-pending', 't-pending', 'u-pending', now() + interval '1 day', now(), now())`,
+      );
+    } finally {
+      await c.end();
+    }
+
+    await migrateTo(urlFor(step6), migrationsFolder);
+    expect(await schemaOf(urlFor(step6))).toEqual(await schemaOf(urlFor(fresh)));
+
+    const after = new pg.Client({ connectionString: urlFor(step6) });
+    await after.connect();
+    try {
+      const { rows } = await after.query(`SELECT id FROM sessions ORDER BY id`);
+      expect(rows).toEqual([{ id: "s-verified" }]);
     } finally {
       await after.end();
     }
