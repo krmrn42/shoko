@@ -245,6 +245,12 @@ importers:
       '@modelcontextprotocol/client':
         specifier: 2.4.0
         version: 2.4.0
+      '@shoko/connectors':
+        specifier: workspace:*
+        version: link:../../packages/connectors
+      '@shoko/jobs':
+        specifier: workspace:*
+        version: link:../../packages/jobs
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(@types/pg@8.23.1)(kysely@0.29.9)(pg@8.23.1)
