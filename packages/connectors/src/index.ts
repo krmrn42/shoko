@@ -145,3 +145,4 @@ export { adfToMarkdown } from "./adf";
 export { normalizeAtlassianSite } from "./site-url";
 export { skipByPath, decodeText, IGNORED_DIRECTORIES, IGNORED_FILES } from "./ignore";
 export { createConnector, type ConnectorOptions } from "./registry";
+export { createGithubConnector, type GithubOptions } from "./github";

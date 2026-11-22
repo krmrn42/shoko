@@ -48,6 +48,8 @@ const COMPARE_FILE_CAP = 300;
 export interface GithubOptions extends HttpDeps {
   /** Shoko-owned token for `github_public` (GITHUB_TOKEN). */
   publicToken?: string | null;
+  /** Fetch through one tarball from this many changed files (default 25). */
+  tarballThreshold?: number;
 }
 
 interface Repo {
@@ -593,7 +595,7 @@ export function createGithubConnector(
 
     async *fetchMany(ctx, refs) {
       const http = client(ctx);
-      if (refs.length >= TARBALL_THRESHOLD) {
+      if (refs.length >= (options.tarballThreshold ?? TARBALL_THRESHOLD)) {
         yield* fetchTarball(http, ctx, refs);
         return;
       }
