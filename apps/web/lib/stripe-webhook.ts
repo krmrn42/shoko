@@ -1,5 +1,5 @@
 import { handleStripeEvent, type WebhookDeps, type WebhookResult } from "@shoko/billing";
-import type { Stripe } from "@shoko/billing/stripe";
+import { WebhookModeMismatchError, type Stripe } from "@shoko/billing/stripe";
 import type { Logger } from "@shoko/config/logger";
 import type { Database } from "@shoko/db";
 
@@ -12,8 +12,9 @@ export interface WebhookRequestDeps {
 
 /**
  * POST /api/stripe/webhook. 400 without a valid signature (nothing is read from an
- * unsigned body), 200 once the event is handled or recognised as a duplicate, 500 when
- * handling failed so Stripe retries.
+ * unsigned body) or for an event from the other Stripe mode (a test event with a live key,
+ * or the reverse: security review N9), 200 once the event is handled or recognised as a
+ * duplicate, 500 when handling failed so Stripe retries.
  */
 export async function handleWebhookRequest(
   request: Request,
@@ -25,7 +26,13 @@ export async function handleWebhookRequest(
   let event: Stripe.Event;
   try {
     event = await w.verify(body, signature);
-  } catch {
+  } catch (error) {
+    if (error instanceof WebhookModeMismatchError) {
+      w.logger.warn("stripe webhook from the other mode refused", {
+        livemode: error.eventLivemode,
+      });
+      return Response.json({ error: "livemode_mismatch" }, { status: 400 });
+    }
     w.logger.warn("stripe webhook with an invalid signature");
     return Response.json({ error: "invalid_signature" }, { status: 400 });
   }

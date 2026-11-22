@@ -30,6 +30,20 @@ export interface StripeSettings {
   meterEventName: string;
   portalConfigurationId: string | null;
   automaticTax: boolean;
+  /** The secret key's mode; webhook events from the other mode are refused (N9). */
+  mode: "test" | "live";
+}
+
+/**
+ * A correctly signed event whose `livemode` does not match the configured key (security
+ * review N9). Signing secrets are per mode, so this only happens when a test-mode secret
+ * sits next to a live key or the other way round; the event is refused either way.
+ */
+export class WebhookModeMismatchError extends Error {
+  constructor(readonly eventLivemode: boolean) {
+    super(`webhook event livemode=${eventLivemode} does not match the configured key`);
+    this.name = "WebhookModeMismatchError";
+  }
 }
 
 export function createStripeClient(secretKey: string): Stripe {
@@ -127,7 +141,15 @@ export function createBillingGateway(settings: StripeSettings, client?: Stripe):
 
     async verifyWebhook(rawBody, signature) {
       if (!settings.webhookSecret) throw new Error("STRIPE_WEBHOOK_SECRET is not set");
-      return stripe.webhooks.constructEventAsync(rawBody, signature, settings.webhookSecret);
+      const event = await stripe.webhooks.constructEventAsync(
+        rawBody,
+        signature,
+        settings.webhookSecret,
+      );
+      if (event.livemode !== (settings.mode === "live")) {
+        throw new WebhookModeMismatchError(event.livemode);
+      }
+      return event;
     },
 
     webhookDeps(logger) {

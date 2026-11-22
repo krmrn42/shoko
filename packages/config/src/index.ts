@@ -174,6 +174,16 @@ const envObject = z.object({
    * registrations and the head-office address must exist in Stripe first).
    */
   STRIPE_AUTOMATIC_TAX: z.preprocess(emptyToUndefined, z.enum(["true", "false"]).default("false")),
+  /**
+   * Security review N9: with NODE_ENV=production a Stripe test key (`sk_test_`, `rk_test_`)
+   * is refused, so a production deployment cannot take "payments" that never happen. Set
+   * to 1 only for a production build that must run against Stripe test mode (a staging
+   * copy). Unset in production.
+   */
+  STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION: z.preprocess(
+    emptyToUndefined,
+    z.enum(["0", "1"]).optional(),
+  ),
 
   /** Cloudflare origin lock (hosting doc 4.4). When set, requests without it are rejected. */
   EDGE_SECRET: optionalString,
@@ -227,6 +237,7 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "STRIPE_METER_EVENT_NAME",
     "STRIPE_PORTAL_CONFIGURATION_ID",
     "STRIPE_AUTOMATIC_TAX",
+    "STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION",
   ],
   mcp: [
     ...COMMON_ENV,
@@ -274,6 +285,7 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     // Daily usage to the Stripe meter (D18).
     "STRIPE_SECRET_KEY",
     "STRIPE_METER_EVENT_NAME",
+    "STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION",
   ],
 };
 
@@ -350,6 +362,15 @@ function envSchemaFor(forced?: Service) {
         );
       if (env.NODE_ENV !== "production" && isLiveStripeKey(env.STRIPE_SECRET_KEY))
         issue("STRIPE_SECRET_KEY", "a live Stripe key is only accepted with NODE_ENV=production");
+      if (
+        env.NODE_ENV === "production" &&
+        isTestStripeKey(env.STRIPE_SECRET_KEY) &&
+        env.STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION !== "1"
+      )
+        issue(
+          "STRIPE_SECRET_KEY",
+          "a Stripe test key is refused with NODE_ENV=production (set STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION=1 only for a staging copy)",
+        );
       const tasks = [env.TASKS_QUEUE, env.TASKS_INVOKER_SA];
       if (tasks.some(Boolean) && !(tasks.every(Boolean) && env.GCP_PROJECT_ID)) {
         issue(
@@ -489,6 +510,14 @@ function applyAliases(
 
 function isLiveStripeKey(key: string | undefined): boolean {
   return Boolean(key && /^(sk|rk)_live_/.test(key.trim()));
+}
+
+/**
+ * Anything that is not a live key counts as a test key, so a malformed key cannot slip
+ * past the production check (N9).
+ */
+function isTestStripeKey(key: string | undefined): boolean {
+  return Boolean(key?.trim()) && !isLiveStripeKey(key);
 }
 
 /**

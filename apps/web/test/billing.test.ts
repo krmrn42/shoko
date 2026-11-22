@@ -300,14 +300,15 @@ describe("webhook endpoint", () => {
     return Stripe.webhooks.generateTestHeaderStringAsync({ payload, secret });
   }
 
-  function endpoint(deps: WebhookDeps) {
+  function endpoint(deps: WebhookDeps, mode: "test" | "live" = "test") {
     const gw = createBillingGateway({
-      secretKey: "sk_test_fixture",
+      secretKey: mode === "live" ? "rk_live_fixture" : "sk_test_fixture",
       priceId: "price_fixture",
       webhookSecret: WEBHOOK_SECRET,
       meterEventName: "shoko_gb_days",
       portalConfigurationId: null,
       automaticTax: false,
+      mode,
     });
     return (body: string, headers: Record<string, string>) =>
       handleWebhookRequest(
@@ -364,6 +365,51 @@ describe("webhook endpoint", () => {
     expect(await again.json()).toEqual({ received: true, outcome: "duplicate_event" });
   });
 
+  it("refuses a correctly signed event from the other Stripe mode (N9)", async () => {
+    const t = await team();
+    await db
+      .insert(schema.subscriptions)
+      .values({ organizationId: t.orgId, stripeCustomerId: "cus_mode" });
+    const { deps, subscriptions } = fakeGateway();
+    subscriptions.set("sub_mode", subscription("sub_mode", "cus_mode", "active"));
+    const eventFor = (livemode: boolean) =>
+      JSON.stringify({
+        id: `evt_mode_${livemode}_${t.orgId.slice(0, 8)}`,
+        object: "event",
+        type: "checkout.session.completed",
+        created: Math.floor(Date.now() / 1000),
+        livemode,
+        data: {
+          object: {
+            object: "checkout.session",
+            mode: "subscription",
+            client_reference_id: t.orgId,
+            metadata: { organization_id: t.orgId },
+            customer: "cus_mode",
+            subscription: "sub_mode",
+          },
+        },
+      });
+    // A live event reaching a deployment with a test key, and the reverse.
+    const live = eventFor(true);
+    const res = await endpoint(deps, "test")(live, { "stripe-signature": await signed(live) });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "livemode_mismatch" });
+    const test = eventFor(false);
+    const res2 = await endpoint(deps, "live")(test, { "stripe-signature": await signed(test) });
+    expect(res2.status).toBe(400);
+    expect(await row(t.orgId)).toMatchObject({ plan: "free" });
+    // Nothing was recorded, so a correctly routed delivery is still processed.
+    expect(
+      await db
+        .select()
+        .from(schema.stripeEvents)
+        .where(eq(schema.stripeEvents.id, `evt_mode_true_${t.orgId.slice(0, 8)}`)),
+    ).toEqual([]);
+    const ok = await endpoint(deps, "live")(live, { "stripe-signature": await signed(live) });
+    expect(await ok.json()).toEqual({ received: true, outcome: "applied" });
+  });
+
   it("answers 500 when handling fails, so Stripe retries", async () => {
     const t = await team();
     await db
@@ -374,6 +420,7 @@ describe("webhook endpoint", () => {
       id: `evt_fail_${t.orgId.slice(0, 8)}`,
       object: "event",
       type: "customer.subscription.updated",
+      livemode: false,
       created: Math.floor(Date.now() / 1000),
       data: { object: { id: "sub_unknown" } },
     });
@@ -387,6 +434,7 @@ describe("webhook endpoint", () => {
       id: `evt_ignored_${Date.now()}`,
       object: "event",
       type: "charge.succeeded",
+      livemode: false,
       created: Math.floor(Date.now() / 1000),
       data: { object: { id: "ch_1" } },
     });
