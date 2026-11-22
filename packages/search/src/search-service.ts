@@ -8,7 +8,12 @@
 import type { Embedder } from "./embedder";
 import type { EmbeddingSpec } from "./embedders";
 import { SearchError, SearchUnavailableError } from "./errors";
-import { matchLines } from "./line-matcher";
+import {
+  createGrepBudget,
+  sharedLineMatcherPool,
+  type GrepBudget,
+  type LineMatcherPool,
+} from "./line-matcher";
 import { namespaceForLibrary, PRODUCTION_NAMESPACE_PREFIX } from "./namespace";
 import { compileGrepPattern, PatternError } from "./regex";
 import {
@@ -35,8 +40,16 @@ export interface SearchLimits {
   /** Lines longer than this are clipped in grep, search and read output. */
   lineChars: number;
   queryTimeoutMs: number;
-  /** Budget for app-side regex evaluation of one grep. */
+  /**
+   * Budget for app-side regex evaluation of one grep call, shared by all its libraries
+   * (`grepLibraries`); matching stops there and returns what it found (N4).
+   */
   regexTimeoutMs: number;
+  /**
+   * grep matches only the first this-many characters of a longer line (N4). The chunker
+   * already cuts lines at 2,000 characters, so this only guards against other content.
+   */
+  grepLineChars: number;
 }
 
 export const DEFAULT_LIMITS: SearchLimits = {
@@ -50,6 +63,7 @@ export const DEFAULT_LIMITS: SearchLimits = {
   lineChars: 500,
   queryTimeoutMs: 15_000,
   regexTimeoutMs: 1500,
+  grepLineChars: 2000,
 };
 
 export interface GlobEntry {
@@ -82,6 +96,19 @@ export interface GrepResult {
   matches: GrepMatch[];
   /** More matches exist than were returned (or not every candidate chunk was scanned). */
   truncated: boolean;
+  /** Matching hit the time budget; matches are those found before it. */
+  stopped: boolean;
+  /** Lines longer than `grepLineChars` that were matched only in their first part. */
+  clippedLines: number;
+}
+
+export interface GrepOptions {
+  glob?: string;
+  ignoreCase?: boolean;
+  limit?: number;
+  context?: number;
+  /** Time budget of the whole grep call; a fresh `regexTimeoutMs` budget when absent. */
+  budget?: GrepBudget;
 }
 
 export type SearchMode = "keyword" | "semantic" | "hybrid";
@@ -125,6 +152,8 @@ export interface SearchServiceOptions {
   /** Embedder matching a library's recorded provider; throws SearchUnavailableError. */
   embedderFor: (spec: EmbeddingSpec) => Embedder;
   limits?: Partial<SearchLimits>;
+  /** Worker pool for grep's line matching. Default: the process-wide pool. */
+  lineMatcher?: LineMatcherPool;
 }
 
 type R = Row & Record<string, unknown>;
@@ -191,11 +220,7 @@ export interface SearchService {
     pattern: string,
     options?: { limit?: number; cursor?: string | null; ignoreCase?: boolean },
   ): Promise<GlobResult>;
-  grep(
-    libraryId: string,
-    pattern: string,
-    options?: { glob?: string; ignoreCase?: boolean; limit?: number; context?: number },
-  ): Promise<GrepResult>;
+  grep(libraryId: string, pattern: string, options?: GrepOptions): Promise<GrepResult>;
   search(
     libraryId: string,
     query: string,
@@ -291,13 +316,15 @@ export function createSearchService(options: SearchServiceOptions): SearchServic
       }
       const moreChunks = rows.length > limits.grepMaxChunks;
       rows = rows.slice(0, limits.grepMaxChunks);
-      const found = await matchLines({
+      const budget = opts.budget ?? createGrepBudget(limits.regexTimeoutMs);
+      const found = await (options.lineMatcher ?? sharedLineMatcherPool()).match({
         texts: rows.map((r) => String(r.content ?? "")),
         source: compiled.source,
         flags: compiled.flags,
         // Pieces of one very long line can match separately; leave room to dedupe.
         maxMatches: limit * 2 + 10,
-        timeoutMs: limits.regexTimeoutMs,
+        maxLineChars: limits.grepLineChars,
+        deadline: budget.deadline(),
       });
 
       // doc_id -> line number -> text, from every chunk we hold (neighbours added below).
@@ -397,7 +424,12 @@ export function createSearchService(options: SearchServiceOptions): SearchServic
           after: context ? around(h.line + 1, h.line + context) : [],
         };
       });
-      return { matches, truncated: more };
+      return {
+        matches,
+        truncated: more,
+        stopped: found.stopped,
+        clippedLines: found.clippedLines,
+      };
     },
 
     async search(libraryId, text, opts) {
@@ -595,6 +627,20 @@ export async function fanOut<L, T>(
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, libraries.length) }, work));
   return out;
+}
+
+/**
+ * grep several libraries with ONE time budget for the whole call (N4): every library's
+ * matching ends by the same deadline, however many libraries there are.
+ */
+export async function grepLibraries<L extends { id: string }>(
+  service: SearchService,
+  libraries: L[],
+  pattern: string,
+  options: Omit<GrepOptions, "budget"> = {},
+): Promise<Settled<L, GrepResult>[]> {
+  const budget = createGrepBudget(service.limits.regexTimeoutMs);
+  return fanOut(libraries, (library) => service.grep(library.id, pattern, { ...options, budget }));
 }
 
 export interface SearchTarget {

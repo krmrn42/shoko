@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileGrepPattern, globToRegExp, PatternError } from "../src/index";
-import { compileLinePattern, firstMatch, matchLines } from "../src/line-matcher";
+import { compileLinePattern, firstMatch } from "../src/line-matcher";
 
 /** The line matcher's view of a pattern: RE2, as grep runs it. */
 const js = (p: string, ignoreCase = false) => {
@@ -54,65 +54,63 @@ describe("compileGrepPattern", () => {
   });
 });
 
-describe("matchLines", () => {
-  it("returns 0-based lines and columns per text", async () => {
-    const { matches, more } = await matchLines({
-      texts: ["alpha\nbeta TODO\n", "TODO first\nnone"],
-      source: "TODO",
-      flags: "u",
-      maxMatches: 10,
-    });
-    expect(more).toBe(false);
-    expect(matches).toEqual([
-      { text: 0, line: 1, column: 5 },
-      { text: 1, line: 0, column: 0 },
-    ]);
-  });
+describe("program size limit (security review N4)", () => {
+  /** The reviewer's pattern: k alternatives of a 1,000-fold counted repetition. */
+  const stall = (k: number) =>
+    `(?:${Array.from({ length: k }, (_, i) => `[a-j]{1,1000}[0-9${String.fromCharCode(33 + (i % 14))}]$`).join("|")})`;
 
-  it("stops at maxMatches and reports more", async () => {
-    const res = await matchLines({ texts: ["a\na\na\n"], source: "a", flags: "u", maxMatches: 2 });
-    expect(res.matches).toHaveLength(2);
-    expect(res.more).toBe(true);
-  });
-
-  it("matches backtracking-bomb patterns in linear time (security review M1)", async () => {
-    // The reviewer's case: one chunk whose first line matches, plus a line on which a
-    // backtracking engine explodes. 300 chunks, the most grep scans per library.
-    const chunk = `aaaa\n${"a".repeat(40)}!\n`;
-    const texts = Array.from({ length: 300 }, () => chunk);
-    for (const pattern of ["^(a|aa)+$", "(a+)+$", "(a*)*b", "^(a|a?)+$", "(x+x+)+y"]) {
-      const c = compileGrepPattern(pattern);
-      const started = performance.now();
-      const res = await matchLines({
-        texts,
-        source: c.source,
-        flags: c.flags,
-        maxMatches: 1000,
-        timeoutMs: 2000,
-      });
-      const ms = performance.now() - started;
-      expect(ms, pattern).toBeLessThan(500);
-      if (pattern === "^(a|aa)+$") expect(res.matches).toHaveLength(300);
+  it("rejects patterns that compile to a huge program, before compiling them", () => {
+    for (const p of [
+      stall(45),
+      stall(2),
+      "(?:a{1,1000}){1,1000}",
+      "\\w{1,1000}\\s\\w{1,1000}",
+      "(a|b|c){1,800}",
+      "(?i)(?:x[\\p{L}\\d]{2,900}y){3}",
+    ]) {
+      expect(() => compileGrepPattern(p), p).toThrow(PatternError);
+      expect(() => compileGrepPattern(p), p).toThrow(/too complex .* the limit is 2,500/);
     }
+    // The 90,091-instruction pattern is refused by the estimate, without RE2's ~100 ms
+    // compile on the request's thread.
+    const started = performance.now();
+    expect(() => compileGrepPattern(stall(45))).toThrow(/about 90,089 steps/);
+    expect(performance.now() - started).toBeLessThan(20);
   });
 
-  it("yields to the event loop while it works", async () => {
-    const texts = Array.from({ length: 2000 }, () => `${"ab".repeat(1000)}\n`.repeat(4));
-    let ticks = 0;
-    const timer = setInterval(() => ticks++, 1);
-    const res = await matchLines({ texts, source: "(a|b)*c", flags: "", maxMatches: 10 });
-    clearInterval(timer);
-    expect(res.matches).toEqual([]);
-    expect(ticks).toBeGreaterThan(0);
+  it("accepts realistic complex patterns", () => {
+    const sizes: Record<string, number> = {};
+    for (const p of [
+      "TODO|FIXME|XXX",
+      "\\b(?:foo|bar|baz)\\w*\\(",
+      "(?:19|20)\\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])",
+      "\\d{4}-\\d{2}-\\d{2}",
+      "[A-Z][a-z]+(?:[A-Z][a-z]+){2,}",
+      "[\\w.+-]+@[\\w-]+\\.[\\w.-]+",
+      "\\d{1,3}(?:\\.\\d{1,3}){3}",
+      "\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b",
+      "^export (?:async )?function \\w+",
+      "(?i)(?:get|set|has|is)[A-Z]\\w*(?:Async|Sync)?\\s*\\(",
+      "(?:import|export)\\s+(?:type\\s+)?\\{[^}]*\\}\\s+from\\s+[\"'][^\"']+[\"']",
+      "https?://[^\\s)]+",
+      "[0-9a-f]{64}",
+      "(?i)[\\p{L}\\d]{3,50}",
+      ".{200,}",
+      "\\w{1,255}",
+      // One {1,1000} still fits.
+      "[a-z]{1,1000}",
+      "(?i)\\w{1,1000}",
+      "[a-z]{1,1000}|[0-9]{1,200}",
+    ]) {
+      expect(() => compileGrepPattern(p), p).not.toThrow();
+      const c = compileGrepPattern(p);
+      sizes[p] = compileLinePattern(c.source, c.flags).programSize();
+    }
+    expect(Math.max(...Object.values(sizes))).toBeLessThanOrEqual(2500);
   });
+});
 
-  it("stops at the time budget", async () => {
-    const texts = Array.from({ length: 2000 }, () => `${"ab".repeat(1000)}\n`.repeat(4));
-    await expect(
-      matchLines({ texts, source: "(a|b)*c", flags: "", maxMatches: 10, timeoutMs: 1 }),
-    ).rejects.toThrow(/too long/);
-  });
-
+describe("line regex", () => {
   it("reports UTF-16 columns and honours ignore case", () => {
     const c = compileGrepPattern("straße", { ignoreCase: true });
     const re = compileLinePattern(c.source, c.flags);

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { compileGrepPattern, fanOut, PatternError } from "@shoko/search";
+import { compileGrepPattern, GrepBusyError, grepLibraries, PatternError } from "@shoko/search";
 import { documentBlock, grepLine, plural } from "../format";
 import {
   isToolResult,
@@ -10,6 +10,12 @@ import {
 } from "../libraries";
 import { defineTool, textResult, toolError } from "../types";
 import { libraryArg, safeFailure } from "./shared";
+
+/**
+ * Cap on the matching lines one grep prints, in UTF-8 bytes (security review N4): 500
+ * matches with 10 lines of context each could otherwise come to megabytes.
+ */
+export const MAX_OUTPUT_BYTES = 256 * 1024;
 
 export const grep = defineTool({
   name: "grep",
@@ -53,53 +59,87 @@ export const grep = defineTool({
     const limit = args.limit ?? 50;
     const context = args.context ?? 0;
 
-    const settled = await fanOut(libraries, (lib) =>
-      search.grep(lib.id, args.pattern, {
-        limit,
-        context,
-        ignoreCase: args.ignore_case,
-        ...(args.glob ? { glob: args.glob } : {}),
-      }),
-    );
+    // One time budget for the whole call, across every library (security review N4).
+    const settled = await grepLibraries(search, libraries, args.pattern, {
+      limit,
+      context,
+      ignoreCase: args.ignore_case,
+      ...(args.glob ? { glob: args.glob } : {}),
+    });
 
     const lines: string[] = [];
     const notes: string[] = [];
     const docs = new Set<string>();
     let shown = 0;
+    let bytes = 0;
     let truncated = false;
+    let tooBig = false;
+    let stopped = false;
+    let clippedLines = 0;
     for (const s of settled) {
       if ("error" in s) {
-        if (s.error instanceof PatternError) return toolError(s.error.message);
+        if (s.error instanceof PatternError || s.error instanceof GrepBusyError)
+          return toolError(s.error.message);
         notes.push(safeFailure(ctx, s.library, s.error, "grep"));
         continue;
       }
       truncated ||= s.value.truncated;
+      stopped ||= s.value.stopped;
+      clippedLines += s.value.clippedLines;
       for (const m of s.value.matches) {
-        if (shown === limit) {
+        if (shown === limit || tooBig) {
           truncated = true;
           break;
         }
-        if (context > 0 && shown > 0) lines.push("--");
-        for (const b of m.before) lines.push(grepLine(s.library, m.path, b, false));
-        lines.push(grepLine(s.library, m.path, { line: m.line, text: m.text }, true));
-        for (const a of m.after) lines.push(grepLine(s.library, m.path, a, false));
+        const block: string[] = [];
+        if (context > 0 && shown > 0) block.push("--");
+        for (const b of m.before) block.push(grepLine(s.library, m.path, b, false));
+        block.push(grepLine(s.library, m.path, { line: m.line, text: m.text }, true));
+        for (const a of m.after) block.push(grepLine(s.library, m.path, a, false));
+        const size = block.reduce((n, l) => n + Buffer.byteLength(l) + 1, 0);
+        if (shown > 0 && bytes + size > MAX_OUTPUT_BYTES) {
+          tooBig = true;
+          truncated = true;
+          break;
+        }
+        bytes += size;
+        lines.push(...block);
         docs.add(`${s.library.id}\u0000${m.path}`);
         shown++;
       }
     }
 
+    if (shown === 0 && stopped) {
+      return toolError(
+        `The pattern took too long to evaluate: matching stopped at the ${search.limits.regexTimeoutMs / 1000} s time limit before any line matched. Narrow it with glob or library, or use a more specific pattern.`,
+      );
+    }
     const out =
       shown === 0
         ? [`No lines match ${JSON.stringify(args.pattern)}.`]
         : [
-            `${plural(shown, "matching line")} in ${plural(docs.size, "document")}${truncated ? " (more exist)" : ""}:`,
+            `${plural(shown, "matching line")} in ${plural(docs.size, "document")}${truncated ? " (more exist)" : stopped ? " (more may exist)" : ""}:`,
             ...documentBlock(lines),
           ];
-    if (truncated) {
+    if (tooBig) {
+      out.push(
+        `Output truncated at ${MAX_OUTPUT_BYTES / 1024} KB after ${plural(shown, "matching line")}. Lower context or limit, narrow with glob or library, or make the pattern more specific.`,
+      );
+    } else if (truncated) {
       out.push(
         shown >= limit
           ? `Results truncated at ${limit}. Narrow with glob or library, make the pattern more specific, or raise limit (max 500).`
           : "Too many candidate passages to scan them all; some matches may be missing. Narrow with glob or library, or make the pattern more specific.",
+      );
+    }
+    if (stopped) {
+      out.push(
+        `Matching stopped at the ${search.limits.regexTimeoutMs / 1000} s time limit before every candidate passage was checked; some matches may be missing. Narrow with glob or library, or make the pattern more specific.`,
+      );
+    }
+    if (clippedLines > 0) {
+      out.push(
+        `${plural(clippedLines, "line")} longer than ${search.limits.grepLineChars.toLocaleString("en-US")} characters ${clippedLines === 1 ? "was" : "were"} matched only in ${clippedLines === 1 ? "its" : "their"} first ${search.limits.grepLineChars.toLocaleString("en-US")} characters.`,
       );
     }
     out.push(...syncNotes(libraries), ...notes);

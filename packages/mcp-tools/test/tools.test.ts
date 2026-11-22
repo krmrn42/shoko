@@ -12,6 +12,7 @@ import {
   createLibraryIndex,
   createSearchService,
   embedderResolver,
+  GrepBusyError,
   type SearchService,
 } from "@shoko/search";
 import { createMemoryTurbopuffer } from "@shoko/search/testing";
@@ -334,6 +335,72 @@ describe("output", () => {
     const res = await call(p.member, "grep", { pattern: "foo(?=bar)" });
     expect(res.isError).toBe(true);
     expect(res.text).toMatch(/Look-around/);
+  });
+
+  it("grep refuses patterns that compile to a huge program (N4)", async () => {
+    const pattern = `(?:${Array.from({ length: 45 }, (_, i) => `[a-j]{1,1000}[0-9${String.fromCharCode(33 + (i % 14))}]$`).join("|")})`;
+    const res = await call(p.member, "grep", { pattern });
+    expect(res.isError).toBe(true);
+    expect(res.text).toMatch(/too complex .*the limit is 2,500/);
+  });
+
+  it("grep caps its output at 256 KB and says so (N4)", async () => {
+    // 600 lines of 400 characters: 500 matches with 10 lines of context would be ~4 MB.
+    const tp2 = createMemoryTurbopuffer();
+    await createLibraryIndex({ client: tp2, embedder: createFakeEmbedder() }).upsertDocuments(
+      ids.handbook,
+      [
+        {
+          sourceId: "wide",
+          path: "data/wide.txt",
+          content: Array.from({ length: 600 }, (_, i) => `match ${i} ${"w".repeat(390)}`).join(
+            "\n",
+          ),
+        },
+      ],
+    );
+    const big = createSearchService({ client: tp2, embedderFor: () => createFakeEmbedder() });
+    const res = await call(
+      p.member,
+      "grep",
+      { pattern: "^match", library: "handbook", limit: 500, context: 10 },
+      { search: big },
+    );
+    expect(res.isError).toBe(false);
+    const bytes = Buffer.byteLength(res.text);
+    expect(bytes).toBeLessThan(256 * 1024 + 2048);
+    expect(bytes).toBeGreaterThan(200 * 1024);
+    expect(res.text).toMatch(/^\d+ matching lines in 1 document \(more exist\):/);
+    expect(res.text).toMatch(/Output truncated at 256 KB after \d+ matching lines\. Lower context/);
+  });
+
+  it("grep reports matching stopped at the time limit, with or without matches (N4)", async () => {
+    const stopped = (matches: boolean): SearchService => ({
+      ...search,
+      grep: async (...args) => {
+        const r = await search.grep(...args);
+        return { ...r, matches: matches ? r.matches : [], stopped: true };
+      },
+    });
+    const some = await call(p.member, "grep", { pattern: "^Run" }, { search: stopped(true) });
+    expect(some.isError).toBe(false);
+    expect(some.text).toMatch(/^1 matching line in 1 document \(more may exist\):/);
+    expect(some.text).toMatch(/Matching stopped at the 1\.5 s time limit/);
+    const none = await call(p.member, "grep", { pattern: "^Run" }, { search: stopped(false) });
+    expect(none.isError).toBe(true);
+    expect(none.text).toMatch(/took too long .* before any line matched/);
+  });
+
+  it("grep asks to retry when the matching pool is saturated (N4)", async () => {
+    const busy: SearchService = {
+      ...search,
+      grep: () => Promise.reject(new GrepBusyError()),
+    };
+    const res = await call(p.member, "grep", { pattern: "^Run" }, { search: busy });
+    expect(res).toEqual({
+      isError: true,
+      text: "The server is busy with other grep calls. Retry in a few seconds.",
+    });
   });
 
   it("search returns numbered hits with line ranges and excerpts", async () => {
