@@ -82,6 +82,59 @@ describe("sign-up", () => {
         .where(eq(schema.users.id, user.id)),
     ).rejects.toThrow();
   });
+  it("a sign-up that re-claims a never-verified account replaces its source", async () => {
+    const reSignUp = (email: string, source?: string) =>
+      h.auth.handler(
+        new Request(`${WEB}/api/auth/sign-up/email`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: WEB },
+          body: JSON.stringify({
+            name: "Owner",
+            email,
+            password: "owners-own-password",
+            ...(source === undefined ? {} : { signupSource: source }),
+          }),
+        }),
+      );
+    const sourceOf = async (email: string) =>
+      (await h.db.select().from(schema.users).where(eq(schema.users.email, email)))[0]!;
+
+    const first = await signUpWith("squatter-ref", "Squat");
+    expect((await reSignUp(first.email, "Show-HN")).status).toBe(200);
+    const replaced = await sourceOf(first.email);
+    expect(replaced.id).toBe(first.id); // re-claimed in place (R1), not re-created
+    expect(replaced.signupSource).toBe("show-hn");
+
+    // A re-claiming sign-up with no source, or an invalid one, leaves none.
+    const second = await signUpWith("squatter-ref", "Squat2");
+    expect((await reSignUp(second.email)).status).toBe(200);
+    expect((await sourceOf(second.email)).signupSource).toBeNull();
+    const third = await signUpWith("squatter-ref", "Squat3");
+    expect((await reSignUp(third.email, "<b>")).status).toBe(200);
+    expect((await sourceOf(third.email)).signupSource).toBeNull();
+  });
+  it("a sign-up for a verified address never changes its source", async () => {
+    const person = await h.signUp("Verified");
+    await h.db
+      .update(schema.users)
+      .set({ signupSource: "original" })
+      .where(eq(schema.users.id, person.userId));
+    const res = await h.auth.handler(
+      new Request(`${WEB}/api/auth/sign-up/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: WEB },
+        body: JSON.stringify({
+          name: "Someone",
+          email: person.email,
+          password: "someone-elses-password",
+          signupSource: "late",
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const [row] = await h.db.select().from(schema.users).where(eq(schema.users.id, person.userId));
+    expect(row!.signupSource).toBe("original");
+  });
   it("first touch wins: update-user cannot change it", async () => {
     const person = await h.signUp("Keeper");
     await h.auth.api.updateUser({

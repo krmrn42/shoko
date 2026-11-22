@@ -13,7 +13,7 @@ Last updated {{lastUpdated}}.
 
 ## What we collect
 
-- **Account data.** Your email address, name, password hash, organization and role, and sign-in sessions. If the link that brought you to sign-up carried a short `ref` or `utm_source` tag (for example `?ref=newsletter`), we keep that tag, and nothing else about how you arrived, once, on your account.
+- **Account data.** Your email address, name, password hash, organization and role, and sign-in sessions. If the link that brought you to sign-up carried a short `ref` or `utm_source` tag (for example `?ref=newsletter`), we keep that tag, and nothing else about how you arrived, on your account. If your address is signed up again before it is verified, the newer sign-up's tag (or none) replaces the earlier one; after that it never changes.
 - **Source credentials.** The tokens and keys you give us to read your sources. They are stored encrypted and used only to sync.
 - **Source content.** The text we extract from your sources, kept in the search index so your agents can search it.
 - **Library and usage records.** Library names and settings, a manifest of documents (path, hash and size), sync history, stored size per day, and the count of requests. For each organization, day and tool, we count the successful agent tool calls (for example, 12 `grep` calls on a day), so we can tell whether Shoko is in use. The count holds no search text, patterns, file paths or results, and no information about which person or agent made a call beyond whether it was a signed-in person or an API key.

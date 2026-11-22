@@ -48,15 +48,22 @@ export async function findAccountByEmail(
 }
 
 /**
- * Re-claim the never-verified account for `email` for a new sign-up: new password hash and
- * name, its personal organizations renamed, everything revoked, the proof bound to `secret`.
+ * Re-claim the never-verified account for `email` for a new sign-up: new password hash, name
+ * and sign-up source (the new sign-up's, already validated; null when it had none), its
+ * personal organizations renamed, everything revoked, the proof bound to `secret`.
  * Returns the user id, or null when there is nothing to re-claim (no account, verified, or
  * an account from before email verification existed that holds a library or another
  * member: that sign-up is answered as for an existing address and changes nothing).
  */
 export async function reclaimNeverVerifiedAccount(
   db: Database,
-  input: { email: string; name: string; passwordHash: string; secret: string },
+  input: {
+    email: string;
+    name: string;
+    passwordHash: string;
+    secret: string;
+    signupSource: string | null;
+  },
 ): Promise<string | null> {
   const email = input.email.toLowerCase();
   return db.transaction(async (tx) => {
@@ -102,7 +109,7 @@ export async function reclaimNeverVerifiedAccount(
     if (credential.length === 0) return null;
     await tx
       .update(schema.users)
-      .set({ name: input.name, updatedAt: now })
+      .set({ name: input.name, signupSource: input.signupSource, updatedAt: now })
       .where(eq(schema.users.id, userId));
     if (created.length > 0) {
       await tx

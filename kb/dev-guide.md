@@ -102,7 +102,7 @@ where u.email not like '%@resend.dev'
 group by 1 order by 2 desc;
 ```
 
-Links to share carry `?ref=<tag>` (lower case, `[a-z0-9_-]`, at most 64 characters; `utm_source` is the fallback), for example `https://stillshoko.com/?ref=show-hn`. Anything else is dropped. First touch wins: the tag is stored when the account is created and cannot be changed. Writes are best effort: an activity-write failure logs `activity counter write failed` and the tool call is unaffected.
+Links to share carry `?ref=<tag>` (lower case, `[a-z0-9_-]`, at most 64 characters; `utm_source` is the fallback), for example `https://stillshoko.com/?ref=show-hn`. Anything else is dropped. First touch wins: the tag is stored when the account is created and cannot be changed (`update-user` drops it), except that a sign-up which re-claims a never-verified account (third security review R1) replaces it with its own tag, or with none, because nothing of the replaced sign-up is kept. Writes are best effort: an activity-write failure logs `activity counter write failed` and the tool call is unaffected.
 
 ## Tests
 

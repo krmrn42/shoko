@@ -243,7 +243,10 @@ export function createAuth(options: CreateAuthOptions = {}) {
     }
     // R1: a never-verified account is re-claimed, always: same ids, new password and name,
     // this browser's proof. Every link already in the inbox keeps working (it asks whoever
-    // opens it elsewhere to choose a password).
+    // opens it elsewhere to choose a password). Better Auth answers it as an existing
+    // address, so the create hook never sees this sign-up's source: the re-claim writes it
+    // (checked the same way; a sign-up without one clears the earlier one, since nothing
+    // of the replaced sign-up is kept).
     if (reclaims) {
       const passwordHash = await ctx.context.password.hash(parsed.data.password);
       const userId = await reclaimNeverVerifiedAccount(db, {
@@ -251,6 +254,7 @@ export function createAuth(options: CreateAuthOptions = {}) {
         name: parsed.data.name,
         passwordHash,
         secret,
+        signupSource: parseSignupSource((ctx.body as { signupSource?: unknown }).signupSource),
       });
       if (userId && state) state.reclaimedUserId = userId;
     }
