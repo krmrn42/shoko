@@ -6,12 +6,29 @@ import { nextCookies } from "better-auth/next-js";
 import { mcp } from "@better-auth/mcp";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
+import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
 import { and, eq, isNull } from "drizzle-orm";
 import { sendEmail } from "./email";
 import { LIBRARIES_READ_SCOPE, OAUTH_SCOPES } from "./constants";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
+
+/** Drop a person's group memberships in an organization they no longer belong to. */
+async function removeFromAllGroups(
+  db: Database,
+  member: { userId: string; organizationId: string },
+) {
+  await db
+    .delete(schema.groupMembers)
+    .where(
+      and(
+        eq(schema.groupMembers.organizationId, member.organizationId),
+        eq(schema.groupMembers.principalType, "user"),
+        eq(schema.groupMembers.principalId, member.userId),
+      ),
+    );
+}
 
 export interface CreateAuthOptions {
   config?: Config;
@@ -118,6 +135,19 @@ export function createAuth({
           }
         }
       }),
+      after: createAuthMiddleware(async (ctx) => {
+        // Better Auth's leave endpoint runs no organization hook, so a member who left
+        // would keep their group rows and get them back if invited again.
+        if (ctx.path === "/organization/leave") {
+          const left = ctx.context.returned as { userId?: unknown; organizationId?: unknown };
+          if (typeof left?.userId === "string" && typeof left.organizationId === "string") {
+            await removeFromAllGroups(db, {
+              userId: left.userId,
+              organizationId: left.organizationId,
+            });
+          }
+        }
+      }),
     },
     plugins: [
       organization({
@@ -134,17 +164,26 @@ export function createAuth({
           });
         },
         organizationHooks: {
+          // Every organization starts with an Everyone group holding its creator. This
+          // covers the personal organization made at sign-up (it goes through
+          // createOrganization too).
+          afterCreateOrganization: async ({ organization: org }) => {
+            await ensureEveryoneGroup(db, org.id, null);
+          },
+          // Joining an organization puts the person in Everyone. Only these two paths
+          // add members: accepting an invitation, and the server-only addMember API
+          // (createOrganization also fires afterAddMember, before Everyone exists, which
+          // is a no-op). joinEveryoneGroup skips a person an admin took out of Everyone.
+          afterAcceptInvitation: async ({ member }) => {
+            await joinEveryoneGroup(db, member);
+          },
+          afterAddMember: async ({ member }) => {
+            await joinEveryoneGroup(db, member);
+          },
           // Group membership is polymorphic; drop a departed member's group rows here.
+          // Leaving (POST /organization/leave) fires no organization hook; see hooks.after.
           afterRemoveMember: async ({ member }) => {
-            await db
-              .delete(schema.groupMembers)
-              .where(
-                and(
-                  eq(schema.groupMembers.organizationId, member.organizationId),
-                  eq(schema.groupMembers.principalType, "user"),
-                  eq(schema.groupMembers.principalId, member.userId),
-                ),
-              );
+            await removeFromAllGroups(db, member);
           },
         },
       }),

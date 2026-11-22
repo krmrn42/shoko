@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import { readableLibraries } from "@shoko/access";
+import { EVERYONE_GROUP, ensureEveryoneGroup, readableLibraries } from "@shoko/access";
 import { schema } from "@shoko/db";
 import { audit, type Executor } from "./audit";
 import { ActionError, NotFoundError, ValidationError, type DashboardContext } from "./context";
@@ -11,8 +11,13 @@ import { requireManage, requireMember } from "./roles";
  * cross-organization row impossible in Postgres as a second line of defence.
  */
 
-/** The default group every member of an organization joins (same pattern as `pnpm db:seed`). */
-export const EVERYONE = "Everyone";
+/**
+ * The default group every member of an organization joins. Created with the organization
+ * and joined on accepting an invitation by @shoko/auth's organization hooks.
+ */
+export const EVERYONE = EVERYONE_GROUP;
+/** Owners and admins granting Everyone re-create it (with every member) if it was deleted. */
+export { ensureEveryoneGroup };
 
 export function validateGroupName(raw: unknown): string {
   const name = String(raw ?? "").trim();
@@ -28,57 +33,6 @@ export async function findGroup(db: Executor, organizationId: string, groupId: s
     .where(and(eq(schema.groups.id, groupId), eq(schema.groups.organizationId, organizationId)))
     .limit(1);
   return rows[0] ?? null;
-}
-
-/**
- * The organization's "Everyone" group, created with every current member when missing.
- * Returns its id.
- */
-export async function ensureEveryoneGroup(
-  db: Executor,
-  organizationId: string,
-  addedByUserId: string | null,
-): Promise<string> {
-  const existing = await db
-    .select({ id: schema.groups.id })
-    .from(schema.groups)
-    .where(and(eq(schema.groups.organizationId, organizationId), eq(schema.groups.name, EVERYONE)))
-    .limit(1);
-  if (existing[0]) return existing[0].id;
-  const [group] = await db
-    .insert(schema.groups)
-    .values({ organizationId, name: EVERYONE, description: "Every person in the organization." })
-    .onConflictDoNothing()
-    .returning({ id: schema.groups.id });
-  const groupId =
-    group?.id ??
-    (
-      await db
-        .select({ id: schema.groups.id })
-        .from(schema.groups)
-        .where(
-          and(eq(schema.groups.organizationId, organizationId), eq(schema.groups.name, EVERYONE)),
-        )
-    )[0]!.id;
-  const people = await db
-    .select({ userId: schema.members.userId })
-    .from(schema.members)
-    .where(eq(schema.members.organizationId, organizationId));
-  if (people.length > 0) {
-    await db
-      .insert(schema.groupMembers)
-      .values(
-        people.map((p) => ({
-          organizationId,
-          groupId,
-          principalType: "user" as const,
-          principalId: p.userId,
-          addedByUserId,
-        })),
-      )
-      .onConflictDoNothing();
-  }
-  return groupId;
 }
 
 // ---------------------------------------------------------------------------

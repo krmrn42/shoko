@@ -208,3 +208,5 @@ export async function assertCanManage(
   if (!roles || !rolesCan(roles, action)) throw new ForbiddenError();
   return roles;
 }
+
+export { EVERYONE_GROUP, ensureEveryoneGroup, joinEveryoneGroup, type Executor } from "./everyone";

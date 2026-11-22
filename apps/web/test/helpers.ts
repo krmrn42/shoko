@@ -58,6 +58,20 @@ export async function setupDashboardTest() {
     };
   }
 
+  /**
+   * Add a person to an organization the way production does, through Better Auth (the
+   * server-only addMember API), so the organization hooks run. Prefer this over the
+   * plain-insert `fixtures().member`, which skips them (no Everyone membership).
+   */
+  async function join(person: Person, organizationId: string, role: "admin" | "member") {
+    await auth.api.addMember({ body: { userId: person.userId, organizationId, role } });
+  }
+
+  /** Accept an invitation as `person`, through Better Auth's endpoint. */
+  async function acceptInvitation(person: Person, invitationId: string) {
+    await auth.api.acceptInvitation({ headers: person.headers, body: { invitationId } });
+  }
+
   function ctxFor(person: Person, organizationId = person.organizationId): DashboardContext {
     return {
       db: t.db,
@@ -69,5 +83,5 @@ export async function setupDashboardTest() {
     };
   }
 
-  return { t, db: t.db, config, auth, jobs, signUp, ctxFor };
+  return { t, db: t.db, config, auth, jobs, signUp, join, acceptInvitation, ctxFor };
 }

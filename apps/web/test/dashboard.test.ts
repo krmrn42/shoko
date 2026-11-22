@@ -8,7 +8,6 @@ import { and, eq } from "drizzle-orm";
 import { ForbiddenError, readableLibraryIds } from "@shoko/access";
 import { decryptCredential } from "@shoko/connectors";
 import { schema } from "@shoko/db";
-import { fixtures } from "@shoko/db/testing";
 import { ActionError, NotFoundError, ValidationError } from "../lib/dashboard/context";
 import {
   createLibrary,
@@ -54,7 +53,6 @@ import {
 import {
   deleteAccount,
   deleteOrganization,
-  joinEveryoneAfterInvite,
   renameOrganization,
   switchOrganization,
 } from "../lib/dashboard/organization";
@@ -63,8 +61,7 @@ import { onboardingState, usageSummary } from "../lib/dashboard/overview";
 import { setupDashboardTest } from "./helpers";
 
 const h = await setupDashboardTest();
-const { db, jobs, signUp, ctxFor } = h;
-const f = fixtures(db);
+const { db, jobs, signUp, join, acceptInvitation, ctxFor } = h;
 
 afterAll(() => h.t.close());
 beforeEach(() => {
@@ -79,8 +76,8 @@ async function team() {
   const member = await signUp("Member");
   const outsider = await signUp("Outsider");
   const orgId = owner.organizationId;
-  await f.member(orgId, admin.userId, "admin");
-  await f.member(orgId, member.userId, "member");
+  await join(admin, orgId, "admin");
+  await join(member, orgId, "member");
   return {
     orgId,
     owner,
@@ -370,13 +367,15 @@ describe("groups", () => {
     const agent = await createAgent(t.asAdmin, { name: "helper" });
     await createApiKey(t.asAdmin, agent.id);
     await addGroupMember(t.asAdmin, group.id, { type: "agent", id: agent.id });
+    // Everyone exists from the start (organization hooks) and is listed first.
     expect(await listGroups(t.asMember)).toMatchObject([
+      { name: EVERYONE, people: 3, agents: 0, libraries: 0 },
       { name: "Support team", people: 1, agents: 1, libraries: 1 },
     ]);
     expect(await listAgents(t.asMember)).toMatchObject([{ name: "helper", activeKeys: 1 }]);
     expect(await libraryGroups(t.asAdmin, lib.id)).toMatchObject({
       granted: [{ id: group.id }],
-      available: [],
+      available: [{ name: EVERYONE }],
     });
     let detail = await getGroupDetail(t.asAdmin, group.id);
     expect(detail!.group.name).toBe("Support team");
@@ -437,24 +436,91 @@ describe("groups", () => {
     ).rejects.toBeInstanceOf(ValidationError);
   });
 
-  it("keeps the Everyone group's name and adds newly invited members to it once", async () => {
-    const t = await team();
-    await createLibrary(t.asOwner, { ...publicRepo(), everyone: true });
+  it("creates Everyone with the organization and adds members who accept an invitation", async () => {
+    const owner = await signUp("Founder");
+    const orgId = owner.organizationId;
+    const asOwner = ctxFor(owner);
+    const everyone = await db
+      .select()
+      .from(schema.groups)
+      .where(and(eq(schema.groups.organizationId, orgId), eq(schema.groups.name, EVERYONE)));
+    expect(everyone).toHaveLength(1);
+    const everyoneId = everyone[0]!.id;
+    const people = async () =>
+      (await getGroupDetail(asOwner, everyoneId))!.people.map((p) => p.userId).sort();
+    // The sign-up hook's personal organization goes through createOrganization.
+    expect(await people()).toEqual([owner.userId]);
+    await expect(renameGroup(asOwner, everyoneId, "All")).rejects.toBeInstanceOf(ActionError);
+
+    // Accepting through Better Auth's endpoint is enough: no page or server action.
+    const newcomer = await signUp("Newcomer");
+    const invite = await inviteMember(asOwner, { email: newcomer.email, role: "member" });
+    await acceptInvitation(newcomer, invite.id);
+    expect(await people()).toEqual([owner.userId, newcomer.userId].sort());
+    const lib = await createLibrary(asOwner, { ...publicRepo(), everyone: true });
+    expect(
+      await readableLibraryIds(db, { type: "user", id: newcomer.userId, organizationId: orgId }),
+    ).toEqual([lib.id]);
+    // The grant reused the existing group rather than creating another.
+    expect((await listGroups(asOwner)).filter((g) => g.name === EVERYONE)).toHaveLength(1);
+  });
+
+  it("keeps a person an admin took out of Everyone out, even after leaving and rejoining", async () => {
+    const owner = await signUp("Founder");
+    const orgId = owner.organizationId;
+    const asOwner = ctxFor(owner);
     const [everyone] = await db
       .select()
       .from(schema.groups)
-      .where(and(eq(schema.groups.organizationId, t.orgId), eq(schema.groups.name, EVERYONE)));
-    await expect(renameGroup(t.asOwner, everyone!.id, "All")).rejects.toBeInstanceOf(ActionError);
+      .where(and(eq(schema.groups.organizationId, orgId), eq(schema.groups.name, EVERYONE)));
+    const inEveryone = async (userId: string) =>
+      (await getGroupDetail(asOwner, everyone!.id))!.people.some((p) => p.userId === userId);
+    const rejoin = async (person: Awaited<ReturnType<typeof signUp>>) => {
+      await leaveOrganization(ctxFor(person, orgId));
+      const again = await inviteMember(asOwner, { email: person.email, role: "member" });
+      await acceptInvitation(person, again.id);
+    };
 
-    const newcomer = await signUp("Newcomer");
-    await f.member(t.orgId, newcomer.userId, "member");
-    const asNewcomer = ctxFor(newcomer, t.orgId);
-    expect(await joinEveryoneAfterInvite(asNewcomer)).toBe(true);
-    await removeGroupMember(t.asOwner, everyone!.id, { type: "user", id: newcomer.userId });
-    // Removed by an admin: cannot put themselves back.
-    expect(await joinEveryoneAfterInvite(asNewcomer)).toBe(false);
-    // An outsider gets nothing.
-    expect(await joinEveryoneAfterInvite(ctxFor(t.outsider, t.orgId))).toBe(false);
+    const person = await signUp("Person");
+    await acceptInvitation(
+      person,
+      (await inviteMember(asOwner, { email: person.email, role: "member" })).id,
+    );
+    expect(await inEveryone(person.userId)).toBe(true);
+    await removeGroupMember(asOwner, everyone!.id, { type: "user", id: person.userId });
+
+    // What a member can do does not put them back: they cannot be invited while a
+    // member, cannot manage groups, and leaving then accepting a new invitation keeps
+    // the admin's decision (the latest audit entry for them on Everyone is a removal).
+    await expect(
+      inviteMember(asOwner, { email: person.email, role: "member" }),
+    ).rejects.toBeInstanceOf(ValidationError);
+    await expect(
+      addGroupMember(ctxFor(person, orgId), everyone!.id, { type: "user", id: person.userId }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    await rejoin(person);
+    expect(await inEveryone(person.userId)).toBe(false);
+
+    // An admin adding them back by hand lifts the rule for later rejoins. Leaving drops
+    // every group row (Better Auth's leave endpoint fires no organization hook).
+    const team = await createGroup(asOwner, { name: "Team" });
+    await addGroupMember(asOwner, everyone!.id, { type: "user", id: person.userId });
+    await addGroupMember(asOwner, team.id, { type: "user", id: person.userId });
+    await leaveOrganization(ctxFor(person, orgId));
+    const rows = await db
+      .select()
+      .from(schema.groupMembers)
+      .where(
+        and(
+          eq(schema.groupMembers.organizationId, orgId),
+          eq(schema.groupMembers.principalId, person.userId),
+        ),
+      );
+    expect(rows).toEqual([]);
+    const again = await inviteMember(asOwner, { email: person.email, role: "member" });
+    await acceptInvitation(person, again.id);
+    expect(await inEveryone(person.userId)).toBe(true);
+    expect((await getGroupDetail(asOwner, team.id))!.people).toEqual([]);
   });
 });
 

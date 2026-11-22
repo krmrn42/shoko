@@ -44,10 +44,8 @@ try {
         organizationId: org.id,
         name: "shoko-example",
         sourceType: "github_public",
-        sourceConfig: {
-          url: "https://github.com/modelcontextprotocol/modelcontextprotocol",
-          branch: "main",
-        },
+        // Keys follow the github_public form in @shoko/connectors (sources.ts).
+        sourceConfig: { repo: "modelcontextprotocol/modelcontextprotocol", ref: "main" },
         syncFrequency: "daily",
         status: "pending",
         embeddingProvider: "fake",
@@ -59,12 +57,15 @@ try {
       })
       .returning();
 
+    // Same group @shoko/access's ensureEveryoneGroup makes when an organization is
+    // created (this package cannot import @shoko/access, which depends on it). Kept here
+    // for organizations created before that hook existed.
     const [group] = await db
       .insert(groups)
       .values({
         organizationId: org.id,
         name: "Everyone",
-        description: "Every member of the organization",
+        description: "Every person in the organization.",
       })
       .onConflictDoUpdate({
         target: [groups.organizationId, groups.name],

@@ -1,9 +1,8 @@
-import { and, eq, gt, ne, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { parseRoles } from "@shoko/access";
 import { schema } from "@shoko/db";
 import { audit } from "./audit";
 import { ActionError, ValidationError, type Actor, type DashboardContext } from "./context";
-import { EVERYONE } from "./groups";
 import { authErrorMessage } from "./members";
 import { requireManage, requireMember } from "./roles";
 
@@ -255,62 +254,6 @@ export async function deleteAccount(
       );
   }
   await ctx.db.delete(schema.users).where(eq(schema.users.id, ctx.actor.userId));
-}
-
-/**
- * After accepting an invitation, add the new member to the organization's Everyone group.
- * Only for a membership created in the last ten minutes, so a person an admin later took
- * out of Everyone cannot put themselves back.
- */
-export async function joinEveryoneAfterInvite(ctx: Pick<DashboardContext, "db" | "actor">) {
-  const recent = new Date(Date.now() - 10 * 60_000);
-  const [member] = await ctx.db
-    .select({ id: schema.members.id })
-    .from(schema.members)
-    .where(
-      and(
-        eq(schema.members.userId, ctx.actor.userId),
-        eq(schema.members.organizationId, ctx.actor.organizationId),
-        gt(schema.members.createdAt, recent),
-      ),
-    )
-    .limit(1);
-  if (!member) return false;
-  const [group] = await ctx.db
-    .select({ id: schema.groups.id })
-    .from(schema.groups)
-    .where(
-      and(
-        eq(schema.groups.organizationId, ctx.actor.organizationId),
-        eq(schema.groups.name, EVERYONE),
-      ),
-    )
-    .limit(1);
-  if (!group) return false;
-  const removedBefore = await ctx.db
-    .select({ id: schema.auditLog.id })
-    .from(schema.auditLog)
-    .where(
-      and(
-        eq(schema.auditLog.organizationId, ctx.actor.organizationId),
-        eq(schema.auditLog.action, "group_member.remove"),
-        eq(schema.auditLog.targetId, group.id),
-        sql`${schema.auditLog.metadata}->>'principalId' = ${ctx.actor.userId}`,
-      ),
-    )
-    .limit(1);
-  if (removedBefore.length > 0) return false;
-  const inserted = await ctx.db
-    .insert(schema.groupMembers)
-    .values({
-      organizationId: ctx.actor.organizationId,
-      groupId: group.id,
-      principalType: "user",
-      principalId: ctx.actor.userId,
-    })
-    .onConflictDoNothing()
-    .returning({ id: schema.groupMembers.id });
-  return inserted.length > 0;
 }
 
 /** Libraries per organization that are not yet deleted, for consequences text. */

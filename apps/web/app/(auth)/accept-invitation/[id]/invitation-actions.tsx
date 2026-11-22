@@ -4,7 +4,6 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { authClient } from "@shoko/auth/client";
 import { Button, Notice } from "@shoko/ui";
-import { joinEveryoneAction } from "./actions";
 
 export function InvitationActions({
   invitationId,
@@ -25,8 +24,8 @@ export function InvitationActions({
       setError(error.message ?? "Could not accept the invitation");
       return;
     }
+    // Joining the Everyone group happens in @shoko/auth's afterAcceptInvitation hook.
     await authClient.organization.setActive({ organizationId });
-    await joinEveryoneAction(organizationId).catch(() => undefined);
     router.push("/app");
     router.refresh();
   }

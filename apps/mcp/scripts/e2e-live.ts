@@ -43,7 +43,7 @@ try {
       organizationId: flow.organizationId,
       name: "live-check",
       sourceType: "github_public",
-      sourceConfig: { url: "https://github.com/example/example" },
+      sourceConfig: { repo: "example/example" },
       embeddingProvider: "fake",
       embeddingModel: "fake",
     })

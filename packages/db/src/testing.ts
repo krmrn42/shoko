@@ -83,7 +83,7 @@ export function fixtures(db: Database) {
           organizationId,
           name,
           sourceType: "github_public",
-          sourceConfig: { url: "https://github.com/example/example" },
+          sourceConfig: { repo: "example/example" },
           status,
           embeddingProvider: "fake",
           embeddingModel: "fake",

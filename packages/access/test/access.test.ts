@@ -7,6 +7,8 @@ import {
   LibraryNotAccessibleError,
   assertCanManage,
   assertCanRead,
+  ensureEveryoneGroup,
+  joinEveryoneGroup,
   readableLibraries,
   readableLibraryIds,
   rolesCan,
@@ -196,5 +198,73 @@ describe("management roles", () => {
     await expect(
       assertCanManage(t.db, w.p.outsiderInB.id, w.orgA.id, "group.manage"),
     ).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe("Everyone group", () => {
+  beforeEach(() => t.truncateAll());
+
+  it("is created once with every member, and joins only members of the organization", async () => {
+    const org = await f.organization("E");
+    const [a, b, c, outsider] = await Promise.all([
+      f.user("a"),
+      f.user("b"),
+      f.user("c"),
+      f.user("outsider"),
+    ]);
+    await f.member(org.id, a.id, "owner");
+    await f.member(org.id, b.id, "member");
+    await f.member(org.id, c.id, "member");
+    const person = (u: { id: string }) => ({ organizationId: org.id, userId: u.id });
+
+    // No group yet (an owner deleted it): joining is a no-op rather than creating one.
+    expect(await joinEveryoneGroup(t.db, person(c))).toBe(false);
+
+    const id = await ensureEveryoneGroup(t.db, org.id, a.id);
+    expect(await ensureEveryoneGroup(t.db, org.id, a.id)).toBe(id);
+    const members = async () =>
+      (
+        await t.db
+          .select({ id: schema.groupMembers.principalId })
+          .from(schema.groupMembers)
+          .where(eq(schema.groupMembers.groupId, id))
+      )
+        .map((r) => r.id)
+        .sort();
+    expect(await members()).toEqual([a.id, b.id, c.id].sort());
+    expect(await joinEveryoneGroup(t.db, person(c))).toBe(false); // already in
+    expect(await joinEveryoneGroup(t.db, person(outsider))).toBe(false);
+    expect(await members()).not.toContain(outsider.id);
+  });
+
+  it("does not re-add a person whose latest Everyone change by an admin was a removal", async () => {
+    const org = await f.organization("E");
+    const [admin, x] = await Promise.all([f.user("admin"), f.user("x")]);
+    await f.member(org.id, admin.id, "owner");
+    await f.member(org.id, x.id, "member");
+    const id = await ensureEveryoneGroup(t.db, org.id, admin.id);
+    const log = (action: string) =>
+      t.db.insert(schema.auditLog).values({
+        organizationId: org.id,
+        actorType: "user",
+        actorId: admin.id,
+        action,
+        targetType: "group",
+        targetId: id,
+        metadata: { principalType: "user", principalId: x.id },
+      });
+    const drop = () =>
+      t.db.delete(schema.groupMembers).where(eq(schema.groupMembers.principalId, x.id));
+    const join = () => joinEveryoneGroup(t.db, { organizationId: org.id, userId: x.id });
+
+    await drop();
+    await log("group_member.remove");
+    expect(await join()).toBe(false);
+
+    // Added back by hand, then gone again (left the organization): rejoining works.
+    await new Promise((r) => setTimeout(r, 5));
+    await log("group_member.add");
+    await drop();
+    expect(await join()).toBe(true);
   });
 });
