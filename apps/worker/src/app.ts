@@ -1,7 +1,13 @@
 import { Hono, type Context } from "hono";
 import type { JWTVerifyGetKey } from "jose";
 import { z } from "zod";
-import { MAX_FILE_BYTES, reportUsage, type MeterSink, type ReportResult } from "@shoko/billing";
+import {
+  MAX_FILE_BYTES,
+  reportFinalDays,
+  reportUsage,
+  type MeterSink,
+  type ReportResult,
+} from "@shoko/billing";
 import { createStripeClient, stripeMeterSink } from "@shoko/billing/stripe";
 import type { Config } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
@@ -91,7 +97,11 @@ export function createWorkerApp(deps: WorkerAppDeps) {
         ...job,
         plan: job.plan ?? ((await isPaid(db, job.organizationId)) ? "paid" : "free"),
       }));
-  const reserveFreeEmbedBytes = freeEmbedBudget(db, config.freeDailyEmbedBytes, deps.now);
+  const reserveFreeEmbedBytes = freeEmbedBudget(
+    db,
+    { dailyBytes: config.freeDailyEmbedBytes },
+    deps.now,
+  );
   const enqueueDeletion = deps.enqueueDeletion ?? jobs.enqueueLibraryDeletion;
   const embedding = deps.embedding ?? embeddingPolicy(config);
   const batchBytes = syncBatchBytes(config);
@@ -200,10 +210,15 @@ export function createWorkerApp(deps: WorkerAppDeps) {
     let usageReport: ReportResult | null = null;
     if (meterSink) {
       try {
-        usageReport = await reportUsage(db, meterSink, {
-          logger,
-          ...(deps.now ? { now: new Date(deps.now()) } : {}),
-        });
+        const at = { logger, ...(deps.now ? { now: new Date(deps.now()) } : {}) };
+        usageReport = await reportUsage(db, meterSink, at);
+        // I-7: the days up to a subscription's end, its final partial day included.
+        const final = await reportFinalDays(db, meterSink, at);
+        usageReport = {
+          reported: usageReport.reported + final.reported,
+          empty: usageReport.empty + final.empty,
+          failed: usageReport.failed + final.failed,
+        };
       } catch (error) {
         logger.error("usage report failed", {
           error: error instanceof Error ? error.message : String(error),
@@ -226,7 +241,15 @@ export function createWorkerApp(deps: WorkerAppDeps) {
       () => deleteLibrary({ db, index, ...(deps.now ? { now: deps.now } : {}) }, parsed.data),
       (outcome) => {
         // `locked`: a sync slice is finishing; Cloud Tasks retries. `not_marked`: refused.
-        const status = outcome === "locked" || outcome === "not_marked" ? 409 : 200;
+        // `retry`: the namespace reappeared after deletion; Cloud Tasks and the tick retry.
+        const status =
+          outcome === "retry" ? 503 : outcome === "locked" || outcome === "not_marked" ? 409 : 200;
+        // One result line per deletion request, ids only (never names or paths).
+        logger.info("library deletion", {
+          organizationId: parsed.data.organizationId,
+          libraryId: parsed.data.libraryId,
+          outcome,
+        });
         return c.json({ outcome }, status);
       },
     );

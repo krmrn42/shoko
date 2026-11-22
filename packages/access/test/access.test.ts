@@ -101,6 +101,25 @@ describe("readableLibraryIds", () => {
     expect(await readableLibraryIds(t.db, w.p.outsiderInB)).toEqual([w.b1.id]);
   });
 
+  it("nobody reads a library withheld for non-payment (N7) until it is released", async () => {
+    const w = await world();
+    const withhold = (at: Date | null) =>
+      t.db
+        .update(schema.libraries)
+        .set({ withheldForNonpaymentAt: at })
+        .where(eq(schema.libraries.id, w.a1.id));
+    await withhold(new Date());
+    expect(await readableLibraryIds(t.db, w.p.owner)).toEqual([w.a2.id]);
+    expect(await readableLibraryIds(t.db, w.p.member)).toEqual([]);
+    expect(await readableLibraryIds(t.db, w.p.agent)).toEqual([]);
+    await expect(assertCanRead(t.db, w.p.agent, w.a1.id)).rejects.toBeInstanceOf(
+      LibraryNotAccessibleError,
+    );
+    expect((await readableLibraries(t.db, w.p.owner)).map((l) => l.id)).toEqual([w.a2.id]);
+    await withhold(null);
+    expect(await readableLibraryIds(t.db, w.p.agent)).toEqual([w.a1.id]);
+  });
+
   it("deleting a grant removes access immediately", async () => {
     const w = await world();
     await t.db

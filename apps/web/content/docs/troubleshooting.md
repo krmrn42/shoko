@@ -7,7 +7,9 @@ description: Fixes for sign-in loops, empty library lists, failed syncs and miss
 
 ## I cannot sign in
 
-- No verification email: check spam, then sign in and press **Send the link again** on the banner. "We could not send the email" means sending failed on our side; try again in a minute.
+- No verification email: check spam, then press **Send the link again** (it appears after you sign up, and when you try to sign in before verifying). "We could not send the email" means sending failed on our side; try again in a minute.
+- The verification link took you to "Choose your password": the address was signed up more than once before it was verified, so neither password is trusted. Ask for the link on that page; opening it lets you choose the password and verifies the address.
+- An invitation said "We did not email it": too many invitations went out recently from you, your organization or to that address. Copy the link from the Members page and send it yourself.
 - Forgot the password: **Forgot password?** on the sign-in page. The link works once, for 1 hour. Setting a new password signs you out everywhere.
 
 ## The agent gets a 401 or keeps asking me to sign in
@@ -33,7 +35,9 @@ Open the library in the dashboard and read the last error. The usual causes:
 - Atlassian: the site address is wrong, or the email is not the account that created the token.
 - The organization requires approval for the token and it is still pending.
 - There are more libraries than the free plan holds (counted across the free organizations their creator made). See [Sync and limits](/docs/sync-and-limits). A full free plan does not fail a sync; the library shows **Limit reached** instead.
-- "Free-plan indexing is paused until 00:00 UTC": the free plans' shared daily capacity is used up. The sync resumes by itself after midnight UTC.
+- "Indexing is paused until 00:00 UTC: the free plan indexes up to {{freeDailyMb}} MB of text a day per person": you have indexed that much today across the free organizations you created (deleted libraries count too). The sync resumes by itself after midnight UTC.
+- "Free-plan indexing is paused until 00:00 UTC": the free plans' shared daily capacity is used up, which takes many people indexing on the same day. The sync resumes by itself after midnight UTC.
+- A public GitHub library says the repository "is no longer public on GitHub": the repository was made private, so Shoko stopped syncing it. Delete the library and add the repository as a private GitHub library with a token.
 - The source returned no documents, so Shoko kept the existing index. Check the token's access.
 
 Fix the cause, then press **Sync now** on the library's page (once an hour per library on the free plan, every 5 minutes on a paid plan; the page shows when). Replacing a token starts a sync by itself, within the same limit. Until a sync succeeds, agents can still search what was indexed before.
@@ -50,9 +54,9 @@ Fix the cause, then press **Sync now** on the library's page (once an hour per l
 
 `Rate limit reached. Retry in N s.` Each person or agent gets about 60 tool calls in a burst, then one per second. An organization as a whole gets about 300 calls in a burst, then five per second, and runs at most two `grep` calls at a time (`Too many grep calls are running for your organization`). Wait and retry.
 
-## I cannot add a library, invite people or create an agent
+## I cannot add a library
 
-Verify your email address first: open the link we sent when you signed up, or send it again from the banner in the dashboard.
+On the free plan, one person can add up to {{freeAddsPerDay}} libraries a day (UTC), counting libraries deleted since. The limit resets at 00:00 UTC.
 
 ## ChatGPT or Claude does not show the option to add a server
 

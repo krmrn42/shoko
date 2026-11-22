@@ -19,6 +19,7 @@ const everything: Record<string, string> = {
   MCP_PUBLIC_URL: "https://mcp.stillshoko.com",
   MCP_ALLOWED_ORIGINS: "https://example.com",
   TRUSTED_PROXY_HOPS: "0",
+  OAUTH_KNOWN_PUBLISHERS: "claude.ai,chatgpt.com,openai.com,vscode.dev,cursor.com",
   BETTER_AUTH_SECRET: "x".repeat(40),
   API_KEY_PEPPER: "p".repeat(40),
   TURBOPUFFER_API_KEY: "tpuf_test",

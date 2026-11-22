@@ -161,8 +161,10 @@ describe("LibraryIndex", () => {
       "docs/big.md",
       "docs/setup.md",
     ]);
+    expect(await index().libraryExists(LIB)).toBe(true);
     await index().deleteLibrary(LIB);
     expect(tp.store.has(`lib_${LIB}`)).toBe(false);
+    expect(await index().libraryExists(LIB)).toBe(false);
     await index().deleteLibrary(LIB);
     await index().deleteDocuments(LIB, ["a"]);
     expect((await search.glob(LIB, "**")).entries).toEqual([]);
@@ -253,7 +255,12 @@ describe("grep", () => {
   });
 
   it("returns nothing for a library that was never indexed", async () => {
-    expect(await search.grep("test-never", "x")).toEqual({ matches: [], truncated: false });
+    expect(await search.grep("test-never", "x")).toEqual({
+      matches: [],
+      truncated: false,
+      stopped: false,
+      clippedLines: 0,
+    });
   });
 });
 

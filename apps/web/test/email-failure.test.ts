@@ -1,18 +1,20 @@
 /**
  * Launch gap C: when an email does not go out (Resend down or refusing), people see a retry
  * message instead of "check your email" or a 500, the log line carries no address, and the
- * answer does not tell a registered address from an unknown one.
+ * answer does not tell a registered address from an unknown one. Second review N5: account
+ * emails retry, only their own repeated failures declare an outage, and invitations never
+ * fail the request or block account emails.
  */
 import { randomBytes } from "node:crypto";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { createAuth, EMAIL_NOT_SENT_MESSAGE, type Auth } from "@shoko/auth";
+import { AUTH_FAILURES_FOR_OUTAGE } from "@shoko/auth/email-delivery";
 import { EmailSendError, sendEmail, type EmailMessage } from "@shoko/auth/email";
 import { parseConfig, type Config } from "@shoko/config";
 import { createLogger } from "@shoko/config/logger";
 import { schema } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
-import { resendVerification } from "../lib/dashboard/account";
 import type { DashboardContext } from "../lib/dashboard/context";
 import { inviteMember } from "../lib/dashboard/members";
 
@@ -50,6 +52,8 @@ beforeAll(async () => {
       if (failWith) throw failWith;
       outbox.push(message);
     },
+    // Account emails retry with a short backoff; no need to wait for it here.
+    sleep: async () => undefined,
   });
 });
 
@@ -133,6 +137,8 @@ describe("a send that fails", () => {
       severity: "ERROR",
       kind: "password-reset",
       outage: true,
+      declaredOutage: false,
+      attempts: 3,
       status: 503,
       reason: "Resend rejected the email (503)",
     });
@@ -156,49 +162,83 @@ describe("a send that fails", () => {
     await expectRetry(b, newcomer, known.email);
   });
 
-  it("verification link resend (dashboard and public endpoint): the retry message", async () => {
+  it("verification link resend (public endpoint): the retry message", async () => {
     const email = fresh("unverified");
     await post("/sign-up/email", { name: "U", email, password: PASSWORD });
-    const cookie = cookieOf(await post("/sign-in/email", { email, password: PASSWORD }));
-    const headers = new Headers({ cookie, origin: WEB });
-    const session = (await auth.api.getSession({ headers }))!;
-    const ctx: DashboardContext = {
-      db: t.db,
-      config,
-      auth,
-      headers,
-      actor: {
-        userId: session.user.id,
-        organizationId: session.session.activeOrganizationId as string,
-      },
-      jobs: { enqueueSync: vi.fn(), enqueueLibraryDeletion: vi.fn() },
-    };
     failWith = resendDown();
-    await expect(resendVerification(ctx)).rejects.toThrow(EMAIL_NOT_SENT_MESSAGE);
-    await t.db.delete(schema.counters);
     await expectRetry(await post("/send-verification-email", { email }), email);
   });
 
-  it("invitation: the dashboard shows the retry message", async () => {
+  it("invitation: created anyway, the dashboard says it was not emailed, no outage", async () => {
     const owner = await verifiedPerson("owner");
     failWith = resendDown();
     const invitee = fresh("invitee");
-    await expect(inviteMember(owner.ctx, { email: invitee, role: "member" })).rejects.toThrow(
-      EMAIL_NOT_SENT_MESSAGE,
-    );
+    const invite = await inviteMember(owner.ctx, { email: invitee, role: "member" });
+    expect(invite).toMatchObject({ emailed: false, link: expect.stringContaining(invite.id) });
     expectCleanLog(invitee, owner.email);
-    // Once email works again, inviting again sends it (the invitation is reused).
+    // Invitations never declare an outage: account emails go on.
     failWith = null;
-    await t.db.delete(schema.counters);
+    expect((await post("/request-password-reset", { email: fresh("someone") })).status).toBe(200);
+    // Once email works again, inviting again sends it (the invitation is reused).
     await inviteMember(owner.ctx, { email: invitee, role: "member" });
     expect(outbox.filter((m) => m.to === invitee)).toHaveLength(1);
   });
+
+  it("a failure that may pass is retried: a 429 then a success sends the email", async () => {
+    let failures = 2;
+    const sleeps: number[] = [];
+    const retrying = createAuth({
+      config,
+      db: t.db,
+      nextjs: false,
+      logger: createLogger("auth", "warn", {}, (line) => logLines.push(line), { redact: false }),
+      sendEmail: async (message) => {
+        if (failures-- > 0) {
+          throw new EmailSendError("Resend rejected the email (429)", {
+            status: 429,
+            outage: true,
+            retryAfterMs: 1000,
+          });
+        }
+        outbox.push(message);
+      },
+      sleep: async (ms) => void sleeps.push(ms),
+    });
+    const email = fresh("retried");
+    const res = await retrying.handler(
+      new Request(`${WEB}/api/auth/sign-up/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: WEB },
+        body: JSON.stringify({ name: "R", email, password: PASSWORD }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(sleeps).toEqual([1000, 1000]);
+    expect(outbox.filter((m) => m.to === email)).toHaveLength(1);
+    expect(logLines.join("\n")).not.toContain("email not sent");
+  });
 });
 
+/** Fail account emails until the provider is declared down (each sign-up sends one). */
+async function declareOutage() {
+  failWith = resendDown();
+  for (let i = 0; i < AUTH_FAILURES_FOR_OUTAGE; i++) {
+    await post("/sign-up/email", { name: "F", email: fresh("failing"), password: PASSWORD });
+  }
+}
+
 describe("no existence oracle while email is down", () => {
-  it("after a failed reset for a known address, an unknown address gets the same answer", async () => {
-    const person = await verifiedPerson("oracle");
+  it("one failed send does not declare an outage; repeated ones do", async () => {
+    const person = await verifiedPerson("single");
     failWith = resendDown();
+    await expectRetry(await post("/request-password-reset", { email: person.email }), person.email);
+    failWith = null;
+    expect((await post("/request-password-reset", { email: fresh("next") })).status).toBe(200);
+  });
+
+  it("once declared, an unknown address gets the same answer as a failed known one", async () => {
+    const person = await verifiedPerson("oracle");
+    await declareOutage();
     const known = await post("/request-password-reset", { email: person.email });
     // Email works again for this instance, but the outage window is shared and still open.
     failWith = null;
@@ -211,11 +251,8 @@ describe("no existence oracle while email is down", () => {
   });
 
   it("during the window sign-up creates nothing", async () => {
-    await verifiedPerson("first");
-    failWith = resendDown();
-    await post("/request-password-reset", {
-      email: (await t.db.select().from(schema.users))[0]!.email,
-    });
+    await declareOutage();
+    failWith = null;
     const email = fresh("blocked");
     await expectRetry(
       await post("/sign-up/email", { name: "B", email, password: PASSWORD }),

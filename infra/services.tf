@@ -141,9 +141,13 @@ locals {
   }
 
   services = var.deploy_services ? {
-    web    = { tag = var.web_image_tag, memory = "512Mi", timeout = "60s", concurrency = 80 }
-    mcp    = { tag = var.mcp_image_tag, memory = "256Mi", timeout = "60s", concurrency = 80 }
-    worker = { tag = var.worker_image_tag, memory = "512Mi", timeout = "1200s", concurrency = 4 }
+    web = { tag = var.web_image_tag, memory = "512Mi", timeout = "60s", concurrency = 80, ingress = "INGRESS_TRAFFIC_ALL" }
+    mcp = { tag = var.mcp_image_tag, memory = "256Mi", timeout = "60s", concurrency = 80, ingress = "INGRESS_TRAFFIC_ALL" }
+    # Internal (second security review, I-4): only Cloud Tasks and Cloud Scheduler call the
+    # worker, from this project, on its run.app URL, which internal ingress admits
+    # (docs.cloud.google.com/run/docs/securing/ingress). The internet gets 404 instead of
+    # reaching Google's IAM check.
+    worker = { tag = var.worker_image_tag, memory = "512Mi", timeout = "1200s", concurrency = 4, ingress = "INGRESS_TRAFFIC_INTERNAL_ONLY" }
   } : {}
 }
 
@@ -151,7 +155,7 @@ resource "google_cloud_run_v2_service" "svc" {
   for_each            = local.services
   name                = each.key
   location            = var.region
-  ingress             = "INGRESS_TRAFFIC_ALL"
+  ingress             = each.value.ingress
   deletion_protection = false
 
   template {

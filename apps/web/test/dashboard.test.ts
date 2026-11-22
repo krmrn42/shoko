@@ -4,7 +4,7 @@
  * server actions call.
  */
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { ForbiddenError, readableLibraryIds } from "@shoko/access";
 import { decryptCredential } from "@shoko/connectors";
 import { schema } from "@shoko/db";
@@ -209,6 +209,34 @@ describe("libraries", () => {
     await updateLibrary(t.asOwner, ids[0]!, { syncFrequency: "live" });
   });
 
+  it("adds at most 10 libraries a day per person on the free plan; deleting gives none back (N3)", async () => {
+    const t = await team();
+    for (let i = 0; i < 10; i++) {
+      const { id } = await createLibrary(t.asOwner, publicRepo(`octo/r${i}`, `r${i}`));
+      await deleteLibrary(t.asOwner, id, `r${i}`);
+    }
+    await expect(createLibrary(t.asOwner, publicRepo("octo/r10", "r10"))).rejects.toThrow(
+      /up to 10 libraries a day/,
+    );
+    // A create that is refused for another reason does not use one up.
+    const other = await team();
+    await createLibrary(other.asOwner, publicRepo("octo/a", "same"));
+    await expect(createLibrary(other.asOwner, publicRepo("octo/b", "same"))).rejects.toBeInstanceOf(
+      ValidationError,
+    );
+    const [row] = await db
+      .execute<{ count: string }>(
+        sql`select count from counters where key like ${`library-creates:%`} order by count asc limit 1`,
+      )
+      .then((r) => r.rows);
+    expect(Number(row!.count)).toBe(1);
+    // Paid organizations are not limited.
+    await db
+      .insert(schema.subscriptions)
+      .values({ organizationId: t.orgId, plan: "paid", state: "active" });
+    await createLibrary(t.asOwner, publicRepo("octo/r10", "r10"));
+  });
+
   it("encrypts the source token and never returns it", async () => {
     const t = await team();
     const token = "github_pat_SECRET1234567890";
@@ -332,6 +360,17 @@ describe("libraries", () => {
       await readableLibraryIds(db, { type: "user", id: t.member.userId, organizationId: t.orgId }),
     ).toEqual([]);
     expect(await auditActions(t.orgId)).toContain("library.delete");
+    // Second security review N2: the marker is what everything reads, and a status written
+    // later (a sync that was running) does not bring the library back.
+    await db.update(schema.libraries).set({ status: "ready" }).where(eq(schema.libraries.id, id));
+    const [row] = await db.select().from(schema.libraries).where(eq(schema.libraries.id, id));
+    expect(row!.deletionRequestedAt).not.toBeNull();
+    expect((await getLibrary(t.asOwner, id))!.library.status).toBe("deleting");
+    expect((await listLibraries(t.asOwner)).find((l) => l.id === id)!.status).toBe("deleting");
+    expect(
+      await readableLibraryIds(db, { type: "user", id: t.member.userId, organizationId: t.orgId }),
+    ).toEqual([]);
+    await expect(syncNow(t.asOwner, id)).rejects.toThrow(/being deleted/);
   });
 
   it("lists who can read a library, resolved through @shoko/access", async () => {

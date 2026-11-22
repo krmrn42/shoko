@@ -8,12 +8,19 @@ import { STRIPE_API_VERSION, STRIPE_IDS, Stripe as StripeSdk } from "./stripe";
  * Creates or finds every Stripe object billing needs (D18). Safe to run any number of
  * times, in test mode first and then in live mode (objects do not copy between modes):
  *
- * - product `shoko_index` (Stripe lets us choose the id);
+ * - product `shoko_index` for usage and product `shoko_minimum` for the monthly minimum
+ *   (Stripe lets us choose product ids); their name and description are kept current;
  * - one Billing Meter, event name `shoko_gb_days` by default, aggregation `sum`;
- * - one metered monthly price, found by lookup key, graduated: the first 30 weighted
- *   GB-days for a flat $5.00 (the minimum, charged even at zero usage), then
- *   16.666666666667 cents per weighted GB-day; a changed definition creates a new price
- *   and moves the lookup key to it;
+ * - the minimum: a licensed monthly price of $5.00, billed in advance, so Checkout charges
+ *   it at once and each renewal charges the next month's (lookup key
+ *   `shoko_minimum_monthly_v1`; security review N7);
+ * - usage: a metered monthly price, graduated, billed after the month: the first 30
+ *   weighted GB-days at $0 (the minimum pays for them), then 16.666666666667 cents per
+ *   weighted GB-day (lookup key `shoko_weighted_gb_days_v2`);
+ * - the v1 usage price (lookup key `shoko_weighted_gb_days_v1`, which carried the $5 as a
+ *   flat first tier) is archived; existing subscriptions keep it;
+ * - a price whose definition changed is replaced: a new price takes over the lookup key
+ *   (`transfer_lookup_key`) and the old one is archived, never deleted;
  * - a customer-portal configuration (marked with metadata): invoices, card, billing
  *   details, cancel at the end of the period, no plan switching;
  * - the webhook endpoint `<base>/api/stripe/webhook` for the events the handler uses, on
@@ -30,8 +37,12 @@ export interface SetupOptions {
 export interface SetupResult {
   livemode: boolean;
   productId: string;
+  minimumProductId: string;
   meterId: string;
+  /** The usage price: STRIPE_PRICE_ID. */
   priceId: string;
+  /** The minimum price; Checkout finds it by lookup key, so it needs no setting. */
+  minimumPriceId: string;
   portalConfigurationId: string;
   webhookEndpointId: string | null;
   /** Only when the endpoint was created by this run. Never print it. */
@@ -54,6 +65,18 @@ export function isPublicHttpsUrl(url: string): boolean {
   }
 }
 
+const USAGE_PRODUCT = {
+  name: "Shoko",
+  description:
+    "Indexed text per GB per month, by sync frequency: daily $5, hourly $8, every 5 minutes $12. Billed after each month; the first 30 weighted GB-days are included in the monthly minimum.",
+  unit_label: "GB-day",
+};
+const MINIMUM_PRODUCT = {
+  name: "Shoko monthly minimum",
+  description:
+    "Charged at the start of each month. Includes 30 weighted GB-days (1 GB at daily sync for 30 days).",
+};
+
 export async function ensureStripeObjects(
   stripe: Stripe,
   options: SetupOptions,
@@ -62,32 +85,15 @@ export async function ensureStripeObjects(
   const notes: string[] = [];
   const base = options.baseUrl.replace(/\/+$/, "");
 
-  // Product.
-  let product: Stripe.Product;
-  try {
-    product = await stripe.products.retrieve(STRIPE_IDS.productId);
-    log(`product ${product.id}: found`);
-    if (!product.active) {
-      product = await stripe.products.update(product.id, { active: true });
-      log(`product ${product.id}: reactivated`);
-    }
-  } catch (error) {
-    if (
-      !(error instanceof StripeSdk.errors.StripeInvalidRequestError) ||
-      error.statusCode !== 404
-    ) {
-      throw error;
-    }
-    product = await stripe.products.create({
-      id: STRIPE_IDS.productId,
-      name: "Shoko",
-      description:
-        "Indexed text per GB per month, by sync frequency: daily $5, hourly $8, every 5 minutes $12. $5 monthly minimum.",
-      unit_label: "GB-day",
-      metadata: { [STRIPE_IDS.metadataKey]: "product" },
-    });
-    log(`product ${product.id}: created`);
-  }
+  // Products.
+  const product = await ensureProduct(stripe, log, STRIPE_IDS.productId, "product", USAGE_PRODUCT);
+  const minimumProduct = await ensureProduct(
+    stripe,
+    log,
+    STRIPE_IDS.minimumProductId,
+    "minimum_product",
+    MINIMUM_PRODUCT,
+  );
 
   // Meter.
   let meter: Stripe.Billing.Meter | undefined;
@@ -119,45 +125,56 @@ export async function ensureStripeObjects(
     });
     log(`meter ${meter.id}: created`);
   }
+  const meterId = meter.id;
 
-  // Price.
-  const existing = await stripe.prices.list({
-    lookup_keys: [STRIPE_IDS.priceLookupKey],
-    active: true,
-    expand: ["data.tiers"],
-    limit: 1,
+  // Prices.
+  const minimum = await ensurePrice(stripe, log, notes, {
+    lookupKey: STRIPE_IDS.minimumPriceLookupKey,
+    matches: (p) => minimumPriceMatches(p, minimumProduct.id),
+    create: {
+      currency: "usd",
+      product: minimumProduct.id,
+      nickname: "Monthly minimum, in advance",
+      unit_amount: PAID_MINIMUM_CENTS,
+      tax_behavior: "exclusive",
+      recurring: { interval: "month", usage_type: "licensed" },
+      metadata: { [STRIPE_IDS.metadataKey]: "minimum_price" },
+    },
   });
-  let price = existing.data[0];
-  if (price && priceMatches(price, product.id, meter.id)) {
-    log(`price ${price.id}: found`);
-  } else {
-    const previous = price;
-    price = await stripe.prices.create({
+  const price = await ensurePrice(stripe, log, notes, {
+    lookupKey: STRIPE_IDS.priceLookupKey,
+    matches: (p) => priceMatches(p, product.id, meterId),
+    create: {
       currency: "usd",
       product: product.id,
-      nickname: "Weighted GB-days, $5 minimum",
-      lookup_key: STRIPE_IDS.priceLookupKey,
-      transfer_lookup_key: true,
+      nickname: "Weighted GB-days, first 30 in the minimum",
       billing_scheme: "tiered",
       tiers_mode: "graduated",
       tax_behavior: "exclusive",
-      recurring: { interval: "month", usage_type: "metered", meter: meter.id },
+      recurring: { interval: "month", usage_type: "metered", meter: meterId },
       tiers: [
-        { up_to: MINIMUM_UNITS, flat_amount: PAID_MINIMUM_CENTS, unit_amount: 0 },
+        { up_to: MINIMUM_UNITS, unit_amount: 0 },
         {
           up_to: "inf",
           unit_amount_decimal: StripeSdk.Decimal.from(METER_UNIT_PRICE_CENTS_DECIMAL),
         },
       ],
       metadata: { [STRIPE_IDS.metadataKey]: "price" },
-    });
-    log(`price ${price.id}: created`);
-    if (previous) {
-      await stripe.prices.update(previous.id, { active: false });
-      notes.push(
-        `Price ${previous.id} did not match the current definition and was archived; existing subscriptions keep it. New checkouts use ${price.id}.`,
-      );
-    }
+    },
+  });
+  // The v1 usage price billed the minimum after the month as its first tier. Next to the
+  // minimum price it would charge $5 twice, so new checkouts must never use it.
+  const legacy = await stripe.prices.list({
+    lookup_keys: [STRIPE_IDS.legacyPriceLookupKey],
+    active: true,
+    limit: 1,
+  });
+  for (const old of legacy.data) {
+    await stripe.prices.update(old.id, { active: false });
+    log(`price ${old.id}: archived`);
+    notes.push(
+      `Price ${old.id} (lookup key ${STRIPE_IDS.legacyPriceLookupKey}, the $5 minimum inside the usage price) was archived; existing subscriptions keep it. Set STRIPE_PRICE_ID to ${price.id}.`,
+    );
   }
 
   // Customer portal.
@@ -258,8 +275,10 @@ export async function ensureStripeObjects(
   return {
     livemode: price.livemode,
     productId: product.id,
-    meterId: meter.id,
+    minimumProductId: minimumProduct.id,
+    meterId,
     priceId: price.id,
+    minimumPriceId: minimum.id,
     portalConfigurationId: portal.id,
     webhookEndpointId,
     webhookSecret,
@@ -267,7 +286,88 @@ export async function ensureStripeObjects(
   };
 }
 
-/** The price still has the definition this code bills by. */
+/** Find a product by its fixed id, create it, or bring its name and text up to date. */
+async function ensureProduct(
+  stripe: Stripe,
+  log: (line: string) => void,
+  id: string,
+  marker: string,
+  fields: { name: string; description: string; unit_label?: string },
+): Promise<Stripe.Product> {
+  let product: Stripe.Product;
+  try {
+    product = await stripe.products.retrieve(id);
+  } catch (error) {
+    if (
+      !(error instanceof StripeSdk.errors.StripeInvalidRequestError) ||
+      error.statusCode !== 404
+    ) {
+      throw error;
+    }
+    product = await stripe.products.create({
+      id,
+      ...fields,
+      metadata: { [STRIPE_IDS.metadataKey]: marker },
+    });
+    log(`product ${product.id}: created`);
+    return product;
+  }
+  const stale =
+    !product.active ||
+    product.name !== fields.name ||
+    product.description !== fields.description ||
+    (fields.unit_label ?? null) !== (product.unit_label ?? null);
+  if (stale) {
+    product = await stripe.products.update(product.id, { active: true, ...fields });
+    log(`product ${product.id}: updated`);
+  } else {
+    log(`product ${product.id}: found`);
+  }
+  return product;
+}
+
+/**
+ * The active price with `lookupKey` if it still has the definition this code bills by;
+ * otherwise a new price that takes over the lookup key, with the old one archived (prices
+ * cannot change or be deleted; existing subscriptions keep theirs).
+ */
+async function ensurePrice(
+  stripe: Stripe,
+  log: (line: string) => void,
+  notes: string[],
+  input: {
+    lookupKey: string;
+    matches: (price: Stripe.Price) => boolean;
+    create: Omit<Stripe.PriceCreateParams, "lookup_key" | "transfer_lookup_key">;
+  },
+): Promise<Stripe.Price> {
+  const existing = await stripe.prices.list({
+    lookup_keys: [input.lookupKey],
+    active: true,
+    expand: ["data.tiers"],
+    limit: 1,
+  });
+  const previous = existing.data[0];
+  if (previous && input.matches(previous)) {
+    log(`price ${previous.id} (${input.lookupKey}): found`);
+    return previous;
+  }
+  const price = await stripe.prices.create({
+    ...input.create,
+    lookup_key: input.lookupKey,
+    transfer_lookup_key: true,
+  });
+  log(`price ${price.id} (${input.lookupKey}): created`);
+  if (previous) {
+    await stripe.prices.update(previous.id, { active: false });
+    notes.push(
+      `Price ${previous.id} did not match the current definition and was archived; existing subscriptions keep it. New checkouts use ${price.id} (${input.lookupKey}).`,
+    );
+  }
+  return price;
+}
+
+/** The usage price still has the definition this code bills by. */
 export function priceMatches(price: Stripe.Price, productId: string, meterId: string): boolean {
   const product = typeof price.product === "string" ? price.product : price.product.id;
   const tiers = price.tiers ?? [];
@@ -277,14 +377,32 @@ export function priceMatches(price: Stripe.Price, productId: string, meterId: st
     price.billing_scheme === "tiered" &&
     price.tiers_mode === "graduated" &&
     price.recurring?.interval === "month" &&
+    (price.recurring.interval_count ?? 1) === 1 &&
     price.recurring.usage_type === "metered" &&
     price.recurring.meter === meterId &&
     tiers.length === 2 &&
     tiers[0]!.up_to === MINIMUM_UNITS &&
-    tiers[0]!.flat_amount === PAID_MINIMUM_CENTS &&
+    (tiers[0]!.flat_amount ?? 0) === 0 &&
     (tiers[0]!.unit_amount ?? 0) === 0 &&
     tiers[1]!.up_to === null &&
+    (tiers[1]!.flat_amount ?? 0) === 0 &&
     tiers[1]!.unit_amount_decimal != null &&
     String(tiers[1]!.unit_amount_decimal) === METER_UNIT_PRICE_CENTS_DECIMAL
+  );
+}
+
+/** The minimum price is still $5.00 a month, licensed (billed in advance), on its product. */
+export function minimumPriceMatches(price: Stripe.Price, productId: string): boolean {
+  const product = typeof price.product === "string" ? price.product : price.product.id;
+  return (
+    product === productId &&
+    price.currency === "usd" &&
+    price.type === "recurring" &&
+    price.billing_scheme === "per_unit" &&
+    price.unit_amount === PAID_MINIMUM_CENTS &&
+    price.recurring?.interval === "month" &&
+    (price.recurring.interval_count ?? 1) === 1 &&
+    price.recurring.usage_type === "licensed" &&
+    !price.recurring.meter
   );
 }

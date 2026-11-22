@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { ForbiddenError } from "@shoko/access";
-import type { WebhookDeps } from "@shoko/billing";
+import type { MeterEventInput, WebhookDeps } from "@shoko/billing";
 import { Stripe, createBillingGateway, type BillingGateway } from "@shoko/billing/stripe";
 import { billingAvailable, parseConfig, type Config } from "@shoko/config";
 import { createLogger } from "@shoko/config/logger";
@@ -14,6 +14,8 @@ import {
   startCheckout,
 } from "../lib/dashboard/billing";
 import { ActionError, ValidationError, type DashboardContext } from "../lib/dashboard/context";
+import { deleteAccount, deleteOrganization } from "../lib/dashboard/organization";
+import { sendNonPaymentNotices } from "../lib/nonpayment-email";
 import { handleWebhookRequest } from "../lib/stripe-webhook";
 import { setupDashboardTest } from "./helpers";
 
@@ -43,6 +45,7 @@ function fakeGateway() {
     { organizationId: string; customerId: string; subscriptionId: string; complete: boolean }
   >();
   const prefix = Math.random().toString(36).slice(2, 8);
+  const meterEvents: MeterEventInput[] = [];
   let customers = 0;
   const deps: WebhookDeps = {
     retrieveSubscription: async (id) => {
@@ -63,8 +66,14 @@ function fakeGateway() {
     }),
     verifyWebhook: vi.fn(),
     webhookDeps: () => deps,
+    meterSink: () => ({
+      send: async (e: MeterEventInput) => {
+        meterEvents.push(e);
+      },
+    }),
+    cancelSubscriptionNow: vi.fn(async (_id: string) => {}),
   } satisfies BillingGateway;
-  return { gateway, subscriptions, sessions, deps };
+  return { gateway, subscriptions, sessions, deps, meterEvents };
 }
 
 function subscription(
@@ -223,8 +232,36 @@ describe("spending limit", () => {
     await expect(setSpendCeiling(t.asOwner, "4")).rejects.toBeInstanceOf(ValidationError);
     await expect(setSpendCeiling(t.asOwner, "12.5")).rejects.toBeInstanceOf(ValidationError);
     await expect(setSpendCeiling(t.asOwner, "abc")).rejects.toBeInstanceOf(ValidationError);
-    expect(await setSpendCeiling(t.asOwner, "$80")).toBe(8000);
-    expect((await row(t.orgId))!.spendCeilingCents).toBe(8000);
+    expect(await setSpendCeiling(t.asOwner, "$40")).toBe(4000);
+    expect((await row(t.orgId))!.spendCeilingCents).toBe(4000);
+  });
+
+  it("refuses a limit above the tier the payment history allows (N7)", async () => {
+    const t = await team();
+    const refused = setSpendCeiling(t.asOwner, "80");
+    await expect(refused).rejects.toBeInstanceOf(ValidationError);
+    await expect(refused).rejects.toMatchObject({
+      fieldErrors: {
+        ceiling:
+          "The limit can be at most $50 until the first monthly invoice is paid. Then you can raise it.",
+      },
+    });
+    expect(await setSpendCeiling(t.asOwner, "50")).toBe(5000);
+    const paidInvoice = (n: number) => ({
+      stripeInvoiceId: `in_${t.orgId.slice(0, 8)}_${n}`,
+      organizationId: t.orgId,
+      amountPaidCents: 600,
+      paidAt: new Date(),
+    });
+    await db.insert(schema.billingPaidInvoices).values(paidInvoice(1));
+    expect(await setSpendCeiling(t.asOwner, "500")).toBe(50_000);
+    await expect(setSpendCeiling(t.asOwner, "501")).rejects.toMatchObject({
+      fieldErrors: {
+        ceiling: expect.stringMatching(/at most \$500 until 3 monthly invoices are paid/),
+      },
+    });
+    await db.insert(schema.billingPaidInvoices).values([paidInvoice(2), paidInvoice(3)]);
+    expect(await setSpendCeiling(t.asOwner, "100000")).toBe(10_000_000);
   });
 
   it("shows the projection, costs by library and the limit notice", async () => {
@@ -300,14 +337,15 @@ describe("webhook endpoint", () => {
     return Stripe.webhooks.generateTestHeaderStringAsync({ payload, secret });
   }
 
-  function endpoint(deps: WebhookDeps) {
+  function endpoint(deps: WebhookDeps, mode: "test" | "live" = "test") {
     const gw = createBillingGateway({
-      secretKey: "sk_test_fixture",
+      secretKey: mode === "live" ? "rk_live_fixture" : "sk_test_fixture",
       priceId: "price_fixture",
       webhookSecret: WEBHOOK_SECRET,
       meterEventName: "shoko_gb_days",
       portalConfigurationId: null,
       automaticTax: false,
+      mode,
     });
     return (body: string, headers: Record<string, string>) =>
       handleWebhookRequest(
@@ -364,6 +402,51 @@ describe("webhook endpoint", () => {
     expect(await again.json()).toEqual({ received: true, outcome: "duplicate_event" });
   });
 
+  it("refuses a correctly signed event from the other Stripe mode (N9)", async () => {
+    const t = await team();
+    await db
+      .insert(schema.subscriptions)
+      .values({ organizationId: t.orgId, stripeCustomerId: "cus_mode" });
+    const { deps, subscriptions } = fakeGateway();
+    subscriptions.set("sub_mode", subscription("sub_mode", "cus_mode", "active"));
+    const eventFor = (livemode: boolean) =>
+      JSON.stringify({
+        id: `evt_mode_${livemode}_${t.orgId.slice(0, 8)}`,
+        object: "event",
+        type: "checkout.session.completed",
+        created: Math.floor(Date.now() / 1000),
+        livemode,
+        data: {
+          object: {
+            object: "checkout.session",
+            mode: "subscription",
+            client_reference_id: t.orgId,
+            metadata: { organization_id: t.orgId },
+            customer: "cus_mode",
+            subscription: "sub_mode",
+          },
+        },
+      });
+    // A live event reaching a deployment with a test key, and the reverse.
+    const live = eventFor(true);
+    const res = await endpoint(deps, "test")(live, { "stripe-signature": await signed(live) });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "livemode_mismatch" });
+    const test = eventFor(false);
+    const res2 = await endpoint(deps, "live")(test, { "stripe-signature": await signed(test) });
+    expect(res2.status).toBe(400);
+    expect(await row(t.orgId)).toMatchObject({ plan: "free" });
+    // Nothing was recorded, so a correctly routed delivery is still processed.
+    expect(
+      await db
+        .select()
+        .from(schema.stripeEvents)
+        .where(eq(schema.stripeEvents.id, `evt_mode_true_${t.orgId.slice(0, 8)}`)),
+    ).toEqual([]);
+    const ok = await endpoint(deps, "live")(live, { "stripe-signature": await signed(live) });
+    expect(await ok.json()).toEqual({ received: true, outcome: "applied" });
+  });
+
   it("answers 500 when handling fails, so Stripe retries", async () => {
     const t = await team();
     await db
@@ -374,6 +457,7 @@ describe("webhook endpoint", () => {
       id: `evt_fail_${t.orgId.slice(0, 8)}`,
       object: "event",
       type: "customer.subscription.updated",
+      livemode: false,
       created: Math.floor(Date.now() / 1000),
       data: { object: { id: "sub_unknown" } },
     });
@@ -387,10 +471,279 @@ describe("webhook endpoint", () => {
       id: `evt_ignored_${Date.now()}`,
       object: "event",
       type: "charge.succeeded",
+      livemode: false,
       created: Math.floor(Date.now() / 1000),
       data: { object: { id: "ch_1" } },
     });
     const res = await endpoint(deps)(event, { "stripe-signature": await signed(event) });
     expect(await res.json()).toEqual({ received: true, outcome: "ignored" });
+  });
+});
+
+describe("a paid plan that ends for non-payment (N7)", () => {
+  const failedAt = new Date("2026-12-10T10:00:00Z");
+  const endedAt = new Date(failedAt.getTime() + 12 * DAY);
+
+  async function endedUnpaid() {
+    const t = await team();
+    for (const [name, bytes] of [
+      ["handbook", 60_000_000],
+      ["wiki", 90_000_000],
+    ] as const) {
+      await db.insert(schema.libraries).values({
+        organizationId: t.orgId,
+        name,
+        sourceType: "github_public",
+        sourceConfig: { repo: "a/b" },
+        embeddingProvider: "fake",
+        embeddingModel: "fake",
+        storedBytes: bytes,
+        createdAt: new Date(failedAt.getTime() - (name === "handbook" ? 20 : 19) * DAY),
+      });
+    }
+    await db.insert(schema.subscriptions).values({
+      organizationId: t.orgId,
+      plan: "free",
+      state: "canceled",
+      stripeCustomerId: `cus_np_${t.orgId.slice(0, 8)}`,
+      stripeSubscriptionId: `sub_np_${t.orgId.slice(0, 8)}`,
+      paymentFailedAt: failedAt,
+      endedForNonpaymentAt: endedAt,
+    });
+    return t;
+  }
+
+  it("emails each owner once, with the libraries over the free plan and the dates", async () => {
+    const t = await endedUnpaid();
+    const sent: Array<{ to: string; subject: string; text: string }> = [];
+    const send = async (m: { to: string; subject: string; text: string }) => {
+      sent.push(m);
+    };
+    await sendNonPaymentNotices(db, { send, webUrl: "http://web.test" });
+    const mine = sent.filter((m) => m.to === t.owner.email);
+    expect(mine).toHaveLength(1);
+    // Only owners: the admin and the member of the organization get nothing.
+    const [org] = await db
+      .select({ name: schema.organizations.name })
+      .from(schema.organizations)
+      .where(eq(schema.organizations.id, t.orgId));
+    expect(sent.filter((m) => m.subject.includes(org!.name)).map((m) => m.to)).toEqual([
+      t.owner.email,
+    ]);
+    expect(mine[0]!.subject).toMatch(/ended because payment failed/);
+    expect(mine[0]!.text).toContain("- wiki");
+    expect(mine[0]!.text).not.toContain("- handbook");
+    expect(mine[0]!.text).toContain(
+      "They stop being searchable on 24 December 2026 and are deleted on 9 January 2027.",
+    );
+    expect(mine[0]!.text).toContain("http://web.test/app/billing");
+    // Once.
+    sent.length = 0;
+    await sendNonPaymentNotices(db, { send, webUrl: "http://web.test" });
+    expect(sent.filter((m) => m.to === t.owner.email)).toEqual([]);
+  });
+
+  it("answers 500 when the email cannot go out, and sends it on Stripe's retry", async () => {
+    const t = await endedUnpaid();
+    const { deps } = fakeGateway();
+    const gw = createBillingGateway({
+      secretKey: "sk_test_fixture",
+      priceId: "price_fixture",
+      webhookSecret: WEBHOOK_SECRET,
+      meterEventName: "shoko_gb_days",
+      portalConfigurationId: null,
+      automaticTax: false,
+      mode: "test",
+    });
+    let failing = true;
+    const sent: string[] = [];
+    const post = (body: string, signature: string) =>
+      handleWebhookRequest(
+        new Request("http://web.test/api/stripe/webhook", {
+          method: "POST",
+          body,
+          headers: { "stripe-signature": signature },
+        }),
+        {
+          db,
+          verify: (b, s) => gw.verifyWebhook(b, s),
+          deps,
+          logger: silent,
+          afterEvent: async () => {
+            await sendNonPaymentNotices(db, {
+              send: async (m) => {
+                if (failing) throw new Error("resend is down");
+                sent.push(m.to);
+              },
+              webUrl: "http://web.test",
+            });
+          },
+        },
+      );
+    const event = JSON.stringify({
+      id: `evt_np_${t.orgId.slice(0, 8)}`,
+      object: "event",
+      type: "charge.failed",
+      livemode: false,
+      created: Math.floor(Date.now() / 1000),
+      data: { object: { id: "ch_np" } },
+    });
+    const sig = await Stripe.webhooks.generateTestHeaderStringAsync({
+      payload: event,
+      secret: WEBHOOK_SECRET,
+    });
+    expect((await post(event, sig)).status).toBe(500);
+    expect((await row(t.orgId))!.nonpaymentNoticeSentAt).toBeNull();
+    failing = false;
+    const retry = await post(event, sig);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({ received: true, outcome: "duplicate_event" });
+    expect(sent).toContain(t.owner.email);
+    expect((await row(t.orgId))!.nonpaymentNoticeSentAt).not.toBeNull();
+  });
+
+  it("shows the dates on Billing and as a banner, before and after they pass", async () => {
+    const t = await endedUnpaid();
+    const before = await billingSummary(t.asMember, new Date(failedAt.getTime() + 13 * DAY));
+    const notice = before.notices.find((n) => n.title.includes("payment failed"))!;
+    expect(notice.tone).toBe("error");
+    // The member has no grant: the count, but no names (L4).
+    expect(notice.body).toBe(
+      "1 library over the free plan stops being searchable on 24 December and is deleted on 9 January. Upgrade again before then to keep it, or delete libraries until the rest fits in the free plan.",
+    );
+    const after = await billingSummary(t.asOwner, new Date(failedAt.getTime() + 15 * DAY));
+    expect(after.notices.find((n) => n.title.includes("payment failed"))!.body).toMatch(
+      /^1 library over the free plan \(wiki\) is no longer searchable and is deleted on 9 January\./,
+    );
+  });
+
+  it("warns about the steps while a payment is only failing", async () => {
+    const t = await team();
+    await db.insert(schema.subscriptions).values({
+      organizationId: t.orgId,
+      plan: "paid",
+      state: "past_due",
+      stripeCustomerId: `cus_pd_${t.orgId.slice(0, 8)}`,
+      stripeSubscriptionId: `sub_pd_${t.orgId.slice(0, 8)}`,
+      pastDueSince: failedAt,
+      paymentFailedAt: failedAt,
+    });
+    const s = await billingSummary(t.asOwner, new Date(failedAt.getTime() + 2 * DAY));
+    expect(s.notices.find((n) => n.title === "Payment failed.")!.body).toMatch(
+      /If it stays unpaid and the paid plan ends, libraries over the free plan stop being searchable on 24 December and are deleted on 9 January\./,
+    );
+  });
+});
+
+describe("deleting a paid organization or account cancels the subscription (N8)", () => {
+  async function paidTeam(status: Stripe.Subscription.Status = "active") {
+    const t = await team();
+    const subId = `sub_del_${t.orgId.slice(0, 8)}`;
+    await db.insert(schema.subscriptions).values({
+      organizationId: t.orgId,
+      plan: status === "active" ? "paid" : "free",
+      state: status === "active" ? "active" : "canceled",
+      stripeStatus: status,
+      stripeCustomerId: `cus_del_${t.orgId.slice(0, 8)}`,
+      stripeSubscriptionId: subId,
+      paidSince: new Date(Date.now() - 3 * DAY),
+      currentPeriodStart: new Date(Date.now() - 3 * DAY),
+      currentPeriodEnd: new Date(Date.now() + 27 * DAY),
+    });
+    await db.insert(schema.libraries).values({
+      organizationId: t.orgId,
+      name: "docs",
+      sourceType: "github_public",
+      sourceConfig: { repo: "a/b" },
+      embeddingProvider: "fake",
+      embeddingModel: "fake",
+      storedBytes: 2_000_000_000,
+    });
+    return { ...t, subId };
+  }
+
+  const deletionRequested = async (orgId: string) => {
+    const [s] = await db
+      .select({ at: schema.organizationStates.deletionRequestedAt })
+      .from(schema.organizationStates)
+      .where(eq(schema.organizationStates.organizationId, orgId));
+    return s?.at ?? null;
+  };
+  const libraryStatuses = async (orgId: string) =>
+    (
+      await db
+        .select({ status: schema.libraries.status })
+        .from(schema.libraries)
+        .where(eq(schema.libraries.organizationId, orgId))
+    ).map((l) => l.status);
+
+  it("cancels now, after reporting the usage so far, then deletes", async () => {
+    const t = await paidTeam();
+    await deleteOrganization(t.asOwner, "Owner");
+    expect(t.stripe.gateway.cancelSubscriptionNow).toHaveBeenCalledWith(t.subId);
+    // Today's usage up to the deletion went to the meter first (I-7): 2 GB, part of a day.
+    const today = t.stripe.meterEvents.find((e) =>
+      e.identifier.endsWith(new Date().toISOString().slice(0, 10)),
+    );
+    expect(today?.customerId).toBe(`cus_del_${t.orgId.slice(0, 8)}`);
+    expect(Number(today!.value)).toBeGreaterThan(0);
+    expect(Number(today!.value)).toBeLessThanOrEqual(2);
+    expect(await deletionRequested(t.orgId)).not.toBeNull();
+    expect(await libraryStatuses(t.orgId)).toEqual(["deleting"]);
+  });
+
+  it("refuses with a clear message and changes nothing when Stripe fails", async () => {
+    const t = await paidTeam();
+    t.stripe.gateway.cancelSubscriptionNow.mockRejectedValueOnce(new Error("stripe is down"));
+    await expect(deleteOrganization(t.asOwner, "Owner")).rejects.toThrow(
+      "Stripe could not cancel the paid plan of Owner, so nothing was deleted. Try again in a few minutes.",
+    );
+    expect(await deletionRequested(t.orgId)).toBeNull();
+    expect((await libraryStatuses(t.orgId)).includes("deleting")).toBe(false);
+    expect(
+      await db.select().from(schema.members).where(eq(schema.members.organizationId, t.orgId)),
+    ).toHaveLength(3);
+    // Without Stripe configured at all, a paid organization cannot be deleted either.
+    await expect(deleteOrganization(t.plain.owner, "Owner")).rejects.toThrow(
+      /Stripe could not cancel the paid plan/,
+    );
+    expect(await deletionRequested(t.orgId)).toBeNull();
+  });
+
+  it("does not call Stripe for a free organization or a subscription that already ended", async () => {
+    const free = await team();
+    await deleteOrganization(free.asOwner, "Owner");
+    expect(free.stripe.gateway.cancelSubscriptionNow).not.toHaveBeenCalled();
+    const ended = await paidTeam("canceled");
+    await deleteOrganization(ended.asOwner, "Owner");
+    expect(ended.stripe.gateway.cancelSubscriptionNow).not.toHaveBeenCalled();
+    expect(await deletionRequested(ended.orgId)).not.toBeNull();
+  });
+
+  it("cancels before deleting an account, and deletes nothing when it cannot", async () => {
+    const solo = await signUp("Solo");
+    const stripe = fakeGateway();
+    const subId = `sub_acct_${solo.organizationId.slice(0, 8)}`;
+    await db.insert(schema.subscriptions).values({
+      organizationId: solo.organizationId,
+      plan: "paid",
+      state: "active",
+      stripeStatus: "active",
+      stripeCustomerId: `cus_acct_${solo.organizationId.slice(0, 8)}`,
+      stripeSubscriptionId: subId,
+      paidSince: new Date(Date.now() - DAY),
+    });
+    const ctx = { ...ctxFor(solo), config: stripeConfig, billing: stripe.gateway };
+    stripe.gateway.cancelSubscriptionNow.mockRejectedValueOnce(new Error("timeout"));
+    await expect(deleteAccount(ctx, solo.email)).rejects.toThrow(/nothing was deleted/);
+    expect(
+      await db.select().from(schema.users).where(eq(schema.users.id, solo.userId)),
+    ).toHaveLength(1);
+    expect(await deletionRequested(solo.organizationId)).toBeNull();
+    await deleteAccount(ctx, solo.email);
+    expect(stripe.gateway.cancelSubscriptionNow).toHaveBeenLastCalledWith(subId);
+    expect(await db.select().from(schema.users).where(eq(schema.users.id, solo.userId))).toEqual(
+      [],
+    );
   });
 });

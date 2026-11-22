@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { authClient } from "@shoko/auth/client";
 import { Button, Field, Input, Notice, buttonClass, cn } from "@shoko/ui";
+import { disconnectAfterResetAction } from "./actions";
 
 /** An expired, used or unknown link, with the way to a new one. */
 export function TokenRefused({ expired = false }: { expired?: boolean }) {
@@ -22,7 +23,51 @@ export function TokenRefused({ expired = false }: { expired?: boolean }) {
   );
 }
 
-type Outcome = { agentsDisconnected: boolean } | "refused" | null;
+type Outcome = { agentsDisconnected: boolean; disconnectToken?: string } | "refused" | null;
+
+/**
+ * I-8: someone who reset their password because the account may be compromised can also cut
+ * off every agent at once: OAuth connections it approved and API keys it created.
+ */
+function DisconnectEverything({ token }: { token: string }) {
+  const [state, setState] = useState<"idle" | "pending" | "done">("idle");
+  const [message, setMessage] = useState<string | null>(null);
+
+  async function disconnect() {
+    setState("pending");
+    const result = await disconnectAfterResetAction(token);
+    if (result.ok) {
+      setState("done");
+      const keys = `${result.apiKeys} API ${result.apiKeys === 1 ? "key" : "keys"}`;
+      setMessage(
+        `${result.oauth === 0 ? "No agent was connected" : "Every agent is disconnected"}; revoked ${keys}.`,
+      );
+    } else {
+      setState("idle");
+      setMessage(result.error);
+    }
+  }
+
+  return (
+    <div className="space-y-2 border-2 border-fg p-4">
+      <p className="text-sm font-semibold">Do you think someone else had access?</p>
+      <p className="text-sm text-muted">
+        Disconnect every AI client you connected and revoke every API key you created. Agents will
+        need to be connected again.
+      </p>
+      {state === "done" ? null : (
+        <Button variant="secondary" size="sm" onClick={disconnect} disabled={state === "pending"}>
+          {state === "pending" ? "Disconnecting" : "Disconnect all agents and revoke keys"}
+        </Button>
+      )}
+      {message ? (
+        <p className="text-sm" role="status">
+          {message}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 /**
  * Sets the new password with the token from the email. Better Auth checks the same policy as
@@ -53,8 +98,11 @@ export function ResetPasswordForm({ token }: { token: string }) {
       else setError(error.message ?? "Could not change the password. Try again.");
       return;
     }
-    const disconnected = (data as { agentsDisconnected?: boolean } | null)?.agentsDisconnected;
-    setOutcome({ agentsDisconnected: disconnected === true });
+    const result = data as { agentsDisconnected?: boolean; disconnectToken?: string } | null;
+    setOutcome({
+      agentsDisconnected: result?.agentsDisconnected === true,
+      disconnectToken: result?.disconnectToken,
+    });
   }
 
   if (outcome === "refused") return <TokenRefused />;
@@ -66,15 +114,16 @@ export function ResetPasswordForm({ token }: { token: string }) {
           <p>You are signed out everywhere.</p>
           <p className="mt-1">
             {outcome.agentsDisconnected ? (
-              "Agents connected before this address was verified were disconnected."
+              "Agents connected before this address was verified were disconnected, and the API keys it created were revoked."
             ) : (
               <>
-                Connected agents stay connected; disconnect them on the{" "}
+                Connected agents stay connected; you can disconnect them below, or later on the{" "}
                 <Link href="/app/connect">Connect page</Link>.
               </>
             )}
           </p>
         </Notice>
+        {outcome.disconnectToken ? <DisconnectEverything token={outcome.disconnectToken} /> : null}
         <Link href="/sign-in" className={cn(buttonClass("primary"), "w-full")}>
           Sign in
         </Link>

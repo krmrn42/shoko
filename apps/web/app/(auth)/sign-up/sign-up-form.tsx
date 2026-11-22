@@ -3,12 +3,14 @@
 import { useState, type FormEvent } from "react";
 import { authClient } from "@shoko/auth/client";
 import { Button, Field, Input, Notice } from "@shoko/ui";
+import { CheckEmail } from "../check-email";
 
 /**
  * Sign-up does not sign in (security review H2/L3): the account signs in by opening the
- * link in the verification email, which brings the person back to `next`. The answer is
- * the same whether or not the address already has an account; an existing owner gets an
- * email saying someone tried, instead of a new account.
+ * link in the verification email, which brings the person back to `next`; until then it
+ * has no session at all (N1). The answer is the same whether or not the address already has
+ * an account; an existing owner gets an email saying someone tried, instead of a new
+ * account, and an account nobody verified is replaced by the new sign-up.
  */
 export function SignUpForm({ next, oauth = false }: { next: string; oauth?: boolean }) {
   const [error, setError] = useState<string | null>(null);
@@ -35,17 +37,7 @@ export function SignUpForm({ next, oauth = false }: { next: string; oauth?: bool
     setSentTo(email);
   }
 
-  if (sentTo) {
-    return (
-      <Notice title="Check your email">
-        <p className="mt-1">
-          We sent a link to {sentTo}. Open it to verify your address and sign in. The link works for
-          24 hours.
-          {oauth ? " Then connect from your AI client again." : null}
-        </p>
-      </Notice>
-    );
-  }
+  if (sentTo) return <CheckEmail email={sentTo} next={next} oauth={oauth} />;
 
   return (
     <form onSubmit={onSubmit} className="space-y-5" noValidate>

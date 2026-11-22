@@ -38,12 +38,12 @@ export function requireManage(ctx: DashboardContext, action: ManagementAction) {
 }
 
 /** Thrown when an operation needs a verified email (security review H2). */
-export const VERIFY_EMAIL_FIRST =
-  "Verify your email address first: open the link we sent you, or send it again from the dashboard.";
+export const VERIFY_EMAIL_FIRST = "Verify your email address first: open the link we sent you.";
 
 /**
  * Adding libraries, inviting people and creating agents or keys cost money or reach other
- * people, so they need a verified email address (security review H2). Browsing does not.
+ * people, so they need a verified email address (security review H2). Since N1 no session
+ * exists before verification, so this is a second line behind sign-in.
  */
 export async function requireVerifiedEmail(ctx: DashboardContext): Promise<void> {
   const rows = await ctx.db

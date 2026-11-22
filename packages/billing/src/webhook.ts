@@ -1,9 +1,14 @@
-import { and, eq, notInArray, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
 import { DEFAULT_SPEND_CEILING_CENTS } from "./units";
-import { isPaidRow, type SubscriptionRow } from "./limits";
+import {
+  billingThresholdCents,
+  countPaidUsageInvoices,
+  isPaidRow,
+  type SubscriptionRow,
+} from "./limits";
 
 /**
  * Stripe webhook handling (D18). The caller verifies the signature (stripe.ts); this
@@ -20,6 +25,13 @@ export type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 export interface WebhookDeps {
   retrieveSubscription(id: string): Promise<Stripe.Subscription>;
+  /** Re-reads an invoice named by `invoice.paid` (N7: paid invoices set the limit's tier). */
+  retrieveInvoice?(id: string): Promise<Stripe.Invoice>;
+  /**
+   * Sets the subscription's billing threshold: Stripe invoices mid-period once usage
+   * reaches `amountCents` (N7).
+   */
+  setBillingThreshold?(subscriptionId: string, amountCents: number): Promise<void>;
   /** Cancels a second subscription for an organization that already pays. */
   cancelSubscription?(id: string): Promise<void>;
   logger?: Logger;
@@ -106,7 +118,11 @@ async function dispatch(tx: Tx, event: Stripe.Event, deps: WebhookDeps): Promise
     case "customer.subscription.paused":
     case "customer.subscription.resumed":
       return syncSubscription(tx, event.data.object.id, deps);
-    case "invoice.paid":
+    case "invoice.paid": {
+      const subscriptionId = idOf(event.data.object.parent?.subscription_details?.subscription);
+      if (!subscriptionId) return { outcome: "ignored" };
+      return syncSubscription(tx, subscriptionId, deps, undefined, event.data.object.id);
+    }
     case "invoice.payment_failed": {
       const subscriptionId = idOf(event.data.object.parent?.subscription_details?.subscription);
       if (!subscriptionId) return { outcome: "ignored" };
@@ -149,12 +165,15 @@ export async function applyCheckout(
 /**
  * Fetch the subscription's current state from Stripe and write it to its organization.
  * Must run inside a transaction: the per-subscription lock is held until it commits.
+ * `paidInvoiceId` (from `invoice.paid`) is re-read from Stripe and counted toward the
+ * spending limit's tier when it collected usage (N7).
  */
 export async function syncSubscription(
   tx: Tx,
   subscriptionId: string,
   deps: WebhookDeps,
   organizationHint?: string,
+  paidInvoiceId?: string,
 ): Promise<WebhookResult> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${subscriptionId}, 0))`);
   const sub = await deps.retrieveSubscription(subscriptionId);
@@ -185,6 +204,14 @@ export async function syncSubscription(
   if (row?.stripeCustomerId && customerId && row.stripeCustomerId !== customerId) {
     return { outcome: "customer_mismatch", organizationId };
   }
+  if (paidInvoiceId && deps.retrieveInvoice && customerId) {
+    await recordPaidInvoice(
+      tx,
+      organizationId,
+      customerId,
+      await deps.retrieveInvoice(paidInvoiceId),
+    );
+  }
 
   const mapped = mapStatus(sub.status);
   if (row?.stripeSubscriptionId && row.stripeSubscriptionId !== sub.id) {
@@ -204,6 +231,9 @@ export async function syncSubscription(
   }
 
   const now = deps.now?.() ?? new Date();
+  const same = row?.stripeSubscriptionId === sub.id;
+  // N7: an ending for non-payment starts the 14/30-day steps (limits.ts).
+  const nonPayment = endedForNonPayment(sub);
   const item = sub.items?.data?.[0];
   const periodStart = item?.current_period_start
     ? new Date(item.current_period_start * 1000)
@@ -229,7 +259,19 @@ export async function syncSubscription(
         : new Date(sub.start_date * 1000),
     cancelAtPeriodEnd: paid && cancelAt !== null,
     cancelAt: paid ? cancelAt : null,
+    endedAt: sub.ended_at ? new Date(sub.ended_at * 1000) : null,
     pastDueSince: mapped.state === "past_due" ? (row?.pastDueSince ?? now) : null,
+    paymentFailedAt:
+      mapped.state === "past_due"
+        ? ((same ? row?.paymentFailedAt : null) ?? now)
+        : nonPayment && same
+          ? (row?.paymentFailedAt ?? row?.pastDueSince ?? null)
+          : null,
+    endedForNonpaymentAt: nonPayment
+      ? ((same ? row?.endedForNonpaymentAt : null) ??
+        (sub.ended_at ? new Date(sub.ended_at * 1000) : now))
+      : null,
+    nonpaymentNoticeSentAt: nonPayment && same ? (row?.nonpaymentNoticeSentAt ?? null) : null,
     spendCeilingCents: row
       ? (row.spendCeilingCents ?? (paid ? DEFAULT_SPEND_CEILING_CENTS : null))
       : paid
@@ -243,6 +285,38 @@ export async function syncSubscription(
     await tx.insert(S).values({ organizationId, ...values });
   }
 
+  // N7: Stripe invoices mid-period once usage reaches the tier's amount. Set when it differs
+  // (the update's own `customer.subscription.updated` then finds it equal: no loop). A
+  // failure is logged, not thrown: the spending limit already enforces the tier, and the
+  // plan must not stay unapplied because of it. The next event for the subscription retries.
+  if (paid && deps.setBillingThreshold) {
+    const desired = billingThresholdCents(await countPaidUsageInvoices(tx, organizationId));
+    if ((sub.billing_thresholds?.amount_gte ?? null) !== desired) {
+      try {
+        await deps.setBillingThreshold(sub.id, desired);
+      } catch (error) {
+        deps.logger?.warn("could not set the Stripe billing threshold", {
+          organizationId,
+          subscriptionId: sub.id,
+          error,
+        });
+      }
+    }
+  }
+
+  // Paying again ends the non-payment steps: withheld libraries are searchable at once.
+  if (!nonPayment) {
+    await tx
+      .update(schema.libraries)
+      .set({ withheldForNonpaymentAt: null })
+      .where(
+        and(
+          eq(schema.libraries.organizationId, organizationId),
+          isNotNull(schema.libraries.withheldForNonpaymentAt),
+        ),
+      );
+  }
+
   // Upgrading takes effect at once: libraries held back by the free plan sync now.
   if (paid && !isPaidRow(row)) {
     await tx
@@ -251,14 +325,64 @@ export async function syncSubscription(
       .where(
         and(
           eq(schema.libraries.organizationId, organizationId),
-          notInArray(schema.libraries.status, ["deleting", "paused"]),
+          isNull(schema.libraries.deletionRequestedAt),
+          ne(schema.libraries.status, "paused"),
         ),
       );
   }
   return { outcome: "applied", organizationId };
 }
 
-/** Stripe's subscription status to Shoko's plan and state. */
+/**
+ * Count a paid invoice toward the spending limit's tier (N7), once per invoice id. Only an
+ * invoice that is paid, belongs to this customer, collected money and is not the Checkout
+ * invoice (`subscription_create`, which carries only the $5 paid in advance) counts: it
+ * shows the card pays for usage after the fact.
+ */
+async function recordPaidInvoice(
+  tx: Tx,
+  organizationId: string,
+  customerId: string,
+  invoice: Stripe.Invoice,
+): Promise<void> {
+  if (invoice.status !== "paid") return;
+  if (invoice.billing_reason === "subscription_create") return;
+  if (!(invoice.amount_paid > 0)) return;
+  if (idOf(invoice.customer) !== customerId) return;
+  const paidAt = invoice.status_transitions?.paid_at;
+  await tx
+    .insert(schema.billingPaidInvoices)
+    .values({
+      stripeInvoiceId: invoice.id,
+      organizationId,
+      stripeSubscriptionId: idOf(invoice.parent?.subscription_details?.subscription),
+      billingReason: invoice.billing_reason ?? null,
+      amountPaidCents: invoice.amount_paid,
+      paidAt: paidAt ? new Date(paidAt * 1000) : new Date(),
+    })
+    .onConflictDoNothing();
+}
+
+/**
+ * Security review N7: the subscription ended because it was not paid. Stripe either
+ * cancels it after the last retry (`cancellation_details.reason` `payment_failed`, or
+ * `payment_disputed` after a chargeback) or leaves it `unpaid`, depending on the owner's
+ * Dashboard setting (D18); both count. A voluntary cancellation does not.
+ */
+export function endedForNonPayment(
+  sub: Pick<Stripe.Subscription, "status" | "cancellation_details">,
+): boolean {
+  if (sub.status === "unpaid") return true;
+  if (sub.status !== "canceled" && sub.status !== "incomplete_expired") return false;
+  const reason = sub.cancellation_details?.reason;
+  return reason === "payment_failed" || reason === "payment_disputed";
+}
+
+/**
+ * Stripe's subscription status to Shoko's plan and state. `unpaid` (Stripe stopped
+ * retrying and left it open) is the end of the paid plan, like a cancellation for
+ * non-payment (N7); paying the open invoice makes it `active` again.
+ */
 export function mapStatus(status: Stripe.Subscription.Status): {
   plan: "free" | "paid";
   state: SubscriptionRow["state"];
@@ -268,12 +392,12 @@ export function mapStatus(status: Stripe.Subscription.Status): {
     case "trialing":
       return { plan: "paid", state: "active" };
     case "past_due":
-    case "unpaid":
       return { plan: "paid", state: "past_due" };
     case "incomplete":
       return { plan: "free", state: "incomplete" };
     default:
-      // canceled, incomplete_expired, paused: back to free. Nothing is deleted.
+      // canceled, incomplete_expired, paused, unpaid: back to free. Nothing is deleted, except
+      // after an ending for non-payment (N7: endedForNonPayment, limits.ts).
       return { plan: "free", state: "canceled" };
   }
 }

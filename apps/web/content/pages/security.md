@@ -21,10 +21,13 @@ Libraries in different organizations are separate. Each library has its own sear
 
 ## Accounts
 
-- Sign-up sends a link to verify your email address. Until it is verified, an account can look around but cannot add libraries, invite people or create agents and keys. An invitation can be accepted only by an account whose verified address matches it.
-- Sign-up answers the same whether or not an address already has an account; the owner of an existing address gets an email instead.
-- Forgot your password? The sign-in page sends a reset link, only to an address with an account, and answers the same either way. The link works once, for 1 hour. Setting a new password signs you out everywhere and marks the address verified; connected agents stay connected until you disconnect them on the Connect page (on an account whose address was never verified, they are disconnected).
-- Sign-ups are rate-limited per network address and overall, and one person can create at most 3 organizations. The free plan's allowance belongs to the person who creates the organizations, not to each organization.
+- Sign-up sends a link to verify your email address. Nobody can sign in to an account until its address is verified: there is no session before that. An invitation can be accepted only by an account whose verified address matches it.
+- If someone signs up with an address that nobody has verified yet, the earlier sign-up is replaced: its password stops working and a new link goes to the address. So a person who registers your address before you cannot keep a password on it. If an address is signed up more than once before it is verified, its verification link does not sign anyone in; the owner of the inbox chooses the password with a reset link instead.
+- Verifying an address signs out every other session of the account, disconnects its agents and revokes its API keys, so nothing set up before the address was proven survives.
+- Sign-up answers the same whether the address is new, waiting for verification or already verified; the owner of a verified address gets an email instead, and that account is never changed by a sign-up.
+- Forgot your password? The sign-in page sends a reset link, only to an address with an account, and answers the same either way. The link works once, for 1 hour. Setting a new password signs you out everywhere and marks the address verified; the page then offers to disconnect every agent and revoke every API key you created. Otherwise connected agents stay connected until you disconnect them on the Connect page.
+- Sign-ups are rate-limited per network address (an IPv6 network counts as one address) and, when many accounts are created at once, slowed for everyone rather than stopped. One person can create at most 3 organizations. The free plan's allowance belongs to the person who creates the organizations, not to each organization.
+- Invitation emails are limited per recipient, per sender and per organization; their subject is fixed, and the organization's and inviter's names appear only as quoted text that Shoko marks as typed by the sender. Every invitation also has a link you can send yourself.
 
 ## Tokens and keys
 
@@ -40,11 +43,11 @@ The text we extract from your sources is stored in the search index at turbopuff
 
 ## Deletion
 
-Deleting a library hides it from agents at once, then deletes its index, its document manifest and its stored token, usually within minutes.
+Deleting a library hides it from agents at once, then deletes its index, its document manifest and its stored token, usually within minutes. A sync running at that moment stops before its next write and cannot bring the library back; Shoko checks that the index is gone before it removes the library's records, and retries until it is.
 
-You can delete an organization, or your account, in **Settings**. The organization disappears at once: nobody can sign in to it and no agent or key can read it. Shoko then deletes each library's search index and, once all are gone, the organization's remaining records. This usually takes minutes; if the search service is down, Shoko keeps retrying until it is done. Deleting your account also deletes the organizations you are the only member of. You can also email {{support}}.
+You can delete an organization, or your account, in **Settings**. The organization disappears at once: nobody can sign in to it and no agent or key can read it. Shoko then deletes each library's search index and, once all are gone, the organization's remaining records. This usually takes minutes; if the search service is down, Shoko keeps retrying until it is done. Deleting your account also deletes the organizations you are the only member of. Deleting an organization on a paid plan first cancels that plan with Stripe; if Stripe cannot be reached, nothing is deleted and you can try again. You can also email {{support}}.
 
-A document deleted in the source, or one the token can no longer read, leaves the index at the next sync for GitHub, and at the latest with the daily full sync, within a day, for other sources. See [Sync and limits](/docs/sync-and-limits).
+A document deleted in the source, or one the token can no longer read, leaves the index at the next sync for GitHub, and at the latest with the daily full sync, within a day, for other sources, as long as the library's syncs succeed. A library whose sync failed, is paused or is blocked keeps its last index until it syncs again or you delete it. See [Sync and limits](/docs/sync-and-limits).
 
 ## No training on your data
 

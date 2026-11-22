@@ -1,5 +1,13 @@
+import { createHash, randomUUID } from "node:crypto";
 import { and, count, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
-import { MAX_FILE_BYTES, recordIngestedBytes, SYNC_INTERVAL_MS } from "@shoko/billing";
+import {
+  formatBytes,
+  freePoolKey,
+  MAX_FILE_BYTES,
+  recordIngestedBytes,
+  SYNC_INTERVAL_MS,
+} from "@shoko/billing";
+import { FREE_PERSON_DAILY_EMBED_BYTES } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
 import {
   ConnectorError,
@@ -35,6 +43,9 @@ import {
 } from "./kind";
 import { effectiveFrequency, loadLimits, type OrgLimits } from "./limits";
 
+/** A short, stable stand-in for a customer's path or source id in logs (I-2). */
+const logHash = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
+
 /**
  * One sync slice (D14). Pure logic over injected dependencies; the Hono handler only maps
  * the outcome to an HTTP status.
@@ -47,7 +58,12 @@ import { effectiveFrequency, loadLimits, type OrgLimits } from "./limits";
  *
  * When the time budget runs out the cursor is saved, the lease released and the next slice
  * enqueued. Safe under retries and duplicate deliveries:
- * - a lease (`libraries.locked_until`) stops two slices of one library running at once;
+ * - a lease (`libraries.locked_until` with the holder's `lock_token`) stops two slices of one
+ *   library running at once; it is renewed, conditionally on the token, right before every
+ *   index write, so a slice that outlived its lease or whose library is being deleted
+ *   writes nothing more (second security review N2, I-5);
+ * - the library row's status and totals are only written while no deletion was requested
+ *   (`deletion_requested_at` is null), so a sync can never undo a deletion;
  * - a continuation names its slice number, and a slice already completed is not re-run;
  * - every step is idempotent: re-listing a page re-diffs it, and documents handled earlier
  *   in the run compare equal and are skipped.
@@ -86,10 +102,19 @@ export interface SyncDeps {
   maxFileBytes?: number;
   fetchConcurrency?: number;
   /**
-   * Security review H2: take `bytes` from the global daily budget for free-plan embedding
-   * before a free-plan batch is embedded. Refused: the sync pauses until `resumeAt`.
+   * Security review H2, second review N3: take `bytes` from the person's daily allowance
+   * and the global daily budget for free-plan embedding before a free-plan batch is
+   * embedded (`owner`: the free allowance's key, `freePoolKey`). Refused: the sync pauses
+   * until `resumeAt`; `reason` says whose budget refused.
    */
-  reserveFreeEmbedBytes?: (bytes: number) => Promise<{ allowed: boolean; resumeAt: Date }>;
+  reserveFreeEmbedBytes?: (
+    bytes: number,
+    owner: string,
+  ) => Promise<{ allowed: boolean; resumeAt: Date; reason?: "person" | "global" }>;
+  /** Free-plan slices end after this long (default FREE_SLICE_MS, capped by sliceBudgetMs). */
+  freeSliceMs?: number;
+  /** Free-plan slices end after fetching this much text (default FREE_SLICE_FETCH_BYTES). */
+  freeSliceFetchBytes?: number;
   /** Upsert batch bounds. */
   batchDocs?: number;
   batchBytes?: number;
@@ -161,6 +186,22 @@ const MAX_KEY_BYTES = 4000;
 export const FREE_BUDGET_PAUSED =
   "Free-plan indexing is paused until 00:00 UTC: today's shared capacity for free accounts is used up. What is already indexed stays searchable, and the sync resumes by itself after midnight UTC. Paid plans are not affected.";
 
+/** Library status when the person's own free daily allowance is used up (N3). */
+export const FREE_PERSON_PAUSED = `Indexing is paused until 00:00 UTC: the free plan indexes up to ${formatBytes(FREE_PERSON_DAILY_EMBED_BYTES)} of text a day per person, across the free organizations you created, and today's is used (deleting a library does not give it back). What is already indexed stays searchable, and the sync resumes by itself after midnight UTC. Paid plans have no daily limit.`;
+
+/**
+ * Second security review N3: free-plan syncs share one queue slot (`TASKS_QUEUE_FREE`,
+ * one at a time), so a free slice is short: it ends after this long or after fetching
+ * FREE_SLICE_FETCH_BYTES of text, whichever comes first, and its continuation is queued
+ * behind the free syncs already waiting. A paid slice may run SYNC_SLICE_SECONDS (900 s).
+ * Three minutes and 25 MB are enough to make progress on any source (at least one listing
+ * page or one batch per slice) while a queue of free libraries moves every few minutes.
+ * Work already in flight finishes (one batch of at most 4 MB, plus up to 2 minutes of
+ * waiting on the embedding provider's rate limit).
+ */
+export const FREE_SLICE_MS = 3 * 60_000;
+export const FREE_SLICE_FETCH_BYTES = 25_000_000;
+
 const MAX_FAILURES = 5;
 const MAX_SLICES = 500;
 const LEASE_EXTRA_MS = 5 * 60_000;
@@ -195,6 +236,8 @@ class StopSlice extends Error {
   constructor(
     readonly reason: "budget" | "gone" | "lease_lost" | "rate_limited" | "free_budget",
     readonly retryAfterMs = 0,
+    /** For `free_budget`: the status shown on the library. */
+    readonly userMessage?: string,
   ) {
     super(reason);
   }
@@ -207,34 +250,47 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
   const { db } = deps;
   const L = schema.libraries;
 
-  // 1. Lease.
+  // 1. Lease, with a token of its own: every later write of this slice checks it.
   let leaseUntil = new Date(startedAt + leaseMs);
+  const lockToken = randomUUID();
   const [library] = await db
     .update(L)
-    .set({ lockedUntil: leaseUntil })
+    .set({ lockedUntil: leaseUntil, lockToken })
     .where(
       and(
         eq(L.id, req.libraryId),
         eq(L.organizationId, req.organizationId),
-        ne(L.status, "deleting"),
+        isNull(L.deletionRequestedAt),
         or(isNull(L.lockedUntil), lt(L.lockedUntil, new Date(startedAt))),
       ),
     )
     .returning();
   if (!library) {
     const [exists] = await db
-      .select({ status: L.status })
+      .select({ deletionRequestedAt: L.deletionRequestedAt })
       .from(L)
       .where(and(eq(L.id, req.libraryId), eq(L.organizationId, req.organizationId)));
-    if (!exists || exists.status === "deleting") return { outcome: "gone" };
+    if (!exists || exists.deletionRequestedAt) return { outcome: "gone" };
     return { outcome: "locked" };
   }
 
+  /** This slice still holds the lease (nobody took it after it expired). */
+  const mine = () =>
+    and(eq(L.id, library.id), eq(L.lockToken, lockToken), eq(L.lockedUntil, leaseUntil));
+  /**
+   * Let go of the lease. `set` (status, totals, schedule) is written only while no deletion
+   * was requested: a library being deleted keeps its `deleting` state whatever this slice
+   * found (N2).
+   */
   const release = async (set: Partial<typeof L.$inferInsert> = {}) => {
-    await db
+    const done = await db
       .update(L)
-      .set({ ...set, lockedUntil: null })
-      .where(and(eq(L.id, library.id), eq(L.lockedUntil, leaseUntil)));
+      .set({ ...set, lockedUntil: null, lockToken: null })
+      .where(and(mine(), isNull(L.deletionRequestedAt)))
+      .returning({ id: L.id });
+    if (!done.length) {
+      await db.update(L).set({ lockedUntil: null, lockToken: null }).where(mine());
+    }
   };
 
   // 2. Run.
@@ -291,7 +347,10 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     })
     .where(eq(schema.syncRuns.id, runId));
   if (library.status !== "syncing") {
-    await db.update(L).set({ status: "syncing" }).where(eq(L.id, library.id));
+    await db
+      .update(L)
+      .set({ status: "syncing" })
+      .where(and(mine(), isNull(L.deletionRequestedAt)));
   }
 
   /** Persist counters and cursor; mark the slice as completed. */
@@ -350,6 +409,30 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     return { outcome: "failed" as const, runId, error: message };
   };
 
+  /**
+   * Renew the lease, only while this slice still holds it and no deletion was requested.
+   * Called after every page and batch and right before every index write (N2, I-5), so a
+   * slice that lost its lease or whose library is being deleted stops before it writes.
+   */
+  const guard = async () => {
+    const next = new Date(now() + leaseMs);
+    const [row] = await db
+      .update(L)
+      .set({ lockedUntil: next })
+      .where(and(mine(), isNull(L.deletionRequestedAt)))
+      .returning({ id: L.id });
+    if (row) {
+      leaseUntil = next;
+      return;
+    }
+    const [current] = await db
+      .select({ deletionRequestedAt: L.deletionRequestedAt })
+      .from(L)
+      .where(eq(L.id, library.id));
+    if (!current || current.deletionRequestedAt) throw new StopSlice("gone");
+    throw new StopSlice("lease_lost");
+  };
+
   try {
     // 3. Limits, credential, connector.
     limits = await loadLimits(db, library.organizationId, library.id);
@@ -374,6 +457,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
         if (indexed === 0) {
           // Nothing recorded as indexed: drop any rows a crashed attempt left behind, so
           // the namespace holds only the new model's vectors, then stamp the library.
+          await guard();
           await deps.index.deleteLibrary(library.id);
           await db
             .update(L)
@@ -382,7 +466,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
               embeddingModel: current.model,
               embeddingDimensions: current.dimensions,
             })
-            .where(eq(L.id, library.id));
+            .where(and(mine(), isNull(L.deletionRequestedAt)));
           log.info("library stamped with embedding model", { ...current, was: recorded });
         } else if (!deps.embedding.canEmbed(recorded)) {
           return await fail(
@@ -410,6 +494,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       }
     }
     const connector = deps.connectorFor(library.sourceType);
+    const free = limits.plan === "free";
     const hardStop = new AbortController();
     const hardTimer = setTimeout(
       () => hardStop.abort(new Error("slice hard deadline")),
@@ -433,20 +518,19 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       ctx,
       connector,
       libStored: (await totals(db, library.id)).storedBytes,
-      deadline: startedAt + deps.sliceBudgetMs,
+      // N3: a free slice is short, so the free queue's one slot moves on.
+      deadline:
+        startedAt +
+        (free
+          ? Math.min(deps.sliceBudgetMs, deps.freeSliceMs ?? FREE_SLICE_MS)
+          : deps.sliceBudgetMs),
+      fetchedBytes: 0,
+      maxFetchBytes: free ? (deps.freeSliceFetchBytes ?? FREE_SLICE_FETCH_BYTES) : null,
+      freeOwner: free ? await freePoolKey(db, library.organizationId) : null,
+      cappedSoFar: () => (state.capped ?? 0) + counters.capped,
       now,
       isDelta: () => state.kind === "delta",
-      heartbeat: async () => {
-        const next = new Date(now() + leaseMs);
-        const [row] = await db
-          .update(L)
-          .set({ lockedUntil: next })
-          .where(and(eq(L.id, library.id), eq(L.lockedUntil, leaseUntil)))
-          .returning({ status: L.status });
-        if (!row) throw new StopSlice("lease_lost");
-        leaseUntil = next;
-        if (row.status === "deleting") throw new StopSlice("gone");
-      },
+      heartbeat: guard,
     };
 
     /** Turn this run into a full one (decided, or a delta the connector could not do). */
@@ -580,6 +664,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       }
       for (let i = 0; i < stale.length; i += 500) {
         const ids = stale.slice(i, i + 500).map((s) => s.sourceId);
+        await guard();
         await deps.index.deleteDocuments(library.id, ids);
         await db
           .delete(schema.documents)
@@ -632,14 +717,27 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
   } catch (error) {
     if (error instanceof StopSlice) {
       if (error.reason === "free_budget") {
-        return await fail(FREE_BUDGET_PAUSED, { at: new Date(now() + error.retryAfterMs) });
+        return await fail(error.userMessage ?? FREE_BUDGET_PAUSED, {
+          at: new Date(now() + error.retryAfterMs),
+        });
       }
-      if (error.reason === "gone" || error.reason === "lease_lost") {
-        await checkpoint({}, false);
-        // Being deleted: let go of the lease at once so the deletion can proceed.
-        if (error.reason === "gone") await release();
+      if (error.reason === "gone") {
+        // Being deleted: end the run and let go of the lease at once so the deletion can
+        // proceed. Nothing on the library row changes (N2).
+        await checkpoint({
+          status: "cancelled",
+          error: "The library is being deleted.",
+          finishedAt: new Date(now()),
+        });
+        await release();
         log.info("slice stopped", { reason: error.reason });
-        return error.reason === "gone" ? { outcome: "gone" } : { outcome: "locked" };
+        return { outcome: "gone" };
+      }
+      if (error.reason === "lease_lost") {
+        // Another holder has the lease: write nothing more, leave the run to it.
+        await checkpoint({}, false);
+        log.info("slice stopped", { reason: error.reason });
+        return { outcome: "locked" };
       }
       // Budget used, or the embedding provider asked us to wait: save, release, hand off.
       await checkpoint();
@@ -749,14 +847,27 @@ interface PageContext {
   pageSkipped: Set<string>;
   log: Logger;
   counters: Counters;
+  /** Re-read under the storage lock before every batch (N10). */
   limits: OrgLimits;
   ctx: ConnectorContext;
   connector: Connector;
   libStored: number;
+  /** No new work starts after this instant. */
   deadline: number;
+  /** Text fetched by this slice; free slices stop at `maxFetchBytes` (N3). */
+  fetchedBytes: number;
+  maxFetchBytes: number | null;
+  /** Free plan: whose daily embedding allowance this library draws on (`freePoolKey`). */
+  freeOwner: string | null;
+  /** New or grown documents this run has left out for the storage cap so far. */
+  cappedSoFar: () => number;
   now: () => number;
   /** True while the run is a delta (D14a). */
   isDelta: () => boolean;
+  /**
+   * Renew the lease; throws StopSlice when it is lost or the library is being deleted.
+   * Called right before every index write.
+   */
   heartbeat: () => Promise<void>;
 }
 
@@ -872,29 +983,85 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
       await upsertBatch(p, current);
     }
     await p.heartbeat();
-    if (p.now() >= p.deadline) throw new StopSlice("budget");
+    if (p.now() >= p.deadline || overFetchBudget()) throw new StopSlice("budget");
+  };
+  /** N3: a free slice has fetched its share; it hands off at the next batch boundary. */
+  const overFetchBudget = () => p.maxFetchBytes !== null && p.fetchedBytes >= p.maxFetchBytes;
+
+  // N3: under a storage cap, documents already indexed are fetched first (their changes are
+  // applied even at the cap), then new ones; and new ones are not fetched at all once this
+  // run cannot add anything more: the cap already left a document out, or no room is left.
+  // So a capped run over a large source lists, diffs and deletes without downloading what
+  // could never be indexed.
+  const underCap = p.limits.maxOrgBytes !== null;
+  const known = underCap ? toFetch.filter((r) => manifest.has(r.sourceId)) : toFetch;
+  const fresh = underCap ? toFetch.filter((r) => !manifest.has(r.sourceId)) : [];
+  const capFull = () => {
+    const max = p.limits.maxOrgBytes;
+    if (max === null) return false;
+    return p.cappedSoFar() > 0 || p.limits.otherLibrariesBytes + p.libStored >= max;
+  };
+  const mayOverflow = () => {
+    const max = p.limits.maxOrgBytes;
+    return max !== null && p.limits.otherLibrariesBytes + p.libStored + batchBytes > max;
+  };
+  /** New documents left out for the cap without being fetched, counted as capped ones. */
+  const leaveOut = (refs: SourceDocumentRef[]) => {
+    for (const ref of refs) {
+      p.counters.seen++;
+      p.counters.skipped++;
+      p.counters.capped++;
+      p.pageSkipped.add(ref.sourceId);
+    }
   };
 
-  for await (const { ref, document } of fetchAll(
-    p.connector,
-    p.ctx,
-    toFetch,
-    p.deps.fetchConcurrency ?? 4,
-  )) {
+  const fetchAndIndex = async (refs: SourceDocumentRef[], stopWhenCapFull: boolean) => {
+    const yielded = new Set<string>();
+    for await (const { ref, document } of fetchAll(
+      p.connector,
+      p.ctx,
+      refs,
+      p.deps.fetchConcurrency ?? 4,
+    )) {
+      yielded.add(ref.sourceId);
+      handle(ref, document);
+      if (
+        batch.length >= maxDocs ||
+        batchBytes >= maxBytes ||
+        hashOnly.length >= 500 ||
+        overFetchBudget() ||
+        // The batch may no longer fit: settle it now, so the cap is known before more of
+        // the source is downloaded.
+        (stopWhenCapFull && mayOverflow())
+      ) {
+        await flush();
+      }
+      if (stopWhenCapFull && capFull()) {
+        // Stop downloading (closing the stream); what was not delivered is left out.
+        await flush();
+        leaveOut(refs.filter((r) => !yielded.has(r.sourceId)));
+        return;
+      }
+    }
+  };
+
+  const handle = (ref: SourceDocumentRef, document: SourceDocument | null) => {
     if (!document) {
       skip(ref.sourceId);
     } else {
       // Same definitions as the index's IndexedDocumentResult, so manifest and index agree.
       const bytes = contentBytes(document.content);
+      p.fetchedBytes += bytes;
       const m = manifest.get(document.sourceId);
       const invalid = invalidDocument(document);
       if (invalid) {
         // Skip and record one bad document rather than failing the whole run.
         skip(ref.sourceId);
+        // Never the customer's path or source id (I-2): their hashes identify the document.
         p.log.warn("document skipped", {
           reason: invalid,
-          sourceId: document.sourceId.slice(0, 200),
-          path: document.path.slice(0, 200),
+          sourceIdHash: logHash(document.sourceId),
+          pathHash: logHash(document.path),
         });
       } else if (bytes > maxFileBytes || document.content.trim() === "") {
         skip(ref.sourceId);
@@ -916,7 +1083,12 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
         batchBytes += bytes;
       }
     }
-    if (batch.length >= maxDocs || batchBytes >= maxBytes || hashOnly.length >= 500) await flush();
+  };
+
+  await fetchAndIndex(known, false);
+  if (fresh.length) {
+    if (capFull()) leaveOut(fresh);
+    else await fetchAndIndex(fresh, true);
   }
   await flush();
 }
@@ -952,6 +1124,7 @@ async function removeDocuments(p: PageContext, sourceIds: string[]): Promise<voi
       .where(and(eq(d.libraryId, p.library.id), inArray(d.sourceId, sourceIds.slice(i, i + 500))));
     if (!rows.length) continue;
     const present = rows.map((r) => r.sourceId);
+    await p.heartbeat();
     await p.deps.index.deleteDocuments(p.library.id, present);
     const gone = await p.deps.db
       .delete(d)
@@ -995,25 +1168,57 @@ async function markSeenWithVersions(
   );
 }
 
-async function upsertBatch(p: PageContext, pending: Pending[]) {
-  // Storage cap: a new document, or a change that grows one, is left out when it does not
-  // fit; changes that keep or shrink the size always go through. The run carries on, so
-  // the complete listing still deletes what the source deleted.
-  let accepted = pending;
-  const capped: Pending[] = [];
-  if (p.limits.maxOrgBytes !== null) {
-    accepted = [];
+/**
+ * Storage cap, decided atomically per free pool or paid organization (second security
+ * review N10): under a transaction-scoped advisory lock on the pool, the limits are read
+ * again (`loadOrgLimits` in @shoko/billing, which also computes the spending-limit
+ * allowance) with every other library's current bytes, the batch is cut to what fits, and
+ * the growth it may add is reserved at once on this library's `stored_bytes`, so a library
+ * of the same pool syncing at the same moment sees it. Release writes the real total.
+ *
+ * A new document, or a change that grows one, is left out when it does not fit; changes
+ * that keep or shrink the size always go through.
+ */
+async function capToStorage(
+  p: PageContext,
+  pending: Pending[],
+): Promise<{ accepted: Pending[]; capped: Pending[] }> {
+  const { db } = p.deps;
+  const orgId = p.library.organizationId;
+  return db.transaction(async (tx) => {
+    const key = p.limits.plan === "free" ? await freePoolKey(tx, orgId) : `org:${orgId}`;
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`storage:${key}`}))`);
+    p.limits = await loadLimits(tx, orgId, p.library.id, new Date(p.now()));
+    const accepted: Pending[] = [];
+    const capped: Pending[] = [];
+    const max = p.limits.maxOrgBytes;
     let projected = p.limits.otherLibrariesBytes + p.libStored;
+    let growth = 0;
     for (const item of pending) {
       const delta = item.bytes - (item.previous?.bytes ?? 0);
-      if (delta > 0 && projected + delta > p.limits.maxOrgBytes) {
+      if (max !== null && delta > 0 && projected + delta > max) {
         capped.push(item);
         continue;
       }
       projected += delta;
+      if (delta > 0) growth += delta;
       accepted.push(item);
     }
-  }
+    await tx
+      .update(schema.libraries)
+      .set({ storedBytes: p.libStored + growth })
+      .where(eq(schema.libraries.id, p.library.id));
+    return { accepted, capped };
+  });
+}
+
+async function upsertBatch(p: PageContext, pending: Pending[]) {
+  // Storage cap (see capToStorage). The run carries on, so the complete listing still
+  // deletes what the source deleted.
+  const { accepted, capped } =
+    p.limits.maxOrgBytes !== null
+      ? await capToStorage(p, pending)
+      : { accepted: pending, capped: [] as Pending[] };
   /** Not seen by this run before (see processPage on exact counters). */
   const firstSeen = (item: Pending) => item.previous?.lastSeenRunId !== p.runId;
   /** Counted only once this batch is settled, so a rate-limit hand-off does not count twice. */
@@ -1032,8 +1237,15 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
 
   if (accepted.length && p.limits.plan === "free" && p.deps.reserveFreeEmbedBytes) {
     const bytes = accepted.reduce((s, a) => s + a.bytes, 0);
-    const budget = await p.deps.reserveFreeEmbedBytes(bytes);
-    if (!budget.allowed) throw new StopSlice("free_budget", budget.resumeAt.getTime() - p.now());
+    const owner = p.freeOwner ?? (await freePoolKey(p.deps.db, p.library.organizationId));
+    const budget = await p.deps.reserveFreeEmbedBytes(bytes, owner);
+    if (!budget.allowed) {
+      throw new StopSlice(
+        "free_budget",
+        budget.resumeAt.getTime() - p.now(),
+        budget.reason === "person" ? FREE_PERSON_PAUSED : FREE_BUDGET_PAUSED,
+      );
+    }
   }
 
   if (accepted.length) {
@@ -1046,6 +1258,8 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
       ...(doc.updatedAt === undefined ? {} : { updatedAt: doc.updatedAt }),
     }));
     let indexed;
+    // Still the lease holder, and nobody asked for deletion: only then write (N2, I-5).
+    await p.heartbeat();
     try {
       indexed = await p.deps.index.upsertDocuments(p.library.id, docs);
     } catch (error) {
@@ -1061,7 +1275,7 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
       const item = accepted[0]!;
       p.deferred.add(item.doc.sourceId);
       p.log.warn("document deferred by embedding rate limit", {
-        path: item.doc.path.slice(0, 200),
+        pathHash: logHash(item.doc.path),
         bytes: item.bytes,
       });
       if (item.previous) await markSeen(p.deps.db, p.library.id, p.runId, [item.doc.sourceId]);

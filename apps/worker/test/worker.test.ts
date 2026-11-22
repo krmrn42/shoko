@@ -2,6 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import { exportJWK, generateKeyPair, SignJWT, createLocalJWKSet } from "jose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { parseConfig } from "@shoko/config";
+import { createLogger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
 import { createJobs, syncTaskId, type SyncJob } from "@shoko/jobs";
@@ -194,7 +195,11 @@ describe("delete-library", () => {
     expect(await deleteLibrary({ db, index }, ids)).toBe("not_marked");
     await db
       .update(schema.libraries)
-      .set({ status: "deleting", lockedUntil: new Date(Date.now() + 60_000) })
+      .set({
+        status: "deleting",
+        deletionRequestedAt: new Date(),
+        lockedUntil: new Date(Date.now() + 60_000),
+      })
       .where(eq(schema.libraries.id, lib.id));
     expect(await deleteLibrary({ db, index }, ids)).toBe("locked");
     await db
@@ -250,6 +255,37 @@ describe("worker HTTP", () => {
 
     const del = await post({ authorization: `Bearer ${SECRET}` }, "/internal/delete-library", body);
     expect(del.status).toBe(409);
+  });
+
+  it("logs one result line per library deletion, with ids only", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    await db
+      .update(schema.libraries)
+      .set({ status: "deleting", deletionRequestedAt: new Date() })
+      .where(eq(schema.libraries.id, lib.id));
+    const lines: string[] = [];
+    const app = createWorkerApp({
+      config: parseConfig(baseEnv),
+      db,
+      logger: createLogger("worker", "info", {}, (l) => lines.push(l)),
+      index: new MemoryLibraryIndex(),
+      connectorFor: () => new FakeSource().connector(),
+      enqueue: async () => {},
+    });
+    const res = await app.request("/internal/delete-library", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${SECRET}` },
+      body: JSON.stringify({ organizationId: org, libraryId: lib.id }),
+    });
+    expect(await res.json()).toEqual({ outcome: "deleted" });
+    const results = lines.map((l) => JSON.parse(l)).filter((l) => l.message === "library deletion");
+    expect(results).toEqual([
+      expect.objectContaining({ organizationId: org, libraryId: lib.id, outcome: "deleted" }),
+    ]);
+    expect(Object.keys(results[0]).sort()).toEqual(
+      ["libraryId", "message", "organizationId", "outcome", "service", "severity", "time"].sort(),
+    );
   });
 
   it("reports closed days of paid organizations to the meter from the tick, once", async () => {

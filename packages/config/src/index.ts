@@ -1,6 +1,7 @@
 import { hkdfSync } from "node:crypto";
 import { z } from "zod";
 import { loadLocalEnvFiles } from "./env-files";
+import { FREE_EMBED_RESERVE_BYTES, FREE_PERSON_DAILY_EMBED_BYTES } from "./free-embedding";
 
 export { loadLocalEnvFiles, ENV_FILES } from "./env-files";
 
@@ -47,6 +48,21 @@ export type EmbeddingProvider = (typeof embeddingProviders)[number];
 /** D13: every library is embedded at this many dimensions, whichever provider. */
 export const EMBEDDING_DIMENSIONS = 512;
 
+/** Default OAUTH_KNOWN_PUBLISHERS: hosts of the metadata documents of well-known MCP clients. */
+export const DEFAULT_KNOWN_PUBLISHERS = [
+  "claude.ai",
+  "chatgpt.com",
+  "openai.com",
+  "vscode.dev",
+  "cursor.com",
+] as const;
+
+export {
+  FREE_EMBED_RESERVE_BYTES,
+  FREE_PERSON_DAILY_EMBED_BYTES,
+  FREE_RESERVE_PER_PERSON_BYTES,
+} from "./free-embedding";
+
 const envObject = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   /** Which deployable this process is; decides what is required (see above). */
@@ -80,6 +96,33 @@ const envObject = z.object({
   API_KEY_PEPPER: z.preprocess(emptyToUndefined, z.string().min(32).optional()),
   /** Extra origins allowed to call POST /mcp from a browser (comma-separated). */
   MCP_ALLOWED_ORIGINS: optionalString,
+  /**
+   * Second security review N11: hosts whose Client ID Metadata Documents may name the
+   * application on the consent page ("Allow Claude Code from claude.ai"); any other host
+   * is shown as "an application from <host>". Comma-separated host names, exact match.
+   */
+  OAUTH_KNOWN_PUBLISHERS: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .default(DEFAULT_KNOWN_PUBLISHERS.join(","))
+      .transform((v) =>
+        v
+          .split(",")
+          .map((h) => h.trim().toLowerCase())
+          .filter(Boolean),
+      )
+      .pipe(
+        z.array(
+          z
+            .string()
+            .regex(
+              /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/,
+              "must be host names without scheme, port or path (claude.ai,chatgpt.com)",
+            ),
+        ),
+      ),
+  ),
 
   TURBOPUFFER_API_KEY: optionalString,
   TURBOPUFFER_REGION: z.preprocess(emptyToUndefined, z.string().default("gcp-us-central1")),
@@ -174,6 +217,16 @@ const envObject = z.object({
    * registrations and the head-office address must exist in Stripe first).
    */
   STRIPE_AUTOMATIC_TAX: z.preprocess(emptyToUndefined, z.enum(["true", "false"]).default("false")),
+  /**
+   * Security review N9: with NODE_ENV=production a Stripe test key (`sk_test_`, `rk_test_`)
+   * is refused, so a production deployment cannot take "payments" that never happen. Set
+   * to 1 only for a production build that must run against Stripe test mode (a staging
+   * copy). Unset in production.
+   */
+  STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION: z.preprocess(
+    emptyToUndefined,
+    z.enum(["0", "1"]).optional(),
+  ),
 
   /** Cloudflare origin lock (hosting doc 4.4). When set, requests without it are rejected. */
   EDGE_SECRET: optionalString,
@@ -203,6 +256,7 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "WEB_PUBLIC_URL",
     "MCP_PUBLIC_URL",
     "TRUSTED_PROXY_HOPS",
+    "OAUTH_KNOWN_PUBLISHERS",
     "BETTER_AUTH_SECRET",
     "API_KEY_PEPPER",
     // Recorded on each new library (D13); web never calls the provider.
@@ -227,6 +281,7 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "STRIPE_METER_EVENT_NAME",
     "STRIPE_PORTAL_CONFIGURATION_ID",
     "STRIPE_AUTOMATIC_TAX",
+    "STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION",
   ],
   mcp: [
     ...COMMON_ENV,
@@ -274,6 +329,7 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     // Daily usage to the Stripe meter (D18).
     "STRIPE_SECRET_KEY",
     "STRIPE_METER_EVENT_NAME",
+    "STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION",
   ],
 };
 
@@ -343,6 +399,13 @@ function envSchemaFor(forced?: Service) {
             "required in production: sign-up needs email verification, so web refuses to start without email",
           );
       }
+      // N3: one person's allowance must leave room for others in the unreserved part of
+      // the budget, so no single person can pause free indexing for everyone.
+      if (env.FREE_DAILY_EMBED_BYTES <= FREE_PERSON_DAILY_EMBED_BYTES + FREE_EMBED_RESERVE_BYTES)
+        issue(
+          "FREE_DAILY_EMBED_BYTES",
+          `must be more than ${FREE_PERSON_DAILY_EMBED_BYTES + FREE_EMBED_RESERVE_BYTES} (one person's daily allowance plus the reserve for first syncs)`,
+        );
       if (env.NODE_ENV !== "production" && env.TURBOPUFFER_NAMESPACE_PREFIX === "lib_")
         issue(
           "TURBOPUFFER_NAMESPACE_PREFIX",
@@ -350,6 +413,15 @@ function envSchemaFor(forced?: Service) {
         );
       if (env.NODE_ENV !== "production" && isLiveStripeKey(env.STRIPE_SECRET_KEY))
         issue("STRIPE_SECRET_KEY", "a live Stripe key is only accepted with NODE_ENV=production");
+      if (
+        env.NODE_ENV === "production" &&
+        isTestStripeKey(env.STRIPE_SECRET_KEY) &&
+        env.STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION !== "1"
+      )
+        issue(
+          "STRIPE_SECRET_KEY",
+          "a Stripe test key is refused with NODE_ENV=production (set STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION=1 only for a staging copy)",
+        );
       const tasks = [env.TASKS_QUEUE, env.TASKS_INVOKER_SA];
       if (tasks.some(Boolean) && !(tasks.every(Boolean) && env.GCP_PROJECT_ID)) {
         issue(
@@ -396,6 +468,8 @@ export interface Config {
     /** Issuer of OAuth access tokens: the web public URL (root issuer, research option A). */
     issuer: string;
     apiKeyPepper: string;
+    /** OAUTH_KNOWN_PUBLISHERS: CIMD hosts whose client names the consent page trusts (N11). */
+    knownPublishers: string[];
   };
   turbopuffer: {
     apiKey: string;
@@ -489,6 +563,14 @@ function applyAliases(
 
 function isLiveStripeKey(key: string | undefined): boolean {
   return Boolean(key && /^(sk|rk)_live_/.test(key.trim()));
+}
+
+/**
+ * Anything that is not a live key counts as a test key, so a malformed key cannot slip
+ * past the production check (N9).
+ */
+function isTestStripeKey(key: string | undefined): boolean {
+  return Boolean(key?.trim()) && !isLiveStripeKey(key);
 }
 
 /**
@@ -602,6 +684,7 @@ export function parseConfig(
         if (e.BETTER_AUTH_SECRET) return derivePepper(e.BETTER_AUTH_SECRET);
         return notConfigured("API_KEY_PEPPER", service);
       },
+      knownPublishers: e.OAUTH_KNOWN_PUBLISHERS,
     },
     turbopuffer: e.TURBOPUFFER_API_KEY
       ? {

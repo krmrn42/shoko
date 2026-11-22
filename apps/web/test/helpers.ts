@@ -67,33 +67,42 @@ export async function setupDashboardTest() {
     return cookieOf(res);
   }
 
-  async function signIn(email: string): Promise<string> {
+  async function signIn(email: string, password = "a-long-test-password"): Promise<string> {
     const res = await auth.handler(
       new Request(`${WEB}/api/auth/sign-in/email`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Origin: WEB },
-        body: JSON.stringify({ email, password: "a-long-test-password" }),
+        body: JSON.stringify({ email, password }),
       }),
     );
     if (!res.ok) throw new Error(`sign-in failed: ${res.status} ${await res.text()}`);
     return cookieOf(res);
   }
 
-  /**
-   * Sign up through Better Auth and, by default, verify the email by opening the link it
-   * sent (that also signs in). `verified: false` signs in without verifying instead.
-   */
-  async function signUp(name: string, options: { verified?: boolean } = {}): Promise<Person> {
-    const email = `${name.toLowerCase()}-${randomBytes(3).toString("hex")}@example.test`;
+  /** Sign up through Better Auth without verifying: an account with no session (N1). */
+  async function signUpUnverified(
+    name: string,
+    password = "a-long-test-password",
+    email = `${name.toLowerCase()}-${randomBytes(3).toString("hex")}@example.test`,
+  ): Promise<string> {
     const res = await auth.handler(
       new Request(`${WEB}/api/auth/sign-up/email`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Origin: WEB },
-        body: JSON.stringify({ name, email, password: "a-long-test-password" }),
+        body: JSON.stringify({ name, email, password }),
       }),
     );
     if (!res.ok) throw new Error(`sign-up failed: ${res.status} ${await res.text()}`);
-    const cookie = options.verified === false ? await signIn(email) : await verifyEmail(email);
+    return email;
+  }
+
+  /**
+   * Sign up through Better Auth and verify the email by opening the link it sent, which
+   * also signs in (there is no session before verification, N1).
+   */
+  async function signUp(name: string): Promise<Person> {
+    const email = await signUpUnverified(name);
+    const cookie = await verifyEmail(email);
     const headers = new Headers({ cookie, origin: WEB });
     const session = await auth.api.getSession({ headers });
     return {
@@ -140,6 +149,7 @@ export async function setupDashboardTest() {
     verifyEmail,
     signIn,
     signUp,
+    signUpUnverified,
     join,
     acceptInvitation,
     ctxFor,

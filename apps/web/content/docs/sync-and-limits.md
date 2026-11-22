@@ -38,7 +38,7 @@ A changes-only sync picks up new and edited documents. Whether it also picks up 
 | Confluence | Pages archived or moved to the trash usually at the next sync. Others within a day.                                       |
 | Jira       | Within a day. Jira does not tell Shoko about deleted issues, so only the daily full sync removes them.                    |
 
-"Within a day" means: the deleted document stays searchable until the next full sync, at most 24 hours later. The same applies when someone loses access in the source, and to the new paths of pages under a page that was renamed or moved. The library's page shows the kind of each sync: **Full** or **Changes only**.
+"Within a day" means: the deleted document stays searchable until the next full sync, at most 24 hours later, as long as syncs succeed. A library whose sync fails, is paused or is blocked keeps its last index, searchable, until it syncs again or you delete it. The same applies when someone loses access in the source, and to the new paths of pages under a page that was renamed or moved. The library's page shows the kind of each sync: **Full** or **Changes only**.
 
 A full sync also runs at once when you add a library, replace its token, or press **Sync now** on a library that shows **Limit reached**.
 
@@ -57,6 +57,8 @@ If the source suddenly returns nothing for a library that had documents, Shoko k
 | Free plan size              | {{freeMb}} MB (100,000,000 bytes) of extracted text               |
 | Free plan libraries         | {{freeLibraries}}                                                 |
 | Free plan sync frequency    | Daily                                                             |
+| Free plan text indexed      | {{freeDailyMb}} MB a day (UTC) per person                         |
+| Free plan libraries added   | {{freeAddsPerDay}} a day (UTC) per person                         |
 | Largest document indexed    | 1 MB (1,000,000 bytes) of text                                    |
 | Tool calls                  | About 60 in a burst, then 1 per second, per person or agent       |
 | Tool calls per organization | About 300 in a burst, then 5 per second; 2 `grep` calls at a time |
@@ -65,7 +67,11 @@ If the source suddenly returns nothing for a library that had documents, Shoko k
 
 The free plan's {{freeMb}} MB and {{freeLibraries}} libraries belong to the person who created the organization: they are shared by all the free organizations that person created, not given again to each one.
 
-Free-plan indexing also shares a daily capacity across all free accounts. On a busy day it can run out; then free-plan syncs pause until 00:00 UTC with a note on the library, what is already indexed stays searchable, and the sync resumes by itself. Paid plans are not affected.
+On the free plan, each person may index up to {{freeDailyMb}} MB of text a day and add up to {{freeAddsPerDay}} libraries a day, across the free organizations they created. Days are UTC. Text indexed and libraries added stay counted for the day even if you delete the library, so deleting and re-adding a library does not start over. When your {{freeDailyMb}} MB are used, your free syncs pause until 00:00 UTC with a note on the library; what is already indexed stays searchable, and the sync resumes by itself.
+
+Free-plan indexing also shares a daily capacity across all free accounts. It is larger than one person's {{freeDailyMb}} MB, and part of it is kept for people starting their first sync of the day, so no single person can use it up. Only if many people index a lot on the same day can it run out; then free-plan syncs pause until 00:00 UTC with a note on the library, what is already indexed stays searchable, and the sync resumes by itself. Paid plans are not affected by either limit.
+
+Free-plan syncs also take turns: a free sync works for a few minutes at a time, then waits behind the other free libraries in line before it continues. A large first sync on the free plan can therefore take longer than on a paid plan. When the free plan's {{freeMb}} MB is full, a sync stops downloading new documents it could not add.
 
 Sizes are decimal: 1 MB is 1,000,000 bytes and 1 GB is 1,000,000,000 bytes.
 
@@ -107,7 +113,7 @@ If an answer looks out of date, check `last_synced_at` from `list_libraries`. Sh
 
 ## Deleting a library
 
-Owners and admins delete a library from its page by typing its name. Agents stop seeing it at once: it disappears from `list_libraries`, and calls that name it get `Library not found or not accessible`. Shoko then deletes its search index, its list of documents, its sync history and its stored token, usually within minutes (a sync that is running finishes its current step first). See [Security](/security).
+Owners and admins delete a library from its page by typing its name. Agents stop seeing it at once: it disappears from `list_libraries`, and calls that name it get `Library not found or not accessible`. Shoko then deletes its search index, its list of documents, its sync history and its stored token, usually within minutes. A sync that is running stops before it writes anything more, and nothing it does afterwards can bring the library back. See [Security](/security).
 
 ## Deleting an organization or your account
 

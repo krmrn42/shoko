@@ -11,6 +11,9 @@
  * indexes two small documents into the library (namespace `dev_lib_test-…`, deleted at the end)
  * and calls glob, grep, search and read over both the OAuth token and the API key.
  *
+ * The flow's throwaway address is marked verified directly in the database (an unverified
+ * account cannot sign in), so no inbox is needed.
+ *
  * E2E_CLEANUP=1 deletes what the run created afterwards (the user, its personal
  * organization with everything in it, and the registered OAuth client), pass or fail.
  * Use it against production (kb/infra.md "Verify a deploy").
@@ -39,6 +42,18 @@ try {
     http,
     webUrl: config.web.publicUrl,
     mcpUrl: config.mcp.publicUrl,
+    // An unverified account cannot sign in (security review N1). This script runs with the
+    // target's database, so it marks its own throwaway address verified there, as an
+    // operator would; it never reads anyone's inbox.
+    verifyEmail: async (email) => {
+      const updated = await db
+        .update(schema.users)
+        .set({ emailVerified: true })
+        .where(eq(schema.users.email, email))
+        .returning({ id: schema.users.id });
+      if (updated.length !== 1) throw new Error("the flow's sign-up created no account");
+      step("operator marked the throwaway address verified");
+    },
     log: step,
     // Sign-up sends a real verification email in production: Resend's test address accepts
     // it and reaches nobody (never a made-up domain, which would bounce and hurt the sender).

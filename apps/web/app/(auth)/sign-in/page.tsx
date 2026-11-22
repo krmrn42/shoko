@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { AuthFrame } from "@shoko/ui";
+import { AuthFrame, Notice } from "@shoko/ui";
 import { safeNext } from "@/lib/auth";
 import { first, toQueryString } from "@/lib/oauth";
 import { SignInForm } from "./sign-in-form";
@@ -24,6 +24,14 @@ export default async function SignInPage({
         </>
       }
     >
+      {first(params.deleted) === "1" ? (
+        <Notice title="Your account is deleted">
+          <p className="mt-1">
+            You are signed out. Organizations you were the only member of are being deleted with
+            their search indexes.
+          </p>
+        </Notice>
+      ) : null}
       <SignInForm next={next} />
       <p className="text-sm">
         <Link href="/forgot-password">Forgot password?</Link>

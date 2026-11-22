@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { finishOrganizationDeletion, organizationsBeingDeleted } from "@shoko/access";
 import { recordStorageSnapshot, SYNC_INTERVAL_MS } from "@shoko/billing";
 import type { Logger } from "@shoko/config/logger";
@@ -6,6 +6,7 @@ import { schema, type Database } from "@shoko/db";
 import { deleteExpiredCounters } from "@shoko/db/counters";
 import type { SyncJob } from "@shoko/jobs";
 import { deleteUnusedOAuthClients } from "./maintenance/oauth-clients";
+import { enforceNonPayment } from "./nonpayment";
 import { effectiveFrequency, isPaid } from "./sync/limits";
 
 /**
@@ -16,11 +17,15 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  *    the ones that have been stuck too long;
  * 3. write today's `usage_days` storage snapshot for every organization with libraries;
  * 4. re-ask for deletions that did not finish (the worker refused while a slice held the
- *    lease, or a direct local call was lost), so a `deleting` library never lingers;
+ *    lease, or a direct local call was lost), so a library whose deletion was requested
+ *    (`deletion_requested_at`, second security review N2) never lingers;
  * 5. finish organization deletions (security review H1): an organization whose deletion
  *    was requested is removed once none of its libraries is left;
  * 6. delete dynamically registered OAuth clients nobody approved within a day, and
- *    counter rows whose window is over, and expired entries of the revoked-token list.
+ *    counter rows whose window is over, and expired entries of the revoked-token list;
+ * 7. after a paid plan ended for non-payment (security review N7), withhold libraries over
+ *    the free allowance from the hide date and delete them from the delete date
+ *    (nonpayment.ts).
  */
 export interface TickDeps {
   db: Database;
@@ -43,6 +48,10 @@ export interface TickResult {
   oauthClientsDeleted: number;
   countersDeleted: number;
   revokedTokensDeleted: number;
+  /** N7: libraries withheld, made searchable again, and deleted for non-payment. */
+  librariesWithheld: number;
+  librariesRestored: number;
+  nonPaymentDeletions: number;
 }
 
 /** A freshly created library gets its initial sync from the dashboard; give it this long. */
@@ -51,7 +60,7 @@ const NEW_LIBRARY_GRACE_MS = 2 * 60_000;
 const STALL_EXTRA_MS = 10 * 60_000;
 /** Give up on a run that has made no progress for this long. */
 const ABANDON_AFTER_MS = 6 * 60 * 60_000;
-/** A library still `deleting` this long after its last change gets its deletion re-sent. */
+/** A library still not deleted this long after its deletion was requested gets it re-sent. */
 const DELETION_RETRY_MS = 10 * 60_000;
 
 export async function runTick(deps: TickDeps): Promise<TickResult> {
@@ -70,6 +79,9 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     oauthClientsDeleted: 0,
     countersDeleted: 0,
     revokedTokensDeleted: 0,
+    librariesWithheld: 0,
+    librariesRestored: 0,
+    nonPaymentDeletions: 0,
   };
   const paidCache = new Map<string, boolean>();
   const paid = async (org: string) => {
@@ -89,7 +101,8 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     .from(L)
     .where(
       and(
-        notInArray(L.status, ["deleting", "paused"]),
+        isNull(L.deletionRequestedAt),
+        ne(L.status, "paused"),
         or(
           lte(L.nextSyncAt, at),
           and(isNull(L.nextSyncAt), lt(L.createdAt, new Date(now() - NEW_LIBRARY_GRACE_MS))),
@@ -161,7 +174,7 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
         inArray(R.status, ["queued", "running"]),
         lt(R.updatedAt, stalledBefore),
         or(isNull(L.lockedUntil), lt(L.lockedUntil, at)),
-        sql`${L.status} <> 'deleting'`,
+        isNull(L.deletionRequestedAt),
       ),
     )
     .limit(deps.batch ?? 100);
@@ -176,7 +189,7 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
       await db
         .update(L)
         .set({ status: "error", lastError: message })
-        .where(eq(L.id, run.libraryId));
+        .where(and(eq(L.id, run.libraryId), isNull(L.deletionRequestedAt)));
       result.abandoned++;
       continue;
     }
@@ -212,9 +225,9 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
       .from(L)
       .where(
         and(
-          eq(L.status, "deleting"),
+          isNotNull(L.deletionRequestedAt),
           or(isNull(L.lockedUntil), lt(L.lockedUntil, at)),
-          lt(L.updatedAt, new Date(now() - DELETION_RETRY_MS)),
+          lt(L.deletionRequestedAt, new Date(now() - DELETION_RETRY_MS)),
         ),
       )
       .limit(deps.batch ?? 100);
@@ -233,8 +246,8 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
   for (const organizationId of await organizationsBeingDeleted(db, deps.batch ?? 100)) {
     await db
       .update(L)
-      .set({ status: "deleting" })
-      .where(and(eq(L.organizationId, organizationId), sql`${L.status} <> 'deleting'`));
+      .set({ status: "deleting", deletionRequestedAt: at })
+      .where(and(eq(L.organizationId, organizationId), isNull(L.deletionRequestedAt)));
     if (await finishOrganizationDeletion(db, organizationId)) result.organizationsDeleted++;
   }
 
@@ -252,6 +265,23 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     ).length;
   } catch (error) {
     deps.logger.error("tick housekeeping failed", { error });
+  }
+
+  // 7. Non-payment steps (N7).
+  try {
+    const np = await enforceNonPayment(
+      {
+        db,
+        logger: deps.logger,
+        ...(deps.enqueueDeletion ? { enqueueDeletion: deps.enqueueDeletion } : {}),
+      },
+      at,
+    );
+    result.librariesWithheld = np.withheld;
+    result.librariesRestored = np.restored;
+    result.nonPaymentDeletions = np.deletionsRequested;
+  } catch (error) {
+    deps.logger.error("tick non-payment step failed", { error });
   }
 
   return result;

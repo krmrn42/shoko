@@ -5,6 +5,8 @@
 **/*.tsbuildinfo
 .env
 .env.*
+# Credentials google-github-actions/auth writes into the workspace.
+gha-creds-*.json
 !.env.example
 .git
 .github

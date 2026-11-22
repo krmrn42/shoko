@@ -44,17 +44,18 @@ describe("GitHub delta", () => {
     expect(page.deltaCursor).toEqual(base);
   });
 
-  it("costs one conditional request when nothing was pushed", async () => {
+  it("costs one conditional request when nothing was pushed (two for a public library)", async () => {
     const { fetch, calls } = mockFetch(
+      on("GET", REPO, () => json({ default_branch: "main", private: false, visibility: "public" })),
       on("GET", `${REPO}/commits/main`, (call) =>
         call.headers["if-none-match"] === 'W/"e1"'
           ? new Response(null, { status: 304 })
           : json({ sha: "c1", commit: { tree: { sha: "t1" } } }),
       ),
     );
-    const c = createGithubConnector("github_public", { fetch });
+    const c = createGithubConnector("github", { fetch });
     // No ref configured: the branch comes from the cursor, so no default-branch lookup.
-    const page = await c.listChanges!(ctx({ repo: "acme/docs" }, null), since(base), null);
+    const page = await c.listChanges!(ctx({ repo: "acme/docs" }), since(base), null);
     expect(page).toEqual({
       upserts: [],
       deletes: [],
@@ -66,12 +67,19 @@ describe("GitHub delta", () => {
 
     // Without an ETag, an unchanged head is still one request.
     const page2 = await c.listChanges!(
-      ctx({ repo: "acme/docs" }, null),
+      ctx({ repo: "acme/docs" }),
       since({ ...base, etag: null }),
       null,
     );
     expect(page2).toMatchObject({ upserts: [], deletes: [] });
     expect(calls).toHaveLength(2);
+
+    // A public library first checks the repository is still public (security review I-9).
+    const pub = createGithubConnector("github_public", { fetch });
+    expect(await pub.listChanges!(ctx({ repo: "acme/docs" }, null), since(base), null)).toEqual(
+      page,
+    );
+    expect(calls.slice(2).map((call) => call.url.pathname)).toEqual([REPO, `${REPO}/commits/main`]);
   });
 
   it("diffs the old and new trees: changes, additions, removals, renames, and the listing's rules", async () => {

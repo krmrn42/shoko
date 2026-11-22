@@ -1,13 +1,17 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
-import { consumeCounter } from "@shoko/db/counters";
+import { consumeCounter, peekCounter } from "@shoko/db/counters";
+import { rateLimitKeyForIp } from "./client-ip";
+import { invitationBackoffKey } from "./email-delivery";
 
 /**
- * Abuse limits around accounts (security review H2), counted in Postgres so every instance
- * shares them (@shoko/db/counters).
+ * Abuse limits around accounts (security reviews H2, N5, N6), counted in Postgres so every
+ * instance shares them (@shoko/db/counters).
  */
 
-const HOUR = 60 * 60_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
 /** Emails Shoko sends unprompted to one address (verification, "you already have an
  * account"): at most this many per hour. */
@@ -41,39 +45,89 @@ export async function underResetLimit(db: Database, email: string): Promise<bool
   return allowed;
 }
 
-/** Sign-ups from one client address per hour (L6 decides which address that is). */
+// ---------------------------------------------------------------------------
+// Sign-up (H2, N6)
+// ---------------------------------------------------------------------------
+
+/** Sign-ups from one client address (an IPv6 /64) per hour. */
 export const SIGNUPS_PER_IP_PER_HOUR = 5;
-/** Sign-ups from everyone together per hour: a brake on scripted account farms. */
+/** The same while the global brake is on. */
+export const SIGNUPS_PER_IP_PER_HOUR_BRAKED = 1;
+/**
+ * Accounts created (or replaced) by everyone together per hour before the brake goes on.
+ * The brake never refuses everyone: it lowers the per-address rate to
+ * SIGNUPS_PER_IP_PER_HOUR_BRAKED, so a script cannot lock real people out by spending the
+ * global budget, and logs an alert line (at most once per BRAKE_ALERT_INTERVAL_MS).
+ */
 export const SIGNUPS_PER_HOUR = 200;
+const BRAKE_ALERT_INTERVAL_MS = 10 * MINUTE;
+const GLOBAL_KEY = "signup-global";
+
+export const TOO_MANY_SIGNUPS_FROM_NETWORK =
+  "Too many accounts were created from your network. Try again later.";
+
+export interface SignUpAttempt {
+  /** The client address (CLIENT_IP_HEADER); null when unknown. */
+  ip: string | null;
+  /**
+   * Whether this attempt creates an account (a new address, or a never-verified one that is
+   * replaced). Only these count towards the global brake.
+   */
+  createsAccount: boolean;
+  /** Called (at most every 10 minutes) when the brake is on; the caller logs an alert. */
+  onBrake?: (state: { perHour: number }) => void;
+}
 
 /**
- * Take a sign-up slot (security review H2): per client address when one is known, and
- * globally. Returns a user-facing refusal, or null when the sign-up may go ahead.
+ * Take a sign-up slot. Call it only for an attempt that passed validation (second security
+ * review N6: invalid attempts and attempts for addresses that already exist must not spend
+ * the global budget). Returns a user-facing refusal, or null when the sign-up may go ahead.
+ *
+ * The per-address limit counts every valid attempt, also for an address that already has a
+ * verified account: counting only attempts that create one would let a client tell which
+ * addresses are registered by watching its own allowance run out.
  */
-export async function signUpRefusal(db: Database, ip: string | null): Promise<string | null> {
-  if (ip) {
+export async function signUpRefusal(db: Database, attempt: SignUpAttempt): Promise<string | null> {
+  const global = await peekCounter(db, GLOBAL_KEY, HOUR);
+  const braked = global.count >= SIGNUPS_PER_HOUR;
+  const key = rateLimitKeyForIp(attempt.ip);
+  if (key) {
     const perIp = await consumeCounter(db, {
-      key: `signup-ip:${ip}`,
+      key: `signup-ip:${key}`,
       windowMs: HOUR,
-      max: SIGNUPS_PER_IP_PER_HOUR,
+      max: braked ? SIGNUPS_PER_IP_PER_HOUR_BRAKED : SIGNUPS_PER_IP_PER_HOUR,
     });
-    if (!perIp.allowed) return "Too many accounts were created from your network. Try again later.";
+    if (!perIp.allowed) return TOO_MANY_SIGNUPS_FROM_NETWORK;
   }
-  const global = await consumeCounter(db, {
-    key: "signup-global",
-    windowMs: HOUR,
-    max: SIGNUPS_PER_HOUR,
-  });
-  return global.allowed
-    ? null
-    : "Shoko is taking too many sign-ups right now. Try again in an hour.";
+  if (attempt.createsAccount) {
+    const taken = await consumeCounter(db, {
+      key: GLOBAL_KEY,
+      windowMs: HOUR,
+      max: SIGNUPS_PER_HOUR,
+    });
+    if (!taken.allowed && attempt.onBrake) {
+      const alert = await consumeCounter(db, {
+        key: "signup-brake-alert",
+        windowMs: BRAKE_ALERT_INTERVAL_MS,
+        max: 1,
+      });
+      if (alert.allowed) attempt.onBrake({ perHour: taken.count });
+    }
+  }
+  return null;
 }
+
+// ---------------------------------------------------------------------------
+// Organizations (H2)
+// ---------------------------------------------------------------------------
 
 /** How many organizations one person may create (that are not being deleted). */
 export const MAX_ORGANIZATIONS_PER_USER = 3;
 
+type Executor = Pick<Database, "select">;
+
 /** Organizations `userId` created that still exist and are not being deleted. */
-export async function organizationsCreatedBy(db: Database, userId: string): Promise<number> {
+export async function organizationsCreatedBy(db: Executor, userId: string): Promise<number> {
   const rows = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(schema.organizationStates)
@@ -84,4 +138,97 @@ export async function organizationsCreatedBy(db: Database, userId: string): Prom
       ),
     );
   return Number(rows[0]?.n ?? 0);
+}
+
+/**
+ * Record that `userId` created `organizationId`, unless that would exceed
+ * MAX_ORGANIZATIONS_PER_USER. Better Auth's `organizationLimit` check runs before the
+ * organization exists, so two concurrent creations could both pass it; this runs after,
+ * under a per-person advisory lock with the count re-read, so at most the limit of
+ * creations ever get their row. Returns false when the limit was already reached: the
+ * caller removes the organization it just made.
+ */
+export async function claimOrganizationSlot(
+  db: Database,
+  organizationId: string,
+  userId: string,
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`org-create:${userId}`}))`);
+    if ((await organizationsCreatedBy(tx, userId)) >= MAX_ORGANIZATIONS_PER_USER) return false;
+    await tx
+      .insert(schema.organizationStates)
+      .values({ organizationId, createdByUserId: userId })
+      .onConflictDoNothing();
+    return true;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Invitation emails (N5)
+// ---------------------------------------------------------------------------
+
+/** Invitation emails one address receives per day, from every sender together. */
+export const INVITATION_EMAILS_PER_RECIPIENT_PER_DAY = 3;
+/** Invitation emails one person sends. */
+export const INVITATION_EMAILS_PER_SENDER_PER_HOUR = 20;
+export const INVITATION_EMAILS_PER_SENDER_PER_DAY = 50;
+/** ...and while their account is younger than a day. */
+export const INVITATION_EMAILS_PER_NEW_SENDER_PER_DAY = 5;
+/** Invitation emails one organization sends. */
+export const INVITATION_EMAILS_PER_ORG_PER_HOUR = 20;
+export const INVITATION_EMAILS_PER_ORG_PER_DAY = 50;
+/**
+ * Invitation emails from everyone together per minute. Resend's default rate is 2 emails a
+ * second per account; this keeps invitations to a quarter of it, so the rest is left for
+ * verification and password-reset emails.
+ */
+export const INVITATION_EMAILS_PER_MINUTE = 30;
+
+export type InvitationEmailRefusal =
+  "organization-backoff" | "sender" | "organization" | "busy" | "recipient";
+
+export interface InvitationEmail {
+  to: string;
+  senderId: string;
+  /** When the sender's account was created. */
+  senderCreatedAt: Date;
+  organizationId: string;
+  now?: Date;
+}
+
+/**
+ * Take one invitation email from every budget it counts against, or say which one is used
+ * up (the invitation is then created without an email; the inviter shares the link). The
+ * sender's and the organization's budgets are taken before the recipient's, so a sender
+ * who is over their own limit cannot use up what an address may receive from others.
+ */
+export async function invitationEmailRefusal(
+  db: Database,
+  invitation: InvitationEmail,
+): Promise<InvitationEmailRefusal | null> {
+  const now = invitation.now ?? new Date();
+  const backoff = await peekCounter(
+    db,
+    invitationBackoffKey(invitation.organizationId),
+    MINUTE,
+    now,
+  );
+  if (backoff.count > 0) return "organization-backoff";
+  const young = now.getTime() - invitation.senderCreatedAt.getTime() < DAY;
+  const take = (key: string, windowMs: number, max: number) =>
+    consumeCounter(db, { key, windowMs, max, now }).then((r) => r.allowed);
+  const sender = `invite-sender:${invitation.senderId}`;
+  const org = `invite-org:${invitation.organizationId}`;
+  if (!(await take(`${sender}:hour`, HOUR, INVITATION_EMAILS_PER_SENDER_PER_HOUR))) return "sender";
+  const perDay = young
+    ? INVITATION_EMAILS_PER_NEW_SENDER_PER_DAY
+    : INVITATION_EMAILS_PER_SENDER_PER_DAY;
+  if (!(await take(`${sender}:day`, DAY, perDay))) return "sender";
+  if (!(await take(`${org}:hour`, HOUR, INVITATION_EMAILS_PER_ORG_PER_HOUR))) return "organization";
+  if (!(await take(`${org}:day`, DAY, INVITATION_EMAILS_PER_ORG_PER_DAY))) return "organization";
+  if (!(await take("invite-global", MINUTE, INVITATION_EMAILS_PER_MINUTE))) return "busy";
+  const to = `invite-to:${invitation.to.trim().toLowerCase()}`;
+  if (!(await take(to, DAY, INVITATION_EMAILS_PER_RECIPIENT_PER_DAY))) return "recipient";
+  return null;
 }

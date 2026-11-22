@@ -3,9 +3,10 @@
  * the index's validation and dedupe rules, hash/bytes agreement, the embedding model
  * recorded per library (D13), and the embedding provider's rate limit.
  */
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Connector, SourceDocument } from "@shoko/connectors";
+import { createLogger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
 import {
@@ -72,6 +73,7 @@ function realIndex() {
     },
     deleteDocuments: (l, ids) => inner.deleteDocuments(l, ids),
     deleteLibrary: (l) => inner.deleteLibrary(l),
+    libraryExists: (l) => inner.libraryExists(l),
   };
   return { index, client, results };
 }
@@ -84,9 +86,13 @@ describe("sync engine against the real search index", () => {
     source.pageSize = 10;
     source.put("good", "fine content");
     source.put("empty-path", "content", "v1", "");
-    source.put("long-path", "content", "v1", `${"a/".repeat(2100)}x.md`);
+    source.put("long-path", "content", "v1", `${"secret-customer-dir/".repeat(210)}x.md`);
     const { index } = realIndex();
-    const deps = engineDeps(db, source, { index });
+    const lines: string[] = [];
+    const deps = engineDeps(db, source, {
+      index,
+      logger: createLogger("worker", "warn", {}, (l) => lines.push(l)),
+    });
 
     expect((await runSyncSlice(deps, req(lib))).outcome).toBe("succeeded");
     expect([...(await manifest(lib.id)).keys()]).toEqual(["good"]);
@@ -96,6 +102,11 @@ describe("sync engine against the real search index", () => {
       .where(eq(schema.syncRuns.libraryId, lib.id));
     expect(run).toMatchObject({ documentsAdded: 1, documentsSkipped: 2 });
     expect((await library(lib.id)).status).toBe("ready");
+    // The log names the skipped documents by hash, never by path or source id (I-2).
+    const skipped = lines.map((l) => JSON.parse(l)).filter((l) => l.message === "document skipped");
+    expect(skipped).toHaveLength(2);
+    expect(skipped[0]).toMatchObject({ pathHash: expect.stringMatching(/^[0-9a-f]{16}$/) });
+    expect(lines.join("\n")).not.toMatch(/secret-customer-dir|long-path|empty-path/);
   });
 
   it("sends each source id once per upsert when a connector yields it twice", async () => {
@@ -285,7 +296,7 @@ describe("deletion while syncing", () => {
     source.onList = () =>
       db
         .update(schema.libraries)
-        .set({ status: "deleting" })
+        .set({ status: "deleting", deletionRequestedAt: new Date() })
         .where(eq(schema.libraries.id, lib.id));
     const deps = engineDeps(db, source);
     expect((await runSyncSlice(deps, req(lib))).outcome).toBe("gone");
@@ -349,11 +360,14 @@ describe("sizing and scheduling under the rate limit", () => {
 describe("tick", () => {
   it("re-sends a deletion that did not finish, once the lease is free", async () => {
     const org = await makeOrg(db);
-    const lib = await makeLibrary(db, org, { status: "deleting" });
-    const fresh = await makeLibrary(db, org, { status: "deleting" });
-    await db.execute(
-      sql`UPDATE libraries SET updated_at = now() - interval '11 minutes' WHERE id = ${lib.id}`,
-    );
+    const lib = await makeLibrary(db, org, {
+      status: "deleting",
+      deletionRequestedAt: new Date(Date.now() - 11 * 60_000),
+    });
+    const fresh = await makeLibrary(db, org, {
+      status: "deleting",
+      deletionRequestedAt: new Date(),
+    });
     const sent: string[] = [];
     const result = await runTick({
       db,

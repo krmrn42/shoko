@@ -1,5 +1,6 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { changePassword, updateProfile } from "@/lib/dashboard/account";
 import {
@@ -58,7 +59,12 @@ export async function deleteOrgAction(_prev: ActionResult | null, form: FormData
     (ctx) => deleteOrganization(ctx, str(form, "confirmation")),
     { refresh: false },
   );
-  if (result.ok) redirect("/app");
+  if (result.ok) {
+    // The dashboard layout (sidebar) would keep the deleted organization's name from the
+    // router cache; drop it so /app renders with the organization the session moved to.
+    revalidatePath("/app", "layout");
+    redirect("/app");
+  }
   return result;
 }
 

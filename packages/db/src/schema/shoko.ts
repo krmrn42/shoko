@@ -71,7 +71,9 @@ export const libraryStatus = pgEnum("library_status", [
   "ready",
   "error",
   "paused",
-  "deleting", // namespace deletion in progress; invisible to agents
+  // Display only: set with `libraries.deletion_requested_at`, which is what every check
+  // reads (second security review N2).
+  "deleting",
   // The plan's storage cap stopped the last sync from adding or growing documents.
   // Deletions and shrinking updates were applied; what is indexed stays searchable.
   "limit_reached",
@@ -254,10 +256,30 @@ export const libraries = pgTable(
      */
     deltaState: jsonb("delta_state").$type<Record<string, unknown>>(),
     lastError: text("last_error"),
+    /**
+     * Second security review N2: when someone asked for this library to be deleted (the
+     * dashboard's library deletion, or its organization's). The only source of truth for
+     * "being deleted": access checks, lists, billing sums, the tick and the worker's
+     * deletion all key on it. Written only by deletion requests, never by the sync engine,
+     * so a running sync cannot undo it. `status` is set to `deleting` alongside, for display.
+     */
+    deletionRequestedAt: timestamp("deletion_requested_at", { withTimezone: true }),
     /** Lease so overlapping syncs cannot run even after queue retries (hosting doc 3.5). */
     lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    /**
+     * Who holds the lease (N2, I-5): a random token per holder (sync slice or deletion).
+     * Every lease renewal, release and index write of a slice is conditional on it.
+     */
+    lockToken: text("lock_token"),
     /** When the last manual sync ("Sync now") was accepted; the cooldown counts from it. */
     manualSyncAt: timestamp("manual_sync_at", { withTimezone: true }),
+    /**
+     * Security review N7: not searchable since then, because the paid plan ended for
+     * non-payment and this library is over the free allowance (set and cleared by the
+     * worker's tick; cleared when the organization pays again). `@shoko/access` leaves it
+     * out of every read; the tick deletes it at the 30-day step.
+     */
+    withheldForNonpaymentAt: timestamp("withheld_for_nonpayment_at", { withTimezone: true }),
     createdByUserId: text("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -268,6 +290,9 @@ export const libraries = pgTable(
     unique("libraries_id_org_uq").on(t.id, t.organizationId),
     unique("libraries_org_name_uq").on(t.organizationId, t.name),
     index("libraries_next_sync_idx").on(t.nextSyncAt),
+    index("libraries_deletion_requested_idx")
+      .on(t.deletionRequestedAt)
+      .where(sql`deletion_requested_at IS NOT NULL`),
     check(
       "libraries_credential_key_id_ck",
       sql`(${t.credentialCiphertext} IS NULL) = (${t.credentialKeyId} IS NULL)`,
@@ -460,8 +485,27 @@ export const subscriptions = pgTable(
     /** The subscription ends at `cancel_at` and the organization returns to free. */
     cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
     cancelAt: timestamp("cancel_at", { withTimezone: true }),
+    /**
+     * Security review I-7: when the subscription ended (Stripe's `ended_at`), so the final
+     * partial day can still be reported after the row has gone back to free.
+     */
+    endedAt: timestamp("ended_at", { withTimezone: true }),
     /** When the subscription went past due; syncing stops after the grace period. */
     pastDueSince: timestamp("past_due_since", { withTimezone: true }),
+    /**
+     * Security review N7: the first failed payment of the current delinquency. Unlike
+     * `past_due_since` it survives a cancellation for non-payment, because the 14- and
+     * 30-day steps count from it. Cleared once the subscription is active again.
+     */
+    paymentFailedAt: timestamp("payment_failed_at", { withTimezone: true }),
+    /**
+     * N7: the subscription ended because it was not paid (Stripe cancelled it after failed
+     * payments or a dispute, or left it `unpaid`). Libraries over the free allowance then
+     * stop being searchable and are later deleted. Null for a voluntary cancellation.
+     */
+    endedForNonpaymentAt: timestamp("ended_for_nonpayment_at", { withTimezone: true }),
+    /** N7: the owners were emailed about that ending (once). */
+    nonpaymentNoticeSentAt: timestamp("nonpayment_notice_sent_at", { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -470,6 +514,28 @@ export const subscriptions = pgTable(
     uniqueIndex("subscriptions_stripe_customer_uq").on(t.stripeCustomerId),
     uniqueIndex("subscriptions_stripe_subscription_uq").on(t.stripeSubscriptionId),
   ],
+);
+
+/**
+ * Paid Stripe invoices that collected usage (security review N7): renewal, threshold and
+ * final invoices with an amount, not the Checkout invoice (`subscription_create`, which
+ * only carries the $5 paid in advance). Their count per organization sets the spending
+ * limit's tier ($50, then $500 after one, then the maximum after three). One row per
+ * invoice, so a repeated `invoice.paid` counts once; kept across subscriptions, so an
+ * organization that subscribes again keeps its history.
+ */
+export const billingPaidInvoices = pgTable(
+  "billing_paid_invoices",
+  {
+    stripeInvoiceId: text("stripe_invoice_id").primaryKey(),
+    organizationId: orgId(),
+    stripeSubscriptionId: text("stripe_subscription_id"),
+    billingReason: text("billing_reason"),
+    amountPaidCents: integer("amount_paid_cents").notNull(),
+    paidAt: timestamp("paid_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("billing_paid_invoices_org_idx").on(t.organizationId)],
 );
 
 /**

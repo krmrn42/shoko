@@ -61,3 +61,19 @@ export function sanitizeError(error: unknown, depth = 0): SanitizedError | strin
   if (e.cause !== undefined && depth < MAX_DEPTH) out.cause = sanitizeError(e.cause, depth + 1);
   return out;
 }
+
+/**
+ * A log-safe copy of any field value (second review, I-2): Errors sanitised, strings
+ * redacted, objects and arrays walked to a small depth and size; numbers, booleans and null
+ * kept as they are.
+ */
+export function sanitizeValue(value: unknown, depth = 0): unknown {
+  if (value instanceof Error) return sanitizeError(value);
+  if (typeof value === "string") return redactText(value);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= MAX_DEPTH) return "[object]";
+  if (Array.isArray(value)) return value.slice(0, 50).map((v) => sanitizeValue(v, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [key, v] of Object.entries(value).slice(0, 50)) out[key] = sanitizeValue(v, depth + 1);
+  return out;
+}

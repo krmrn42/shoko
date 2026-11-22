@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, like, lte, ne, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, like, lte, sql } from "drizzle-orm";
 import {
   DEFAULT_SPEND_CEILING_CENTS,
   FREE_TIER,
@@ -11,14 +11,19 @@ import {
   applyCheckout,
   billableBytes,
   calendarMonthWindow,
+  ceilingTier,
   closedDays,
+  countPaidUsageInvoices,
   dailyUnits,
+  effectiveCeilingCents,
   effectiveFrequency,
   formatBytes,
   freePoolUsage,
+  librariesOverFreeAllowance,
   loadBillingState,
   projectWindow,
   remainingDays,
+  tierCondition,
   usageCents,
   windowFor,
   type BillingState,
@@ -78,7 +83,7 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
   const libs = await ctx.db
     .select({ id: L.id, name: L.name, storedBytes: L.storedBytes, syncFrequency: L.syncFrequency })
     .from(L)
-    .where(and(eq(L.organizationId, orgId), ne(L.status, "deleting")))
+    .where(and(eq(L.organizationId, orgId), isNull(L.deletionRequestedAt)))
     .orderBy(sql`${L.storedBytes} desc`, L.name);
 
   const window = paid ? windowFor(row, now) : calendarMonthWindow(now);
@@ -141,7 +146,16 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     dailyUnits: todayUnits,
     remainingDays: remainingDays(window, now),
   });
-  const ceilingCents = paid ? (row?.spendCeilingCents ?? null) : null;
+  // N7: the limit in force is the owner's, capped by the tier the payment history allows.
+  const tier = ceilingTier(await countPaidUsageInvoices(ctx.db, orgId));
+  const ownerCeilingCents = row?.spendCeilingCents ?? null;
+  const ceilingCents = paid ? effectiveCeilingCents(ownerCeilingCents, tier.paidInvoices) : null;
+  // N7: after an ending for non-payment, which libraries are over the free plan (names
+  // only of those this viewer may see, L4).
+  const nonPaymentOver =
+    state.nonPayment?.ended && row?.endedForNonpaymentAt
+      ? await librariesOverFreeAllowance(ctx.db, orgId, row.endedForNonpaymentAt)
+      : null;
 
   return {
     canManage: me.can("billing.manage"),
@@ -156,6 +170,10 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     accruedCents: usageCents(accrued),
     projection,
     ceilingCents,
+    /** The owner's own limit (may be above `ceilingCents` while the tier caps it). */
+    ownerCeilingCents,
+    /** N7: the highest limit allowed now, and when it rises. */
+    ceilingTier: { ...tier, condition: tierCondition(tier) },
     minimumCents: PAID_MINIMUM_CENTS,
     limits: FREE_TIER,
     prices: PRICE_CENTS_PER_GB_MONTH,
@@ -164,6 +182,15 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
       storedBytes: pool?.storedBytes ?? storedBytes,
       projectedCents: projection.cents,
       ceilingCents,
+      now,
+      ...(nonPaymentOver
+        ? {
+            overFreePlan: {
+              count: nonPaymentOver.length,
+              names: nonPaymentOver.filter((l) => visible(l.id)).map((l) => l.name),
+            },
+          }
+        : {}),
     }),
   };
 }
@@ -174,14 +201,35 @@ export function billingNotices(input: {
   storedBytes: number;
   projectedCents: number;
   ceilingCents: number | null;
+  now?: Date;
+  /** N7: after an ending for non-payment, the libraries over the free plan. */
+  overFreePlan?: { count: number; names: string[] };
 }): Notice[] {
   const { state } = input;
+  const now = input.now ?? new Date();
   const notices: Notice[] = [];
   const date = (d: Date) =>
     d.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
   const free = formatBytes(FREE_TIER.maxStoredBytes);
+  const schedule = state.nonPayment;
+  const unpaidSteps = () =>
+    schedule && !schedule.ended
+      ? ` If it stays unpaid and the paid plan ends, libraries over the free plan stop being searchable on ${date(schedule.hideAt)} and are deleted on ${date(schedule.deleteAt)}.`
+      : "";
 
   if (state.plan === "free") {
+    if (schedule?.ended) {
+      const over = input.overFreePlan ?? { count: 0, names: [] };
+      const which = over.names.length ? ` (${over.names.join(", ")})` : "";
+      const n = over.count === 1 ? "1 library" : `${over.count} libraries`;
+      notices.push({
+        tone: "error",
+        title: "The paid plan ended because payment failed.",
+        body: over.count
+          ? `${n} over the free plan${which} ${now >= schedule.hideAt ? (over.count === 1 ? "is no longer searchable" : "are no longer searchable") : `${over.count === 1 ? "stops" : "stop"} being searchable on ${date(schedule.hideAt)}`} and ${over.count === 1 ? "is" : "are"} deleted on ${date(schedule.deleteAt)}. Upgrade again before then to keep ${over.count === 1 ? "it" : "them"}, or delete libraries until the rest fits in the free plan.`
+          : "Everything fits in the free plan, so nothing is withheld or deleted.",
+      });
+    }
     if (input.storedBytes > FREE_TIER.maxStoredBytes) {
       notices.push({
         tone: "error",
@@ -195,13 +243,13 @@ export function billingNotices(input: {
     notices.push({
       tone: "error",
       title: "Payment failed. Libraries do not sync.",
-      body: SUSPENDED_MESSAGE,
+      body: `${SUSPENDED_MESSAGE}${unpaidSteps()}`,
     });
   } else if (state.graceEndsAt) {
     notices.push({
       tone: "error",
       title: "Payment failed.",
-      body: `Update the card in Manage billing by ${date(state.graceEndsAt)}, or syncing stops. Search keeps working.`,
+      body: `Update the card in Manage billing by ${date(state.graceEndsAt)}, or syncing stops. Search keeps working.${unpaidSteps()}`,
     });
   }
   if (input.ceilingCents !== null) {
@@ -319,6 +367,13 @@ export async function setSpendCeiling(ctx: DashboardContext, dollarsText: string
     });
   }
   const cents = dollars * 100;
+  // N7: a new paid organization's limit is capped until it has paid for usage.
+  const tier = ceilingTier(await countPaidUsageInvoices(ctx.db, ctx.actor.organizationId));
+  if (cents > tier.maxCents) {
+    throw new ValidationError({
+      ceiling: `The limit can be at most $${(tier.maxCents / 100).toLocaleString("en")} ${tierCondition(tier)}. Then you can raise it.`,
+    });
+  }
   const S = schema.subscriptions;
   await ctx.db
     .insert(S)

@@ -8,10 +8,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { and, eq, isNull } from "drizzle-orm";
-import { authServerMetadata, resetTokenState } from "@shoko/auth";
+import { authServerMetadata, disconnectEverythingAfterReset, resetTokenState } from "@shoko/auth";
 import { RESET_REQUESTS_PER_ADDRESS_PER_HOUR } from "@shoko/auth/limits";
 import { createTokenVerifier } from "@shoko/auth/verify";
 import { schema } from "@shoko/db";
+import { createAgent, createApiKey } from "../lib/dashboard/agents";
 import { setupDashboardTest, WEB } from "./helpers";
 
 let h: Awaited<ReturnType<typeof setupDashboardTest>>;
@@ -187,7 +188,7 @@ describe("setting the new password", () => {
 
     const ok = await post("/reset-password", { token, newPassword: NEW_PASSWORD });
     expect(ok.status).toBe(200);
-    expect(await ok.json()).toEqual({ status: true });
+    expect(await ok.json()).toEqual({ status: true, disconnectToken: expect.any(String) });
 
     // Every session is gone; the old cookie no longer works.
     expect(await sessionsOf(person.userId)).toEqual([]);
@@ -243,7 +244,7 @@ describe("setting the new password", () => {
 
     const token = await requestToken(person.email);
     const res = await post("/reset-password", { token, newPassword: NEW_PASSWORD });
-    expect(await res.json()).toEqual({ status: true });
+    expect(await res.json()).toEqual({ status: true, disconnectToken: expect.any(String) });
     expect(await sessionsOf(person.userId)).toEqual([]);
 
     const consentsAfter = await h.db
@@ -267,12 +268,25 @@ describe("setting the new password", () => {
     expect(refreshed.status).toBe(200);
   });
 
-  it("verifies an unverified address and disconnects what it approved before", async () => {
-    const person = await h.signUp("Squatted", { verified: false });
+  it("verifies an unverified address and revokes what it set up before", async () => {
+    // Since N1 an unverified account has no session, so it cannot connect anything; an
+    // account from before that rule could. Make one: connect, then mark it unverified.
+    const person = await h.signUp("Squatted");
     const client = await connectClient(person.headers.get("cookie")!);
+    const agent = await createAgent(h.ctxFor(person), { name: "squatter-bot" });
+    const key = await createApiKey(h.ctxFor(person), agent.id);
+    await h.db
+      .update(schema.users)
+      .set({ emailVerified: false })
+      .where(eq(schema.users.id, person.userId));
     const token = await requestToken(person.email);
     const res = await post("/reset-password", { token, newPassword: NEW_PASSWORD });
-    expect(await res.json()).toEqual({ status: true, agentsDisconnected: true });
+    expect(await res.json()).toEqual({
+      status: true,
+      agentsDisconnected: true,
+      disconnectToken: expect.any(String),
+    });
+    await expect(verifier().verifyApiKey(key.key)).rejects.toThrow();
 
     const [user] = await h.db
       .select({ verified: schema.users.emailVerified })
@@ -287,5 +301,44 @@ describe("setting the new password", () => {
     ).toEqual([]);
     await expect(verifier().verifyAccessToken(client.accessToken)).rejects.toThrow();
     expect((await client.refresh()).status).toBe(400);
+  });
+});
+
+describe("disconnecting everything after a reset (I-8)", () => {
+  it("the success page's token disconnects every agent and revokes the account's keys, once", async () => {
+    const person = await h.signUp("Compromised");
+    const client = await connectClient(person.headers.get("cookie")!);
+    const agent = await createAgent(h.ctxFor(person), { name: "bot" });
+    const key = await createApiKey(h.ctxFor(person), agent.id);
+    await verifier().verifyApiKey(key.key);
+
+    const token = await requestToken(person.email);
+    const res = await post("/reset-password", { token, newPassword: NEW_PASSWORD });
+    const { disconnectToken } = (await res.json()) as { disconnectToken: string };
+    // Nothing is disconnected until the person asks.
+    await verifier().verifyAccessToken(client.accessToken);
+
+    expect(await disconnectEverythingAfterReset(h.db, disconnectToken)).toEqual({
+      oauth: 2,
+      apiKeys: 1,
+    });
+    await expect(verifier().verifyAccessToken(client.accessToken)).rejects.toThrow();
+    expect((await client.refresh()).status).toBe(400);
+    await expect(verifier().verifyApiKey(key.key)).rejects.toThrow();
+    // Single use, and unknown tokens do nothing.
+    expect(await disconnectEverythingAfterReset(h.db, disconnectToken)).toBe(false);
+    expect(await disconnectEverythingAfterReset(h.db, "made-up")).toBe(false);
+  });
+
+  it("the token expires after 15 minutes", async () => {
+    const person = await h.signUp("Slow");
+    const token = await requestToken(person.email);
+    const res = await post("/reset-password", { token, newPassword: NEW_PASSWORD });
+    const { disconnectToken } = (await res.json()) as { disconnectToken: string };
+    await h.db
+      .update(schema.verifications)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where(eq(schema.verifications.value, person.userId));
+    expect(await disconnectEverythingAfterReset(h.db, disconnectToken)).toBe(false);
   });
 });

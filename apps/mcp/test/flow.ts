@@ -18,6 +18,12 @@ export interface FlowOptions {
   mcpUrl: string;
   /** Redirect URI registered for the test client (never actually called). */
   redirectUri?: string;
+  /**
+   * Make `email` verified, as its owner would by opening the link the web app emailed
+   * (security review N1: an unverified account cannot sign in). Tests read the link from an
+   * email sink (`emailSink()`); the local e2e script from the web app's console log.
+   */
+  verifyEmail: (email: string) => Promise<void>;
   log?: (step: string, detail?: unknown) => void;
   /**
    * The sign-up address for a random label. Defaults to `flow-<label>@example.test`, which is
@@ -25,6 +31,29 @@ export interface FlowOptions {
    * accepts mail without reaching a person (e2e:live uses Resend's `delivered+…@resend.dev`).
    */
   email?: (label: string) => string;
+}
+
+/**
+ * Collects the emails the web app sends (pass `sendEmail` to createAuth) and opens the
+ * newest verification link sent to an address, as its owner would.
+ */
+export function emailSink() {
+  const outbox: Array<{ to: string; subject: string; text: string }> = [];
+  return {
+    outbox,
+    sendEmail: async (message: { to: string; subject: string; text: string }) => {
+      outbox.push(message);
+    },
+    verifier: (http: Http) => async (email: string) => {
+      const link = outbox
+        .filter((m) => m.to === email)
+        .flatMap((m) => m.text.match(/https?:\/\/\S+\/verify-email\S+/g) ?? [])
+        .pop();
+      assert(link, `no verification email to ${email}`);
+      const res = await http(link, { redirect: "manual" });
+      assert(res.status < 400, `verify-email ${res.status}`);
+    },
+  };
 }
 
 export class CookieJar {
@@ -235,8 +264,9 @@ export async function runOAuthFlow(opts: FlowOptions) {
   });
   assert(signUp.ok, `sign-up ${signUp.status}: ${await signUp.clone().text()}`);
   const user = (await json<{ user: { id: string } }>(signUp, "sign-up")).user;
-  // Sign-up does not sign in (security review H2/L3); an unverified account may sign in and
-  // approve a client (it just cannot add libraries).
+  // Sign-up does not sign in (security review H2/L3), and an unverified account has no
+  // session at all (N1): verify first, then sign in.
+  await opts.verifyEmail(email);
   const signIn = await http(`${webUrl}/api/auth/sign-in/email`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: webUrl },

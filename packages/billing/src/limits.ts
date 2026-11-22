@@ -1,9 +1,15 @@
-import { and, asc, eq, gte, lte, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gte, isNull, lte, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
 import {
   BILLING_DAYS_PER_MONTH,
   FREE_TIER,
+  MAX_BILLING_THRESHOLD_CENTS,
+  MAX_SPEND_CEILING_CENTS,
+  NONPAYMENT_DELETE_DAYS,
+  NONPAYMENT_HIDE_DAYS,
+  NONPAYMENT_MIN_NOTICE_DAYS,
   PAST_DUE_GRACE_DAYS,
+  SPEND_CEILING_TIERS,
   effectiveFrequency,
   formatBytes,
   type SyncFrequency,
@@ -24,6 +30,13 @@ import { freePoolLibraries } from "./free-allowance";
  */
 export type SubscriptionRow = typeof schema.subscriptions.$inferSelect;
 
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+/**
+ * A database handle or an open transaction: the sync engine re-reads the limits inside a
+ * transaction that holds the pool's storage lock (second security review N10).
+ */
+export type DbOrTx = Database | Tx;
+
 export interface BillingState {
   /** The plan in force now. */
   plan: "free" | "paid";
@@ -32,6 +45,59 @@ export interface BillingState {
   syncSuspended: boolean;
   /** When syncing stops if the failed payment is not fixed (past due only). */
   graceEndsAt: Date | null;
+  /**
+   * N7: the non-payment steps. Past due: what happens if Stripe ends the subscription
+   * unpaid (`ended` false). Ended for non-payment: the steps in force (`ended` true).
+   */
+  nonPayment: NonPaymentSchedule | null;
+}
+
+export interface NonPaymentSchedule {
+  ended: boolean;
+  /** Libraries over the free allowance stop being searchable. */
+  hideAt: Date;
+  /** ... and are deleted. */
+  deleteAt: Date;
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+const later = (a: Date, b: Date) => (a > b ? a : b);
+
+/**
+ * Security review N7. After a paid plan ends for non-payment, libraries over the free
+ * allowance stop being searchable 14 days after the first failed payment and are deleted
+ * after 30, but never before the plan ended, and deletion never less than 7 days after it
+ * (the owners are emailed when it ends). While payment is only failing, the same dates are
+ * what the dashboard warns about.
+ */
+export function nonPaymentSchedule(
+  row: Pick<
+    SubscriptionRow,
+    "plan" | "state" | "pastDueSince" | "paymentFailedAt" | "endedForNonpaymentAt"
+  > | null,
+): NonPaymentSchedule | null {
+  if (!row) return null;
+  if (row.endedForNonpaymentAt && row.plan === "free") {
+    const ended = row.endedForNonpaymentAt;
+    const base = row.paymentFailedAt ?? ended;
+    return {
+      ended: true,
+      hideAt: later(new Date(base.getTime() + NONPAYMENT_HIDE_DAYS * DAY_MS), ended),
+      deleteAt: later(
+        new Date(base.getTime() + NONPAYMENT_DELETE_DAYS * DAY_MS),
+        new Date(ended.getTime() + NONPAYMENT_MIN_NOTICE_DAYS * DAY_MS),
+      ),
+    };
+  }
+  const failed = row.paymentFailedAt ?? row.pastDueSince;
+  if (isPaidRow(row) && row.state === "past_due" && failed) {
+    return {
+      ended: false,
+      hideAt: new Date(failed.getTime() + NONPAYMENT_HIDE_DAYS * DAY_MS),
+      deleteAt: new Date(failed.getTime() + NONPAYMENT_DELETE_DAYS * DAY_MS),
+    };
+  }
+  return null;
 }
 
 const GRACE_MS = PAST_DUE_GRACE_DAYS * 24 * 60 * 60_000;
@@ -51,11 +117,12 @@ export function billingStateFromRow(row: SubscriptionRow | null, now: Date): Bil
     row,
     syncSuspended: graceEndsAt !== null && graceEndsAt <= now,
     graceEndsAt,
+    nonPayment: nonPaymentSchedule(row),
   };
 }
 
 export async function loadBillingState(
-  db: Database,
+  db: DbOrTx,
   organizationId: string,
   now: Date = new Date(),
 ): Promise<BillingState> {
@@ -78,9 +145,75 @@ export function windowFor(row: SubscriptionRow | null, now: Date): BillingWindow
   );
 }
 
+// ---------------------------------------------------------------------------
+// Spending-limit tiers (security review N7)
+// ---------------------------------------------------------------------------
+
+type Selectable = Pick<Database, "select">;
+
+/** Invoices that collected usage the organization has paid (`billing_paid_invoices`). */
+export async function countPaidUsageInvoices(
+  db: Selectable,
+  organizationId: string,
+): Promise<number> {
+  const P = schema.billingPaidInvoices;
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(P)
+    .where(eq(P.organizationId, organizationId));
+  return row?.n ?? 0;
+}
+
+export interface CeilingTier {
+  /** Paid invoices that collected usage so far. */
+  paidInvoices: number;
+  /** The highest limit that may be in force now, in cents. */
+  maxCents: number;
+  /** The next tier, or null at the top. */
+  next: { paidInvoices: number; maxCents: number } | null;
+}
+
+export function ceilingTier(paidInvoices: number): CeilingTier {
+  let current: (typeof SPEND_CEILING_TIERS)[number] = SPEND_CEILING_TIERS[0];
+  let next: (typeof SPEND_CEILING_TIERS)[number] | null = null;
+  for (const tier of SPEND_CEILING_TIERS) {
+    if (paidInvoices >= tier.paidInvoices) current = tier;
+    else {
+      next = tier;
+      break;
+    }
+  }
+  return {
+    paidInvoices,
+    maxCents: current.maxCents,
+    next: next ? { paidInvoices: next.paidInvoices, maxCents: next.maxCents } : null,
+  };
+}
+
+/**
+ * The spending limit in force: the owner's (none set counts as the maximum), but never
+ * above the tier the organization's payment history allows.
+ */
+export function effectiveCeilingCents(ownerCents: number | null, paidInvoices: number): number {
+  return Math.min(ownerCents ?? MAX_SPEND_CEILING_CENTS, ceilingTier(paidInvoices).maxCents);
+}
+
+/** The Stripe billing threshold for an organization with this payment history (N7). */
+export function billingThresholdCents(paidInvoices: number): number {
+  return Math.min(ceilingTier(paidInvoices).maxCents, MAX_BILLING_THRESHOLD_CENTS);
+}
+
+/** "until the first monthly invoice is paid" / "until 3 monthly invoices are paid". */
+export function tierCondition(tier: CeilingTier): string | null {
+  if (!tier.next) return null;
+  return tier.next.paidInvoices === 1
+    ? "until the first monthly invoice is paid"
+    : `until ${tier.next.paidInvoices} monthly invoices are paid`;
+}
+
 /** Weighted GB-days of the days already closed in the window. */
 export async function accruedUnits(
-  db: Database,
+  db: DbOrTx,
   organizationId: string,
   window: BillingWindow,
   now: Date,
@@ -128,14 +261,25 @@ export function freeCapMessage(notAddedCount: number, shared = false): string {
   return `The free plan's ${formatBytes(FREE_TIER.maxStoredBytes)} of indexed text is full ${shared ? "across the free organizations created by the same person" : "for your organization"}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} To make room, delete a library or narrow this one to fewer repositories, projects, spaces or teams, or upgrade to a paid plan. The next sync adds what fits.`;
 }
 
+export const WITHHELD_MESSAGE =
+  "The paid plan ended because payment failed, and this library is over the free plan, so it is not searchable and does not sync. Upgrade again in Billing to keep it, before it is deleted.";
+
 export const SUSPENDED_MESSAGE = `Payment failed more than ${PAST_DUE_GRACE_DAYS} days ago, so libraries do not sync. Everything indexed stays searchable. Update the card in Billing to sync again.`;
 
-export function ceilingMessage(ceilingCents: number, notAddedCount: number): string {
-  return `Adding more to this library would take your organization over its monthly spending limit of $${(ceilingCents / 100).toFixed(2)}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} Raise the limit in Billing, or delete a library or narrow this one, to index the rest. The next sync adds what fits.`;
+export function ceilingMessage(
+  ceilingCents: number,
+  notAddedCount: number,
+  tierLimited: CeilingTier | null = null,
+): string {
+  const condition = tierLimited ? tierCondition(tierLimited) : null;
+  const raise = condition
+    ? `A new paid organization's limit is at most $${(ceilingCents / 100).toFixed(0)} ${condition}; then it can be raised in Billing. Until then, delete a library or narrow this one to index the rest.`
+    : "Raise the limit in Billing, or delete a library or narrow this one, to index the rest.";
+  return `Adding more to this library would take your organization over its monthly spending limit of $${(ceilingCents / 100).toFixed(2)}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} ${raise} The next sync adds what fits.`;
 }
 
 export async function loadOrgLimits(
-  db: Database,
+  db: DbOrTx,
   organizationId: string,
   libraryId: string,
   now: Date = new Date(),
@@ -148,8 +292,14 @@ export async function loadOrgLimits(
     const pool = await freePoolLibraries(db, organizationId);
     const position = pool.findIndex((l) => l.id === libraryId);
     const shared = new Set(pool.map((l) => l.organizationId)).size > 1;
-    const blocked =
-      position >= FREE_TIER.maxLibraries
+    // N7: a library withheld after a non-payment ending does not sync either.
+    const [self] = await db
+      .select({ withheld: schema.libraries.withheldForNonpaymentAt })
+      .from(schema.libraries)
+      .where(eq(schema.libraries.id, libraryId));
+    const blocked = self?.withheld
+      ? WITHHELD_MESSAGE
+      : position >= FREE_TIER.maxLibraries
         ? `The free plan includes ${FREE_TIER.maxLibraries} libraries${shared ? " across the free organizations created by the same person" : ""}, and this is library number ${position + 1}. Upgrade, or delete a library, to sync it.`
         : null;
     return {
@@ -167,16 +317,17 @@ export async function loadOrgLimits(
   const libs = await db
     .select({ id: L.id, storedBytes: L.storedBytes, syncFrequency: L.syncFrequency })
     .from(L)
-    .where(and(eq(L.organizationId, organizationId), ne(L.status, "deleting")))
+    .where(and(eq(L.organizationId, organizationId), isNull(L.deletionRequestedAt)))
     .orderBy(asc(L.createdAt), asc(L.id));
   const others = libs.filter((l) => l.id !== libraryId);
   const otherLibrariesBytes = others.reduce((s, l) => s + l.storedBytes, 0);
 
   const blocked = billing.syncSuspended ? SUSPENDED_MESSAGE : null;
-  const ceiling = billing.row?.spendCeilingCents ?? null;
-  if (ceiling == null) {
-    return { plan: "paid", maxOrgBytes: null, otherLibrariesBytes, capMessage: () => "", blocked };
-  }
+  // N7: the owner's limit, but never above what the payment history allows.
+  const tier = ceilingTier(await countPaidUsageInvoices(db, organizationId));
+  const ownerCeiling = billing.row?.spendCeilingCents ?? null;
+  const ceiling = effectiveCeilingCents(ownerCeiling, tier.paidInvoices);
+  const tierLimited = ceiling < (ownerCeiling ?? MAX_SPEND_CEILING_CENTS) ? tier : null;
 
   // Projected invoice for the period: closed days so far, plus every remaining day at
   // today's sizes. If the period ends before today closes, today belongs to the next
@@ -199,7 +350,7 @@ export async function loadOrgLimits(
     plan: "paid",
     maxOrgBytes: otherLibrariesBytes + allowance,
     otherLibrariesBytes,
-    capMessage: (n) => ceilingMessage(ceiling, n),
+    capMessage: (n) => ceilingMessage(ceiling, n, tierLimited),
     blocked,
   };
 }

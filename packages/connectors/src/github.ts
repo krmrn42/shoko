@@ -83,6 +83,19 @@ interface CompareFile {
   previous_filename?: string;
 }
 
+/** `GET /repos/{owner}/{repo}`, the fields Shoko reads. */
+interface RepoInfo {
+  default_branch: string;
+  private?: boolean;
+  /** "public", "private" or "internal" (GitHub Enterprise). */
+  visibility?: string;
+}
+
+/** Public, by both fields GitHub reports (either one marking it otherwise counts). */
+function isPublicRepo(info: RepoInfo): boolean {
+  return info.private !== true && (info.visibility === undefined || info.visibility === "public");
+}
+
 interface TreeEntry {
   path: string;
   mode: string;
@@ -232,20 +245,38 @@ export function createGithubConnector(
     return (await res.json()) as T;
   }
 
-  async function resolveHead(http: HttpClient, ctx: ConnectorContext) {
-    const repo = repoOf(ctx);
-    const base = `/repos/${repo.owner}/${repo.name}`;
-    let branch = stringSetting(ctx.config, "ref") ?? repo.refHint;
-    if (!branch) {
-      const info = await getJson<{ default_branch: string }>(
-        http,
-        ctx,
-        base,
-        repo,
-        `The repository ${slug(repo)}`,
+  function repoInfo(http: HttpClient, ctx: ConnectorContext, repo: Repo) {
+    return getJson<RepoInfo>(
+      http,
+      ctx,
+      `/repos/${repo.owner}/${repo.name}`,
+      repo,
+      `The repository ${slug(repo)}`,
+    );
+  }
+
+  /**
+   * Second security review I-9: a public library re-checks, at the start of every listing
+   * and every delta, that the repository is still public. Without it, a repository made
+   * private later would keep syncing whenever Shoko's own GITHUB_TOKEN can read it.
+   * Nothing is listed or fetched when it is not.
+   */
+  async function assertStillPublic(http: HttpClient, ctx: ConnectorContext, repo: Repo) {
+    const info = await repoInfo(http, ctx, repo);
+    if (!isPublicRepo(info)) {
+      throw new ConnectorError(
+        "forbidden",
+        `${slug(repo)} is no longer public on GitHub, so Shoko stopped syncing it and added nothing from it. What was indexed while it was public stays searchable until you delete the library. To keep syncing it, delete this library and add the repository as a private GitHub library with a token.`,
+        { detail: `visibility ${info.visibility ?? (info.private ? "private" : "unknown")}` },
       );
-      branch = info.default_branch;
     }
+    return info;
+  }
+
+  async function resolveHead(http: HttpClient, ctx: ConnectorContext, known?: RepoInfo) {
+    const repo = repoOf(ctx);
+    let branch = stringSetting(ctx.config, "ref") ?? repo.refHint;
+    if (!branch) branch = (known ?? (await repoInfo(http, ctx, repo))).default_branch;
     const head = await headCommit(http, ctx, repo, branch, null);
     if (head === "not_modified") throw new Error("unreachable: no ETag was sent");
     return { repo, branch, ...head };
@@ -485,22 +516,15 @@ export function createGithubConnector(
 
     async validate(ctx) {
       const http = client(ctx);
-      const { repo } = await resolveHead(http, ctx);
-      if (isPublic) {
-        const info = await getJson<{ private?: boolean }>(
-          http,
-          ctx,
-          `/repos/${repo.owner}/${repo.name}`,
-          repo,
-          `The repository ${slug(repo)}`,
+      const repo = repoOf(ctx);
+      const info = isPublic ? await repoInfo(http, ctx, repo) : undefined;
+      if (info && !isPublicRepo(info)) {
+        throw new ConnectorError(
+          "config",
+          `${slug(repo)} is private. Add it as a private GitHub library with a token instead.`,
         );
-        if (info.private) {
-          throw new ConnectorError(
-            "config",
-            `${slug(repo)} is private. Add it as a private GitHub library with a token instead.`,
-          );
-        }
       }
+      await resolveHead(http, ctx, info);
     },
 
     async list(ctx, cursor): Promise<ListPage> {
@@ -515,7 +539,8 @@ export function createGithubConnector(
           etag: c.etag ?? null,
         }) satisfies GithubDelta;
       if (!state) {
-        const head = await resolveHead(http, ctx);
+        const info = isPublic ? await assertStillPublic(http, ctx, repo) : undefined;
+        const head = await resolveHead(http, ctx, info);
         const { docs, queue } = await listTree(http, ctx, repo, head.branch, head.tree, "");
         const at = { branch: head.branch, commit: head.commit, tree: head.tree, etag: head.etag };
         return {
@@ -538,6 +563,7 @@ export function createGithubConnector(
     async listChanges(ctx, since): Promise<ChangesPage | DeltaUnavailable> {
       const http = client(ctx);
       const repo = repoOf(ctx);
+      if (isPublic) await assertStillPublic(http, ctx, repo);
       const base = since.cursor as Partial<GithubDelta> | null;
       if (!base?.commit || !base.branch) return { unavailable: "no base commit recorded" };
       const configured = stringSetting(ctx.config, "ref") ?? repo.refHint;

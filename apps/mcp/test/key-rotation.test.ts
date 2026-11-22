@@ -15,7 +15,7 @@ import { createLogger } from "@shoko/config/logger";
 import { schema } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
 import { createMcpApp } from "../src/app";
-import { decodeJwt, runOAuthFlow, type Http } from "./flow";
+import { decodeJwt, emailSink, runOAuthFlow, type Http } from "./flow";
 
 const WEB = "http://web.test";
 const MCP = "http://localhost:3997";
@@ -29,7 +29,8 @@ const config = parseConfig({
   WEB_PUBLIC_URL: WEB,
   MCP_PUBLIC_URL: MCP,
 });
-const auth = createAuth({ config, db: t.db, nextjs: false });
+const email = emailSink();
+const auth = createAuth({ config, db: t.db, nextjs: false, sendEmail: email.sendEmail });
 const asMetadata = oauthProviderAuthServerMetadata(auth);
 const oidcMetadata = oauthProviderOpenIdConfigMetadata(auth);
 const http: Http = async (url, init) => {
@@ -54,17 +55,27 @@ const mcpApp = createMcpApp({
 
 describe("signing key rotation", () => {
   it("signs with a new key once the old one is due, and still accepts the old one", async () => {
-    const first = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const first = await runOAuthFlow({
+      http,
+      webUrl: WEB,
+      mcpUrl: MCP,
+      verifyEmail: email.verifier(http),
+    });
     const oldKid = decodeJwtHeader(first.accessToken).kid;
     // The key reached its rotation date (Better Auth set expires_at = created + 90 days).
     const keys = await t.db.select().from(schema.jwkss);
     expect(keys).toHaveLength(1);
-    expect(keys[0]!.expiresAt!.getTime() - keys[0]!.createdAt.getTime()).toBe(
-      90 * 24 * 60 * 60_000,
-    );
+    // created_at and expires_at are stamped separately, so allow a second between them.
+    const lifetime = keys[0]!.expiresAt!.getTime() - keys[0]!.createdAt.getTime();
+    expect(Math.abs(lifetime - 90 * 24 * 60 * 60_000)).toBeLessThan(1000);
     await t.db.execute(sql`UPDATE jwkss SET expires_at = now() - interval '1 second'`);
 
-    const second = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const second = await runOAuthFlow({
+      http,
+      webUrl: WEB,
+      mcpUrl: MCP,
+      verifyEmail: email.verifier(http),
+    });
     const newKid = decodeJwtHeader(second.accessToken).kid;
     expect(newKid).not.toBe(oldKid);
     expect(await t.db.select().from(schema.jwkss)).toHaveLength(2);

@@ -1,17 +1,21 @@
 /**
- * Pricing arithmetic, mirrored exactly by the Stripe price (see setup.ts).
+ * Pricing arithmetic, mirrored exactly by the two Stripe prices (see setup.ts).
  *
  * The meter counts weighted GB-days: each UTC day, every library's highest stored size
  * that day in GB (10^9 bytes) times its frequency weight (daily 1, hourly 1.6, live 2.4).
- * The Stripe price is graduated:
+ * A period costs (security review N7):
  *
- * - tier 1, the first 30 units: a flat $5.00 (the monthly minimum, charged even at zero);
- * - tier 2, every unit above 30: 16.666666666667 cents ($5 / 30 at Stripe's 12-decimal
- *   limit).
+ * - the minimum, a licensed $5.00 price billed in advance: Checkout charges the first
+ *   period's at once, each renewal invoice charges the next period's, and a subscription
+ *   that ends is not charged another;
+ * - usage, a metered graduated price billed after the period: the first 30 units at $0
+ *   (the minimum pays for them), every unit above 30 at 16.666666666667 cents ($5 / 30 at
+ *   Stripe's 12-decimal limit), rounded to the cent once per invoice line.
  *
- * So 1 GB at daily sync for a 30-day period is exactly $5.00, and a bill is
- * max($5, units x $5/30), rounded to the cent once per invoice line. There is no free
- * allowance on a paid plan: the minimum already pays for the first 30 GB-days.
+ * So 1 GB at daily sync for a 30-day period is exactly $5.00 ($5.00 in advance, $0.00 of
+ * usage), and a period costs max($5, units x $5/30). There is no free allowance on a paid
+ * plan: the minimum already pays for the first 30 GB-days, and it is charged once per
+ * period, never twice.
  *
  * Periods are Stripe's monthly periods (28 to 31 days). A UTC day is billed in the period
  * in which it closes (its next midnight), so every day is billed exactly once.
@@ -49,11 +53,22 @@ export function dailyUnits(storedBytes: number, frequency: SyncFrequency): numbe
   return (billableBytes(storedBytes, frequency) / BYTES_PER_GB) * frequencyWeight(frequency);
 }
 
-/** What a period's invoice line comes to for `units`, in cents: the graduated Stripe price. */
-export function invoiceCents(units: number): number {
+/**
+ * The usage line of a period's invoice for `units`, in cents: the metered graduated price
+ * (first 30 units at $0, billed after the period).
+ */
+export function usageLineCents(units: number): number {
   const u = Math.max(0, units);
-  if (u <= MINIMUM_UNITS) return PAID_MINIMUM_CENTS;
-  return PAID_MINIMUM_CENTS + Math.round((u - MINIMUM_UNITS) * UNIT_PRICE_CENTS);
+  if (u <= MINIMUM_UNITS) return 0;
+  return Math.round((u - MINIMUM_UNITS) * UNIT_PRICE_CENTS);
+}
+
+/**
+ * What a period costs in all for `units`, in cents: the $5 minimum (charged in advance)
+ * plus its usage line (charged after it).
+ */
+export function invoiceCents(units: number): number {
+  return PAID_MINIMUM_CENTS + usageLineCents(units);
 }
 
 /** Usage cost without the minimum, unrounded cents (per-library "cost so far"). */

@@ -31,16 +31,14 @@ export default async function AcceptInvitationPage({
   }
 
   // Security review H2: only a verified address that matches the invitation can accept it.
+  // Since N1 an unverified account has no session; this stays as a second line.
   if (!session.user.emailVerified) {
     return (
       <AuthFrame title="Verify your email first">
         <p className="text-sm">
           Open the link we sent to {session.user.email} to verify it, then open this invitation
-          again. You can send the link again from the dashboard.
+          again.
         </p>
-        <Link href="/app" className="text-sm">
-          Go to the dashboard
-        </Link>
       </AuthFrame>
     );
   }

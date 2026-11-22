@@ -20,7 +20,7 @@ import { schema } from "@shoko/db";
 import { fixtures, setupTestDatabase } from "@shoko/db/testing";
 import { runTick } from "../../worker/src/tick";
 import { createMcpApp } from "../src/app";
-import { decodeJwt, runOAuthFlow, type Http } from "./flow";
+import { decodeJwt, emailSink, runOAuthFlow, type Http } from "./flow";
 
 const WEB = "http://web.test";
 const MCP = "http://localhost:3996";
@@ -35,7 +35,8 @@ const config = parseConfig({
   WEB_PUBLIC_URL: WEB,
   MCP_PUBLIC_URL: MCP,
 });
-const auth = createAuth({ config, db: t.db, nextjs: false });
+const email = emailSink();
+const auth = createAuth({ config, db: t.db, nextjs: false, sendEmail: email.sendEmail });
 const asMetadata = oauthProviderAuthServerMetadata(auth);
 const oidcMetadata = oauthProviderOpenIdConfigMetadata(auth);
 const http: Http = async (url, init) => {
@@ -95,10 +96,20 @@ beforeEach(async () => {
 
 describe("revocation after key rotation", () => {
   it("revokes a token signed with the rotated-away key, and a token signed with the new one", async () => {
-    const before = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const before = await runOAuthFlow({
+      http,
+      webUrl: WEB,
+      mcpUrl: MCP,
+      verifyEmail: email.verifier(http),
+    });
     // The key reaches its rotation date; the next token is signed with a new key.
     await t.db.execute(sql`UPDATE jwkss SET expires_at = now() - interval '1 second'`);
-    const after = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const after = await runOAuthFlow({
+      http,
+      webUrl: WEB,
+      mcpUrl: MCP,
+      verifyEmail: email.verifier(http),
+    });
     expect(kid(after.accessToken)).not.toBe(kid(before.accessToken));
     expect(await mcpStatus(before.refreshedAccessToken)).toBe(200);
 
@@ -143,7 +154,12 @@ describe("revocation after key rotation", () => {
 
 describe("an organization being deleted", () => {
   it("refuses its OAuth access tokens and agent API keys at once", async () => {
-    const flow = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const flow = await runOAuthFlow({
+      http,
+      webUrl: WEB,
+      mcpUrl: MCP,
+      verifyEmail: email.verifier(http),
+    });
     const agent = await fixtures(t.db).agent(flow.organizationId, "bot");
     const { key } = await createAgentApiKey(t.db, config.auth.apiKeyPepper, {
       organizationId: flow.organizationId,
@@ -193,7 +209,12 @@ describe("revoked-token list", () => {
     await t.db
       .insert(schema.oauthRevokedAccessTokens)
       .values({ jti: "expired-3", clientId: "c", expiresAt: new Date(now - 1_000) });
-    const flow = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const flow = await runOAuthFlow({
+      http,
+      webUrl: WEB,
+      mcpUrl: MCP,
+      verifyEmail: email.verifier(http),
+    });
     await revoke(flow.revocationEndpoint!, {
       token: flow.refreshedAccessToken,
       client_id: flow.clientId,
