@@ -7,6 +7,9 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
  * the worker. The library id is bound as additional data, so a ciphertext copied to
  * another library does not decrypt.
  */
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
+
 export interface EncryptionKey {
   key: Buffer;
   keyId: string;
@@ -18,8 +21,8 @@ export function encryptCredential(
   { key, keyId }: EncryptionKey,
 ) {
   if (key.length !== 32) throw new Error("encryption key must be 32 bytes");
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const iv = randomBytes(IV_BYTES);
+  const cipher = createCipheriv("aes-256-gcm", key, iv, { authTagLength: TAG_BYTES });
   cipher.setAAD(Buffer.from(libraryId, "utf8"));
   const data = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
   return { ciphertext: Buffer.concat([iv, cipher.getAuthTag(), data]), keyId };
@@ -33,10 +36,16 @@ export function decryptCredential(
 ): string {
   const match = keys.find((k) => k.keyId === keyId);
   if (!match) throw new Error(`no encryption key with id ${keyId}`);
-  const decipher = createDecipheriv("aes-256-gcm", match.key, ciphertext.subarray(0, 12));
+  // Security review I6: without a pinned tag length, GCM accepts a truncated tag (as short
+  // as 4 bytes), which makes a forged ciphertext far cheaper to find. Only 16-byte tags.
+  if (ciphertext.length < IV_BYTES + TAG_BYTES) throw new Error("credential ciphertext too short");
+  const decipher = createDecipheriv("aes-256-gcm", match.key, ciphertext.subarray(0, IV_BYTES), {
+    authTagLength: TAG_BYTES,
+  });
   decipher.setAAD(Buffer.from(libraryId, "utf8"));
-  decipher.setAuthTag(ciphertext.subarray(12, 28));
-  return Buffer.concat([decipher.update(ciphertext.subarray(28)), decipher.final()]).toString(
-    "utf8",
-  );
+  decipher.setAuthTag(ciphertext.subarray(IV_BYTES, IV_BYTES + TAG_BYTES));
+  return Buffer.concat([
+    decipher.update(ciphertext.subarray(IV_BYTES + TAG_BYTES)),
+    decipher.final(),
+  ]).toString("utf8");
 }
