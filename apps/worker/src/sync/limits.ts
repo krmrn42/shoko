@@ -15,11 +15,18 @@ export interface OrgLimits {
   maxOrgBytes: number | null;
   /** Stored bytes of the organization's other libraries. */
   otherLibrariesBytes: number;
-  /** User-facing reason when `maxOrgBytes` is hit. */
-  capMessage: string;
+  /**
+   * User-facing message for a sync that left `notAdded` new or grown documents out because
+   * of `maxOrgBytes` (the library ends `limit_reached`).
+   */
+  capMessage: (notAdded: number) => string;
   /** Null when this library may sync; otherwise why not. */
   blocked: string | null;
 }
+
+const notAdded = (n: number) => `${n} new or grown document${n === 1 ? "" : "s"}`;
+const STILL_APPLIED =
+  "Everything already indexed stays searchable, and deletions and changes that fit are still applied.";
 
 export async function isPaid(db: Database, organizationId: string): Promise<boolean> {
   const [sub] = await db
@@ -76,13 +83,20 @@ export async function loadLimits(
       plan: "free",
       maxOrgBytes: FREE_TIER.maxStoredBytes,
       otherLibrariesBytes,
-      capMessage: `Your organization reached the free plan's ${FREE_TIER.maxStoredBytes / 1024 / 1024} MB of indexed text. Shoko indexed what fit and stopped. Upgrade, or remove libraries, to index the rest.`,
+      capMessage: (n) =>
+        `The free plan's ${FREE_TIER.maxStoredBytes / 1024 / 1024} MB of indexed text is full for your organization, so this sync did not add ${notAdded(n)}. ${STILL_APPLIED} To make room, delete a library or narrow this one to fewer repositories, projects, spaces or teams, or upgrade to a paid plan. The next sync adds what fits.`,
       blocked,
     };
   }
 
   if (sub?.ceiling == null) {
-    return { plan: "paid", maxOrgBytes: null, otherLibrariesBytes, capMessage: "", blocked: null };
+    return {
+      plan: "paid",
+      maxOrgBytes: null,
+      otherLibrariesBytes,
+      capMessage: () => "",
+      blocked: null,
+    };
   }
   // Monthly cost so far from the other libraries; the remainder of the ceiling buys bytes
   // for this library at its own price.
@@ -92,12 +106,14 @@ export async function loadLimits(
     0,
   );
   const price = PRICE_CENTS_PER_GB_MONTH[self?.syncFrequency ?? "daily"];
-  const allowance = Math.max(0, ((sub.ceiling - otherCents) / price) * GB);
+  const ceiling = sub.ceiling;
+  const allowance = Math.max(0, ((ceiling - otherCents) / price) * GB);
   return {
     plan: "paid",
     maxOrgBytes: otherLibrariesBytes + Math.floor(allowance),
     otherLibrariesBytes,
-    capMessage: `This library would take your organization over its monthly spending limit of $${(sub.ceiling / 100).toFixed(2)}. Shoko indexed what fit and stopped. Raise the limit in Billing to index the rest.`,
+    capMessage: (n) =>
+      `Adding more to this library would take your organization over its monthly spending limit of $${(ceiling / 100).toFixed(2)}, so this sync did not add ${notAdded(n)}. ${STILL_APPLIED} Raise the limit in Billing, or delete a library or narrow this one, to index the rest. The next sync adds what fits.`,
     blocked: null,
   };
 }

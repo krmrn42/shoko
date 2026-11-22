@@ -52,6 +52,11 @@ describe("tick", () => {
     });
     await makeLibrary(db, org, { nextSyncAt: new Date(Date.now() + 60_000) });
     await makeLibrary(db, org, { nextSyncAt: new Date(0), status: "paused" });
+    // At the storage cap it still syncs daily, so deletions at the source are applied.
+    const full = await makeLibrary(db, org, {
+      nextSyncAt: new Date(Date.now() - 1000),
+      status: "limit_reached",
+    });
 
     const jobs: SyncJob[] = [];
     const deps = {
@@ -61,11 +66,12 @@ describe("tick", () => {
       sliceBudgetMs: 900_000,
     };
     const result = await runTick(deps);
-    expect(result.enqueued).toBe(2);
+    expect(result.enqueued).toBe(3);
     expect(jobs.map((j) => [j.libraryId, j.trigger]).sort()).toEqual(
       [
         [due.id, "scheduled"],
         [old.id, "initial"],
+        [full.id, "scheduled"],
       ].sort(),
     );
     const next = (await library(due.id))!.nextSyncAt!.getTime() - Date.now();

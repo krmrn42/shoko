@@ -418,6 +418,28 @@ describe("service behaviour", () => {
     }
   });
 
+  it("lists and searches a library at its storage limit and says some documents are missing", async () => {
+    await t.db
+      .update(schema.libraries)
+      .set({ status: "limit_reached", lastSyncedAt: new Date() })
+      .where(eq(schema.libraries.id, ids.handbook));
+    try {
+      const list = await call(p.member, "list_libraries", {});
+      expect(list.text).toContain('"status": "limit_reached"');
+      const res = await call(p.member, "grep", { pattern: "^Install" });
+      expect(res.isError).toBe(false);
+      expect(res.text).toContain("handbook:docs/setup.md:3:Install with pnpm.");
+      expect(res.text).toContain(
+        "Note: handbook reached its plan's storage limit; some new or changed documents are not indexed.",
+      );
+    } finally {
+      await t.db
+        .update(schema.libraries)
+        .set({ status: "ready" })
+        .where(eq(schema.libraries.id, ids.handbook));
+    }
+  });
+
   it("hides internal errors and reports them per library", async () => {
     toolErrors.length = 0;
     tp.failNext("query", new Error("socket hang up at lib_secret"));

@@ -27,7 +27,7 @@ Open the library in the dashboard and read the last error. The usual causes:
 - The token does not cover the content: a fine-grained GitHub token without the repository selected, or a Notion integration that pages were never shared with.
 - Atlassian: the site address is wrong, or the email is not the account that created the token.
 - The organization requires approval for the token and it is still pending.
-- The free plan is full, or the organization has more libraries than the free plan holds. See [Sync and limits](/docs/sync-and-limits).
+- The organization has more libraries than the free plan holds. See [Sync and limits](/docs/sync-and-limits). A full free plan does not fail a sync; the library shows **Limit reached** instead.
 - The source returned no documents, so Shoko kept the existing index. Check the token's access.
 
 Fix the cause, then press **Sync now** on the library's page. Replacing a token starts a sync by itself. Until a sync succeeds, agents can still search what was indexed before.
@@ -38,7 +38,7 @@ Fix the cause, then press **Sync now** on the library's page. Replacing a token 
 - It may have been skipped: binaries, lockfiles, vendored, build and generated files, and documents over 1 MB of text are not indexed. See the source page.
 - Try `grep` for exact strings, or `glob` to see whether the path is there. Paths are case-sensitive.
 - `semantic` mode can miss exact names. Use `hybrid` (the default) or `keyword`.
-- On the free plan, content beyond the size limit is not indexed, and once the limit is reached later changes and deletions may not be picked up.
+- The library may show **Limit reached**: the free plan's size limit (or a paid plan's spending limit) is used up, so new documents and changes that make a document larger are not indexed until there is room. Deletions and other changes are still picked up. See [Sync and limits](/docs/sync-and-limits).
 
 ## A tool says it was rate limited
 
