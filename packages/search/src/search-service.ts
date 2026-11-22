@@ -42,7 +42,9 @@ export interface SearchLimits {
   queryTimeoutMs: number;
   /**
    * Budget for app-side regex evaluation of one grep call, shared by all its libraries
-   * (`grepLibraries`); matching stops there and returns what it found (N4).
+   * (`grepLibraries`): worker time actually spent matching, not time spent waiting for a
+   * worker (that is capped by the pool, line-matcher.ts). Matching stops there and returns
+   * what it found (N4, F3).
    */
   regexTimeoutMs: number;
   /**
@@ -96,8 +98,13 @@ export interface GrepResult {
   matches: GrepMatch[];
   /** More matches exist than were returned (or not every candidate chunk was scanned). */
   truncated: boolean;
-  /** Matching hit the time budget; matches are those found before it. */
+  /**
+   * Not every candidate line was checked; matches are those found before matching
+   * stopped: the call's time budget ran out, or (`busy`) it waited too long for a worker.
+   */
   stopped: boolean;
+  /** With `stopped`: the matching pool was busy, not the time budget used up. */
+  busy: boolean;
   /** Lines longer than `grepLineChars` that were matched only in their first part. */
   clippedLines: number;
 }
@@ -109,7 +116,16 @@ export interface GrepOptions {
   context?: number;
   /** Time budget of the whole grep call; a fresh `regexTimeoutMs` budget when absent. */
   budget?: GrepBudget;
+  /**
+   * The organization the grep runs for, from the authenticated principal (never from tool
+   * input): the matching pool queues fairly between organizations and limits each one's
+   * matching time. Scripts and tests may leave it out (`UNATTRIBUTED_ORGANIZATION`).
+   */
+  organization?: string;
 }
+
+/** Organization key for grep calls made outside a tool call (scripts, tests). */
+export const UNATTRIBUTED_ORGANIZATION = "unattributed";
 
 export type SearchMode = "keyword" | "semantic" | "hybrid";
 
@@ -324,7 +340,8 @@ export function createSearchService(options: SearchServiceOptions): SearchServic
         // Pieces of one very long line can match separately; leave room to dedupe.
         maxMatches: limit * 2 + 10,
         maxLineChars: limits.grepLineChars,
-        deadline: budget.deadline(),
+        budget,
+        organization: opts.organization ?? UNATTRIBUTED_ORGANIZATION,
       });
 
       // doc_id -> line number -> text, from every chunk we hold (neighbours added below).
@@ -428,6 +445,7 @@ export function createSearchService(options: SearchServiceOptions): SearchServic
         matches,
         truncated: more,
         stopped: found.stopped,
+        busy: found.busy,
         clippedLines: found.clippedLines,
       };
     },
@@ -630,14 +648,16 @@ export async function fanOut<L, T>(
 }
 
 /**
- * grep several libraries with ONE time budget for the whole call (N4): every library's
- * matching ends by the same deadline, however many libraries there are.
+ * grep several libraries with ONE time budget for the whole call (N4): all the libraries
+ * together spend at most `regexTimeoutMs` of worker time matching, however many there are.
+ * `organization` is required here: this is the tool's path, and the pool's fairness and
+ * per-organization limits depend on it.
  */
 export async function grepLibraries<L extends { id: string }>(
   service: SearchService,
   libraries: L[],
   pattern: string,
-  options: Omit<GrepOptions, "budget"> = {},
+  options: Omit<GrepOptions, "budget" | "organization"> & { organization: string },
 ): Promise<Settled<L, GrepResult>[]> {
   const budget = createGrepBudget(service.limits.regexTimeoutMs);
   return fanOut(libraries, (library) => service.grep(library.id, pattern, { ...options, budget }));

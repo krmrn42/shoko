@@ -259,6 +259,7 @@ describe("grep", () => {
       matches: [],
       truncated: false,
       stopped: false,
+      busy: false,
       clippedLines: 0,
     });
   });
