@@ -64,7 +64,8 @@ Internal packages are TypeScript source (`exports` point at `src/*.ts`); Next tr
 - `@shoko/db/testing` gives `setupTestDatabase()` and `fixtures(db)` for users, organizations, members, agents, libraries, groups and grants.
 - Better Auth seeds the MCP resource row once per instance: truncate before `createAuth()` in a test, as `oauth-flow.test.ts` does.
 - `fixtures().member` inserts a membership directly and skips the organization hooks (no Everyone membership). Use `join()` from `apps/web/test/helpers.ts` when the test needs production behaviour.
-- `SHOKO_LIVE_GITHUB=1 pnpm vitest run apps/worker/test/live-github.test.ts` syncs a real public repository (default `chalk/chalk`, or `SHOKO_LIVE_GITHUB_REPO`) through the real connector into the in-memory index. It is skipped otherwise.
+- `SHOKO_LIVE_GITHUB=1 pnpm vitest run apps/worker/test/live-github.test.ts` syncs a real public repository (default `chalk/chalk`, or `SHOKO_LIVE_GITHUB_REPO`) through the real connector into the in-memory index. It is skipped otherwise. `apps/worker/test/live-github-delta.test.ts` (same flag) syncs `chalk/chalk` at `v5.6.2`, then a delta to `v6.0.0`, and asserts the manifest and index equal a full sync of `v6.0.0` (about 10 requests; `SHOKO_LIVE_GITHUB_FROM` / `_TO` change the tags).
+- Tests export `TEST_DATABASE_URL` themselves when a worktree uses its own test database: vitest does not read `.env.local`.
 
 ## Search and tools
 
@@ -119,7 +120,20 @@ C4Component
    - `list(ctx, cursor)` returns one page and an opaque cursor. It must be deterministic for a given cursor, because the engine re-requests the same page when a slice resumes. Return every document, including ones over the per-file cap (set `bytes`); the engine skips and counts them.
    - `sourceId` is stable for the life of the document (an id, not a title). `path` is unique within the library and glob-friendly (`pathSegment()`). `version` is the cheapest change signal the listing has (blob sha, `updatedAt`, version number); equal version and path means no fetch.
    - `fetch` returns null for a document that is gone or turns out unindexable. Implement `fetchMany` when the source can return many documents in one request.
-5. Test against recorded HTTP with `mockFetch` from `packages/connectors/test/helpers.ts`: pagination, rate limiting, error messages, and conversion.
+   - `listChanges(ctx, since, cursor)` (D14a, optional but every launch connector has it) returns one page of a delta: `upserts` (refs exactly as `list` would return them), `deletes` (source ids gone, archived, trashed or moved out of scope; unknown ids are ignored), `cursor` (next page, null on the last), `deltaCursor` (optional, where the next delta starts) and `complete` (true only when every removal since `since` is in `deletes`). `since.lastSyncStartedAt` is the start of the last successful sync by the worker's clock; time-based connectors start `DELTA_OVERLAP_MS` (10 minutes) earlier, so clock skew, minute-rounded timestamps and lagging search indexes cannot lose a change. Reporting an unchanged document again is harmless (version equal, no fetch). `since.cursor` is the last `deltaCursor` reported by `list` or `listChanges` in that successful sync. Return `{ unavailable: reason }` on the first page when the delta cannot be computed; the engine then runs a full sync if none ran in the last 24 hours, otherwise postpones the run. An empty delta should cost one or two requests.
+5. Test against recorded HTTP with `mockFetch` from `packages/connectors/test/helpers.ts`: pagination, rate limiting, error messages, conversion, and the delta (empty, paged, overlap, removals, unavailable).
+
+### What a delta catches (D14a)
+
+Verified against the official API references on 2026-11-22 (URLs in `research/connectors.md`, "Verified for deltas"). The daily full sync catches everything in the last column.
+
+| Source     | Delta request (empty delta)                                                                                                     | Caught by a delta                                                                                                               | Only the daily full sync                                                                                                                                        |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub     | `commits/{branch}` with the stored ETag (1, free on 304); then old and new recursive trees, or `compare` when a tree is truncated | Every change: additions, edits, deletions, renames (delete + add), force pushes. Deltas are complete.                           | Nothing, except when the delta is unavailable: old tree gone and compare unusable (rewritten history or 300+ files), or the remembered default branch renamed. |
+| Linear     | one GraphQL request for issues, projects and documents, `updatedAt >= since`, `includeArchived`, `orderBy: updatedAt` (1)       | New and edited items; archived and trashed (deleted) issues by `archivedAt`; projects and documents if archiving moves `updatedAt`; issues moved to a team outside the library | Permanent deletion (after Linear's 30-day trash), lost access, projects or documents moved out of the selected teams, archived projects/documents if `updatedAt` did not move |
+| Jira       | `myself` (time zone) + `search/jql` with `updated >= "<local time>"` across all projects (2)                                    | New and edited issues (any field, comment); issues moved between projects, or out of the selected projects                      | Deleted issues, lost permission (no API reports either to an API token)                                                                                        |
+| Confluence | v2 `pages?space-id=…&status=current,archived,trashed&sort=-modified-date` until older than the cutoff (1)                       | New and edited pages; archived and trashed pages when that counts as a modification                                             | Permanent deletion, restrictions, moves to an unselected space, trash/archive that did not count as a modification, path changes of children of a renamed or moved page |
+| Notion     | `search` sorted by `last_edited_time` descending until older than the cutoff, then the same with `in_trash` (2)                 | New and edited pages and database rows; archived pages; pages moved to the trash                                               | Pages unshared from the integration, permanent deletion, edits that do not move a page's `last_edited_time`, path changes of children of a renamed or moved page |
 
 ## How a sync runs
 
@@ -133,22 +147,31 @@ sequenceDiagram
   Q->>W: {libraryId, syncRunId?, slice?}
   W->>D: take the lease (libraries.locked_until)
   W->>D: find or create the run, drop the delivery if that slice already ran
+  W->>D: first slice: decide full or delta (sync_runs.kind)
   loop pages until the slice budget is used
-    W->>C: list(cursor)
+    alt full
+      W->>C: list(cursor)
+    else delta
+      W->>C: listChanges(since, cursor)
+      W->>I: deleteDocuments(reported removals)
+    end
     W->>D: diff the page against documents (source_version, path, title, url)
     W->>C: fetchMany / fetch what changed
     W->>I: upsertDocuments (batches of 32 docs or 4 MB)
     W->>D: upsert manifest rows (last_seen_run_id = run), heartbeat the lease
   end
   alt listing complete
-    W->>I: deleteDocuments(rows not seen by this run)
-    W->>D: run succeeded, library ready, totals, next_sync_at
+    W->>I: full only: deleteDocuments(rows not seen by this run)
+    W->>D: run succeeded, library ready, totals, next_sync_at, delta_state (+ last_full_sync_at)
   else budget used
     W->>D: save cursor, release lease
     W->>Q: enqueue slice n+1
   end
 ```
 
+- **Full or delta (D14a, `apps/worker/src/sync/kind.ts`).** Decided once per run by its first slice and recorded in `sync_runs.kind`. Full when, in order: the request has `full: true`; `libraries.last_full_sync_at` is null (never fully synced, or `requestFullResync()` cleared it); it is `FULL_SYNC_INTERVAL_MS` (24 h) old; the trigger is `initial`; Sync now on a `limit_reached` library (so what the cap left out is offered again); the `fingerprint` (source type, settings, sha256 of the token ciphertext) differs from the one in `libraries.delta_state`; `delta_state` is missing or unreadable; the connector has no `listChanges`. Otherwise a delta from `delta_state` (`{ v, since, cursor, fingerprint }`). If the connector answers `unavailable`, or has no delta, a full sync runs only if none started in the last 24 hours; otherwise the run ends `cancelled` with outcome `postponed` and `next_sync_at` at that point. Manual Sync now is a delta when one is possible. `delta_state` and `last_full_sync_at` change only when a run succeeds, so after a failed or abandoned run the next delta starts from the last good one and redoes its work idempotently. Daily libraries (all free ones) are always full in practice: their runs are 24 hours apart.
+- **Delta pages** apply reported removals first (which frees room under the storage cap), then diff the upserts like a listing page. A document a delta reports changed that can no longer be indexed (too big, blank, gone, invalid) is removed at once, as the full sync's deletion step would. A delta has no "listed nothing" guard and no deletion of unseen rows. Documents the cap left out are offered again by the next full sync or when they change again.
+- **Scheduling.** The tick creates the `queued` run itself and enqueues `{ syncRunId, slice: 1 }`. While that run waits or runs, the tick's NOT EXISTS skips the library, so a slow queue cannot stack syncs; a duplicate delivery is dropped as a finished slice; a lost task is resumed by the stalled-run reaper.
 - The slice budget is `SYNC_SLICE_SECONDS` (default 900), under the worker's 20-minute request timeout. The lease lasts the budget plus 5 minutes.
 - A resumed slice re-lists the page it stopped in; documents already handled by the run compare equal and are skipped. The run's counters stay exact: a document counts as seen when its manifest row first gets this run's `last_seen_run_id`, and one skipped without a manifest update (too big, blank, gone, invalid, over the storage cap) is remembered in the cursor's `pageSkipped` until its page completes, so it is neither fetched nor counted again.
 - Outcomes: `succeeded`, `continued`, `failed` (with a user-facing `libraries.last_error`), `duplicate` (that slice or run already finished), `locked` (another slice holds the lease: 409 for a continuation so Cloud Tasks retries, 200 for a fresh request), `gone`. Unexpected errors (database, index) return 500, keep the run, and fail it after 5 in a row.
