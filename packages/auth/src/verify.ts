@@ -108,12 +108,7 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
   }
 
   async function verifySignature(token: string, audience: string[] | undefined) {
-    const header = JSON.parse(
-      Buffer.from(token.split(".")[0] ?? "", "base64url").toString("utf8"),
-    ) as {
-      kid?: string;
-    };
-    const key = remote ?? (await keySetFor(header.kid));
+    const key = remote ?? (await keySetFor(headerKid(token)));
     const { payload } = await jwtVerify(token, key, {
       issuer: opts.issuer,
       ...(audience ? { audience } : {}),
@@ -288,6 +283,26 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
 }
 
 export type TokenVerifier = ReturnType<typeof createTokenVerifier>;
+
+/**
+ * The `kid` of a compact JWS, read before the key set is chosen. Anything that is not a
+ * JSON object header (`null`, an array, a number, bad base64url, not JSON) is a malformed
+ * token: it throws jose's `JWSInvalid`, which callers map to an invalid token (second
+ * security review I-1; a `null` header used to escape as a TypeError and a 500).
+ */
+function headerKid(token: string): string | undefined {
+  let header: unknown;
+  try {
+    header = JSON.parse(Buffer.from(token.split(".")[0] ?? "", "base64url").toString("utf8"));
+  } catch {
+    throw new joseErrors.JWSInvalid("Invalid JWS Protected Header");
+  }
+  if (typeof header !== "object" || header === null || Array.isArray(header)) {
+    throw new joseErrors.JWSInvalid("JWS Protected Header must be a JSON object");
+  }
+  const kid = (header as { kid?: unknown }).kid;
+  return typeof kid === "string" ? kid : undefined;
+}
 
 /** Extract the bearer token from an Authorization header, or null. */
 export function bearerFromHeader(header: string | null | undefined): string | null {
