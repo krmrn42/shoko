@@ -1,4 +1,12 @@
-import { McpServer, createMcpHandler, type McpHttpHandler } from "@modelcontextprotocol/server";
+import {
+  McpServer,
+  WebStandardStreamableHTTPServerTransport,
+  createMcpHandler,
+  isLegacyRequest,
+  type AuthInfo,
+  type McpHttpHandler,
+  type McpRequestContext,
+} from "@modelcontextprotocol/server";
 import { LibraryNotAccessibleError } from "@shoko/access";
 import type { Database } from "@shoko/db";
 import { SearchError, type SearchService } from "@shoko/search";
@@ -46,7 +54,15 @@ export function createShokoMcpServer(
   ctx: ToolContext,
   options: ShokoMcpServerLimits = {},
 ): McpServer {
-  const server = new McpServer(SERVER_INFO, { instructions: SERVER_INSTRUCTIONS });
+  // The tool list is fixed per deploy and a stateless server has no way to reach a client
+  // later, so do not advertise `listChanged` (the SDK defaults it to true). Without it,
+  // 2026-07-28 clients (Claude Code) do not open a `subscriptions/listen` stream, and one
+  // that does gets the acknowledgement and the completion result at once, not an SSE
+  // stream held open until Cloud Run's request timeout.
+  const server = new McpServer(SERVER_INFO, {
+    instructions: SERVER_INSTRUCTIONS,
+    capabilities: { tools: { listChanged: false } },
+  });
   for (const tool of tools) {
     server.registerTool(
       tool.name,
@@ -118,12 +134,20 @@ export interface ShokoMcpHandlerOptions {
 }
 
 /**
- * Stateless Streamable HTTP handler (research 1.6): a fresh server per request, JSON
- * responses, and the SDK's default `legacy: 'stateless'` so 2025-era clients that still
- * send `initialize` keep working. Do NOT switch to `legacy: 'reject'`.
+ * Stateless Streamable HTTP handler (research 1.6, D11): a fresh server per request and
+ * JSON responses for both protocol eras.
  *
+ * - 2026-07-28 requests go to the SDK entry with `responseMode: 'json'`.
+ * - 2025-era requests (`initialize`, envelope-less calls) are routed with the SDK's own
+ *   `isLegacyRequest` to a stateless transport with `enableJsonResponse`. The entry's
+ *   built-in legacy fallback (`legacy: 'stateless'`) cannot do JSON: it always answers
+ *   2025 clients with a one-event SSE stream. 2025 clients must still send
+ *   `Accept: application/json, text/event-stream` (the transport answers 406 otherwise,
+ *   as the 2025 specs require both).
+ *
+ * The modern entry uses `legacy: 'reject'` only because legacy traffic never reaches it.
  * Authentication happens before this handler; pass the verified caller as
- * `authInfo.extra[CALLER_KEY]`.
+ * `authInfo.extra[CALLER_KEY]`. GET and DELETE are answered 405 by the caller (apps/mcp).
  */
 export function createShokoMcpHandler(opts: ShokoMcpHandlerOptions): McpHttpHandler {
   // Shared across requests: the server instance is per request, the budget is not.
@@ -136,25 +160,77 @@ export function createShokoMcpHandler(opts: ShokoMcpHandlerOptions): McpHttpHand
     opts.grepConcurrency === undefined
       ? createConcurrencyLimiter(DEFAULT_GREP_CONCURRENCY_PER_ORG)
       : opts.grepConcurrency;
-  return createMcpHandler(
-    ({ authInfo }) => {
-      const caller = authInfo?.extra?.[CALLER_KEY] as
-        Pick<ToolContext, "principal" | "via" | "clientId"> | undefined;
-      if (!caller) throw new Error("createShokoMcpHandler called without an authenticated caller");
-      return createShokoMcpServer(
-        {
-          ...caller,
-          db: opts.db,
-          search: opts.search ?? null,
-          ...(opts.onToolError ? { onError: opts.onToolError } : {}),
-        },
-        {
-          ...(rateLimiter ? { rateLimiter } : {}),
-          ...(orgRateLimiter ? { orgRateLimiter } : {}),
-          ...(grepConcurrency ? { grepConcurrency } : {}),
-        },
+  const factory = ({ authInfo }: Pick<McpRequestContext, "authInfo">) => {
+    const caller = authInfo?.extra?.[CALLER_KEY] as
+      Pick<ToolContext, "principal" | "via" | "clientId"> | undefined;
+    if (!caller) throw new Error("createShokoMcpHandler called without an authenticated caller");
+    return createShokoMcpServer(
+      {
+        ...caller,
+        db: opts.db,
+        search: opts.search ?? null,
+        ...(opts.onToolError ? { onError: opts.onToolError } : {}),
+      },
+      {
+        ...(rateLimiter ? { rateLimiter } : {}),
+        ...(orgRateLimiter ? { orgRateLimiter } : {}),
+        ...(grepConcurrency ? { grepConcurrency } : {}),
+      },
+    );
+  };
+
+  const modern = createMcpHandler(factory, {
+    responseMode: "json",
+    legacy: "reject",
+    onerror: opts.onerror,
+  });
+
+  /** One 2025-era POST on a fresh server and transport, answered with plain JSON. */
+  async function serveLegacy(request: Request, authInfo?: AuthInfo, parsedBody?: unknown) {
+    // Never hand a GET to the transport: it would open a standalone SSE stream that a
+    // stateless server can never write to (the SDK's own fallback guards the same way).
+    if (request.method.toUpperCase() !== "POST") return methodNotAllowed();
+    const server = factory({ authInfo });
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    try {
+      await server.connect(transport);
+      // In JSON mode this resolves once the result is ready, with the whole body.
+      return await transport.handleRequest(request, {
+        ...(authInfo ? { authInfo } : {}),
+        ...(parsedBody !== undefined ? { parsedBody } : {}),
+      });
+    } catch (error) {
+      opts.onerror?.(error instanceof Error ? error : new Error(String(error)));
+      return Response.json(
+        { jsonrpc: "2.0", error: { code: -32603, message: "Internal server error" }, id: null },
+        { status: 500 },
       );
-    },
-    { responseMode: "json", legacy: "stateless", onerror: opts.onerror },
+    } finally {
+      await transport.close().catch(() => undefined);
+      await server.close().catch(() => undefined);
+    }
+  }
+
+  return {
+    ...modern,
+    fetch: async (request, options) =>
+      (await isLegacyRequest(request, options?.parsedBody))
+        ? serveLegacy(request, options?.authInfo, options?.parsedBody)
+        : modern.fetch(request, options),
+  };
+}
+
+/**
+ * The answer to GET and DELETE on the MCP endpoint: this server offers no standalone SSE
+ * stream and no sessions (Streamable HTTP 2025-06-18 "Listening for Messages from the
+ * Server" and "Session Management"; 2026-07-28 removed both).
+ */
+export function methodNotAllowed(): Response {
+  return Response.json(
+    { jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null },
+    { status: 405, headers: { Allow: "POST" } },
   );
 }

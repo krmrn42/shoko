@@ -10,7 +10,12 @@ import {
   createTokenVerifier,
   type TokenVerifier,
 } from "@shoko/auth/verify";
-import { CALLER_KEY, createShokoMcpHandler, type RateLimiter } from "@shoko/mcp-tools";
+import {
+  CALLER_KEY,
+  createShokoMcpHandler,
+  methodNotAllowed,
+  type RateLimiter,
+} from "@shoko/mcp-tools";
 import { createSearchServiceFromConfig, type SearchService } from "@shoko/search";
 
 export interface McpAppDeps {
@@ -29,6 +34,7 @@ export interface McpAppDeps {
  * The MCP resource server (D11, research 1.2-1.4 and 3.2).
  *
  *   POST /mcp                                      stateless Streamable HTTP, JSON
+ *   GET|DELETE /mcp                                405, Allow: POST (no stream, no sessions)
  *   GET  /.well-known/oauth-protected-resource[/mcp] RFC 9728 metadata
  *   GET  /.well-known/oauth-authorization-server   compat mirror for 2025-03-26 clients
  *   GET  /                                         markdown pointer to connect.md
@@ -69,6 +75,8 @@ export function createMcpApp({
     const started = performance.now();
     await next();
     logger.info("request", {
+      // The JSON-RPC method a 2026-07-28 client mirrors into a header (never arguments).
+      ...(c.req.header("mcp-method") ? { mcpMethod: c.req.header("mcp-method") } : {}),
       httpRequest: {
         requestMethod: c.req.method,
         requestUrl: c.req.path,
@@ -148,11 +156,9 @@ export function createMcpApp({
     });
   });
 
-  // Stateless server: no sessions, so no GET stream and no DELETE.
-  app.on(["GET", "DELETE"], "/mcp", (c) => c.text("Method not allowed.", 405, { Allow: "POST" }));
-
-  app.post("/mcp", async (c) => {
-    // DNS-rebinding rule: a present Origin must be allowlisted.
+  // DNS-rebinding rule, for every method on the MCP endpoint (Streamable HTTP: "validate
+  // the Origin header on all incoming connections"): a present Origin must be allowlisted.
+  app.use("/mcp", async (c, next) => {
     const origin = c.req.header("origin");
     if (origin && !allowedOrigins.has(origin.replace(/\/+$/, ""))) {
       return c.json(
@@ -160,7 +166,10 @@ export function createMcpApp({
         403,
       );
     }
+    await next();
+  });
 
+  app.post("/mcp", async (c) => {
     const token = bearerFromHeader(c.req.header("authorization"));
     if (!token) return unauthorized(c, prmUrl, false);
 
@@ -187,6 +196,12 @@ export function createMcpApp({
       },
     });
   });
+
+  // Stateless server: no standalone SSE stream (GET) and no sessions (DELETE). Answered
+  // before authentication so a client's GET probe (2025-era SDKs open one right after
+  // `initialize`, with the same credential) costs no token lookup and never holds a
+  // request open; a method the endpoint never serves has nothing to protect.
+  app.all("/mcp", () => methodNotAllowed());
 
   app.onError((error, c) => {
     logger.error("unhandled error", { error, path: c.req.path });
