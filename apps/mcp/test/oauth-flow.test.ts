@@ -125,29 +125,44 @@ async function callEveryTool(bearer: string) {
   const text = async (name: string, args: Record<string, unknown>) => {
     const { result } = await callTool(http, MCP, bearer, name, args);
     expect(result.isError, `${name} ${JSON.stringify(result.content)}`).toBeFalsy();
-    return (result.content as Array<{ text: string }>).map((c) => c.text).join("\n");
+    // The document block's id is random per call (I4); pin it for comparisons.
+    return (result.content as Array<{ text: string }>)
+      .map((c) => c.text)
+      .join("\n")
+      .replace(/(<\/?document-text) id="[A-Za-z0-9_-]{8}">/g, '$1 id="ID">');
   };
+  const OPEN = '<document-text id="ID">';
+  const CLOSE = '</document-text id="ID">';
   expect(await text("glob", { pattern: "docs/**" })).toBe(
     [
       '1 path in 1 library matching "docs/**":',
+      OPEN,
       "handbook:docs/setup.md (4 lines)  Setup guide",
+      CLOSE,
     ].join("\n"),
   );
   expect(await text("grep", { pattern: "^Install", library: "handbook" })).toBe(
-    ["1 matching line in 1 document:", "handbook:docs/setup.md:3:Install with pnpm."].join("\n"),
+    [
+      "1 matching line in 1 document:",
+      OPEN,
+      "handbook:docs/setup.md:3:Install with pnpm.",
+      CLOSE,
+    ].join("\n"),
   );
   expect(await text("search", { query: "graceful shutdown", mode: "keyword" })).toMatch(
-    /^1\. handbook:src\/server\.ts:1-3\n/,
+    /^<document-text id="ID">\n1\. handbook:src\/server\.ts:1-3\n/,
   );
   expect(await text("search", { query: "pnpm", library: libraryId })).toContain(
     "handbook:docs/setup.md:1-4",
   );
   expect(await text("read", { library: "handbook", path: "docs/setup.md", start_line: 3 })).toBe(
     [
+      OPEN,
       "handbook:docs/setup.md  Setup guide (lines 3-4 of 4)",
       "",
       "3\tInstall with pnpm.",
       "4\tRun the server on port 3000.",
+      CLOSE,
     ].join("\n"),
   );
 }

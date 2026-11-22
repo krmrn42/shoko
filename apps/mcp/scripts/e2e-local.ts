@@ -387,7 +387,7 @@ try {
         check(!r.isError && /\b1\t/.test(text(r)), text(r));
         return text(r);
       },
-      (t) => t.split("\n")[0]!,
+      (t) => t.split("\n")[1]!,
     );
     if (PASS === "voyage") {
       const cases = (

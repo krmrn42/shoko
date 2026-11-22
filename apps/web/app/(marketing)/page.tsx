@@ -33,24 +33,30 @@ const sources: { name: string; how: string; href: string }[] = [
 
 const transcript = `> grep  pattern="retry_budget"  glob="src/**"
 2 matching lines in 1 document:
+<document-text id="b7Rt0wYe">
 handbook:src/http/client.ts:4:  const retry_budget = 3;
 handbook:src/http/client.ts:6:  if (res.status >= 500 && attempts < retry_budget) {
+</document-text id="b7Rt0wYe">
 
 > search  library=handbook  query="rollback approval"  mode=keyword  limit=1
+<document-text id="T3vJx9pD">
 1. handbook:docs/runbooks/rollback.md:1-10
    https://github.com/acme/handbook/blob/main/docs/runbooks/rollback.md
    5: 1. Open the release workflow and pick the previous tag.
    6: 2. Run it with \`rollback: true\`. This skips the approval step.
    7: 3. Watch the error rate for ten minutes.
    8: 4. Post in #incidents with the tag you rolled back from and to.
+</document-text id="T3vJx9pD">
 
 > read  library=handbook  path="docs/runbooks/rollback.md"  end_line=3
+<document-text id="wE8sL1kZ">
 handbook:docs/runbooks/rollback.md (lines 1-3 of 10)
 https://github.com/acme/handbook/blob/main/docs/runbooks/rollback.md
 
 1\t# Rolling back a deploy
 2\t
-3\tRoll back when error rates rise after a release.`;
+3\tRoll back when error rates rise after a release.
+</document-text id="wE8sL1kZ">`;
 
 export default function HomePage() {
   const prompt = `Set up the Shoko MCP server for me by following ${webUrl()}/connect.md`;

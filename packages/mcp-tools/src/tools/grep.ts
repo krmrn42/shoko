@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { compileGrepPattern, fanOut, PatternError } from "@shoko/search";
-import { grepLine, plural } from "../format";
+import { documentBlock, grepLine, plural } from "../format";
 import {
   isToolResult,
   NO_LIBRARIES,
@@ -93,7 +93,7 @@ export const grep = defineTool({
         ? [`No lines match ${JSON.stringify(args.pattern)}.`]
         : [
             `${plural(shown, "matching line")} in ${plural(docs.size, "document")}${truncated ? " (more exist)" : ""}:`,
-            ...lines,
+            ...documentBlock(lines),
           ];
     if (truncated) {
       out.push(
