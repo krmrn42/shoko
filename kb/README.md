@@ -11,6 +11,7 @@ Shoko (stillshoko.com) gives AI agents read-only search over a team's data sourc
 | [infra.md](infra.md) | Production: what runs where, deploy, roll back, logs, and every production verification with its results. |
 | [owner-actions.md](owner-actions.md) | Things only the owner can do (accounts, keys, purchases), ordered by what blocks the launch. |
 | [launch-checklist.md](launch-checklist.md) | The owner's ordered runbook from today's state to public launch. |
+| [launch/](launch/) | The first launch kit: where to list and what each listing needs (`listings.md`), ready-to-paste copy (`copy.md`), the first-week plan with the numbers to watch (`first-week.md`). The registry `server.json` is at the repository root. |
 | [spend.md](spend.md) | Money spent and the monthly run rate. |
 | [research/](research/) | Cited research behind the decisions. |
 

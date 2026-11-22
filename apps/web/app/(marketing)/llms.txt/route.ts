@@ -1,6 +1,9 @@
 import { allDocSlugs, getDoc, pageSlugs, getPage } from "../_lib/content";
 import { mcpEndpoint, siteConfig, webUrl } from "../_lib/site";
 
+// Read the public URLs at request time, not build time (like robots.txt and sitemap.xml).
+export const dynamic = "force-dynamic";
+
 /** llms.txt (llmstxt.org): H1, blockquote summary, then H2 sections of links to markdown. */
 export function GET() {
   const base = webUrl();
