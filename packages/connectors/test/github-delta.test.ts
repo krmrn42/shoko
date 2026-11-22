@@ -54,7 +54,7 @@ describe("GitHub delta", () => {
     );
     const c = createGithubConnector("github_public", { fetch });
     // No ref configured: the branch comes from the cursor, so no default-branch lookup.
-    const page = await c.listChanges!(ctx({ repo: "acme/docs" }, null), since(base));
+    const page = await c.listChanges!(ctx({ repo: "acme/docs" }, null), since(base), null);
     expect(page).toEqual({
       upserts: [],
       deletes: [],
@@ -68,6 +68,7 @@ describe("GitHub delta", () => {
     const page2 = await c.listChanges!(
       ctx({ repo: "acme/docs" }, null),
       since({ ...base, etag: null }),
+      null,
     );
     expect(page2).toMatchObject({ upserts: [], deletes: [] });
     expect(calls).toHaveLength(2);
@@ -107,6 +108,7 @@ describe("GitHub delta", () => {
     const page = await createGithubConnector("github", { fetch }).listChanges!(
       ctx({ repo: "acme/docs", ref: "main" }),
       since(base),
+      null,
     );
     if ("unavailable" in page) throw new Error(page.unavailable);
     expect(page.upserts.map((r) => r.path).sort()).toEqual([
@@ -158,6 +160,7 @@ describe("GitHub delta", () => {
     const page = await createGithubConnector("github", { fetch }).listChanges!(
       ctx({ repo: "acme/docs", ref: "main" }),
       since(base),
+      null,
     );
     if ("unavailable" in page) throw new Error(page.unavailable);
     expect(page.upserts.map((r) => [r.path, r.version, r.bytes])).toEqual([
@@ -186,6 +189,7 @@ describe("GitHub delta", () => {
     const page = await createGithubConnector("github", { fetch }).listChanges!(
       ctx({ repo: "acme/docs", ref: "main" }),
       since(base),
+      null,
     );
     if ("unavailable" in page) throw new Error(page.unavailable);
     expect(page.upserts.map((r) => [r.path, r.version])).toEqual([["src/a.ts", "s1"]]);
@@ -210,6 +214,7 @@ describe("GitHub delta", () => {
     const page = await createGithubConnector("github", { fetch }).listChanges!(
       ctx({ repo: "acme/docs", ref: "main" }),
       since(base),
+      null,
     );
     expect(page).toMatchObject({ unavailable: expect.stringMatching(/cannot diff c1..c2/) });
   });
@@ -218,15 +223,15 @@ describe("GitHub delta", () => {
     const c = createGithubConnector("github", {
       fetch: mockFetch(on("GET", `${REPO}/commits/main`, () => json({ message: "x" }, 404))).fetch,
     });
-    expect(await c.listChanges!(ctx({ repo: "acme/docs" }), since(null))).toMatchObject({
+    expect(await c.listChanges!(ctx({ repo: "acme/docs" }), since(null), null)).toMatchObject({
       unavailable: expect.any(String),
     });
-    expect(await c.listChanges!(ctx({ repo: "acme/docs" }), since(base))).toMatchObject({
+    expect(await c.listChanges!(ctx({ repo: "acme/docs" }), since(base), null)).toMatchObject({
       unavailable: "branch main not found",
     });
     // A branch the customer configured is an error they must fix.
     await expect(
-      c.listChanges!(ctx({ repo: "acme/docs", ref: "main" }), since(base)),
+      c.listChanges!(ctx({ repo: "acme/docs", ref: "main" }), since(base), null),
     ).rejects.toMatchObject({ kind: "not_found" });
   });
 });
