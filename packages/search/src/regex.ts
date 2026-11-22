@@ -3,17 +3,20 @@
  *
  * Agents write ripgrep / Rust-regex syntax. turbopuffer evaluates Rust regex (no
  * look-around, no backreferences) over a whole chunk; the app then re-runs the pattern,
- * line by line, in JavaScript to find exact lines. This module validates a pattern once
- * and produces both forms:
+ * line by line, with RE2 (re2js, linear time; security review M1) to find exact lines. This
+ * module validates a pattern once and produces both forms:
  *
  * - `remote`: for turbopuffer, prefixed with `(?m)` so `^`/`$` match at line boundaries
  *   (without it they only match at the start/end of the whole chunk) and `(?i)` when
  *   case-insensitive.
- * - `source` + `flags`: a JavaScript RegExp matched against one line at a time.
+ * - `source` + `flags`: RE2 syntax (and "i" for case-insensitive) matched against one
+ *   line at a time by line-matcher.ts. Rust regex and RE2 share their syntax family, so the
+ *   one translated string serves both engines.
  *
  * Anything that would behave differently in the two engines is translated or rejected
  * with a message an agent can act on.
  */
+import { RE2JS } from "re2js";
 import { SearchError } from "./errors";
 
 export class PatternError extends SearchError {
@@ -141,7 +144,8 @@ export function compileGrepPattern(
           if (!hex) fail(`Invalid \\${n} escape; use \\x41 or \\x{263A}.`);
           const cp = parseInt(hex, 16);
           if (cp > 0x10ffff) fail(`\\${n}{${hex}} is not a valid code point.`);
-          out += `\\u{${cp.toString(16)}}`;
+          // `\x{...}` is understood by RE2 and by turbopuffer's Rust engine alike.
+          out += `\\x{${cp.toString(16)}}`;
           i += 2 + (braced ? braced[0].length : hex.length);
           return;
         }
@@ -149,7 +153,11 @@ export function compileGrepPattern(
         case "P": {
           const braced = /^\{([A-Za-z0-9_= ]+)\}/.exec(p.slice(i + 2));
           if (braced) {
-            out += `\\${n}{${braced[1]!.replace(/ /g, "")}}`;
+            // RE2 takes the bare name (`\p{Greek}`, `\p{L}`); Rust also takes that form.
+            const name = braced[1]!
+              .replace(/ /g, "")
+              .replace(/^(?:Script|sc|General_Category|gc)=/i, "");
+            out += `\\${n}{${name}}`;
             i += 2 + braced[0].length;
             return;
           }
@@ -275,12 +283,13 @@ export function compileGrepPattern(
   }
   if (inClass) fail("Unclosed character class [.");
 
-  const flags = ignoreCase ? "iu" : "u";
+  // The line re-match runs on RE2 (line-matcher.ts), so RE2 is the validator.
+  const flags = ignoreCase ? "i" : "";
   try {
-    new RegExp(out, flags);
+    RE2JS.compile(`${ignoreCase ? "(?i)" : ""}${out}`);
   } catch (error) {
     fail(
-      `Invalid regular expression: ${(error as Error).message.replace(/^Invalid regular expression: /, "")}`,
+      `Invalid regular expression: ${(error as Error).message.replace(/^error parsing regexp: /, "")}`,
     );
   }
   return { remote: `(?m)${ignoreCase ? "(?i)" : ""}${out}`, source: out, flags, ignoreCase };

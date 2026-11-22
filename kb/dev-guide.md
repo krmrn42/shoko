@@ -82,7 +82,7 @@ C4Component
     Component(svc, "search-service.ts", "TS", "glob, grep, search, read, stats, fan-out")
     Component(idx, "library-index-impl.ts", "TS", "LibraryIndex for the worker")
     Component(chunk, "chunking.ts / text.ts", "TS", "line-aware chunks, normalisation")
-    Component(re, "regex.ts / line-matcher.ts", "TS", "pattern translation, time-boxed line matching")
+    Component(re, "regex.ts / line-matcher.ts", "TS", "pattern translation, RE2 line matching")
     Component(emb, "embedders.ts", "TS", "Voyage, Vertex, fake")
   }
   System_Ext(tp, "turbopuffer", "namespace lib_<libraryId>")
@@ -102,11 +102,11 @@ C4Component
 - **Chunks partition documents.** Stored chunks never overlap, so `read` reassembles by concatenation and a grep hit is reported once. Overlap (title, path, tail of the previous chunk) goes only into the text that is embedded. A line longer than 2,000 characters is cut into pieces that each report that line.
 - **Line numbers** are 1-based over the normalised text (BOM dropped, CRLF and CR to LF, lone surrogates to U+FFFD).
 - **Replacing a document** writes chunk ids `<sha256(sourceId)[0:32]>:<n>` and, in the same request, deletes `doc_id = X AND chunk >= n`. Safe in any order; see the header of `library-index-impl.ts`.
-- **grep** sends `(?m)` + pattern to turbopuffer, then re-runs the pattern per line in a worker thread with a 2 s budget (JavaScript regexes backtrack). `compileGrepPattern` rejects look-around, backreferences, `\A`/`\z`, nested classes and mid-pattern flags with a message for the agent.
+- **grep** sends `(?m)` + pattern to turbopuffer, then re-runs the pattern per line with RE2 (`re2js`, a pure-JavaScript port: linear time, no native code, bundles as is) in the request's thread, yielding to the event loop every 5 ms and stopping at a 1.5 s budget (security review M1; it used to be a JavaScript RegExp in a worker thread per grep). `compileGrepPattern` emits one string that RE2 and turbopuffer's Rust engine both read (`\x{...}`, `\p{Greek}`), and rejects look-around, backreferences, `\A`/`\z`, nested classes and mid-pattern flags with a message for the agent.
 - **Glob semantics are turbopuffer's:** `*` crosses `/` (so `*.md` is recursive), `**/` also matches zero directories.
 - **Tests.** `@shoko/search/testing` has an in-memory turbopuffer that enforces the schema rules (glob/regex/filterable). The live suite is `SHOKO_LIVE_TESTS=1 pnpm vitest run packages/search/test/live.test.ts` with `TURBOPUFFER_API_KEY` and `VOYAGE_API_KEY` in the environment; it uses `dev_lib_test-*` namespaces and deletes them. Namespaces are `<prefix><libraryId>`: `lib_` in production only; every other environment defaults to `dev_lib_` (`TURBOPUFFER_NAMESPACE_PREFIX`, I5) and the config refuses `lib_` outside production. `pnpm --filter @shoko/mcp e2e:live` also exercises the tools when `TURBOPUFFER_API_KEY` is set. `E2E_LIVE=1 E2E_PASS=fake|voyage scripts/e2e-local.sh` runs the whole system locally (sign-up, dashboard operations, worker, GitHub, turbopuffer, MCP over OAuth and an API key, re-sync, deletion); see the header of the script.
 - **Errors.** Throw `SearchError` (or a subclass) for anything the agent should read; the tool layer returns its message. Any other error is logged through `onToolError` and the agent sees a generic tool error.
-- **Rate limit.** `createTokenBucket` (60 burst, 1/s per principal) is in memory: each instance has its own buckets, so the effective limit is up to 3x with 3 instances.
+- **Rate limit.** `createTokenBucket` (60 burst, 1/s per principal) plus a per-organization bucket (300 burst, 5/s across all its people and agents) and at most 2 concurrent greps per organization (`createConcurrencyLimiter`; a third gets a tool error asking to retry). All in memory: each instance has its own, so the effective limits are up to 3x with 3 instances.
 
 ## Adding a connector
 

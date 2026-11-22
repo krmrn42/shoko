@@ -49,7 +49,7 @@ export const DEFAULT_LIMITS: SearchLimits = {
   readMaxChars: 60_000,
   lineChars: 500,
   queryTimeoutMs: 15_000,
-  regexTimeoutMs: 2000,
+  regexTimeoutMs: 1500,
 };
 
 export interface GlobEntry {

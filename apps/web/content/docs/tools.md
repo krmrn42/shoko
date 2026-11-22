@@ -251,4 +251,4 @@ Shoko indexes text from your sources, and that text can contain instructions wri
 
 ## Limits
 
-Searches are not metered. Each person or agent can make about 60 tool calls in a burst, then one per second. Past that a call returns `Rate limit reached. Retry in N s.` See [Sync and limits](/docs/sync-and-limits).
+Searches are not metered. Each person or agent can make about 60 tool calls in a burst, then one per second; an organization as a whole about 300 in a burst, then five per second, with at most two `grep` calls running at once. Past that a call returns `Rate limit reached. Retry in N s.` (or asks you to wait for running greps). See [Sync and limits](/docs/sync-and-limits).

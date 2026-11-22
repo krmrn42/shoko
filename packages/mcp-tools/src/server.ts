@@ -2,7 +2,14 @@ import { McpServer, createMcpHandler, type McpHttpHandler } from "@modelcontextp
 import { LibraryNotAccessibleError } from "@shoko/access";
 import type { Database } from "@shoko/db";
 import { SearchError, type SearchService } from "@shoko/search";
-import { createTokenBucket, type RateLimiter } from "./rate-limit";
+import {
+  createConcurrencyLimiter,
+  createTokenBucket,
+  DEFAULT_GREP_CONCURRENCY_PER_ORG,
+  DEFAULT_ORG_RATE_LIMIT,
+  type ConcurrencyLimiter,
+  type RateLimiter,
+} from "./rate-limit";
 import { tools } from "./tools/index";
 import { toolError, type ToolContext } from "./types";
 
@@ -21,10 +28,22 @@ export const SERVER_INSTRUCTIONS = [
 const rateLimitKey = (ctx: ToolContext) =>
   `${ctx.principal.organizationId}:${ctx.principal.type}:${ctx.principal.id}`;
 
+/** Tools whose cost is bounded per organization as well (security review M1). */
+const CONCURRENCY_LIMITED_TOOLS = new Set(["grep"]);
+
+export interface ShokoMcpServerLimits {
+  /** Per principal. */
+  rateLimiter?: RateLimiter;
+  /** Per organization, across all its principals. */
+  orgRateLimiter?: RateLimiter;
+  /** Concurrent greps per organization. */
+  grepConcurrency?: ConcurrencyLimiter;
+}
+
 /** Build one MCP server instance for one authenticated request. */
 export function createShokoMcpServer(
   ctx: ToolContext,
-  options: { rateLimiter?: RateLimiter } = {},
+  options: ShokoMcpServerLimits = {},
 ): McpServer {
   const server = new McpServer(SERVER_INFO, { instructions: SERVER_INSTRUCTIONS });
   for (const tool of tools) {
@@ -48,6 +67,21 @@ export function createShokoMcpServer(
         if (wait > 0) {
           return toolError(`Rate limit reached. Retry in ${wait} s.`);
         }
+        const orgWait = options.orgRateLimiter?.take(ctx.principal.organizationId) ?? 0;
+        if (orgWait > 0) {
+          return toolError(
+            `Your organization's rate limit is reached (all its agents together). Retry in ${orgWait} s.`,
+          );
+        }
+        let release: (() => void) | null = null;
+        if (options.grepConcurrency && CONCURRENCY_LIMITED_TOOLS.has(tool.name)) {
+          release = options.grepConcurrency.tryAcquire(ctx.principal.organizationId);
+          if (!release) {
+            return toolError(
+              `Too many ${tool.name} calls are running for your organization. Wait for them to finish, then retry.`,
+            );
+          }
+        }
         try {
           return await tool.handler(args, ctx);
         } catch (error) {
@@ -55,6 +89,8 @@ export function createShokoMcpServer(
           if (error instanceof SearchError) return toolError(error.message);
           ctx.onError?.(error, { tool: tool.name });
           return toolError(`Internal error while running ${tool.name}. Try again later.`);
+        } finally {
+          release?.();
         }
       },
     );
@@ -71,6 +107,10 @@ export interface ShokoMcpHandlerOptions {
   search?: SearchService | null;
   /** Per-principal tool-call limit. Defaults to 60 burst, 1 per second, in memory. */
   rateLimiter?: RateLimiter | null;
+  /** Per-organization tool-call limit. Defaults to 300 burst, 5 per second, in memory. */
+  orgRateLimiter?: RateLimiter | null;
+  /** Concurrent greps per organization. Defaults to 2 per instance. */
+  grepConcurrency?: ConcurrencyLimiter | null;
   onerror?: (e: Error) => void;
   /** Unexpected errors inside tools (logged; the agent sees a generic tool error). */
   onToolError?: (error: unknown, context: Record<string, unknown>) => void;
@@ -87,6 +127,14 @@ export interface ShokoMcpHandlerOptions {
 export function createShokoMcpHandler(opts: ShokoMcpHandlerOptions): McpHttpHandler {
   // Shared across requests: the server instance is per request, the budget is not.
   const rateLimiter = opts.rateLimiter === undefined ? createTokenBucket() : opts.rateLimiter;
+  const orgRateLimiter =
+    opts.orgRateLimiter === undefined
+      ? createTokenBucket(DEFAULT_ORG_RATE_LIMIT)
+      : opts.orgRateLimiter;
+  const grepConcurrency =
+    opts.grepConcurrency === undefined
+      ? createConcurrencyLimiter(DEFAULT_GREP_CONCURRENCY_PER_ORG)
+      : opts.grepConcurrency;
   return createMcpHandler(
     ({ authInfo }) => {
       const caller = authInfo?.extra?.[CALLER_KEY] as
@@ -99,7 +147,11 @@ export function createShokoMcpHandler(opts: ShokoMcpHandlerOptions): McpHttpHand
           search: opts.search ?? null,
           ...(opts.onToolError ? { onError: opts.onToolError } : {}),
         },
-        rateLimiter ? { rateLimiter } : {},
+        {
+          ...(rateLimiter ? { rateLimiter } : {}),
+          ...(orgRateLimiter ? { orgRateLimiter } : {}),
+          ...(grepConcurrency ? { grepConcurrency } : {}),
+        },
       );
     },
     { responseMode: "json", legacy: "stateless", onerror: opts.onerror },

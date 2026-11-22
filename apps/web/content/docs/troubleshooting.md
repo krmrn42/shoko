@@ -42,7 +42,7 @@ Fix the cause, then press **Sync now** on the library's page. Replacing a token 
 
 ## A tool says it was rate limited
 
-`Rate limit reached. Retry in N s.` Each person or agent gets about 60 tool calls in a burst, then one per second. Wait and retry.
+`Rate limit reached. Retry in N s.` Each person or agent gets about 60 tool calls in a burst, then one per second. An organization as a whole gets about 300 calls in a burst, then five per second, and runs at most two `grep` calls at a time (`Too many grep calls are running for your organization`). Wait and retry.
 
 ## ChatGPT or Claude does not show the option to add a server
 

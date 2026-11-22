@@ -18,7 +18,9 @@ import { createMemoryTurbopuffer } from "@shoko/search/testing";
 import {
   CALLER_KEY,
   createShokoMcpHandler,
+  createConcurrencyLimiter,
   createTokenBucket,
+  type ConcurrencyLimiter,
   type RateLimiter,
 } from "../src/index";
 
@@ -43,12 +45,19 @@ async function rpc(
   principal: Principal,
   method: string,
   params: Record<string, unknown>,
-  opts: { rateLimiter?: RateLimiter | null; search?: SearchService | null } = {},
+  opts: {
+    rateLimiter?: RateLimiter | null;
+    orgRateLimiter?: RateLimiter | null;
+    grepConcurrency?: ConcurrencyLimiter | null;
+    search?: SearchService | null;
+  } = {},
 ) {
   const handler = createShokoMcpHandler({
     db: t.db,
     search: opts.search === undefined ? search : opts.search,
     rateLimiter: opts.rateLimiter ?? null,
+    orgRateLimiter: opts.orgRateLimiter ?? null,
+    grepConcurrency: opts.grepConcurrency ?? null,
     onToolError: (e) => toolErrors.push(e),
   });
   const res = await handler.fetch(
@@ -389,6 +398,42 @@ describe("service behaviour", () => {
     expect(third.isError).toBe(true);
     expect(third.text).toMatch(/Rate limit reached\. Retry in \d+ s\./);
     expect((await call(p.agent, "glob", { pattern: "**" }, opts)).isError).toBe(false);
+  });
+
+  it("rate-limits per organization across its principals (M1)", async () => {
+    const orgRateLimiter = createTokenBucket({ capacity: 2, refillPerSecond: 0.001 });
+    const opts = { orgRateLimiter };
+    expect((await call(p.member, "list_libraries", {}, opts)).isError).toBe(false);
+    expect((await call(p.agent, "list_libraries", {}, opts)).isError).toBe(false);
+    const third = await call(p.owner, "list_libraries", {}, opts);
+    expect(third.isError).toBe(true);
+    expect(third.text).toMatch(/organization's rate limit is reached/);
+    expect((await call(p.outsider, "list_libraries", {}, opts)).isError).toBe(false);
+  });
+
+  it("caps concurrent greps per organization (M1)", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const slow: SearchService = {
+      ...search,
+      grep: async (...args) => {
+        await gate;
+        return search.grep(...args);
+      },
+    };
+    const opts = { grepConcurrency: createConcurrencyLimiter(1), search: slow };
+    const first = call(p.member, "grep", { pattern: "Install" }, opts);
+    await new Promise((r) => setTimeout(r, 50));
+    const second = await call(p.agent, "grep", { pattern: "Install" }, opts);
+    expect(second.isError).toBe(true);
+    expect(second.text).toMatch(/Too many grep calls are running for your organization/);
+    // Other tools, and other organizations, are not held up.
+    expect((await call(p.agent, "glob", { pattern: "**" }, opts)).isError).toBe(false);
+    const other = await call(p.outsider, "grep", { pattern: "x" }, { ...opts, search });
+    expect(other.text).not.toMatch(/Too many/);
+    open();
+    expect((await first).isError).toBe(false);
+    expect((await call(p.agent, "grep", { pattern: "Install" }, opts)).isError).toBe(false);
   });
 
   it("says so when search is not configured", async () => {

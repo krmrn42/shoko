@@ -13,6 +13,7 @@
   "dependencies": {
     "@shoko/config": "workspace:*",
     "@turbopuffer/turbopuffer": "2.14.0",
-    "google-auth-library": "11.3.4"
+    "google-auth-library": "11.3.4",
+    "re2js": "2.9.1"
   }
 }

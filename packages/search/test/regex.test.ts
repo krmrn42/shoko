@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { compileGrepPattern, globToRegExp, PatternError } from "../src/index";
-import { matchLines } from "../src/line-matcher";
+import { compileLinePattern, firstMatch, matchLines } from "../src/line-matcher";
 
+/** The line matcher's view of a pattern: RE2, as grep runs it. */
 const js = (p: string, ignoreCase = false) => {
   const c = compileGrepPattern(p, { ignoreCase });
-  return new RegExp(c.source, c.flags);
+  const re = compileLinePattern(c.source, c.flags);
+  return { test: (line: string) => firstMatch(re, line) !== -1 };
 };
 
 describe("compileGrepPattern", () => {
@@ -15,7 +17,7 @@ describe("compileGrepPattern", () => {
 
   it("folds a leading (?i) into ignore case", () => {
     const c = compileGrepPattern("(?i)hello");
-    expect(c).toMatchObject({ ignoreCase: true, flags: "iu", remote: "(?m)(?i)hello" });
+    expect(c).toMatchObject({ ignoreCase: true, flags: "i", remote: "(?m)(?i)hello" });
     expect(js("(?i)hello").test("HeLLo")).toBe(true);
   });
 
@@ -73,18 +75,48 @@ describe("matchLines", () => {
     expect(res.more).toBe(true);
   });
 
-  it("kills a catastrophic pattern instead of freezing the process", async () => {
-    const started = performance.now();
+  it("matches backtracking-bomb patterns in linear time (security review M1)", async () => {
+    // The reviewer's case: one chunk whose first line matches, plus a line on which a
+    // backtracking engine explodes. 300 chunks, the most grep scans per library.
+    const chunk = `aaaa\n${"a".repeat(40)}!\n`;
+    const texts = Array.from({ length: 300 }, () => chunk);
+    for (const pattern of ["^(a|aa)+$", "(a+)+$", "(a*)*b", "^(a|a?)+$", "(x+x+)+y"]) {
+      const c = compileGrepPattern(pattern);
+      const started = performance.now();
+      const res = await matchLines({
+        texts,
+        source: c.source,
+        flags: c.flags,
+        maxMatches: 1000,
+        timeoutMs: 2000,
+      });
+      const ms = performance.now() - started;
+      expect(ms, pattern).toBeLessThan(500);
+      if (pattern === "^(a|aa)+$") expect(res.matches).toHaveLength(300);
+    }
+  });
+
+  it("yields to the event loop while it works", async () => {
+    const texts = Array.from({ length: 2000 }, () => `${"ab".repeat(1000)}\n`.repeat(4));
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 1);
+    const res = await matchLines({ texts, source: "(a|b)*c", flags: "", maxMatches: 10 });
+    clearInterval(timer);
+    expect(res.matches).toEqual([]);
+    expect(ticks).toBeGreaterThan(0);
+  });
+
+  it("stops at the time budget", async () => {
+    const texts = Array.from({ length: 2000 }, () => `${"ab".repeat(1000)}\n`.repeat(4));
     await expect(
-      matchLines({
-        texts: [`${"a".repeat(40)}!`],
-        source: "(a+)+$",
-        flags: "u",
-        maxMatches: 10,
-        timeoutMs: 300,
-      }),
+      matchLines({ texts, source: "(a|b)*c", flags: "", maxMatches: 10, timeoutMs: 1 }),
     ).rejects.toThrow(/too long/);
-    expect(performance.now() - started).toBeLessThan(3000);
+  });
+
+  it("reports UTF-16 columns and honours ignore case", () => {
+    const c = compileGrepPattern("straße", { ignoreCase: true });
+    const re = compileLinePattern(c.source, c.flags);
+    expect(firstMatch(re, "😀 STRASSE Straße")).toBe(11);
   });
 });
 
