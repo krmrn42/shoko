@@ -1,0 +1,20 @@
+# Cloud Run's own request log (run.googleapis.com/requests) records the full request URL and
+# referer, query string included. Some Shoko links carry a credential there: the
+# email-verification link (/api/auth/verify-email?token=..., which also signs the person in
+# while the address is unverified), the password-reset page (/reset-password?token=...) and
+# invitations (/accept-invitation/<id>). Found in production on 2026-11-22. Those request
+# entries are not stored at all; the apps' own request line for the same request (path
+# without the query, kb/infra.md "Logs") still is. Excluding entries costs nothing.
+resource "google_logging_project_exclusion" "request_urls_with_credentials" {
+  name        = "run-request-urls-with-credentials"
+  description = "Cloud Run request-log entries whose URL or referer carries a token or an invitation id"
+  filter = join(" AND ", [
+    "logName=\"projects/${var.project_id}/logs/run.googleapis.com%2Frequests\"",
+    "(${join(" OR ", [
+      for field in ["httpRequest.requestUrl", "httpRequest.referer"] :
+      "${field}:\"token=\" OR ${field}:\"/accept-invitation/\""
+    ])})",
+  ])
+
+  depends_on = [google_project_service.api]
+}

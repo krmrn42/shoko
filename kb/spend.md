@@ -48,3 +48,11 @@ Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) 
   - Cloud Run, Cloud Tasks, Scheduler, logging: a few hundred requests and a few CPU-minutes, inside the free tiers, $0.00.
   - Claude Code runs used for the client test (three `claude -p` calls, about $0.70 of model usage at list price) are on the owner's Claude account, not Shoko's bill.
   - Idle run rate unchanged: about $0.25 a month on Google Cloud. No billing data in the CLI yet; the $5 budget has sent no alert.
+- 2026-11-22 — Launch deploy (`build/launch`, `555d7b3` then `5258fc6`) and its production verification. Created: one Cloud Logging exclusion ($0; it lowers ingestion). Nothing with a standing cost: no new service, queue, secret version, load balancer, NAT, connector or min instance; Neon stays on the free plan. Artifact Registry: 0.22 GB after two more releases (layers are shared between releases; the policy keeps 5 versions; free to 0.5 GB). What the verification cost, measured or bounded:
+  - Voyage: four small public repositories embedded (escape-string-regexp three times at 5.4 KB, ansi-regex at 60 KB) and about 15 query embeddings: well inside the free token allowance, $0.00.
+  - turbopuffer: four namespaces written, queried a few dozen times and deleted: under $0.01, inside the plan minimum.
+  - Resend: 11 emails, all to `@resend.dev` test addresses (5 verification, 2 invitation, 1 reset, 3 "someone tried to create an account"): free tier, $0.00.
+  - Cloud Run, Cloud Tasks, Scheduler, Cloud Logging: about 2,000 requests and a few CPU-minutes, inside the free tiers, $0.00. Images were built locally (no Cloud Build).
+  - Claude Code for the client test: two `claude -p` runs, $1.01 of model usage at list price as reported by the CLI ($0.59 for the search question, $0.41 for the call after the disconnect), on the owner's Claude account, not Shoko's bill.
+  - Stripe: nothing in live mode; the leftover test-mode webhook endpoint was deleted ($0).
+  - Run rate unchanged: about $0.25 a month on Google Cloud (8 enabled secret versions: 2 above the free 6 = $0.12; Scheduler at most $0.10; registry within the free 0.5 GB) plus turbopuffer's minimum once confirmed (owner action 2). No billing data in the CLI yet; the $5 budget has sent no alert.
