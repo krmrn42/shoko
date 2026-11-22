@@ -18,7 +18,7 @@ RUN pnpm install --frozen-lockfile --offline --filter @shoko/web... \
 
 # Standalone output: only the traced files, no full node_modules.
 FROM node:24-slim
-ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=8080 HOSTNAME=0.0.0.0
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=8080 HOSTNAME=0.0.0.0 SHOKO_SERVICE=web
 WORKDIR /app
 COPY --from=build --chown=node:node /repo/apps/web/.next/standalone/ ./
 COPY --from=build --chown=node:node /repo/apps/web/.next/static/ ./apps/web/.next/static/

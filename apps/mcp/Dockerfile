@@ -12,7 +12,7 @@ RUN pnpm install --frozen-lockfile --offline --filter @shoko/mcp... \
 
 # The bundle inlines every dependency, so the runtime image has no node_modules.
 FROM node:24-alpine
-ENV NODE_ENV=production PORT=8080
+ENV NODE_ENV=production PORT=8080 SHOKO_SERVICE=mcp
 WORKDIR /app
 COPY --from=build --chown=node:node /repo/apps/mcp/dist/ ./
 USER node

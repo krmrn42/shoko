@@ -13,7 +13,7 @@ RUN pnpm install --frozen-lockfile --offline --filter @shoko/worker... \
  && node scripts/bundle.mjs packages/db/src/migrate.ts apps/worker/dist/db/migrate.mjs
 
 FROM node:24-alpine
-ENV NODE_ENV=production PORT=8080
+ENV NODE_ENV=production PORT=8080 SHOKO_SERVICE=worker
 WORKDIR /app
 COPY --from=build --chown=node:node /repo/apps/worker/dist/ ./
 COPY --from=build --chown=node:node /repo/packages/db/migrations/ ./migrations/

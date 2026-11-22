@@ -130,6 +130,89 @@ describe("parseConfig", () => {
   });
 });
 
+/**
+ * Production as Terraform configures each service (infra/services.tf): the secrets each
+ * one mounts and nothing more.
+ */
+describe("per-service configuration", () => {
+  const key = Buffer.alloc(32, 7).toString("base64");
+  const prod = {
+    NODE_ENV: "production",
+    DATABASE_URL: "postgres://u:p@db.example/neondb",
+    EMBEDDING_PROVIDER: "voyage",
+    GCP_PROJECT_ID: "p",
+    TASKS_QUEUE: "q",
+    TASKS_INVOKER_SA: "sa@p.iam.gserviceaccount.com",
+  };
+  const web = {
+    ...prod,
+    BETTER_AUTH_SECRET: "x".repeat(40),
+    API_KEY_PEPPER: "p".repeat(40),
+    TOKEN_ENCRYPTION_KEY: key,
+    RESEND_API_KEY: "re_test",
+  };
+  const mcp = {
+    ...prod,
+    API_KEY_PEPPER: "p".repeat(40),
+    TURBOPUFFER_API_KEY: "tpuf_test",
+    VOYAGE_API_KEY: "pa-test",
+  };
+  const worker = {
+    ...prod,
+    TOKEN_ENCRYPTION_KEY: key,
+    TURBOPUFFER_API_KEY: "tpuf_test",
+    VOYAGE_API_KEY: "pa-test",
+  };
+
+  it("starts web without the Voyage or turbopuffer keys", () => {
+    const c = parseConfig(web, { service: "web" });
+    expect(c.embedding).toMatchObject({ provider: "voyage", model: "voyage-4-lite" });
+    expect(c.tokenEncryption?.key.length).toBe(32);
+    expect(c.auth.apiKeyPepper).toBe("p".repeat(40));
+    expect(c.turbopuffer).toBeNull();
+  });
+
+  it("starts mcp without the auth secret or the token encryption key", () => {
+    const c = parseConfig(mcp, { service: "mcp" });
+    expect(c.auth.apiKeyPepper).toBe("p".repeat(40));
+    expect(c.tokenEncryption).toBeNull();
+    expect(() => c.auth.secret).toThrow(/BETTER_AUTH_SECRET.*mcp/);
+  });
+
+  it("starts the worker without the auth secret or the API key pepper", () => {
+    const c = parseConfig(worker, { service: "worker" });
+    expect(c.tokenEncryption?.key.length).toBe(32);
+    expect(c.embedding).toMatchObject({ provider: "voyage", apiKey: "pa-test" });
+    expect(() => c.auth.apiKeyPepper).toThrow(/API_KEY_PEPPER.*worker/);
+  });
+
+  it("still requires what each service uses", () => {
+    const { BETTER_AUTH_SECRET: _s, ...webNoSecret } = web;
+    expect(() => parseConfig(webNoSecret, { service: "web" })).toThrow(/BETTER_AUTH_SECRET/);
+    const { TOKEN_ENCRYPTION_KEY: _k, ...webNoKey } = web;
+    expect(() => parseConfig(webNoKey, { service: "web" })).toThrow(/TOKEN_ENCRYPTION_KEY/);
+    const { API_KEY_PEPPER: _p, ...mcpNoPepper } = mcp;
+    expect(() => parseConfig(mcpNoPepper, { service: "mcp" })).toThrow(/API_KEY_PEPPER/);
+    const { VOYAGE_API_KEY: _v, ...mcpNoVoyage } = mcp;
+    expect(() => parseConfig(mcpNoVoyage, { service: "mcp" })).toThrow(/VOYAGE_API_KEY/);
+    const { TOKEN_ENCRYPTION_KEY: _w, ...workerNoKey } = worker;
+    expect(() => parseConfig(workerNoKey, { service: "worker" })).toThrow(/TOKEN_ENCRYPTION_KEY/);
+    const { TASKS_QUEUE: _q, ...workerNoTasks } = worker;
+    expect(() => parseConfig(workerNoTasks, { service: "worker" })).toThrow(/TASKS_QUEUE/);
+  });
+
+  it("reads the service from SHOKO_SERVICE (set by each image)", () => {
+    expect(parseConfig({ ...mcp, SHOKO_SERVICE: "mcp" }).mcp.resource).toBe(
+      "http://localhost:3101/mcp",
+    );
+    expect(() => parseConfig({ ...mcp, SHOKO_SERVICE: "nope" })).toThrow(/SHOKO_SERVICE/);
+  });
+
+  it("without a service, requires everything (local development, scripts)", () => {
+    expect(() => parseConfig(mcp)).toThrow(/BETTER_AUTH_SECRET/);
+  });
+});
+
 describe("loadLocalEnvFiles", () => {
   it("precedence: existing env > .env.local > .env; blanks in .env.local mask .env", () => {
     const root = mkdtempSync(join(tmpdir(), "shoko-env-"));

@@ -13,7 +13,15 @@ export { loadLocalEnvFiles, ENV_FILES } from "./env-files";
  *   when unset, so callers branch on presence instead of on empty strings.
  * - Public URLs come from configuration, never from request headers, so the same build
  *   runs on localhost, on *.run.app and on stillshoko.com.
+ * - Requirements are per service (`SHOKO_SERVICE`, set by each image, or the `service`
+ *   option): web, mcp and worker each need only the secrets they use, so production
+ *   mounts nothing more (infra/services.tf). Without a service, everything is required
+ *   (local development and scripts run all three from one environment). A value a
+ *   service was not given throws a ConfigError when read, naming the variable.
  */
+
+export const services = ["web", "mcp", "worker"] as const;
+export type Service = (typeof services)[number];
 
 const emptyToUndefined = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
 const optionalString = z.preprocess(emptyToUndefined, z.string().min(1).optional());
@@ -39,141 +47,165 @@ export type EmbeddingProvider = (typeof embeddingProviders)[number];
 /** D13: every library is embedded at this many dimensions, whichever provider. */
 export const EMBEDDING_DIMENSIONS = 512;
 
-const envSchema = z
-  .object({
-    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-    LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+const envObject = z.object({
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  /** Which deployable this process is; decides what is required (see above). */
+  SHOKO_SERVICE: z.preprocess(emptyToUndefined, z.enum(services).optional()),
+  LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
 
-    DATABASE_URL: z.preprocess(emptyToUndefined, z.string().startsWith("postgres")),
-    DATABASE_POOL_MAX: z.coerce.number().int().positive().default(5),
+  DATABASE_URL: z.preprocess(emptyToUndefined, z.string().startsWith("postgres")),
+  DATABASE_POOL_MAX: z.coerce.number().int().positive().default(5),
 
-    WEB_PUBLIC_URL: url.default("http://localhost:3100"),
-    MCP_PUBLIC_URL: url.default("http://localhost:3101"),
+  WEB_PUBLIC_URL: url.default("http://localhost:3100"),
+  MCP_PUBLIC_URL: url.default("http://localhost:3101"),
 
-    BETTER_AUTH_SECRET: z.preprocess(
-      emptyToUndefined,
-      z.string().min(32, "must be at least 32 characters (openssl rand -base64 32)"),
-    ),
-    /**
-     * Pepper for HMAC-hashing `shk_` API keys. Optional: when unset it is derived from
-     * BETTER_AUTH_SECRET (HKDF), so rotating that secret then invalidates every key.
-     */
-    API_KEY_PEPPER: z.preprocess(emptyToUndefined, z.string().min(32).optional()),
-    /** Extra origins allowed to call POST /mcp from a browser (comma-separated). */
-    MCP_ALLOWED_ORIGINS: optionalString,
+  /** web: sessions and the JWKS private key. Required for web. */
+  BETTER_AUTH_SECRET: z.preprocess(
+    emptyToUndefined,
+    z.string().min(32, "must be at least 32 characters (openssl rand -base64 32)").optional(),
+  ),
+  /**
+   * Pepper for HMAC-hashing `shk_` API keys. Optional: when unset it is derived from
+   * BETTER_AUTH_SECRET (HKDF), so rotating that secret then invalidates every key.
+   */
+  API_KEY_PEPPER: z.preprocess(emptyToUndefined, z.string().min(32).optional()),
+  /** Extra origins allowed to call POST /mcp from a browser (comma-separated). */
+  MCP_ALLOWED_ORIGINS: optionalString,
 
-    TURBOPUFFER_API_KEY: optionalString,
-    TURBOPUFFER_REGION: z.preprocess(emptyToUndefined, z.string().default("gcp-us-central1")),
+  TURBOPUFFER_API_KEY: optionalString,
+  TURBOPUFFER_REGION: z.preprocess(emptyToUndefined, z.string().default("gcp-us-central1")),
 
-    EMBEDDING_PROVIDER: z.preprocess(emptyToUndefined, z.enum(embeddingProviders).default("fake")),
-    VOYAGE_API_KEY: optionalString,
-    VOYAGE_MODEL: z.preprocess(emptyToUndefined, z.string().default("voyage-4-lite")),
-    /**
-     * The Voyage account's rate limit, enforced client-side by the worker when set (an
-     * account without a payment method gets 3 requests and 10,000 tokens per minute).
-     * Unset: no client-side limit; 429s are still retried.
-     */
-    VOYAGE_REQUESTS_PER_MINUTE: z.preprocess(
-      emptyToUndefined,
-      z.coerce.number().int().positive().optional(),
-    ),
-    VOYAGE_TOKENS_PER_MINUTE: z.preprocess(
-      emptyToUndefined,
-      z.coerce.number().int().min(1000).optional(),
-    ),
-    VERTEX_PROJECT: optionalString,
-    VERTEX_LOCATION: z.preprocess(emptyToUndefined, z.string().default("us-central1")),
-    VERTEX_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-embedding-001")),
+  EMBEDDING_PROVIDER: z.preprocess(emptyToUndefined, z.enum(embeddingProviders).default("fake")),
+  VOYAGE_API_KEY: optionalString,
+  VOYAGE_MODEL: z.preprocess(emptyToUndefined, z.string().default("voyage-4-lite")),
+  /**
+   * The Voyage account's rate limit, enforced client-side by the worker when set (an
+   * account without a payment method gets 3 requests and 10,000 tokens per minute).
+   * Unset: no client-side limit; 429s are still retried.
+   */
+  VOYAGE_REQUESTS_PER_MINUTE: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().positive().optional(),
+  ),
+  VOYAGE_TOKENS_PER_MINUTE: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(1000).optional(),
+  ),
+  VERTEX_PROJECT: optionalString,
+  VERTEX_LOCATION: z.preprocess(emptyToUndefined, z.string().default("us-central1")),
+  VERTEX_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-embedding-001")),
 
-    /** D15: AES-256-GCM key for customer source tokens. */
-    TOKEN_ENCRYPTION_KEY: base64Key32,
-    TOKEN_ENCRYPTION_KEY_ID: z.preprocess(emptyToUndefined, z.string().default("k1")),
+  /** D15: AES-256-GCM key for customer source tokens. */
+  TOKEN_ENCRYPTION_KEY: base64Key32,
+  TOKEN_ENCRYPTION_KEY_ID: z.preprocess(emptyToUndefined, z.string().default("k1")),
 
-    WORKER_URL: url.default("http://localhost:3102"),
-    /** Local dev and CI: web calls the worker with this bearer secret instead of Cloud Tasks. */
-    WORKER_SHARED_SECRET: z.preprocess(emptyToUndefined, z.string().min(16).optional()),
+  WORKER_URL: url.default("http://localhost:3102"),
+  /** Local dev and CI: web calls the worker with this bearer secret instead of Cloud Tasks. */
+  WORKER_SHARED_SECRET: z.preprocess(emptyToUndefined, z.string().min(16).optional()),
 
-    /** The GCP project (Cloud Tasks; Vertex embeddings when VERTEX_PROJECT is unset). */
-    GCP_PROJECT_ID: optionalString,
-    TASKS_LOCATION: z.preprocess(emptyToUndefined, z.string().default("us-central1")),
-    TASKS_QUEUE: optionalString,
-    /** Service account whose OIDC token Cloud Tasks attaches when calling the worker. */
-    TASKS_INVOKER_SA: optionalString,
-    /** Expected OIDC audience on worker requests (defaults to WORKER_URL). */
-    WORKER_OIDC_AUDIENCE: optionalUrl,
-    /** Soft time budget of one sync slice (D14). Keep it well under the worker timeout. */
-    SYNC_SLICE_SECONDS: z.preprocess(
-      emptyToUndefined,
-      z.coerce.number().int().min(10).max(3000).default(900),
-    ),
+  /** The GCP project (Cloud Tasks; Vertex embeddings when VERTEX_PROJECT is unset). */
+  GCP_PROJECT_ID: optionalString,
+  TASKS_LOCATION: z.preprocess(emptyToUndefined, z.string().default("us-central1")),
+  TASKS_QUEUE: optionalString,
+  /** Service account whose OIDC token Cloud Tasks attaches when calling the worker. */
+  TASKS_INVOKER_SA: optionalString,
+  /** Expected OIDC audience on worker requests (defaults to WORKER_URL). */
+  WORKER_OIDC_AUDIENCE: optionalUrl,
+  /** Soft time budget of one sync slice (D14). Keep it well under the worker timeout. */
+  SYNC_SLICE_SECONDS: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(10).max(3000).default(900),
+  ),
 
-    /**
-     * Shoko-owned read-only GitHub token for public repositories (research 1.6). Optional:
-     * without it, public repositories are read unauthenticated (60 requests/hour per IP).
-     */
-    GITHUB_TOKEN: optionalString,
+  /**
+   * Shoko-owned read-only GitHub token for public repositories (research 1.6). Optional:
+   * without it, public repositories are read unauthenticated (60 requests/hour per IP).
+   */
+  GITHUB_TOKEN: optionalString,
 
-    RESEND_API_KEY: optionalString,
-    EMAIL_FROM: z.preprocess(emptyToUndefined, z.string().default("Shoko <hello@stillshoko.com>")),
+  RESEND_API_KEY: optionalString,
+  EMAIL_FROM: z.preprocess(emptyToUndefined, z.string().default("Shoko <hello@stillshoko.com>")),
 
-    STRIPE_SECRET_KEY: optionalString,
-    STRIPE_PUBLISHABLE_KEY: optionalString,
-    STRIPE_WEBHOOK_SECRET: optionalString,
-    STRIPE_PRICE_ID: optionalString,
-    STRIPE_METER_EVENT_NAME: z.preprocess(emptyToUndefined, z.string().default("shoko_gb_days")),
+  STRIPE_SECRET_KEY: optionalString,
+  STRIPE_PUBLISHABLE_KEY: optionalString,
+  STRIPE_WEBHOOK_SECRET: optionalString,
+  STRIPE_PRICE_ID: optionalString,
+  STRIPE_METER_EVENT_NAME: z.preprocess(emptyToUndefined, z.string().default("shoko_gb_days")),
 
-    /** Cloudflare origin lock (hosting doc 4.4). When set, requests without it are rejected. */
-    EDGE_SECRET: optionalString,
-  })
-  .superRefine((env, ctx) => {
-    if (env.EMBEDDING_PROVIDER === "voyage" && !env.VOYAGE_API_KEY) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["VOYAGE_API_KEY"],
-        message: "required when EMBEDDING_PROVIDER=voyage",
-      });
-    }
-    if (env.EMBEDDING_PROVIDER === "vertex" && !env.VERTEX_PROJECT) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["VERTEX_PROJECT"],
-        message: "required when EMBEDDING_PROVIDER=vertex",
-      });
-    }
-    if (env.NODE_ENV === "production") {
-      if (env.EMBEDDING_PROVIDER === "fake") {
-        ctx.addIssue({
-          code: "custom",
-          path: ["EMBEDDING_PROVIDER"],
-          message: "fake is not allowed in production",
-        });
+  /** Cloudflare origin lock (hosting doc 4.4). When set, requests without it are rejected. */
+  EDGE_SECRET: optionalString,
+});
+
+/**
+ * What each service needs. `all` (no service given) is the union. Everything else in
+ * the schema is optional or has a default for every service.
+ *
+ * - web: BETTER_AUTH_SECRET (Better Auth); TOKEN_ENCRYPTION_KEY in production (encrypts
+ *   pasted source tokens); a way to reach the worker (Cloud Tasks, or the shared secret).
+ *   It records the embedding provider and model per library but never calls them.
+ * - mcp: API_KEY_PEPPER (or BETTER_AUTH_SECRET to derive it) to check `shk_` keys; the
+ *   embedding provider's key for query vectors. It never decrypts source tokens.
+ * - worker: TOKEN_ENCRYPTION_KEY in production (decrypts source tokens); the embedding
+ *   provider's key; Cloud Tasks or the shared secret (continuations, deletions, and
+ *   authenticating direct calls locally). It never touches sessions or API keys.
+ */
+type Requirement = "authSecret" | "pepper" | "encryptionKey" | "embeddingKey" | "jobs";
+const requirements: Record<Service | "all", Requirement[]> = {
+  web: ["authSecret", "encryptionKey", "jobs"],
+  mcp: ["pepper", "embeddingKey"],
+  worker: ["encryptionKey", "embeddingKey", "jobs"],
+  all: ["authSecret", "pepper", "encryptionKey", "embeddingKey", "jobs"],
+};
+
+function envSchemaFor(forced?: Service) {
+  return envObject.superRefine(
+    (env, ctx) => {
+      const service = forced ?? env.SHOKO_SERVICE ?? "all";
+      const needs = new Set(requirements[service]);
+      const label = service === "all" ? "" : ` (${service})`;
+      const issue = (path: string, message: string) =>
+        ctx.addIssue({ code: "custom", path: [path], message: `${message}${label}` });
+
+      if (needs.has("authSecret") && !env.BETTER_AUTH_SECRET)
+        issue("BETTER_AUTH_SECRET", "required");
+      if (needs.has("pepper") && !env.API_KEY_PEPPER && !env.BETTER_AUTH_SECRET)
+        issue("API_KEY_PEPPER", "required (or BETTER_AUTH_SECRET to derive it)");
+      if (needs.has("embeddingKey")) {
+        if (env.EMBEDDING_PROVIDER === "voyage" && !env.VOYAGE_API_KEY)
+          issue("VOYAGE_API_KEY", "required when EMBEDDING_PROVIDER=voyage");
+        if (env.EMBEDDING_PROVIDER === "vertex" && !env.VERTEX_PROJECT)
+          issue("VERTEX_PROJECT", "required when EMBEDDING_PROVIDER=vertex");
       }
-      if (!env.TOKEN_ENCRYPTION_KEY) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["TOKEN_ENCRYPTION_KEY"],
-          message: "required in production",
-        });
+      if (env.NODE_ENV === "production") {
+        if (env.EMBEDDING_PROVIDER === "fake")
+          issue("EMBEDDING_PROVIDER", "fake is not allowed in production");
+        if (needs.has("encryptionKey") && !env.TOKEN_ENCRYPTION_KEY)
+          issue("TOKEN_ENCRYPTION_KEY", "required in production");
       }
-    }
-    const tasks = [env.TASKS_QUEUE, env.TASKS_INVOKER_SA];
-    if (tasks.some(Boolean) && !(tasks.every(Boolean) && env.GCP_PROJECT_ID)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["TASKS_QUEUE"],
-        message: "Cloud Tasks needs GCP_PROJECT_ID, TASKS_QUEUE and TASKS_INVOKER_SA together",
-      });
-    }
-    if (!(tasks.every(Boolean) && env.GCP_PROJECT_ID) && !env.WORKER_SHARED_SECRET) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["WORKER_SHARED_SECRET"],
-        message: "required when Cloud Tasks is not configured (web calls the worker directly)",
-      });
-    }
-  });
+      const tasks = [env.TASKS_QUEUE, env.TASKS_INVOKER_SA];
+      if (tasks.some(Boolean) && !(tasks.every(Boolean) && env.GCP_PROJECT_ID)) {
+        issue(
+          "TASKS_QUEUE",
+          "Cloud Tasks needs GCP_PROJECT_ID, TASKS_QUEUE and TASKS_INVOKER_SA together",
+        );
+      }
+      if (
+        needs.has("jobs") &&
+        !(tasks.every(Boolean) && env.GCP_PROJECT_ID) &&
+        !env.WORKER_SHARED_SECRET
+      ) {
+        issue(
+          env.NODE_ENV === "production" ? "TASKS_QUEUE" : "WORKER_SHARED_SECRET",
+          "TASKS_QUEUE (Cloud Tasks) or WORKER_SHARED_SECRET (direct calls) is required",
+        );
+      }
+      // Run even when other values failed, so one error lists everything that is missing.
+    },
+    { when: () => true },
+  );
+}
 
-export type Env = z.output<typeof envSchema>;
+export type Env = z.output<typeof envObject>;
 
 export interface Config {
   env: Env["NODE_ENV"];
@@ -266,20 +298,36 @@ function derivePepper(secret: string): string {
   );
 }
 
-export function parseConfig(source: Record<string, string | undefined>): Config {
-  const parsed = envSchema.safeParse(applyAliases(source));
+/** A value this service was not configured with: reading it is a bug, so it throws. */
+function notConfigured(variable: string, service: string): never {
+  throw new ConfigError([`${variable}: not configured for the ${service} service`]);
+}
+
+export interface ParseConfigOptions {
+  /** Overrides SHOKO_SERVICE. */
+  service?: Service;
+}
+
+export function parseConfig(
+  source: Record<string, string | undefined>,
+  options: ParseConfigOptions = {},
+): Config {
+  const parsed = envSchemaFor(options.service).safeParse(applyAliases(source));
   if (!parsed.success) {
     throw new ConfigError(
       parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`),
     );
   }
   const e = parsed.data;
+  const service = options.service ?? e.SHOKO_SERVICE ?? "all";
 
   const embedding: Config["embedding"] =
     e.EMBEDDING_PROVIDER === "voyage"
       ? {
           provider: "voyage",
-          apiKey: e.VOYAGE_API_KEY!,
+          get apiKey(): string {
+            return e.VOYAGE_API_KEY ?? notConfigured("VOYAGE_API_KEY", service);
+          },
           model: e.VOYAGE_MODEL,
           dimensions: EMBEDDING_DIMENSIONS,
           requestsPerMinute: e.VOYAGE_REQUESTS_PER_MINUTE ?? null,
@@ -312,9 +360,15 @@ export function parseConfig(source: Record<string, string | undefined>): Config 
       ],
     },
     auth: {
-      secret: e.BETTER_AUTH_SECRET,
+      get secret(): string {
+        return e.BETTER_AUTH_SECRET ?? notConfigured("BETTER_AUTH_SECRET", service);
+      },
       issuer: e.WEB_PUBLIC_URL,
-      apiKeyPepper: e.API_KEY_PEPPER ?? derivePepper(e.BETTER_AUTH_SECRET),
+      get apiKeyPepper(): string {
+        if (e.API_KEY_PEPPER) return e.API_KEY_PEPPER;
+        if (e.BETTER_AUTH_SECRET) return derivePepper(e.BETTER_AUTH_SECRET);
+        return notConfigured("API_KEY_PEPPER", service);
+      },
     },
     turbopuffer: e.TURBOPUFFER_API_KEY
       ? {
