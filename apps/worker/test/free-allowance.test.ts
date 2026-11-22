@@ -6,10 +6,10 @@
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import { schema } from "@shoko/db";
-import { createLibrary } from "../lib/dashboard/libraries";
-import { createOrganization, deleteOrganization } from "../lib/dashboard/organization";
-import { loadLimits } from "../../worker/src/sync/limits";
-import { setupDashboardTest, WEB } from "./helpers";
+import { createLibrary } from "../../web/lib/dashboard/libraries";
+import { createOrganization, deleteOrganization } from "../../web/lib/dashboard/organization";
+import { loadLimits } from "../src/sync/limits";
+import { setupDashboardTest, WEB } from "../../web/test/helpers";
 
 let h: Awaited<ReturnType<typeof setupDashboardTest>>;
 beforeAll(async () => {

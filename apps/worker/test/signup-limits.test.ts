@@ -8,8 +8,8 @@ import { CLIENT_IP_HEADER } from "@shoko/auth/client-ip";
 import { SIGNUPS_PER_HOUR, SIGNUPS_PER_IP_PER_HOUR } from "@shoko/auth/limits";
 import { schema } from "@shoko/db";
 import { consumeCounter } from "@shoko/db/counters";
-import { deleteUnusedOAuthClients } from "../../worker/src/maintenance/oauth-clients";
-import { setupDashboardTest, WEB } from "./helpers";
+import { deleteUnusedOAuthClients } from "../src/maintenance/oauth-clients";
+import { setupDashboardTest, WEB } from "../../web/test/helpers";
 
 let h: Awaited<ReturnType<typeof setupDashboardTest>>;
 beforeEach(async () => {
