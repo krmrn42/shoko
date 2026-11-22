@@ -82,6 +82,8 @@ export function createBillingGateway(settings: StripeSettings, client?: Stripe):
       const tax = settings.automaticTax;
       const session = await stripe.checkout.sessions.create({
         mode: "subscription",
+        // Payment methods come from the Dashboard (Settings > Payment methods); the API
+        // refuses `payment_method_types` on this version. Keep only card there (owner action).
         customer: customerId,
         client_reference_id: organizationId,
         line_items: [{ price: settings.priceId }],
