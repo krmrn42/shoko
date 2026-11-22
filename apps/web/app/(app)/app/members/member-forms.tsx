@@ -1,9 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { CopyField, Field, Select } from "@shoko/ui";
-import type { FormAction } from "@/lib/dashboard/result";
-import { ActionForm, SubmitButton, TextField } from "../_components/action";
+import { Checkbox, CopyField, Field, Select } from "@shoko/ui";
+import type { ActionResult, FormAction } from "@/lib/dashboard/result";
+import { ActionButton, ActionForm, SubmitButton, TextField } from "../_components/action";
 
 const ROLE_HELP: Record<string, string> = {
   member: "Reads the libraries their groups can read.",
@@ -124,5 +124,56 @@ export function RoleForm({
         </>
       )}
     </ActionForm>
+  );
+}
+
+/**
+ * Remove a member, optionally revoking the API keys they created here (security review F6).
+ * The server recounts and revokes; `activeKeys` is only what the dialog says.
+ */
+export function RemoveMemberButton({
+  action,
+  name,
+  email,
+  activeKeys,
+}: {
+  action: (revokeKeys: boolean) => Promise<ActionResult>;
+  name: string;
+  email: string;
+  activeKeys: number;
+}) {
+  const [revokeKeys, setRevokeKeys] = useState(true);
+  const keys = activeKeys === 1 ? "1 active API key" : `${activeKeys} active API keys`;
+  return (
+    <ActionButton
+      action={() => action(activeKeys > 0 && revokeKeys)}
+      variant="danger"
+      confirm={{
+        title: `Remove ${name}?`,
+        description: `${email} loses access at once. You can invite them again later.`,
+        confirmLabel: "Remove",
+        body: (
+          <div className="space-y-3 border border-line p-4">
+            <p className="text-sm">
+              {activeKeys === 0
+                ? "They created no active API keys here."
+                : `They created ${keys} for this organization's agents. Keys keep working after they leave unless you revoke them.`}
+            </p>
+            {activeKeys > 0 ? (
+              <label className="flex items-center gap-3 text-sm font-medium">
+                <Checkbox
+                  name="revokeKeys"
+                  checked={revokeKeys}
+                  onChange={(e) => setRevokeKeys(e.target.checked)}
+                />
+                Also revoke these keys
+              </label>
+            ) : null}
+          </div>
+        ),
+      }}
+    >
+      Remove {name}
+    </ActionButton>
   );
 }

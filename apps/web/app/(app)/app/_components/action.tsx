@@ -125,7 +125,7 @@ export function ActionButton<T>({
   action: () => Promise<ActionResult<T>>;
   pendingLabel?: string;
   success?: string;
-  confirm?: { title: string; description: ReactNode; confirmLabel: string };
+  confirm?: { title: string; description: ReactNode; confirmLabel: string; body?: ReactNode };
   onSuccess?: (data: T) => void;
 }) {
   const toast = useToast();
@@ -163,7 +163,9 @@ export function ActionButton<T>({
           description={confirm.description}
           confirmLabel={confirm.confirmLabel}
           pending={pending}
-        />
+        >
+          {confirm.body}
+        </ConfirmDialog>
       ) : null}
     </>
   );

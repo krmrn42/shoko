@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, sql } from "drizzle-orm";
 import { parseRoles, type OrgRole } from "@shoko/access";
 import { currentRequestState, withEmailState, type InvitationEmailOutcome } from "@shoko/auth";
 import { schema } from "@shoko/db";
@@ -278,8 +278,41 @@ export async function changeRole(ctx: DashboardContext, memberId: string, rawRol
   );
 }
 
-export async function removeMember(ctx: DashboardContext, memberId: string) {
+/**
+ * Active (not revoked) API keys of this organization's agents that the member created
+ * (security review F6). Agents and their keys belong to the organization, so removing a
+ * member leaves them working unless the remover revokes them too.
+ */
+function activeKeysCreatedBy(ctx: DashboardContext, userId: string) {
+  return and(
+    eq(schema.agentApiKeys.organizationId, ctx.actor.organizationId),
+    eq(schema.agentApiKeys.createdByUserId, userId),
+    isNull(schema.agentApiKeys.revokedAt),
+  );
+}
+
+/** How many active API keys in this organization the member created. Managers only. */
+export async function activeKeyCountOf(ctx: DashboardContext, memberId: string) {
+  await requireManage(ctx, "member.manage");
+  const target = await findMember(ctx, memberId);
+  const rows = await ctx.db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(schema.agentApiKeys)
+    .where(activeKeysCreatedBy(ctx, target.userId));
+  return rows[0]?.n ?? 0;
+}
+
+/**
+ * Removes a member through Better Auth. With `revokeKeys`, also revokes every active API key
+ * of this organization that they created (F6), after the removal succeeded.
+ */
+export async function removeMember(
+  ctx: DashboardContext,
+  memberId: string,
+  options: { revokeKeys?: boolean } = {},
+) {
   const actorRoles = await requireManage(ctx, "member.manage");
+  if (options.revokeKeys) await requireManage(ctx, "agent.manage");
   const target = await findMember(ctx, memberId);
   if (target.userId === ctx.actor.userId) throw new ActionError("Use Leave to remove yourself.");
   if (target.roles.includes("owner")) {
@@ -295,19 +328,46 @@ export async function removeMember(ctx: DashboardContext, memberId: string) {
   } catch (error) {
     throw new ActionError(authErrorMessage(error, "Could not remove the member."));
   }
-  await audit(
-    ctx.db,
-    ctx.actor,
-    "member.remove",
-    { type: "member", id: memberId },
-    {
-      userId: target.userId,
-      email: target.email,
-    },
-  );
+  await ctx.db.transaction(async (tx) => {
+    const revoked = options.revokeKeys
+      ? await tx
+          .update(schema.agentApiKeys)
+          .set({ revokedAt: new Date() })
+          .where(activeKeysCreatedBy(ctx, target.userId))
+          .returning({
+            id: schema.agentApiKeys.id,
+            agentId: schema.agentApiKeys.agentIdentityId,
+            start: schema.agentApiKeys.start,
+          })
+      : [];
+    for (const key of revoked) {
+      await audit(
+        tx,
+        ctx.actor,
+        "api_key.revoke",
+        { type: "api_key", id: key.id },
+        { agentId: key.agentId, start: key.start, reason: "member.remove" },
+      );
+    }
+    await audit(
+      tx,
+      ctx.actor,
+      "member.remove",
+      { type: "member", id: memberId },
+      {
+        userId: target.userId,
+        email: target.email,
+        revokedApiKeys: revoked.length,
+      },
+    );
+  });
 }
 
-/** Leave the active organization. Any member may leave, except the last owner. */
+/**
+ * Leave the active organization. Any member may leave, except the last owner. API keys
+ * they created stay: they belong to the organization's agents, and revoking them here could
+ * break the team's integrations. Admins see who created each key on the agent's page.
+ */
 export async function leaveOrganization(ctx: DashboardContext) {
   const me = await requireMember(ctx);
   if (me.isOwner && (await ownerCount(ctx)) <= 1) {

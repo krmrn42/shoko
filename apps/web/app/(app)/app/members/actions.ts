@@ -36,8 +36,10 @@ export async function changeRoleAction(
   });
 }
 
-export async function removeMemberAction(memberId: string) {
-  const result = await runAction("member.remove", (ctx) => removeMember(ctx, memberId));
+export async function removeMemberAction(memberId: string, revokeKeys: boolean) {
+  const result = await runAction("member.remove", (ctx) =>
+    removeMember(ctx, memberId, { revokeKeys: revokeKeys === true }),
+  );
   if (result.ok) redirect("/app/members");
   return result;
 }
