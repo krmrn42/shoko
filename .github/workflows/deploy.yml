@@ -1,0 +1,58 @@
+name: Deploy
+
+# Manual only until the app exists and the first services have been created
+# locally with `deploy_services=true` (see kb/infra.md).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # Workload Identity Federation, no service account keys
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/shoko
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - run: gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
+
+      - name: Build and push images
+        run: |
+          TAG="${GITHUB_SHA::12}"
+          for app in web mcp worker; do
+            docker build -f "apps/${app}/Dockerfile" -t "${REGISTRY}/${app}:${TAG}" .
+            docker push "${REGISTRY}/${app}:${TAG}"
+          done
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.15.0
+
+      # Targeted apply: the deployer may only touch Cloud Run revisions and the
+      # state bucket, so refresh is skipped and only the services are planned.
+      - name: Apply image tags
+        working-directory: infra
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve -refresh=false \
+            -target=google_cloud_run_v2_service.svc \
+            -var deploy_services=true \
+            -var "web_image_tag=${TAG}" \
+            -var "mcp_image_tag=${TAG}" \
+            -var "worker_image_tag=${TAG}"
