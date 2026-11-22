@@ -22,7 +22,7 @@ const faqs: { q: string; a: string }[] = [
   },
   {
     q: "How is a month billed?",
-    a: `Monthly, after the month. Size is measured through the day and each day counts each library's highest value, so you pay for what was stored on each day. A month in the price is ${pricing.daysPerMonth} days: 1 GB with daily sync is $${frequencies[0].rate} for 30 days, a little more in a 31-day month. Add and remove libraries whenever you like.`,
+    a: `The $${pricing.minimumMonthly} minimum is charged when you upgrade and at the start of each month; usage above it is billed after the month. Size is measured through the day and each day counts each library's highest value, so you pay for what was stored on each day. A month in the price is ${pricing.daysPerMonth} days: 1 GB with daily sync is $${frequencies[0].rate} for 30 days, a little more in a 31-day month. Add and remove libraries whenever you like.`,
   },
   {
     q: "Is any of it free on the paid plan?",

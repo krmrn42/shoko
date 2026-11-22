@@ -27,7 +27,10 @@ export const PRICE_CENTS_PER_GB_MONTH: Record<SyncFrequency, number> = {
  */
 export const BILLING_DAYS_PER_MONTH = 30;
 
-/** D5: $5 monthly minimum on paid plans. It covers the first 30 weighted GB-days. */
+/**
+ * D5: $5 monthly minimum on paid plans, charged at the start of each period (N7). It
+ * covers the first 30 weighted GB-days.
+ */
 export const PAID_MINIMUM_CENTS = 500;
 
 /** A new paid organization's monthly spending limit; the owner can change it. */
@@ -36,8 +39,38 @@ export const DEFAULT_SPEND_CEILING_CENTS = 5_000;
 export const MIN_SPEND_CEILING_CENTS = PAID_MINIMUM_CENTS;
 export const MAX_SPEND_CEILING_CENTS = 10_000_000;
 
+/**
+ * Credit control (security review N7): the highest spending limit an organization may have
+ * in force, by how many invoices that collected usage it has paid (the Checkout invoice,
+ * which only carries the $5 in advance, does not count). The owner's own limit applies
+ * when it is lower. Ordered by `paidInvoices`.
+ */
+export const SPEND_CEILING_TIERS = [
+  { paidInvoices: 0, maxCents: 5_000 },
+  { paidInvoices: 1, maxCents: 50_000 },
+  { paidInvoices: 3, maxCents: MAX_SPEND_CEILING_CENTS },
+] as const;
+
+/**
+ * Stripe invoices mid-period once a period's usage reaches this much (subscription
+ * `billing_thresholds.amount_gte`), at most: the tier's limit, capped at $500 so an
+ * established organization with a high limit is still invoiced every $500 (N7).
+ */
+export const MAX_BILLING_THRESHOLD_CENTS = 50_000;
+
 /** A failed payment keeps libraries syncing for this long, then syncing stops. */
 export const PAST_DUE_GRACE_DAYS = 7;
+
+/**
+ * Security review N7: after a paid plan ends for non-payment, libraries over the free
+ * allowance stop being searchable this many days after the first failed payment, and are
+ * deleted after `NONPAYMENT_DELETE_DAYS`. Deletion never comes sooner than
+ * `NONPAYMENT_MIN_NOTICE_DAYS` after the ending (and its email), and nothing is hidden
+ * before the plan has actually ended.
+ */
+export const NONPAYMENT_HIDE_DAYS = 14;
+export const NONPAYMENT_DELETE_DAYS = 30;
+export const NONPAYMENT_MIN_NOTICE_DAYS = 7;
 
 /** D6: free tier. */
 export const FREE_TIER = {

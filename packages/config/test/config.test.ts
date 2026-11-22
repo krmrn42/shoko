@@ -306,4 +306,51 @@ describe("Stripe settings (D18)", () => {
     });
     expect(prod.stripe?.mode).toBe("live");
   });
+
+  it("refuses a test key in production unless explicitly allowed (N9)", () => {
+    const prod = {
+      ...base,
+      NODE_ENV: "production",
+      EMBEDDING_PROVIDER: "voyage",
+      VOYAGE_API_KEY: "v",
+      TOKEN_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
+    };
+    expect(() => parseConfig({ ...prod, STRIPE_SECRET_KEY: "sk_test_x" })).toThrow(
+      /STRIPE_SECRET_KEY: a Stripe test key is refused with NODE_ENV=production/,
+    );
+    expect(() => parseConfig({ ...prod, STRIPE_SK: "rk_test_x" })).toThrow(/test key/);
+    // Anything that is not a live key is treated as a test key.
+    expect(() => parseConfig({ ...prod, STRIPE_SECRET_KEY: "garbage" })).toThrow(/test key/);
+    expect(() =>
+      parseConfig({
+        ...prod,
+        STRIPE_SECRET_KEY: "sk_test_x",
+        STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION: "0",
+      }),
+    ).toThrow(/test key/);
+    const staging = parseConfig({
+      ...prod,
+      STRIPE_SECRET_KEY: "sk_test_x",
+      STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION: "1",
+    });
+    expect(staging.stripe?.mode).toBe("test");
+    // No key at all is fine (billing off), and development takes test keys as before.
+    expect(parseConfig(prod).stripe).toBeNull();
+    expect(parseConfig({ ...base, STRIPE_SECRET_KEY: "sk_test_x" }).stripe?.mode).toBe("test");
+    // Each service that reads the key honours the override.
+    for (const service of ["web", "worker"] as const) {
+      expect(() =>
+        parseConfig(
+          {
+            ...prod,
+            BETTER_AUTH_SECRET: "x".repeat(40),
+            RESEND_API_KEY: "re_x",
+            STRIPE_SECRET_KEY: "sk_test_x",
+            STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION: "1",
+          },
+          { service },
+        ),
+      ).not.toThrow();
+    }
+  });
 });

@@ -146,6 +146,7 @@ describe("migration chain", () => {
       "0005_billing",
       "0006_jwks_expiry",
       "0007_sec2_sync_engine",
+      "0008_billing_credit_control",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);

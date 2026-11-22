@@ -6,6 +6,7 @@ import { schema, type Database } from "@shoko/db";
 import { deleteExpiredCounters } from "@shoko/db/counters";
 import type { SyncJob } from "@shoko/jobs";
 import { deleteUnusedOAuthClients } from "./maintenance/oauth-clients";
+import { enforceNonPayment } from "./nonpayment";
 import { effectiveFrequency, isPaid } from "./sync/limits";
 
 /**
@@ -21,7 +22,10 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  * 5. finish organization deletions (security review H1): an organization whose deletion
  *    was requested is removed once none of its libraries is left;
  * 6. delete dynamically registered OAuth clients nobody approved within a day, and
- *    counter rows whose window is over, and expired entries of the revoked-token list.
+ *    counter rows whose window is over, and expired entries of the revoked-token list;
+ * 7. after a paid plan ended for non-payment (security review N7), withhold libraries over
+ *    the free allowance from the hide date and delete them from the delete date
+ *    (nonpayment.ts).
  */
 export interface TickDeps {
   db: Database;
@@ -44,6 +48,10 @@ export interface TickResult {
   oauthClientsDeleted: number;
   countersDeleted: number;
   revokedTokensDeleted: number;
+  /** N7: libraries withheld, made searchable again, and deleted for non-payment. */
+  librariesWithheld: number;
+  librariesRestored: number;
+  nonPaymentDeletions: number;
 }
 
 /** A freshly created library gets its initial sync from the dashboard; give it this long. */
@@ -71,6 +79,9 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     oauthClientsDeleted: 0,
     countersDeleted: 0,
     revokedTokensDeleted: 0,
+    librariesWithheld: 0,
+    librariesRestored: 0,
+    nonPaymentDeletions: 0,
   };
   const paidCache = new Map<string, boolean>();
   const paid = async (org: string) => {
@@ -254,6 +265,23 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     ).length;
   } catch (error) {
     deps.logger.error("tick housekeeping failed", { error });
+  }
+
+  // 7. Non-payment steps (N7).
+  try {
+    const np = await enforceNonPayment(
+      {
+        db,
+        logger: deps.logger,
+        ...(deps.enqueueDeletion ? { enqueueDeletion: deps.enqueueDeletion } : {}),
+      },
+      at,
+    );
+    result.librariesWithheld = np.withheld;
+    result.librariesRestored = np.restored;
+    result.nonPaymentDeletions = np.deletionsRequested;
+  } catch (error) {
+    deps.logger.error("tick non-payment step failed", { error });
   }
 
   return result;

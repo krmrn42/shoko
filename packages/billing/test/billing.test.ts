@@ -25,7 +25,9 @@ import {
   remainingDays,
   unitsForCeiling,
   usageCents,
+  usageLineCents,
   weightedGbDays,
+  PAID_MINIMUM_CENTS,
 } from "../src/index";
 
 const GB = 1_000_000_000;
@@ -105,6 +107,21 @@ describe("invoice arithmetic (the Stripe graduated price)", () => {
 
   it("charges exactly $5.00 for 1 GB at daily sync over a 30-day month", () => {
     expect(invoiceCents(30 * dailyUnits(GB, "daily"))).toBe(500);
+  });
+
+  it("splits a period into the $5 in advance and a usage line after it, never $5 twice (N7)", () => {
+    // 1 GB daily for 30 days: $5.00 at the start of the period, $0.00 of usage after it.
+    expect(PAID_MINIMUM_CENTS).toBe(500);
+    expect(usageLineCents(30 * dailyUnits(GB, "daily"))).toBe(0);
+    expect(invoiceCents(30)).toBe(PAID_MINIMUM_CENTS + usageLineCents(30));
+    // Zero usage: only the minimum, already paid in advance.
+    expect(usageLineCents(0)).toBe(0);
+    // 31 days: one unit above the 30 included = 16.67 cents, rounded once: $0.17.
+    expect(usageLineCents(31)).toBe(17);
+    expect(invoiceCents(31)).toBe(517);
+    // 10 GB hourly for 30 days = 480 units: $5 + 450 x $5/30 = $80.
+    expect(usageLineCents(480)).toBe(7500);
+    expect(invoiceCents(480)).toBe(8000);
   });
 
   it("applies the $5 minimum below 30 units, including zero", () => {

@@ -164,6 +164,14 @@ export default async function BillingPage({
             title="Spending limit"
             description="When the projected bill for the period reaches the limit, new content stops being indexed. Search keeps working."
           >
+            {b.ceilingTier.condition ? (
+              <p className="mb-4 max-w-prose text-sm text-muted">
+                The limit can be at most {formatCents(b.ceilingTier.maxCents)}{" "}
+                {b.ceilingTier.condition}
+                {b.ceilingTier.next ? `, then ${formatCents(b.ceilingTier.next.maxCents)}` : ""}.
+                Paid invoices so far: {b.ceilingTier.paidInvoices}.
+              </p>
+            ) : null}
             {owner ? (
               <div className="max-w-md">
                 <SpendCeilingForm
@@ -275,6 +283,11 @@ export default async function BillingPage({
             <li>
               Payment failed: libraries keep syncing for 7 days, then stop until the card is fixed.
               Search keeps working.
+            </li>
+            <li>
+              Not paid in the end: when Stripe gives up and the paid plan ends, the owners get an
+              email. Libraries over the free plan stop being searchable 14 days after the failed
+              payment and are deleted after 30. Upgrade again before then to keep them.
             </li>
             <li>
               Cancelled: the paid plan runs to the end of the period, then the free plan applies.

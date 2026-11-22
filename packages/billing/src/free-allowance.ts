@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
+import { FREE_TIER } from "./units";
 
 /**
  * The free allowance (D6: 100 MB, 3 libraries) belongs to a person, not to each
@@ -72,6 +73,43 @@ export async function freePoolLibraries(
     organizationId: r.organization_id,
     storedBytes: Number(r.stored_bytes),
   }));
+}
+
+/**
+ * Security review N7: the libraries of `organizationId` that do not fit in the free
+ * allowance, oldest first. The allowance holds the pool's 3 oldest libraries as long as
+ * their sizes fit in 100 MB together, taken oldest first (a library that does not fit is
+ * skipped, a later smaller one may still fit); everything else is over it. Only libraries
+ * created before `createdBefore` (the non-payment ending) are returned, so one added on the
+ * free plan afterwards is never withheld or deleted by this rule.
+ */
+export async function librariesOverFreeAllowance(
+  db: Queryable,
+  organizationId: string,
+  createdBefore: Date,
+): Promise<Array<{ id: string; name: string }>> {
+  const pool = await freePoolLibraries(db, organizationId);
+  const within = new Set<string>();
+  let used = 0;
+  for (const lib of pool.slice(0, FREE_TIER.maxLibraries)) {
+    if (used + lib.storedBytes <= FREE_TIER.maxStoredBytes) {
+      within.add(lib.id);
+      used += lib.storedBytes;
+    }
+  }
+  const over = pool.filter((l) => l.organizationId === organizationId && !within.has(l.id));
+  if (over.length === 0) return [];
+  const { rows } = await db.execute<{ id: string; name: string }>(
+    sql`SELECT id, name FROM ${schema.libraries}
+         WHERE organization_id = ${organizationId}
+           AND id IN (${sql.join(
+             over.map((l) => sql`${l.id}`),
+             sql`, `,
+           )})
+           AND created_at < ${createdBefore.toISOString()}
+         ORDER BY created_at ASC, id ASC`,
+  );
+  return rows;
 }
 
 /** Library count and stored bytes across the allowance. */

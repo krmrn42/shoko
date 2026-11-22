@@ -62,10 +62,14 @@ export async function getMemberRoles(
 const isAdminRole = (roles: OrgRole[]) => roles.includes("owner") || roles.includes("admin");
 
 /**
- * Libraries that exist for agents: everything whose deletion nobody requested. Keyed on
- * the deletion marker, which a sync can never clear (second security review N2).
+ * Libraries that exist for agents: everything whose deletion nobody requested (keyed on
+ * the deletion marker, which a sync can never clear: second security review N2) and that
+ * is not withheld for non-payment (N7: `libraries.withheld_for_nonpayment_at`, set by the
+ * worker's tick for libraries over the free allowance after a plan ended unpaid; nobody
+ * reads them until the organization pays again).
  */
-const visibleLibrary = isNull(schema.libraries.deletionRequestedAt);
+const notWithheldForNonPayment = isNull(schema.libraries.withheldForNonpaymentAt);
+const visibleLibrary = and(isNull(schema.libraries.deletionRequestedAt), notWithheldForNonPayment);
 
 /**
  * The set of library ids `principal` may read in its organization, sorted.

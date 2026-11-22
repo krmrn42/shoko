@@ -18,6 +18,7 @@ export function getBillingGateway(config: Config): BillingGateway | null {
         meterEventName: s.meterEventName,
         portalConfigurationId: s.portalConfigurationId,
         automaticTax: s.automaticTax,
+        mode: s.mode,
       }),
     };
   }
