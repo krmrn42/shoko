@@ -23,6 +23,34 @@ export async function underEmailLimit(db: Database, email: string): Promise<bool
   return allowed;
 }
 
+/** Sign-ups from one client address per hour (L6 decides which address that is). */
+export const SIGNUPS_PER_IP_PER_HOUR = 5;
+/** Sign-ups from everyone together per hour: a brake on scripted account farms. */
+export const SIGNUPS_PER_HOUR = 200;
+
+/**
+ * Take a sign-up slot (security review H2): per client address when one is known, and
+ * globally. Returns a user-facing refusal, or null when the sign-up may go ahead.
+ */
+export async function signUpRefusal(db: Database, ip: string | null): Promise<string | null> {
+  if (ip) {
+    const perIp = await consumeCounter(db, {
+      key: `signup-ip:${ip}`,
+      windowMs: HOUR,
+      max: SIGNUPS_PER_IP_PER_HOUR,
+    });
+    if (!perIp.allowed) return "Too many accounts were created from your network. Try again later.";
+  }
+  const global = await consumeCounter(db, {
+    key: "signup-global",
+    windowMs: HOUR,
+    max: SIGNUPS_PER_HOUR,
+  });
+  return global.allowed
+    ? null
+    : "Shoko is taking too many sign-ups right now. Try again in an hour.";
+}
+
 /** How many organizations one person may create (that are not being deleted). */
 export const MAX_ORGANIZATIONS_PER_USER = 3;
 

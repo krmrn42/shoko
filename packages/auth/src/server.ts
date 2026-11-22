@@ -12,7 +12,12 @@ import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
 import { and, eq, isNull } from "drizzle-orm";
 import { CLIENT_IP_HEADER } from "./client-ip";
-import { MAX_ORGANIZATIONS_PER_USER, organizationsCreatedBy, underEmailLimit } from "./limits";
+import {
+  MAX_ORGANIZATIONS_PER_USER,
+  organizationsCreatedBy,
+  signUpRefusal,
+  underEmailLimit,
+} from "./limits";
 import { sendEmail, type EmailMessage } from "./email";
 import { LIBRARIES_READ_SCOPE, OAUTH_SCOPES } from "./constants";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
@@ -180,6 +185,14 @@ export function createAuth(options: CreateAuthOptions = {}) {
               error: "invalid_target",
               error_description: `The resource parameter is required. Use ${config.mcp.resource}`,
             });
+          }
+        }
+        // H2: sign-ups per client address (L6: the proxy-derived header) and globally.
+        if (ctx.path === "/sign-up/email") {
+          const ip = ctx.headers?.get(CLIENT_IP_HEADER) ?? null;
+          const refusal = await signUpRefusal(db, ip);
+          if (refusal) {
+            throw new APIError("TOO_MANY_REQUESTS", { code: "TOO_MANY_SIGNUPS", message: refusal });
           }
         }
         // H2: inviting people needs a verified email, also through Better Auth's own
