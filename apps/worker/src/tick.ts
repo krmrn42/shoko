@@ -1,0 +1,168 @@
+import { and, eq, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
+import { recordStorageSnapshot, SYNC_INTERVAL_MS } from "@shoko/billing";
+import type { Logger } from "@shoko/config/logger";
+import { schema, type Database } from "@shoko/db";
+import type { SyncJob } from "@shoko/jobs";
+import { effectiveFrequency, isPaid } from "./sync/limits";
+
+/**
+ * The 5-minute tick (D14), called by Cloud Scheduler:
+ * 1. enqueue libraries whose next sync is due, advancing `next_sync_at` first so two
+ *    overlapping ticks never enqueue the same library twice;
+ * 2. resume runs that stopped without a successor (lost task, crashed instance), and fail
+ *    the ones that have been stuck too long;
+ * 3. write today's `usage_days` storage snapshot for every organization with libraries.
+ */
+export interface TickDeps {
+  db: Database;
+  logger: Logger;
+  enqueue: (job: SyncJob) => Promise<void>;
+  sliceBudgetMs: number;
+  now?: () => number;
+  /** Max libraries enqueued per tick. */
+  batch?: number;
+}
+
+export interface TickResult {
+  enqueued: number;
+  resumed: number;
+  abandoned: number;
+  usageOrganizations: number;
+}
+
+/** A freshly created library gets its initial sync from the dashboard; give it this long. */
+const NEW_LIBRARY_GRACE_MS = 2 * 60_000;
+/** A running run untouched for this long after its lease expired has lost its task. */
+const STALL_EXTRA_MS = 10 * 60_000;
+/** Give up on a run that has made no progress for this long. */
+const ABANDON_AFTER_MS = 6 * 60 * 60_000;
+
+export async function runTick(deps: TickDeps): Promise<TickResult> {
+  const now = deps.now ?? Date.now;
+  const at = new Date(now());
+  const { db } = deps;
+  const L = schema.libraries;
+  const R = schema.syncRuns;
+  const result: TickResult = { enqueued: 0, resumed: 0, abandoned: 0, usageOrganizations: 0 };
+  const paidCache = new Map<string, boolean>();
+  const paid = async (org: string) => {
+    if (!paidCache.has(org)) paidCache.set(org, await isPaid(db, org));
+    return paidCache.get(org)!;
+  };
+
+  // 1. Due libraries without an active run.
+  const due = await db
+    .select({
+      id: L.id,
+      organizationId: L.organizationId,
+      syncFrequency: L.syncFrequency,
+      nextSyncAt: L.nextSyncAt,
+      status: L.status,
+    })
+    .from(L)
+    .where(
+      and(
+        notInArray(L.status, ["deleting", "paused"]),
+        or(
+          lte(L.nextSyncAt, at),
+          and(isNull(L.nextSyncAt), lt(L.createdAt, new Date(now() - NEW_LIBRARY_GRACE_MS))),
+        ),
+        sql`NOT EXISTS (SELECT 1 FROM ${R} WHERE ${R.libraryId} = ${L.id} AND ${R.status} IN ('queued', 'running'))`,
+      ),
+    )
+    .orderBy(sql`${L.nextSyncAt} ASC NULLS FIRST`)
+    .limit(deps.batch ?? 100);
+
+  for (const lib of due) {
+    const interval =
+      SYNC_INTERVAL_MS[effectiveFrequency(await paid(lib.organizationId), lib.syncFrequency)];
+    const next = new Date(now() + interval);
+    const claimed = await db
+      .update(L)
+      .set({ nextSyncAt: next })
+      .where(
+        and(
+          eq(L.id, lib.id),
+          // Still due: a concurrent tick that claimed it has moved it into the future.
+          or(isNull(L.nextSyncAt), lte(L.nextSyncAt, at)),
+        ),
+      )
+      .returning({ id: L.id });
+    if (!claimed.length) continue; // another tick got it
+    try {
+      await deps.enqueue({
+        organizationId: lib.organizationId,
+        libraryId: lib.id,
+        trigger: lib.nextSyncAt === null && lib.status === "pending" ? "initial" : "scheduled",
+      });
+      result.enqueued++;
+    } catch (error) {
+      deps.logger.error("tick could not enqueue a sync", { libraryId: lib.id, error });
+      await db.update(L).set({ nextSyncAt: lib.nextSyncAt }).where(eq(L.id, lib.id));
+    }
+  }
+
+  // 2. Stalled runs: active, lease free or expired, no update for a while.
+  const stalledBefore = new Date(now() - deps.sliceBudgetMs - STALL_EXTRA_MS);
+  const stalled = await db
+    .select({
+      id: R.id,
+      organizationId: R.organizationId,
+      libraryId: R.libraryId,
+      trigger: R.trigger,
+      slices: R.slices,
+      updatedAt: R.updatedAt,
+    })
+    .from(R)
+    .innerJoin(L, eq(L.id, R.libraryId))
+    .where(
+      and(
+        inArray(R.status, ["queued", "running"]),
+        lt(R.updatedAt, stalledBefore),
+        or(isNull(L.lockedUntil), lt(L.lockedUntil, at)),
+        sql`${L.status} <> 'deleting'`,
+      ),
+    )
+    .limit(deps.batch ?? 100);
+  for (const run of stalled) {
+    if (run.updatedAt.getTime() < now() - ABANDON_AFTER_MS) {
+      const message =
+        "The sync stopped and could not be resumed. The next scheduled sync will start again.";
+      await db
+        .update(R)
+        .set({ status: "failed", error: message, finishedAt: at })
+        .where(and(eq(R.id, run.id), inArray(R.status, ["queued", "running"])));
+      await db
+        .update(L)
+        .set({ status: "error", lastError: message })
+        .where(eq(L.id, run.libraryId));
+      result.abandoned++;
+      continue;
+    }
+    try {
+      await deps.enqueue({
+        organizationId: run.organizationId,
+        libraryId: run.libraryId,
+        trigger: run.trigger,
+        syncRunId: run.id,
+        slice: run.slices + 1,
+      });
+      result.resumed++;
+    } catch (error) {
+      deps.logger.error("tick could not resume a run", { syncRunId: run.id, error });
+    }
+  }
+
+  // 3. Usage snapshot, per organization with libraries.
+  const orgs = await db.selectDistinct({ id: L.organizationId }).from(L);
+  for (const org of orgs) {
+    const isPaidOrg = await paid(org.id);
+    await recordStorageSnapshot(db, org.id, {
+      at,
+      effectiveFrequency: (f) => effectiveFrequency(isPaidOrg, f),
+    });
+    result.usageOrganizations++;
+  }
+
+  return result;
+}

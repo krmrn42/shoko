@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@shoko/config": "workspace:*"
+    "@shoko/config": "workspace:*",
+    "google-auth-library": "11.3.3"
   }
 }

@@ -1,0 +1,422 @@
+import { randomBytes } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { FREE_TIER } from "@shoko/billing";
+import { ConnectorError, encryptCredential } from "@shoko/connectors";
+import { schema, type Database } from "@shoko/db";
+import { setupTestDatabase } from "@shoko/db/testing";
+import { runSyncSlice, type SyncRequest } from "../src/sync/engine";
+import { engineDeps, FakeSource, makeLibrary, makeOrg } from "./support";
+
+let db: Database;
+let close: () => Promise<void>;
+let truncateAll: () => Promise<void>;
+
+beforeAll(async () => {
+  const t = await setupTestDatabase();
+  db = t.db;
+  close = t.close;
+  truncateAll = t.truncateAll;
+});
+afterAll(async () => close());
+beforeEach(async () => truncateAll());
+
+const req = (
+  lib: { id: string; organizationId: string },
+  extra: Partial<SyncRequest> = {},
+): SyncRequest => ({
+  organizationId: lib.organizationId,
+  libraryId: lib.id,
+  trigger: "manual",
+  ...extra,
+});
+
+async function manifest(libraryId: string) {
+  const rows = await db
+    .select()
+    .from(schema.documents)
+    .where(eq(schema.documents.libraryId, libraryId));
+  return new Map(rows.map((r) => [r.sourceId, r]));
+}
+
+async function library(id: string) {
+  const [row] = await db.select().from(schema.libraries).where(eq(schema.libraries.id, id));
+  return row!;
+}
+
+async function runs(libraryId: string) {
+  return db.select().from(schema.syncRuns).where(eq(schema.syncRuns.libraryId, libraryId));
+}
+
+/** Run slices until the chain stops, delivering each enqueued continuation. */
+async function syncToEnd(deps: ReturnType<typeof engineDeps>, first: SyncRequest) {
+  const outcomes = [await runSyncSlice(deps, first)];
+  while (deps.jobs.length) {
+    const job = deps.jobs.shift()!;
+    outcomes.push(await runSyncSlice(deps, job));
+  }
+  return outcomes;
+}
+
+describe("sync engine", () => {
+  it("does an initial sync: indexes every document, writes the manifest, totals and usage", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org, { status: "pending" });
+    const source = new FakeSource();
+    for (const id of ["a", "b", "c", "d", "e"]) source.put(id, `content of ${id}`);
+    const deps = engineDeps(db, source);
+
+    const outcome = await runSyncSlice(deps, req(lib, { trigger: "initial" }));
+    expect(outcome.outcome).toBe("succeeded");
+    expect(deps.index.documents(lib.id).map((d) => d.path)).toEqual([
+      "a.md",
+      "b.md",
+      "c.md",
+      "d.md",
+      "e.md",
+    ]);
+
+    const m = await manifest(lib.id);
+    expect(m.size).toBe(5);
+    expect(m.get("a")).toMatchObject({ sourceVersion: "v1", bytes: 12, path: "a.md" });
+    const l = await library(lib.id);
+    expect(l).toMatchObject({
+      status: "ready",
+      storedBytes: 60,
+      documentCount: 5,
+      lastError: null,
+      lockedUntil: null,
+    });
+    expect(l.lastSyncedAt).not.toBeNull();
+    expect(l.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000);
+    const [run] = await runs(lib.id);
+    expect(run).toMatchObject({
+      status: "succeeded",
+      documentsAdded: 5,
+      documentsSeen: 5,
+      bytesIngested: 60,
+      trigger: "initial",
+    });
+    const [usage] = await db
+      .select()
+      .from(schema.usageDays)
+      .where(eq(schema.usageDays.organizationId, org));
+    expect(usage!.ingestedBytes).toBe(60);
+  });
+
+  it("syncs incrementally: changed and new documents fetched, unchanged skipped, deleted removed", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    for (const id of ["a", "b", "c"]) source.put(id, `content of ${id}`);
+    const deps = engineDeps(db, source);
+    await runSyncSlice(deps, req(lib));
+
+    source.fetched = [];
+    source.put("a", "new content of a", "v2");
+    source.docs.delete("b");
+    source.put("d", "content of d");
+    // Same version but moved: re-indexed because the path changed.
+    source.put("c", "content of c", "v1", "moved/c.md");
+    const upsertsBefore = deps.index.calls.filter((c) => c.op === "upsert").length;
+
+    expect((await runSyncSlice(deps, req(lib))).outcome).toBe("succeeded");
+    expect(source.fetched.sort()).toEqual(["a", "c", "d"]);
+    expect(deps.index.documents(lib.id).map((d) => [d.path, d.content])).toEqual([
+      ["a.md", "new content of a"],
+      ["d.md", "content of d"],
+      ["moved/c.md", "content of c"],
+    ]);
+    expect(deps.index.calls.filter((c) => c.op === "upsert").length).toBeGreaterThan(upsertsBefore);
+    expect([...(await manifest(lib.id)).keys()].sort()).toEqual(["a", "c", "d"]);
+    const latest = (await runs(lib.id)).find((r) => r.documentsDeleted > 0)!;
+    expect(latest).toMatchObject({ documentsAdded: 1, documentsUpdated: 2, documentsDeleted: 1 });
+
+    // Nothing changed: nothing fetched, nothing written to the index.
+    source.fetched = [];
+    const callsBefore = deps.index.calls.length;
+    expect((await runSyncSlice(deps, req(lib))).outcome).toBe("succeeded");
+    expect(source.fetched).toEqual([]);
+    expect(deps.index.calls.length).toBe(callsBefore);
+  });
+
+  it("keeps the manifest version when only the version changed, not the content", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.put("a", "same");
+    const deps = engineDeps(db, source);
+    await runSyncSlice(deps, req(lib));
+    source.put("a", "same", "v2");
+    const upserts = deps.index.calls.length;
+    await runSyncSlice(deps, req(lib));
+    expect(deps.index.calls.length).toBe(upserts);
+    expect((await manifest(lib.id)).get("a")!.sourceVersion).toBe("v2");
+  });
+
+  it("skips documents over the per-file cap and empty ones, and drops one that grew past it", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.put("small", "ok");
+    source.put("big", "x".repeat(200));
+    source.put("blank", "   ");
+    const deps = engineDeps(db, source, { maxFileBytes: 100 });
+    await runSyncSlice(deps, req(lib));
+    expect([...(await manifest(lib.id)).keys()]).toEqual(["small"]);
+    expect((await runs(lib.id))[0]!.documentsSkipped).toBe(2);
+    expect(source.fetched).not.toContain("big");
+
+    source.put("small", "y".repeat(150), "v2");
+    await runSyncSlice(deps, req(lib));
+    expect((await manifest(lib.id)).size).toBe(0);
+    expect(deps.index.documents(lib.id)).toEqual([]);
+  });
+
+  it("hands off to the next slice when the budget is used, then resumes where it stopped", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    for (let i = 0; i < 7; i++) source.put(`d${i}`, `doc ${i}`);
+    let clock = 1_000_000_000_000;
+    source.onList = () => (clock += 10_000);
+    const deps = engineDeps(db, source, { sliceBudgetMs: 15_000, now: () => clock });
+
+    const outcomes = await syncToEnd(deps, req(lib));
+    // 4 pages of 2; each slice gets through about two list calls before its budget runs out.
+    expect(outcomes.map((o) => o.outcome)).toEqual([
+      "continued",
+      "continued",
+      "continued",
+      "succeeded",
+    ]);
+    expect(outcomes.slice(0, 3).map((o) => (o as { nextSlice: number }).nextSlice)).toEqual([
+      2, 3, 4,
+    ]);
+    // Each document reached the index exactly once despite pages being re-listed on resume.
+    const upserted = deps.index.calls.filter((c) => c.op === "upsert").flatMap((c) => c.ids);
+    expect(upserted.sort()).toEqual(["d0", "d1", "d2", "d3", "d4", "d5", "d6"]);
+    const [run] = await runs(lib.id);
+    expect(run).toMatchObject({
+      status: "succeeded",
+      slices: 4,
+      documentsAdded: 7,
+      documentsSeen: 7,
+    });
+    expect((await library(lib.id)).lockedUntil).toBeNull();
+  });
+
+  it("is safe under duplicate deliveries and refuses to run two slices at once", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    for (let i = 0; i < 5; i++) source.put(`d${i}`, `doc ${i}`);
+    let clock = 1_000_000_000_000;
+    source.onList = () => (clock += 10_000);
+    const deps = engineDeps(db, source, { sliceBudgetMs: 15_000, now: () => clock });
+
+    const first = await runSyncSlice(deps, req(lib));
+    expect(first.outcome).toBe("continued");
+    const next = deps.jobs.shift()!;
+    expect(next).toMatchObject({
+      syncRunId: first.outcome === "continued" ? first.runId : "",
+      slice: 2,
+    });
+
+    // Slice 1 delivered again after it completed: dropped.
+    expect(await runSyncSlice(deps, { ...next, slice: 1 })).toMatchObject({ outcome: "duplicate" });
+
+    // Another slice holds the lease: a continuation is told "locked" (Cloud Tasks retries).
+    await db
+      .update(schema.libraries)
+      .set({ lockedUntil: new Date(clock + 60_000) })
+      .where(eq(schema.libraries.id, lib.id));
+    expect(await runSyncSlice(deps, next)).toEqual({ outcome: "locked" });
+    expect(await runSyncSlice(deps, req(lib))).toEqual({ outcome: "locked" });
+    await db
+      .update(schema.libraries)
+      .set({ lockedUntil: null })
+      .where(eq(schema.libraries.id, lib.id));
+
+    // A fresh request while the run is between slices joins that run instead of starting another.
+    const joined = await runSyncSlice(deps, req(lib, { trigger: "scheduled" }));
+    expect(joined.outcome).toBe("continued");
+    expect((await runs(lib.id)).length).toBe(1);
+
+    // The original continuation for slice 2 arrives late: slice 2 already ran.
+    expect(await runSyncSlice(deps, next)).toMatchObject({ outcome: "duplicate" });
+    while (deps.jobs.length) await runSyncSlice(deps, deps.jobs.shift()!);
+    const [run] = await runs(lib.id);
+    expect(run!.status).toBe("succeeded");
+    expect(deps.index.documents(lib.id)).toHaveLength(5);
+    // And a delivery for the finished run is dropped.
+    expect(await runSyncSlice(deps, { ...next, slice: 9 })).toMatchObject({ outcome: "duplicate" });
+  });
+
+  it("stops cleanly at the free plan's storage cap, keeping what fit", async () => {
+    const org = await makeOrg(db);
+    await makeLibrary(db, org, { storedBytes: FREE_TIER.maxStoredBytes - 25 });
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.put("a", "x".repeat(20));
+    source.put("b", "y".repeat(20));
+    const deps = engineDeps(db, source);
+    const outcome = await runSyncSlice(deps, req(lib));
+    expect(outcome).toMatchObject({
+      outcome: "failed",
+      error: expect.stringMatching(/free plan's 100 MB/),
+    });
+    expect(deps.index.documents(lib.id).map((d) => d.sourceId)).toEqual(["a"]);
+    const l = await library(lib.id);
+    expect(l).toMatchObject({ status: "error", storedBytes: 20, lockedUntil: null });
+    expect(l.lastError).toMatch(/Upgrade/);
+  });
+
+  it("honours a paid organization's spend ceiling, and lets paid plans past 100 MB", async () => {
+    const org = await makeOrg(db);
+    await db
+      .insert(schema.subscriptions)
+      .values({ organizationId: org, plan: "paid", spendCeilingCents: 0 });
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.put("a", "content");
+    const capped = await runSyncSlice(engineDeps(db, source), req(lib));
+    expect(capped).toMatchObject({
+      outcome: "failed",
+      error: expect.stringMatching(/spending limit of \$0\.00/),
+    });
+
+    await db
+      .update(schema.subscriptions)
+      .set({ spendCeilingCents: null })
+      .where(eq(schema.subscriptions.organizationId, org));
+    await makeLibrary(db, org, { storedBytes: FREE_TIER.maxStoredBytes * 2 });
+    expect((await runSyncSlice(engineDeps(db, source), req(lib))).outcome).toBe("succeeded");
+  });
+
+  it("refuses a free organization's fourth library", async () => {
+    const org = await makeOrg(db);
+    for (let i = 0; i < 3; i++)
+      await makeLibrary(db, org, { createdAt: new Date(Date.now() - (10 - i) * 1000) });
+    const fourth = await makeLibrary(db, org);
+    const outcome = await runSyncSlice(engineDeps(db, new FakeSource()), req(fourth));
+    expect(outcome).toMatchObject({
+      outcome: "failed",
+      error: expect.stringMatching(/3 libraries/),
+    });
+  });
+
+  it("fails with the connector's message on a bad credential, and retries soon on a transient error", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.listError = new ConnectorError("auth", "Linear did not accept the API key.");
+    const outcome = await runSyncSlice(engineDeps(db, source), req(lib));
+    expect(outcome).toMatchObject({
+      outcome: "failed",
+      error: "Linear did not accept the API key.",
+    });
+    let l = await library(lib.id);
+    expect(l).toMatchObject({
+      status: "error",
+      lastError: "Linear did not accept the API key.",
+      lockedUntil: null,
+    });
+    expect(l.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000);
+
+    source.listError = new ConnectorError("unavailable", "Linear returned an error.");
+    await runSyncSlice(engineDeps(db, source), req(lib));
+    l = await library(lib.id);
+    const inMinutes = (l.nextSyncAt!.getTime() - Date.now()) / 60_000;
+    expect(inMinutes).toBeGreaterThan(14);
+    expect(inMinutes).toBeLessThan(16);
+  });
+
+  it("fails clearly when the stored token cannot be decrypted, and decrypts a good one", async () => {
+    const org = await makeOrg(db);
+    const key = { key: randomBytes(32), keyId: "k1" };
+    const lib = await makeLibrary(db, org);
+    const { ciphertext, keyId } = encryptCredential("lin_api_secret", lib.id, key);
+    await db
+      .update(schema.libraries)
+      .set({ credentialCiphertext: ciphertext, credentialKeyId: keyId })
+      .where(eq(schema.libraries.id, lib.id));
+    const source = new FakeSource();
+    source.put("a", "x");
+    let seen: string | null = null;
+    const deps = engineDeps(db, source, {
+      encryptionKeys: [{ key: randomBytes(32), keyId: "k1" }],
+    });
+    expect(await runSyncSlice(deps, req(lib))).toMatchObject({
+      outcome: "failed",
+      error: expect.stringMatching(/could not read the saved token/),
+    });
+
+    const ok = engineDeps(db, source, {
+      encryptionKeys: [key],
+      connectorFor: () => {
+        const c = source.connector();
+        return {
+          ...c,
+          list: (ctx, cursor) => {
+            seen = ctx.credential;
+            return c.list(ctx, cursor);
+          },
+        };
+      },
+    });
+    expect((await runSyncSlice(ok, req(lib))).outcome).toBe("succeeded");
+    expect(seen).toBe("lin_api_secret");
+  });
+
+  it("keeps the run alive after an unexpected error so a retry resumes it", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.put("a", "x");
+    const deps = engineDeps(db, source);
+    deps.index.failUpserts = 1;
+    await expect(runSyncSlice(deps, req(lib))).rejects.toThrow(/index unavailable/);
+    const [run] = await runs(lib.id);
+    expect(run).toMatchObject({ status: "running", slices: 0 });
+    expect((await library(lib.id)).lockedUntil).toBeNull();
+    // Cloud Tasks retries the same delivery.
+    expect((await runSyncSlice(deps, req(lib, { syncRunId: run!.id, slice: 1 }))).outcome).toBe(
+      "succeeded",
+    );
+  });
+
+  it("keeps the index when the source suddenly lists nothing", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.put("a", "x");
+    const deps = engineDeps(db, source);
+    await runSyncSlice(deps, req(lib));
+    source.docs.clear();
+    expect(await runSyncSlice(deps, req(lib))).toMatchObject({
+      outcome: "failed",
+      error: expect.stringMatching(/returned no documents/),
+    });
+    expect(deps.index.documents(lib.id)).toHaveLength(1);
+  });
+
+  it("stops when the library is being deleted", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.put("a", "x");
+    source.put("b", "y");
+    source.put("c", "z");
+    source.onList = () =>
+      db
+        .update(schema.libraries)
+        .set({ status: "deleting" })
+        .where(eq(schema.libraries.id, lib.id));
+    const deps = engineDeps(db, source);
+    // Marked for deletion while the first page is listed: stops at the next heartbeat.
+    const outcome = await runSyncSlice(deps, req(lib));
+    expect(outcome.outcome).toBe("gone");
+    expect(await runSyncSlice(deps, req(lib))).toEqual({ outcome: "gone" });
+  });
+});

@@ -8,6 +8,13 @@
       "when": 1795334192707,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795336546790,
+      "tag": "0001_ingestion_manifest",
+      "breakpoints": true
     }
   ]
 }

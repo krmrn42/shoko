@@ -41,13 +41,38 @@ export interface ConnectorContext {
   signal?: AbortSignal;
 }
 
-export interface Connector {
-  readonly type: SourceType;
-  /** Check config and credential when a library is created. Throws a user-facing message. */
-  validate(ctx: ConnectorContext): Promise<void>;
-  /** One page of the full listing (D14: every sync does a full id-diff). */
-  list(ctx: ConnectorContext, cursor: Record<string, unknown> | null): Promise<ListPage>;
-  fetch(ctx: ConnectorContext, ref: SourceDocumentRef): Promise<SourceDocument | null>;
+/** One result of `fetchMany`: the document, or null when it is gone or skipped. */
+export interface FetchResult {
+  ref: SourceDocumentRef;
+  document: SourceDocument | null;
 }
 
+export interface Connector {
+  readonly type: SourceType;
+  /**
+   * Check config and credential when a library is created. Throws a `ConnectorError`
+   * whose message a non-engineer can act on.
+   */
+  validate(ctx: ConnectorContext): Promise<void>;
+  /**
+   * One page of the full listing (D14: every sync does a full id-diff). Must be
+   * deterministic for a given cursor while the source is unchanged: the sync engine
+   * re-requests the same page when it resumes a slice.
+   */
+  list(ctx: ConnectorContext, cursor: Record<string, unknown> | null): Promise<ListPage>;
+  /** Null when the document is gone, or turned out to be unindexable (binary, LFS). */
+  fetch(ctx: ConnectorContext, ref: SourceDocumentRef): Promise<SourceDocument | null>;
+  /**
+   * Optional batch fetch, used by the sync engine when present: one request for many
+   * documents (a GitHub tarball, a GraphQL page, a JQL `id in (...)` search). Yields one
+   * result per ref, in any order. Stopping the iteration early must release resources.
+   */
+  fetchMany?(ctx: ConnectorContext, refs: SourceDocumentRef[]): AsyncIterable<FetchResult>;
+}
+
+export * from "./errors";
 export * from "./sources";
+export { adfToMarkdown } from "./adf";
+export { normalizeAtlassianSite } from "./site-url";
+export { skipByPath, decodeText, IGNORED_DIRECTORIES, IGNORED_FILES } from "./ignore";
+export { createConnector, type ConnectorOptions } from "./registry";
