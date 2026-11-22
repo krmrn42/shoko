@@ -107,6 +107,14 @@ interface EngineCursor {
    * fetches them again; the library ends `limit_reached`.
    */
   capped?: number;
+  /**
+   * Ids on the page at `listCursor` that this run already skipped and counted (too big,
+   * blank, gone, invalid, or left out by the storage cap). A resumed slice re-lists that
+   * page; documents the run indexed or marked seen are recognised by their manifest row
+   * (`last_seen_run_id`), these have none to go by. Cleared when the page completes, so it
+   * never holds more than one page.
+   */
+  pageSkipped?: string[];
 }
 
 /** Keep the cursor small: remember at most this many deferred ids. */
@@ -249,12 +257,14 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
 
   /** Persist counters and cursor; mark the slice as completed. */
   const deferred = new Set(state.deferred ?? []);
+  const pageSkipped = new Set(state.pageSkipped ?? []);
   const checkpoint = async (
     extra: Partial<typeof schema.syncRuns.$inferInsert> = {},
     sliceDone = true,
   ) => {
     const r = schema.syncRuns;
     state.deferred = [...deferred].slice(0, MAX_DEFERRED_IDS);
+    state.pageSkipped = [...pageSkipped];
     state.capped = (state.capped ?? 0) + counters.capped;
     await db
       .update(r)
@@ -377,6 +387,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       library,
       runId,
       deferred,
+      pageSkipped,
       log,
       counters,
       limits,
@@ -407,6 +418,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
         state.listCursor = page.cursor;
         state.listDone = page.cursor === null;
         state.failures = 0;
+        pageSkipped.clear();
         await checkpoint({}, false);
         await pageCtx.heartbeat();
       }
@@ -583,6 +595,8 @@ interface PageContext {
   runId: string;
   /** Ids this run gave up on because of the embedding rate limit (see EngineCursor). */
   deferred: Set<string>;
+  /** Ids on this page the run already skipped and counted (see EngineCursor). */
+  pageSkipped: Set<string>;
   log: Logger;
   counters: Counters;
   limits: OrgLimits;
@@ -641,6 +655,16 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
     refs.map((r) => r.sourceId),
   );
 
+  // Counters are exact per run although a resumed slice re-lists its page: a document is
+  // counted when what happens to it is recorded, in the manifest (`last_seen_run_id` was
+  // not this run before) or, for one skipped without a manifest update, in `pageSkipped`,
+  // which is saved with the counters.
+  const skip = (sourceId: string) => {
+    p.counters.seen++;
+    p.counters.skipped++;
+    p.pageSkipped.add(sourceId);
+  };
+
   const unchanged: string[] = [];
   const toFetch: SourceDocumentRef[] = [];
   for (const ref of refs) {
@@ -651,9 +675,10 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
     }
     // Deferred earlier in this run (embedding rate limit): not retried until the next run.
     if (p.deferred.has(ref.sourceId)) continue;
-    p.counters.seen++;
+    // Skipped earlier in this run on this page: already counted, not fetched again.
+    if (p.pageSkipped.has(ref.sourceId)) continue;
     if (ref.bytes !== undefined && ref.bytes > maxFileBytes) {
-      p.counters.skipped++;
+      skip(ref.sourceId);
       continue;
     }
     if (m && ref.version && m.sourceVersion === ref.version && sameMeta(m, ref)) {
@@ -663,17 +688,21 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
     }
   }
   await markSeen(db, p.library.id, p.runId, unchanged);
+  // Unchanged rows were not seen by this run yet (the first check above).
+  p.counters.seen += unchanged.length;
   if (toFetch.length === 0) return;
 
   let batch: Pending[] = [];
   let batchBytes = 0;
   const maxDocs = p.deps.batchDocs ?? 32;
   const maxBytes = p.deps.batchBytes ?? 4 * 1024 * 1024;
-  const hashOnly: Array<{ sourceId: string; version: string | null }> = [];
+  const hashOnly: Array<{ sourceId: string; version: string | null; firstSeen: boolean }> = [];
 
   const flush = async () => {
     if (hashOnly.length) {
-      await markSeenWithVersions(db, p.library.id, p.runId, hashOnly.splice(0));
+      const rows = hashOnly.splice(0);
+      await markSeenWithVersions(db, p.library.id, p.runId, rows);
+      p.counters.seen += rows.filter((r) => r.firstSeen).length;
     }
     if (batch.length) {
       const current = batch;
@@ -685,14 +714,14 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
     if (p.now() >= p.deadline) throw new StopSlice("budget");
   };
 
-  for await (const { document } of fetchAll(
+  for await (const { ref, document } of fetchAll(
     p.connector,
     p.ctx,
     toFetch,
     p.deps.fetchConcurrency ?? 4,
   )) {
     if (!document) {
-      p.counters.skipped++;
+      skip(ref.sourceId);
     } else {
       // Same definitions as the index's IndexedDocumentResult, so manifest and index agree.
       const bytes = contentBytes(document.content);
@@ -700,16 +729,20 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
       const invalid = invalidDocument(document);
       if (invalid) {
         // Skip and record one bad document rather than failing the whole run.
-        p.counters.skipped++;
+        skip(ref.sourceId);
         p.log.warn("document skipped", {
           reason: invalid,
           sourceId: document.sourceId.slice(0, 200),
           path: document.path.slice(0, 200),
         });
       } else if (bytes > maxFileBytes || document.content.trim() === "") {
-        p.counters.skipped++;
+        skip(ref.sourceId);
       } else if (m && m.contentHash === contentHash(document.content) && sameMeta(m, document)) {
-        hashOnly.push({ sourceId: document.sourceId, version: document.version ?? null });
+        hashOnly.push({
+          sourceId: document.sourceId,
+          version: document.version ?? null,
+          firstSeen: m.lastSeenRunId !== p.runId,
+        });
       } else {
         // A connector should yield each id once; if not, the last version wins (as in the
         // index), so one upsert never carries an id twice.
@@ -779,11 +812,15 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
       accepted.push(item);
     }
   }
+  /** Not seen by this run before (see processPage on exact counters). */
+  const firstSeen = (item: Pending) => item.previous?.lastSeenRunId !== p.runId;
   /** Counted only once this batch is settled, so a rate-limit hand-off does not count twice. */
   const settleCapped = async () => {
     if (!capped.length) return;
+    p.counters.seen += capped.filter(firstSeen).length;
     p.counters.skipped += capped.length;
     p.counters.capped += capped.length;
+    for (const c of capped) p.pageSkipped.add(c.doc.sourceId);
     // An indexed document that grew keeps its indexed version: seen, so the deletion step
     // keeps it, but with its old source version, so the next sync fetches it again. A new
     // one gets no manifest row, so the next sync sees it as new.
@@ -820,6 +857,7 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
         bytes: item.bytes,
       });
       if (item.previous) await markSeen(p.deps.db, p.library.id, p.runId, [item.doc.sourceId]);
+      if (firstSeen(item)) p.counters.seen++;
       await settleCapped();
       return;
     }
@@ -871,6 +909,7 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
       p.libStored += stored - (item.previous?.bytes ?? 0);
       if (item.previous) p.counters.updated++;
       else p.counters.added++;
+      if (firstSeen(item)) p.counters.seen++;
     }
     p.counters.bytesIngested += ingested;
     await recordIngestedBytes(p.deps.db, p.library.organizationId, ingested, new Date(p.now()));

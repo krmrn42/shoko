@@ -5,7 +5,7 @@ import { FREE_TIER } from "@shoko/billing";
 import { ConnectorError, encryptCredential } from "@shoko/connectors";
 import { schema, type Database } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
-import { runSyncSlice, type SyncRequest } from "../src/sync/engine";
+import { runSyncSlice, type SyncDeps, type SyncRequest } from "../src/sync/engine";
 import { engineDeps, FakeSource, makeLibrary, makeOrg } from "./support";
 
 let db: Database;
@@ -204,6 +204,89 @@ describe("sync engine", () => {
       documentsSeen: 7,
     });
     expect((await library(lib.id)).lockedUntil).toBeNull();
+  });
+
+  /** Deps whose clock moves 10 s per list and fetch, so slices run out of budget mid-page. */
+  function slicedDeps(source: FakeSource, overrides: Partial<SyncDeps> = {}) {
+    let clock = 1_000_000_000_000;
+    source.onList = () => (clock += 10_000);
+    return engineDeps(db, source, {
+      sliceBudgetMs: 25_000,
+      now: () => clock,
+      batchDocs: 1,
+      fetchConcurrency: 1,
+      connectorFor: () => {
+        const c = source.connector();
+        return {
+          ...c,
+          fetch: async (ctx, ref) => {
+            clock += 10_000;
+            return c.fetch(ctx, ref);
+          },
+        };
+      },
+      ...overrides,
+    });
+  }
+
+  it("counts each document once per run however many slices re-list its page", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.pageSize = 4;
+    // Skipped at listing (too big) and after fetching (blank), on the first page.
+    source.put("a-big", "x".repeat(200));
+    source.put("a-blank", "   ");
+    for (let i = 0; i < 9; i++) source.put(`d${i}`, `doc ${i}`);
+    const deps = slicedDeps(source, { maxFileBytes: 100 });
+
+    const outcomes = await syncToEnd(deps, req(lib));
+    expect(outcomes.length).toBeGreaterThan(3);
+    expect(outcomes.at(-1)!.outcome).toBe("succeeded");
+    const [run] = await runs(lib.id);
+    expect(run).toMatchObject({
+      status: "succeeded",
+      slices: outcomes.length,
+      documentsSeen: 11,
+      documentsAdded: 9,
+      documentsSkipped: 2,
+    });
+
+    // A second run, also in slices: nothing changed, so it only sees and skips.
+    const again = await syncToEnd(deps, req(lib));
+    expect(again.length).toBeGreaterThan(1);
+    const second = (await runs(lib.id)).find((r) => r.id !== run!.id)!;
+    expect(second).toMatchObject({
+      status: "succeeded",
+      documentsSeen: 11,
+      documentsAdded: 0,
+      documentsUpdated: 0,
+      documentsSkipped: 2,
+    });
+  });
+
+  it("counts documents left out by the storage cap once per run across slices", async () => {
+    const org = await makeOrg(db);
+    await makeLibrary(db, org, { storedBytes: FREE_TIER.maxStoredBytes - 20 });
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.pageSize = 4;
+    // 5 bytes each: the first four fit, the other six do not.
+    for (let i = 0; i < 10; i++) source.put(`d${i}`, `doc ${i}`);
+    const deps = slicedDeps(source);
+
+    const outcomes = await syncToEnd(deps, req(lib));
+    expect(outcomes.length).toBeGreaterThan(3);
+    const [run] = await runs(lib.id);
+    expect(run).toMatchObject({
+      status: "succeeded",
+      documentsSeen: 10,
+      documentsAdded: 4,
+      documentsSkipped: 6,
+    });
+    const l = await library(lib.id);
+    expect(l.status).toBe("limit_reached");
+    expect(l.lastError).toMatch(/did not add 6 new or grown documents/);
   });
 
   it("is safe under duplicate deliveries and refuses to run two slices at once", async () => {
