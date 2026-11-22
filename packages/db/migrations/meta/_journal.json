@@ -43,6 +43,13 @@
       "when": 1795347785236,
       "tag": "0005_billing",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795351459687,
+      "tag": "0006_jwks_expiry",
+      "breakpoints": true
     }
   ]
 }

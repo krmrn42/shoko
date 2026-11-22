@@ -25,6 +25,12 @@ export interface FlowOptions {
    */
   verifyEmail: (email: string) => Promise<void>;
   log?: (step: string, detail?: unknown) => void;
+  /**
+   * The sign-up address for a random label. Defaults to `flow-<label>@example.test`, which is
+   * fine where no email leaves the process; against a real deployment pass an address that
+   * accepts mail without reaching a person (e2e:live uses Resend's `delivered+…@resend.dev`).
+   */
+  email?: (label: string) => string;
 }
 
 /**
@@ -249,7 +255,8 @@ export async function runOAuthFlow(opts: FlowOptions) {
   log("DCR", client);
 
   // 5. A human signs up (gets a personal organization).
-  const email = `flow-${randomBytes(4).toString("hex")}@example.test`;
+  const label = randomBytes(4).toString("hex");
+  const email = opts.email ? opts.email(label) : `flow-${label}@example.test`;
   const signUp = await http(`${webUrl}/api/auth/sign-up/email`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: webUrl },
