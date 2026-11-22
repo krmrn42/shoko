@@ -1,13 +1,14 @@
-import { redactText, sanitizeError } from "./log-sanitizer";
+import { redactText, sanitizeValue } from "./log-sanitizer";
 
 /**
  * Structured JSON logs, one object per line, in the shape Cloud Logging understands
  * (`severity`, `message`). Never log Authorization headers, tokens, keys or query text.
  *
- * Errors are sanitised at this boundary in production (security review I7): any field
- * holding an Error, and a string `error` field, goes through `sanitizeError` /
- * `redactText`, so bound SQL parameters, API response bodies, email addresses and links
- * never reach the log. Outside production errors are logged in full for debugging.
+ * Fields are sanitised at this boundary in production (security review I7, extended by the
+ * second review's I-2 from the `error` field to every field): Errors go through
+ * `sanitizeError`, strings (also inside objects and arrays) through `redactText`, so bound
+ * SQL parameters, API response bodies, email addresses and links never reach the log.
+ * Outside production errors are logged in full for debugging.
  */
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -49,10 +50,9 @@ export function createLogger(
       ...fields,
     };
     for (const [key, value] of Object.entries(entry)) {
-      if (value instanceof Error) entry[key] = redact ? sanitizeError(value) : fullError(value);
-      else if (redact && key === "error" && typeof value === "string") {
-        entry[key] = redactText(value);
-      }
+      if (key === "severity" || key === "time" || key === "service" || key === "message") continue;
+      if (redact) entry[key] = sanitizeValue(value);
+      else if (value instanceof Error) entry[key] = fullError(value);
     }
     write(JSON.stringify(entry));
   };
@@ -65,4 +65,4 @@ export function createLogger(
   };
 }
 
-export { redactText, sanitizeError } from "./log-sanitizer";
+export { redactText, sanitizeError, sanitizeValue } from "./log-sanitizer";
