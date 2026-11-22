@@ -29,7 +29,10 @@ import {
  * interleave with another (R4).
  *
  * At verification every other session, every OAuth grant and every API key the account
- * created is revoked, and outstanding reset links are deleted.
+ * created is revoked, and outstanding reset links are deleted. `users.created_at` is set to
+ * the moment of verification (review 6): the anti-abuse age checks (the free plan's
+ * reserve, new senders' invitation limits) then count from when the address was proven,
+ * not from an unverified claim an attacker could have parked for days.
  */
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -136,6 +139,53 @@ export async function reclaimNeverVerifiedAccount(
   });
 }
 
+/**
+ * Delete a never-verified account the email provider refused to write to (review 6, F2): it
+ * can never be verified. Under the address lock; only if still unverified and holding
+ * nothing (its organizations are empty and its own). Returns whether it was deleted.
+ */
+export async function deleteUnverifiedAccount(db: Database, userId: string): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const { rows } = await tx.execute<{ email: string }>(
+      sql`SELECT email FROM ${schema.users} WHERE id = ${userId} AND email_verified = false`,
+    );
+    const email = rows[0]?.email;
+    if (!email) return false;
+    await lockAddress(tx, email);
+    const { rows: still } = await tx.execute<{ id: string }>(
+      sql`SELECT id FROM ${schema.users} WHERE id = ${userId} AND email_verified = false FOR UPDATE`,
+    );
+    if (still.length === 0) return false;
+    const created = await tx
+      .select({ id: schema.organizationStates.organizationId })
+      .from(schema.organizationStates)
+      .where(eq(schema.organizationStates.createdByUserId, userId));
+    const orgIds = created.map((r) => r.id);
+    if (orgIds.length > 0) {
+      const libraries = await tx
+        .select({ id: schema.libraries.id })
+        .from(schema.libraries)
+        .where(inArray(schema.libraries.organizationId, orgIds))
+        .limit(1);
+      const others = await tx
+        .select({ id: schema.members.id })
+        .from(schema.members)
+        .where(
+          and(
+            inArray(schema.members.organizationId, orgIds),
+            sql`${schema.members.userId} <> ${userId}`,
+          ),
+        )
+        .limit(1);
+      if (libraries.length > 0 || others.length > 0) return false;
+      await tx.delete(schema.organizations).where(inArray(schema.organizations.id, orgIds));
+    }
+    await tx.delete(schema.verifications).where(eq(schema.verifications.value, userId));
+    await tx.delete(schema.users).where(eq(schema.users.id, userId));
+    return true;
+  });
+}
+
 /** Delete every outstanding password-reset link of the user (Better Auth's rows). */
 export async function forgetResetTokens(tx: Pick<Database, "delete">, userId: string) {
   await tx
@@ -169,7 +219,7 @@ export async function verifyWithProof(
     if (!(await signUpProofMatches(tx, input.userId, input.secret))) return false;
     await tx
       .update(schema.users)
-      .set({ emailVerified: true, updatedAt: new Date() })
+      .set({ emailVerified: true, createdAt: new Date(), updatedAt: new Date() })
       .where(eq(schema.users.id, input.userId));
     await deleteSignUpProof(tx, input.userId);
     await forgetResetTokens(tx, input.userId);
@@ -207,7 +257,7 @@ export async function choosePasswordAndVerify(
     if (credential.length === 0) return "no-account";
     await tx
       .update(schema.users)
-      .set({ emailVerified: true, updatedAt: now })
+      .set({ emailVerified: true, createdAt: now, updatedAt: now })
       .where(eq(schema.users.id, input.userId));
     await revokeEverythingIn(tx, input.userId);
     await deleteSignUpProof(tx, input.userId);
@@ -241,7 +291,7 @@ export async function verifyAfterReset(
     if (!credential?.password || !(await input.stillOurs(credential.password))) return "changed";
     await tx
       .update(schema.users)
-      .set({ emailVerified: true, updatedAt: new Date() })
+      .set({ emailVerified: true, createdAt: new Date(), updatedAt: new Date() })
       .where(eq(schema.users.id, input.userId));
     await deleteSignUpProof(tx, input.userId);
     await forgetResetTokens(tx, input.userId);

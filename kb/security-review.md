@@ -52,6 +52,44 @@ Pre-launch: `kb/launch-checklist.md` now has a read-only SQL check for legacy un
 
 Gate on `build/security-fixes-4`: typecheck, lint, format, 777 tests passed (14 skipped), build, `scripts/e2e-local.sh` (26 steps), and the Chromium pass repeated with the same results as review 4.
 
+### Review 6 (third re-check)
+
+A fourth reviewer attacked PR #21 (`build/security-fixes-4`). It found that review 5's fixes A and B hold, and it found three new issues. Fixes are on `build/security-fixes-5`, cut from `build/security-fixes-4` and merged with `build/launch` at `94ca230`.
+
+| Id | Severity | Finding | Status | Fix | Proof (reviewer's PoC before → after) |
+|---|---|---|---|---|---|
+| F1 | Medium (regression from review 5) | `addressKey` refused addresses over 320 characters. Every caller then returned early and let Better Auth go on, and Better Auth's `z.email()` has no cap. Twelve sign-ups from one network with such addresses gave 12 accounts and 12 emails and touched no counter; resends were unlimited. | ✅ Fixed in code | **Fail closed.** Whenever an endpoint that takes an address gets no key, its hook refuses the request itself with Better Auth's 400 `INVALID_EMAIL` (`requireAddressKey`). This covers sign-up, resend, reset and sign-in. Sign-up also validates its body with an exact copy of Better Auth's schema and its password policy, and refuses whatever fails. The cap is 254 characters. The invitation recipient budget uses `addressKey` too: an unkeyable address gets no invitation email, and a KELVIN SIGN spelling no longer shares the ASCII address's counter. Choose-password takes its address from the signed token, so it has no such path | `address.poc.test.ts`: before, 12 × 200, 12 accounts, 12 emails, no counter, 8 resends all sent. After, 12 × 400, no account, no email, no counter (the PoC then fails for want of a long account to resend to). Its differential table now shows `key=null` exactly for the inputs Shoko refuses (over 254 characters, beyond Better Auth's own refusals). Ported in `apps/web/test/sign-up-review6.test.ts`: the long addresses on 4 endpoints; 48 generated inputs (lengths around the cap, look-alike letters, spaces, case, IP and IDN domains) × 3 endpoints, each refused with nothing done or keyed and counted |
+| F2 | Medium-Low | When a send failed, `refundAll` also gave back the per-network and global sign-up slots, although the account had been created. Provider 400/422 refusals are not counted towards an outage. Fifteen sign-ups for provider-rejected addresses gave 15 accounts with every counter back to 0. | ✅ Fixed in code | A failed send gives back only the per-address email budgets. When the provider rejects the address outright (400/422), an account just created for it is deleted with its empty personal organization (`deleteUnverifiedAccount`), since it can never be verified. The network is also counted: after 3 such rejections in an hour its sign-ups are refused | `refund.poc.test.ts`: before, 15 × 503, 15 accounts, all counters 0, the network's allowance intact. After, 503 × 3 then 429, 0 accounts, the per-network slot kept (3), and the same network's ordinary sign-ups refused for the hour. Ported: "F2" |
+| F3 | Low | On the re-claim path `sendVerificationEmailFn` threw before the cookie was set and before the refund. While sends failed, a pending address answered 503 without `Set-Cookie` and kept its counters, while fresh and verified addresses answered 503 with the cookie and a refund. | ✅ Fixed in code | The re-claim's send failure is caught and handled like the others: same cookie, status, body and refunds on all three paths | `refund.poc.test.ts`, second test: before, pending had no cookie and kept its email counters. After, all three answer `503 EMAIL_NOT_SENT` with `shoko-sign-up`, and their email budgets are given back. Ported: "F3" compares status, code, cookie names and counter changes. The internal global brake, which counts only creations by design (N6), is excluded |
+| — | Hardening | The refund ledger could be emptied by a nested endpoint's after-hook. Free-reserve age counted from `created_at`, so an unverified claim parked for days counted as old. | ✅ Done | The ledger records the endpoint whose before-hook filled it, and only that endpoint's after-hook refunds. `users.created_at` is set at verification (by link, choose-password or reset). The free reserve's 24-hour age and new senders' invitation limits therefore count from when the address was proven. This needed no migration: no non-test code reads `created_at` for anything else | "hardening" tests in the same file. The ledger ownership has no dedicated test: I could not make a nested Better Auth endpoint fail inside sign-up without patching Better Auth itself |
+
+All earlier PoCs were re-run against the merged head (`build/security-fixes-5`):
+
+| PoC | Result |
+|---|---|
+| review 3 `n1-budget-shield`, `n1-contention-expiry` (2) | Blocked (their takeover assertions fail) |
+| review 3 `n1-timing` | No difference to report; it measures the test build, which has no timing floor |
+| review 4 `dos-lockout` | Blocked (the owner gets in) |
+| review 4 `minted-token-survives` | Blocked: the leaked token gives 400, sign-in 401, 0 reset rows |
+| review 4 `probes` | Blocked: padded sign-in gives 400 for every state; odd Origins are counted; padded and over-length addresses are refused |
+| review 4 `verify-toctou` | Blocked: the owner's password is verified, the attacker's gives 401 |
+| review 5 `silent-drain` | Blocked: no counter spent, 3 emails to the owner |
+| review 5 `create-race` | Blocked: the click leads to choose-password, the attacker gives 401 |
+| review 5 `choose-password` | Nothing to block; behaves as intended |
+| review 6 `bodies` | No bypass among 10 body variants |
+| review 6 `race` | 60 randomized interleavings, 0 violations |
+
+The race PoC also shows that two concurrent sign-ups of the same new address can answer one of them 422 (Better Auth's unique-constraint failure). That tells the requester only that their own concurrent request won. It is recorded as a residual.
+
+Gate on `build/security-fixes-5` after merging `build/launch` (`94ca230`):
+- typecheck, lint and format pass;
+- 802 tests passed (14 skipped);
+- build passes;
+- `scripts/e2e-local.sh` passed all 26 steps;
+- the Chromium pass gave the same results as review 4.
+
+The shared local development database had `0011` and `0012` but not `0010`: 0010 had been skipped there because of its earlier `when`. I applied 0010 there by hand. Production never ran any of them out of order.
+
 ### Choices worth knowing (third review)
 
 - **F1, the password page instead of a second email.** The required design sends a link opened elsewhere to the existing "choose your password" path, which asked for a reset email. That path depends on the reset budget (3 an hour per address, public), so a squatter could spend it and leave the owner stuck. Holding a verification link proves the inbox exactly as a reset link does, so the link itself is the authority: since R5 the page posts the link's token with the new password (the first version minted a reset token on GET, which R5 showed scanners could mint). Choosing the password signs the person in; so does a reset that verifies the address (Better Auth's reset does not, so `hooks.after` creates the session).
@@ -68,6 +106,7 @@ Gate on `build/security-fixes-4`: typecheck, lint, format, 777 tests passed (14 
 - F1: a sign-up made in one browser and opened in another (phone, in-app mail browser) always costs choosing a password. Script on the web origin (an XSS) could plant a secret.
 - F1/R1 (corrected after review 5): an attacker on two or more networks can still spend an address's hourly email budgets with requests Better Auth accepts, so the owner's own sign-up may send nothing for up to an hour. Each such request does send an email to the address: a working link (choose a password, valid 24 hours) or a reset link (1 hour), so the owner can get in with what is in the inbox. This held only partly before review 5: requests Better Auth refused (a foreign Origin, another account's session, a Unicode spelling of the address) spent the budgets and sent nothing at all, so the owner could be kept out with an empty inbox. Since review 5 refused requests spend nothing. The budgets are still fixed windows the attacker can time.
 - R1: the per-network share (2 of 3) also applies to the owner, who gets at most 2 resends an hour from one network.
+- Review 6: concurrent sign-ups of one new address can answer one of them 422 (Better Auth's unique constraint); while the email provider fails, sign-up slots stay spent (only email budgets are given back), so a person retrying during an outage uses up their network's 5 sign-ups an hour; the global brake counts only creations, so its counter (never visible to clients) differs between address states.
 - R4: a reset that races a re-claiming sign-up answers 409 and the owner opens the newest link again.
 - F1: the 1 s floor hides database work, not a slow or failing email provider; a provider failure answers the same for every address (N5).
 - F1: accounts that were waiting for verification before the deploy have no proof row; their links lead to choosing a password.

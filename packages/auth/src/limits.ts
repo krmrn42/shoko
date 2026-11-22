@@ -6,6 +6,7 @@ import {
   refundCounter,
   type ConsumeOptions,
 } from "@shoko/db/counters";
+import { addressKey } from "./address";
 import { rateLimitKeyForIp } from "./client-ip";
 import { invitationBackoffKey } from "./email-delivery";
 
@@ -27,9 +28,43 @@ async function take(db: Database, o: ConsumeOptions, ledger?: CounterLedger) {
   return result;
 }
 
-/** Give back everything in `ledger` (and empty it). */
-export async function refundAll(db: Database, ledger: CounterLedger): Promise<void> {
-  for (const entry of ledger.splice(0)) await refundCounter(db, entry);
+/**
+ * Give back what `ledger` holds (and drop it from the ledger): everything, or only the
+ * entries whose key `which` accepts.
+ */
+export async function refundAll(
+  db: Database,
+  ledger: CounterLedger,
+  which: (key: string) => boolean = () => true,
+): Promise<void> {
+  for (let i = ledger.length - 1; i >= 0; i--) {
+    const entry = ledger[i]!;
+    if (!which(entry.key)) continue;
+    ledger.splice(i, 1);
+    await refundCounter(db, entry);
+  }
+}
+
+/** The per-address email budgets (and their per-network shares), not the sign-up slots. */
+export function isEmailBudgetKey(key: string): boolean {
+  return /^(signup|resend|reset)-email:/.test(key);
+}
+
+/**
+ * Sign-ups from one network whose address the email provider refused outright (400/422) in
+ * an hour, before that network's sign-ups are refused (review 6, F2). Each such sign-up is
+ * an account that can never be verified (it is deleted again).
+ */
+export const REJECTED_ADDRESSES_PER_NETWORK_PER_HOUR = 3;
+
+const rejectedKey = (ip: string) => `email-rejected:${rateLimitKeyForIp(ip) ?? ip}`;
+
+export async function rejectedAddressesFrom(db: Database, ip: string): Promise<number> {
+  return (await peekCounter(db, rejectedKey(ip), HOUR)).count;
+}
+
+export async function recordRejectedAddress(db: Database, ip: string): Promise<void> {
+  await consumeCounter(db, { key: rejectedKey(ip), windowMs: HOUR, max: Number.MAX_SAFE_INTEGER });
 }
 
 const MINUTE = 60_000;
@@ -332,7 +367,11 @@ export async function invitationEmailRefusal(
   if (!(await take(`${org}:hour`, HOUR, INVITATION_EMAILS_PER_ORG_PER_HOUR))) return "organization";
   if (!(await take(`${org}:day`, DAY, INVITATION_EMAILS_PER_ORG_PER_DAY))) return "organization";
   if (!(await take("invite-global", MINUTE, INVITATION_EMAILS_PER_MINUTE))) return "busy";
-  const to = `invite-to:${invitation.to.trim().toLowerCase()}`;
+  // Review 6, F1: the recipient's budget is keyed like every other address budget; an
+  // address Shoko cannot key gets no email (the inviter shares the link).
+  const recipient = addressKey(invitation.to);
+  if (!recipient) return "recipient";
+  const to = `invite-to:${recipient}`;
   if (!(await take(to, DAY, INVITATION_EMAILS_PER_RECIPIENT_PER_DAY))) return "recipient";
   return null;
 }

@@ -26,6 +26,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import * as z from "zod";
 import {
   choosePasswordAndVerify,
+  deleteUnverifiedAccount,
   findAccountByEmail,
   forgetResetTokens,
   reclaimNeverVerifiedAccount,
@@ -33,7 +34,7 @@ import {
   verifyAfterReset,
   verifyWithProof,
 } from "./accounts";
-import { addressKey } from "./address";
+import { requireAddressKey } from "./address";
 import {
   SIGN_UP_PROOF_MAX_AGE_S,
   newSignUpSecret,
@@ -59,7 +60,12 @@ import {
   claimOrganizationSlot,
   invitationEmailRefusal,
   organizationsCreatedBy,
+  REJECTED_ADDRESSES_PER_NETWORK_PER_HOUR,
+  TOO_MANY_SIGNUPS_FROM_NETWORK,
+  isEmailBudgetKey,
+  recordRejectedAddress,
   refundAll,
+  rejectedAddressesFrom,
   signUpRefusal,
   underResendLimit,
   underResetLimit,
@@ -124,18 +130,24 @@ const MIN_PASSWORD_LENGTH = 10;
 const MAX_PASSWORD_LENGTH = 128;
 
 /**
- * Better Auth's sign-up body, with the password policy: an attempt that passes this is one
- * Better Auth goes on to answer with a created (or "already exists") account, so it may be
- * counted (N6) and may replace a never-verified account (N1). Same zod as Better Auth.
+ * Better Auth's sign-up body schema, copied exactly (better-auth 1.7.27,
+ * api/routes/sign-up.mjs; same zod). Review 6, F1: Shoko validates a sign-up the way Better
+ * Auth will and REFUSES what fails, before counting anything, so nothing Better Auth would
+ * serve can skip Shoko's limits.
  */
-const signUpAttempt = z.object({
-  name: z.string(),
-  email: z.email(),
-  password: z.string().min(MIN_PASSWORD_LENGTH).max(MAX_PASSWORD_LENGTH),
-  image: z.string().optional(),
-  callbackURL: z.string().optional(),
-  rememberMe: z.boolean().optional(),
-});
+const signUpBody = z
+  .object({
+    name: z.string(),
+    email: z.email(),
+    password: z.string().nonempty(),
+    image: z.string().optional(),
+    callbackURL: z.string().optional(),
+    rememberMe: z.boolean().optional(),
+  })
+  .and(z.record(z.string(), z.any()));
+
+const invalidBody = () =>
+  new APIError("BAD_REQUEST", { code: "VALIDATION_ERROR", message: "Invalid request body." });
 
 /** Drop a person's group memberships in an organization they no longer belong to. */
 async function removeFromAllGroups(
@@ -218,21 +230,34 @@ export function createAuth(options: CreateAuthOptions = {}) {
       headers?: Headers;
     },
   ) {
-    const parsed = signUpAttempt.safeParse(ctx.body);
-    if (!parsed.success) return;
-    // Review 5, A: the address exactly as Better Auth will accept it (ASCII, z.email() on
-    // the raw string), or nothing is counted, locked or looked up.
-    const email = addressKey(parsed.data.email);
-    if (!email) return;
     // Review 5, A: Better Auth's own CSRF/Origin decision for sign-up runs inside the
-    // endpoint, after this hook. Run it first, so a sign-up it would refuse (no cookie, a
-    // foreign Origin) spends no budget and no slot.
+    // endpoint, after this hook. Run it first (Better Auth's order), so a sign-up it would
+    // refuse (no cookie, a foreign Origin) spends no budget and no slot.
     await formCsrfMiddleware(ctx);
+    // Review 6, F1: then its body validation and password policy; anything it would refuse
+    // is refused here, and anything Shoko cannot key (over 254 characters, non-ASCII) too.
+    const parsed = signUpBody.safeParse(ctx.body);
+    if (!parsed.success) throw invalidBody();
+    const email = requireAddressKey(parsed.data.email);
+    if (parsed.data.password.length < MIN_PASSWORD_LENGTH) {
+      throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.PASSWORD_TOO_SHORT);
+    }
+    if (parsed.data.password.length > MAX_PASSWORD_LENGTH) {
+      throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.PASSWORD_TOO_LONG);
+    }
     const ip = ctx.headers?.get(CLIENT_IP_HEADER) ?? null;
     const existing = await findAccountByEmail(db, email);
     const reclaims = existing !== null && !existing.emailVerified;
     const state = currentRequestState();
-    const ledger = state ? (state.ledger ??= []) : undefined;
+    const ledger = ledgerFor("/sign-up/email");
+    // Review 6, F2: a network whose sign-ups keep naming addresses the provider refuses
+    // outright is stopped (each one is an account that can never be verified).
+    if (ip && (await rejectedAddressesFrom(db, ip)) >= REJECTED_ADDRESSES_PER_NETWORK_PER_HOUR) {
+      throw new APIError("TOO_MANY_REQUESTS", {
+        code: "TOO_MANY_SIGNUPS",
+        message: TOO_MANY_SIGNUPS_FROM_NETWORK,
+      });
+    }
     const refusal = await signUpRefusal(db, {
       ip,
       createsAccount: existing === null || reclaims,
@@ -310,8 +335,8 @@ export function createAuth(options: CreateAuthOptions = {}) {
     // R3: validate exactly as Better Auth does (the raw string, no trimming), so an input it
     // refuses is refused the same way for every address.
     if (typeof password !== "string" || password.length > MAX_PASSWORD_LENGTH) return;
-    const address = addressKey(email);
-    if (!address) return;
+    // Review 6, F1: fail closed; an address Shoko cannot key is refused for every state.
+    const address = requireAddressKey(email);
     const [row] = await db
       .select({ verified: schema.users.emailVerified, hash: schema.accounts.password })
       .from(schema.users)
@@ -327,6 +352,18 @@ export function createAuth(options: CreateAuthOptions = {}) {
     if (!row || row.verified) return;
     if (row.hash) await ctx.context.password.verify({ hash: row.hash, password });
     throw APIError.from("UNAUTHORIZED", BASE_ERROR_CODES.INVALID_EMAIL_OR_PASSWORD);
+  }
+
+  /**
+   * The request's counter ledger (limits.ts), owned by the endpoint `path` whose
+   * before-hook takes counters; only that endpoint's after-hook gives them back.
+   */
+  function ledgerFor(path: string) {
+    const state = currentRequestState();
+    if (!state) return undefined;
+    state.ledgerPath ??= path;
+    if (state.ledgerPath !== path) return undefined;
+    return (state.ledger ??= []);
   }
 
   /** The browser's sign-up secret (sign-up-proof.ts), from a request's Cookie header. */
@@ -701,12 +738,12 @@ export function createAuth(options: CreateAuthOptions = {}) {
         if (ctx.path === "/send-verification-email") {
           // Review 5, A: count only what Better Auth will act on: an address it accepts, and
           // no session (with one, it never emails any other address: EMAIL_MISMATCH).
-          const email = addressKey((ctx.body as { email?: unknown } | undefined)?.email);
+          // Review 6, F1: an address Shoko cannot key is refused, never served unlimited.
+          const email = requireAddressKey((ctx.body as { email?: unknown } | undefined)?.email);
           const ip = ctx.headers?.get(CLIENT_IP_HEADER) ?? null;
-          const session = email ? await getSessionFromCtx(ctx).catch(() => null) : null;
-          const state = currentRequestState();
-          const ledger = state ? (state.ledger ??= []) : undefined;
-          if (email && !session && !(await underResendLimit(db, email, ip, ledger))) {
+          const session = await getSessionFromCtx(ctx).catch(() => null);
+          const ledger = ledgerFor(ctx.path);
+          if (!session && !(await underResendLimit(db, email, ip, ledger))) {
             throw new APIError("TOO_MANY_REQUESTS", {
               code: "TOO_MANY_EMAILS",
               message: "Too many emails were sent to this address. Try again in an hour.",
@@ -726,11 +763,10 @@ export function createAuth(options: CreateAuthOptions = {}) {
           }
         }
         if (ctx.path === "/request-password-reset") {
-          const email = addressKey((ctx.body as { email?: unknown } | undefined)?.email);
+          const email = requireAddressKey((ctx.body as { email?: unknown } | undefined)?.email);
           const ip = ctx.headers?.get(CLIENT_IP_HEADER) ?? null;
-          const state = currentRequestState();
-          const ledger = state ? (state.ledger ??= []) : undefined;
-          if (email && !(await underResetLimit(db, email, ip, ledger))) {
+          const ledger = ledgerFor(ctx.path);
+          if (!(await underResetLimit(db, email, ip, ledger))) {
             throw new APIError("TOO_MANY_REQUESTS", {
               code: "TOO_MANY_EMAILS",
               message: "Too many requests for this address. Try again in an hour.",
@@ -740,9 +776,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
       }),
       after: createAuthMiddleware(async (ctx) => {
         const requestState = currentRequestState();
+        // Review 6: the ledger belongs to the endpoint whose before-hook filled it; an
+        // endpoint called inside it (Better Auth's createOrganization at sign-up, say) runs
+        // these hooks too and must not give anything back.
+        const ownLedger = requestState?.ledgerPath === ctx.path ? requestState.ledger : undefined;
         // Review 5, A: a request Better Auth refused gives back every budget and slot it took.
-        if (ctx.context.returned instanceof Error && requestState?.ledger?.length) {
-          await refundAll(db, requestState.ledger);
+        if (ctx.context.returned instanceof Error && ownLedger?.length) {
+          await refundAll(db, ownLedger);
         }
         // F1: every accepted sign-up hands the browser a secret, also for an address with a
         // verified account (stored nowhere then), so the answer is the same for every address.
@@ -753,7 +793,9 @@ export function createAuth(options: CreateAuthOptions = {}) {
           const secret = state?.signUpSecret ?? newSignUpSecret();
           // R1: re-claim the never-verified account now that Better Auth accepted the
           // request (it answered it as an existing address, which sends no link), and send
-          // the verification link (within the sign-up email budget).
+          // the verification link (within the sign-up email budget). Review 6, F3: a failed
+          // send is remembered (emailFailed) and answered below exactly as on the other
+          // paths: same cookie, status, body and refunds.
           const reclaim = state?.pendingReclaim;
           if (reclaim && state?.signUpEmail) {
             const userId = await reclaimNeverVerifiedAccount(db, {
@@ -764,10 +806,14 @@ export function createAuth(options: CreateAuthOptions = {}) {
               secret,
             });
             const user = userId ? await ctx.context.internalAdapter.findUserById(userId) : null;
-            if (user) await sendVerificationEmailFn(ctx, user);
-            // An account from before email verification that holds a library or another
-            // member is not re-claimed; its owner gets the usual notice instead.
-            else await sendExistingAccountNotice(state.signUpEmail);
+            try {
+              if (user) await sendVerificationEmailFn(ctx, user);
+              // An account from before email verification that holds a library or another
+              // member is not re-claimed; its owner gets the usual notice instead.
+              else await sendExistingAccountNotice(state.signUpEmail);
+            } catch (error) {
+              if (!state.emailFailed) throw error;
+            }
           }
           ctx.setCookie(proofCookie, secret, {
             httpOnly: true,
@@ -778,10 +824,21 @@ export function createAuth(options: CreateAuthOptions = {}) {
           });
         }
         // Gap C: Better Auth swallows most send failures and answers 200; answer the retry
-        // message instead. The same answer for every address (see email-delivery.ts). Nothing
-        // was sent, so the request's budgets are given back too.
+        // message instead. The same answer for every address (see email-delivery.ts).
         if (EMAIL_PATHS.has(ctx.path) && requestState?.emailFailed) {
-          if (requestState.ledger?.length) await refundAll(db, requestState.ledger);
+          // Review 6, F2: nothing was sent, so the address's email budgets are given back;
+          // the sign-up slots are not (Better Auth accepted the request, and on every path
+          // alike, so the allowance a client watches says nothing about the address).
+          if (ownLedger?.length) await refundAll(db, ownLedger, isEmailBudgetKey);
+          if (ctx.path === "/sign-up/email" && requestState.emailRejected) {
+            // The provider refused the address itself (not an outage): an account just
+            // created for it can never be verified, so it goes, and the network is counted.
+            if (requestState.createdUserId) {
+              await deleteUnverifiedAccount(db, requestState.createdUserId);
+            }
+            const ip = ctx.headers?.get(CLIENT_IP_HEADER) ?? null;
+            if (ip) await recordRejectedAddress(db, ip);
+          }
           throw emailNotSent();
         }
         // I-8: after a reset, its page may disconnect everything without a session.
