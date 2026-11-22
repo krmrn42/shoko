@@ -43,4 +43,4 @@ Ask Claude to list your Shoko libraries. It should call `list_libraries`.
 
 ## Remove
 
-Open **Customize**, **Connectors**, and remove the connector. To revoke what it can do from Shoko's side, remove the member or the access grant. See [Teams and access](/docs/teams-and-access).
+Open **Customize**, **Connectors**, and remove the connector. To revoke it from Shoko's side, disconnect it under **Connect** in the dashboard, or remove the member or the access grant. See [Teams and access](/docs/teams-and-access).

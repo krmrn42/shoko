@@ -35,7 +35,8 @@ export async function listConnections(ctx: DashboardContext) {
 /**
  * Revoke a connection: delete the consent through Better Auth, then revoke the refresh
  * tokens it issued so the client cannot mint new access tokens. Access tokens already
- * issued are JWTs and stay valid until they expire (at most an hour).
+ * issued are JWTs, but the MCP verifier (@shoko/auth/verify) checks on every request that
+ * this consent still exists, so they stop working at once too.
  */
 export async function revokeConnection(ctx: DashboardContext, consentId: string) {
   await requireMember(ctx);

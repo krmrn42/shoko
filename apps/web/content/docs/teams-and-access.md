@@ -28,7 +28,7 @@ Organizations have owners, admins and members. Owners and admins manage librarie
 
 ## The Everyone group
 
-Every organization has an Everyone group. People who join the organization are added to it, unless an owner or admin removed them from it before. Agents are in it only if you add them.
+Every organization has an Everyone group. People who join the organization are added to it, unless an owner or admin removed them from it before and did not add them back. Agents are in it only if you add them.
 
 When you add a library, **Everyone** is ticked by default, which grants the library to that group. Untick it to grant the library to chosen groups only, or remove the grant later from the library's page.
 
@@ -42,7 +42,7 @@ Create one under **Agents**, add it to a group, and create an API key for it. Th
 
 When someone connects Claude, Cursor or another client with OAuth, the client acts as that person. It can read exactly the libraries that person can read.
 
-Each person sees their connected clients under **Connect** in the dashboard. Disconnecting one stops new access at once; the client's current session ends within an hour. Removing a person from the organization, or from the group that grants a library, stops their reads at once.
+Each person sees their connected clients under **Connect** in the dashboard. Disconnecting one stops its access at once. Removing a person from the organization, or from the group that grants a library, stops their reads at once.
 
 ## What Shoko does not do
 

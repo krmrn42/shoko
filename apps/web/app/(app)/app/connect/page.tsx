@@ -187,7 +187,7 @@ export default async function ConnectPage() {
         <Section
           id="connections"
           title="Your connected clients"
-          description="AI clients you allowed in this organization. Disconnecting stops new access at once; a client's current session ends within an hour."
+          description="AI clients you allowed in this organization. Disconnecting one stops its access at once."
         >
           {connections.length === 0 ? (
             <p className="text-sm text-muted">None yet. They appear here after you choose Allow.</p>

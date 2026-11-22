@@ -59,6 +59,13 @@ export interface TokenVerifierOptions {
 
 const SIGNING_ALGS = ["EdDSA", "ES256", "ES512", "RS256", "PS256"];
 
+/**
+ * Consent and token can be stamped by different web instances; tolerate this much clock
+ * difference between them. A token issued up to this long before a reconnect's consent is
+ * still accepted, which only matters for a disconnect and reconnect inside the window.
+ */
+const CONSENT_CLOCK_SKEW_S = 5;
+
 export function createTokenVerifier(opts: TokenVerifierOptions) {
   const { db } = opts;
   const keyCacheMs = opts.keyCacheMs ?? 5 * 60_000;
@@ -113,7 +120,7 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
         issuer: opts.issuer,
         audience: audiences,
         algorithms: SIGNING_ALGS,
-        requiredClaims: ["sub", "exp", "azp"],
+        requiredClaims: ["sub", "exp", "azp", "iat"],
       }));
     } catch (error) {
       if (error instanceof joseErrors.JOSEError || error instanceof SyntaxError) {
@@ -131,10 +138,24 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
     if (!organizationId)
       throw new InvalidTokenError("The access token is not bound to an organization");
 
-    // The approving user must still belong to the organization (D17).
-    const membership = await db
-      .select({ id: schema.members.id })
+    // One query, run on every request: the approving user must still belong to the
+    // organization (D17), and the connection must not have been revoked. A connection is
+    // Better Auth's consent row for (client, user, organization); disconnecting in the
+    // dashboard deletes it, so the client's access tokens stop working at once rather
+    // than at expiry. No cache is needed: the consent check is a join on the membership
+    // lookup that already ran on every request (both use indexed columns).
+    const clientId = String(payload.azp);
+    const [row] = await db
+      .select({ memberId: schema.members.id, consentedAt: schema.oauthConsents.createdAt })
       .from(schema.members)
+      .leftJoin(
+        schema.oauthConsents,
+        and(
+          eq(schema.oauthConsents.clientId, clientId),
+          eq(schema.oauthConsents.userId, schema.members.userId),
+          eq(schema.oauthConsents.referenceId, schema.members.organizationId),
+        ),
+      )
       .where(
         and(
           eq(schema.members.userId, payload.sub!),
@@ -142,13 +163,23 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
         ),
       )
       .limit(1);
-    if (membership.length === 0)
-      throw new InvalidTokenError("The user is no longer a member of the organization");
+    if (!row) throw new InvalidTokenError("The user is no longer a member of the organization");
+    // Better Auth stores consent times in whole seconds, like `iat`. A token issued before
+    // the current consent belongs to an earlier connection that was revoked; without this
+    // check, reconnecting the same client would revive tokens issued before the
+    // disconnect. Every token is minted after its consent, so a valid one is never older.
+    // Shoko registers no skip-consent clients (DCR and CIMD cannot ask for it); if one is
+    // ever added, it must also get a consent row or its tokens are refused here.
+    if (
+      !row.consentedAt ||
+      payload.iat! < Math.floor(row.consentedAt.getTime() / 1000) - CONSENT_CLOCK_SKEW_S
+    )
+      throw new InvalidTokenError("The connection was revoked");
 
     return {
       principal: { type: "user", id: payload.sub!, organizationId },
       via: "oauth",
-      clientId: String(payload.azp),
+      clientId,
       scopes,
     };
   }

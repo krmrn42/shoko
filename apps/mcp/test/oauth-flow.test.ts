@@ -22,6 +22,9 @@ import {
 } from "@shoko/search";
 import { createMemoryTurbopuffer } from "@shoko/search/testing";
 import { createMcpApp } from "../src/app";
+// The dashboard's disconnect, exactly as the Connect page runs it.
+import { listConnections, revokeConnection } from "../../web/lib/dashboard/connections";
+import type { DashboardContext } from "../../web/lib/dashboard/context";
 import { callTool, legacyCallTool, parseChallenge, runOAuthFlow, type Http } from "./flow";
 
 const WEB = "http://web.test";
@@ -68,6 +71,30 @@ const mcpApp = createMcpApp({
   }),
 });
 const f = fixtures(t.db);
+
+/**
+ * The consent row Better Auth writes when a user approves a client in an organization.
+ * The MCP verifier refuses OAuth tokens without one (a disconnected connection).
+ * `createdAt` defaults to a minute ago so tokens signed now postdate it.
+ */
+async function consentFor(
+  userId: string,
+  clientId: string,
+  organizationId: string,
+  createdAt = new Date(Date.now() - 60_000),
+) {
+  // Better Auth stores whole seconds.
+  const at = new Date(Math.floor(createdAt.getTime() / 1000) * 1000);
+  await t.db.insert(schema.oauthConsents).values({
+    id: crypto.randomUUID(),
+    clientId,
+    userId,
+    referenceId: organizationId,
+    scopes: ["libraries:read"],
+    createdAt: at,
+    updatedAt: at,
+  });
+}
 
 let flow: Awaited<ReturnType<typeof runOAuthFlow>>;
 let libraryId: string;
@@ -218,6 +245,7 @@ describe("OAuth connect flow", () => {
           aud: `${MCP}/mcp`,
           azp: flow.clientId,
           scope: "openid",
+          iat: Math.floor(Date.now() / 1000),
           exp: Math.floor(Date.now() / 1000) + 600,
         },
       },
@@ -237,6 +265,7 @@ describe("OAuth connect flow", () => {
   it("rejects the token once the user leaves the organization", async () => {
     const other = await f.user("leaver");
     await f.member(flow.organizationId, other.id, "member");
+    await consentFor(other.id, flow.clientId, flow.organizationId);
     const token = await auth.api.signJWT({
       body: {
         payload: {
@@ -246,6 +275,7 @@ describe("OAuth connect flow", () => {
           azp: flow.clientId,
           scope: "libraries:read",
           org: flow.organizationId,
+          iat: Math.floor(Date.now() / 1000),
           exp: Math.floor(Date.now() / 1000) + 600,
         },
       },
@@ -254,6 +284,74 @@ describe("OAuth connect flow", () => {
     expect(ok.result.structuredContent).toEqual({ libraries: [] });
     await t.db.delete(schema.members).where(eq(schema.members.userId, other.id));
     await expect(callTool(http, MCP, token.token, "list_libraries")).rejects.toThrow();
+  });
+
+  it("stops a connection's access tokens as soon as the dashboard disconnects it", async () => {
+    // A connection of its own (new user, client and consent), so the shared flow stays.
+    const own = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const status = async (bearer: string) =>
+      (
+        await http(`${MCP}/mcp`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${bearer}`,
+            "Content-Type": "application/json",
+            Accept: "application/json, text/event-stream",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        })
+      ).status;
+    const ok = await callTool(http, MCP, own.accessToken, "list_libraries");
+    expect(ok.result.isError).toBeFalsy();
+    expect(await status(own.refreshedAccessToken)).toBe(200);
+
+    // Disconnect with the dashboard's own code (Connect page -> revokeConnection).
+    const ctx: DashboardContext = {
+      db: t.db,
+      config,
+      auth,
+      headers: new Headers({ cookie: own.cookie, origin: WEB }),
+      actor: { userId: own.userId, organizationId: own.organizationId },
+      jobs: { enqueueSync: async () => undefined, enqueueLibraryDeletion: async () => undefined },
+    };
+    const connections = await listConnections(ctx);
+    expect(connections.map((c) => c.clientId)).toEqual([own.clientId]);
+    await revokeConnection(ctx, connections[0]!.id);
+
+    // Both unexpired access tokens are refused on the very next call.
+    for (const token of [own.accessToken, own.refreshedAccessToken]) {
+      const res = await http(`${MCP}/mcp`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      expect(res.status).toBe(401);
+      expect(parseChallenge(res.headers.get("www-authenticate")).error).toBe("invalid_token");
+    }
+
+    // Reconnecting the same client makes a new consent; tokens from before the
+    // disconnect stay dead, tokens minted for the new consent work.
+    await consentFor(own.userId, own.clientId, own.organizationId, new Date());
+    const now = Math.floor(Date.now() / 1000);
+    const sign = async (iat: number) =>
+      (
+        await auth.api.signJWT({
+          body: {
+            payload: {
+              iss: WEB,
+              sub: own.userId,
+              aud: `${MCP}/mcp`,
+              azp: own.clientId,
+              scope: "libraries:read",
+              org: own.organizationId,
+              iat,
+              exp: now + 600,
+            },
+          },
+        })
+      ).token;
+    expect(await status(await sign(now - 120))).toBe(401);
+    expect(await status(await sign(now))).toBe(200);
   });
 
   it("rejects requests from a browser origin that is not allowlisted", async () => {
