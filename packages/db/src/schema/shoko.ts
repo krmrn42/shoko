@@ -506,6 +506,13 @@ export const subscriptions = pgTable(
     endedForNonpaymentAt: timestamp("ended_for_nonpayment_at", { withTimezone: true }),
     /** N7: the owners were emailed about that ending (once). */
     nonpaymentNoticeSentAt: timestamp("nonpayment_notice_sent_at", { withTimezone: true }),
+    /**
+     * Security review F5: the last ending for non-payment. Only invoices paid after it count
+     * toward the spending limit's tier, so a defaulted organization starts again from the
+     * first tier. Never cleared (unlike `ended_for_nonpayment_at`, which a new subscription
+     * clears).
+     */
+    creditHistorySince: timestamp("credit_history_since", { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

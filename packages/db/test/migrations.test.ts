@@ -155,6 +155,7 @@ describe("migration chain", () => {
       "0009_no_unverified_sessions",
       "0010_activation",
       "0011_signup_proofs",
+      "0012_billing_credit_reset",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);

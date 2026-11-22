@@ -85,6 +85,13 @@
       "when": 1795366675924,
       "tag": "0011_signup_proofs",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1795366676924,
+      "tag": "0012_billing_credit_reset",
+      "breakpoints": true
     }
   ]
 }

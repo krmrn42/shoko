@@ -122,7 +122,12 @@ export default async function BillingPage({
           actions={
             owner && b.available ? (
               free ? (
-                <UpgradeButton />
+                // F5: a former customer pays an unpaid invoice (and sees old ones) in Manage
+                // billing; Upgrade is refused until nothing is unpaid.
+                <div className="flex flex-wrap gap-3">
+                  <UpgradeButton />
+                  {row?.stripeCustomerId ? <PortalButton /> : null}
+                </div>
               ) : row?.stripeCustomerId ? (
                 <PortalButton />
               ) : null

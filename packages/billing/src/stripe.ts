@@ -1,7 +1,7 @@
 import Stripe from "stripe";
 import type { Logger } from "@shoko/config/logger";
 import type { MeterSink } from "./report";
-import type { WebhookDeps } from "./webhook";
+import { USAGE_PRODUCT_ID, type WebhookDeps } from "./webhook";
 
 /**
  * The Stripe side of billing (D18), behind one small gateway so the web app and tests do
@@ -16,7 +16,7 @@ export const STRIPE_API_VERSION = Stripe.API_VERSION;
 /** Fixed identifiers the setup script creates or finds (setup.ts). */
 export const STRIPE_IDS = {
   /** Custom product id: Stripe allows choosing it, which makes setup idempotent. */
-  productId: "shoko_index",
+  productId: USAGE_PRODUCT_ID,
   /** The monthly minimum's own product, so invoices name it plainly (N7). */
   minimumProductId: "shoko_minimum",
   /**
@@ -94,6 +94,19 @@ export interface BillingGateway {
    * paid in advance). Already ended is fine. Throws when Stripe refuses or cannot be reached.
    */
   cancelSubscriptionNow(subscriptionId: string): Promise<void>;
+  /**
+   * Security review F5: invoices the customer still owes (`open` or `uncollectible`). A new
+   * Checkout is refused while there are any, so a defaulted organization pays them first.
+   */
+  unpaidInvoices(customerId: string): Promise<UnpaidInvoice[]>;
+}
+
+export interface UnpaidInvoice {
+  id: string;
+  status: "open" | "uncollectible";
+  amountDueCents: number;
+  /** Stripe's hosted page where the invoice can be paid. */
+  payUrl: string | null;
 }
 
 const idOf = (v: string | { id: string } | null | undefined) =>
@@ -204,6 +217,23 @@ export function createBillingGateway(settings: StripeSettings, client?: Stripe):
         prorate: false,
         cancellation_details: { comment: "Organization deleted in Shoko" },
       });
+    },
+
+    async unpaidInvoices(customerId) {
+      const out: UnpaidInvoice[] = [];
+      for (const status of ["open", "uncollectible"] as const) {
+        const { data } = await stripe.invoices.list({ customer: customerId, status, limit: 20 });
+        for (const inv of data) {
+          if (!(inv.amount_remaining > 0)) continue;
+          out.push({
+            id: inv.id,
+            status,
+            amountDueCents: inv.amount_remaining,
+            payUrl: inv.hosted_invoice_url ?? null,
+          });
+        }
+      }
+      return out;
     },
   };
 }

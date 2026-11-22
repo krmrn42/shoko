@@ -151,16 +151,28 @@ export function windowFor(row: SubscriptionRow | null, now: Date): BillingWindow
 
 type Selectable = Pick<Database, "select">;
 
-/** Invoices that collected usage the organization has paid (`billing_paid_invoices`). */
+/**
+ * Invoices that collected usage the organization has paid in full (`billing_paid_invoices`),
+ * counting only those paid after its last ending for non-payment
+ * (`subscriptions.credit_history_since`, security review F5): a defaulted organization
+ * starts again from the first tier.
+ */
 export async function countPaidUsageInvoices(
   db: Selectable,
   organizationId: string,
 ): Promise<number> {
   const P = schema.billingPaidInvoices;
+  const S = schema.subscriptions;
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(P)
-    .where(eq(P.organizationId, organizationId));
+    .leftJoin(S, eq(S.organizationId, P.organizationId))
+    .where(
+      and(
+        eq(P.organizationId, organizationId),
+        sql`(${S.creditHistorySince} IS NULL OR ${P.paidAt} > ${S.creditHistorySince})`,
+      ),
+    );
   return row?.n ?? 0;
 }
 
@@ -171,6 +183,27 @@ export interface CeilingTier {
   maxCents: number;
   /** The next tier, or null at the top. */
   next: { paidInvoices: number; maxCents: number } | null;
+  /**
+   * F5: a payment is failing, so the first tier applies whatever the history, and nothing
+   * raises it until the subscription is active again.
+   */
+  pastDue?: boolean;
+}
+
+/**
+ * The tier in force for an organization (N7, F5): by its paid usage invoices, but the first
+ * tier while its subscription is past due.
+ */
+export async function creditTier(
+  db: Selectable,
+  organizationId: string,
+  row: Pick<SubscriptionRow, "plan" | "state"> | null,
+): Promise<CeilingTier> {
+  const paidInvoices = await countPaidUsageInvoices(db, organizationId);
+  if (isPaidRow(row) && row!.state === "past_due") {
+    return { ...ceilingTier(0), paidInvoices, pastDue: true };
+  }
+  return ceilingTier(paidInvoices);
 }
 
 export function ceilingTier(paidInvoices: number): CeilingTier {
@@ -194,8 +227,12 @@ export function ceilingTier(paidInvoices: number): CeilingTier {
  * The spending limit in force: the owner's (none set counts as the maximum), but never
  * above the tier the organization's payment history allows.
  */
-export function effectiveCeilingCents(ownerCents: number | null, paidInvoices: number): number {
-  return Math.min(ownerCents ?? MAX_SPEND_CEILING_CENTS, ceilingTier(paidInvoices).maxCents);
+export function effectiveCeilingCents(
+  ownerCents: number | null,
+  tier: number | CeilingTier,
+): number {
+  const maxCents = typeof tier === "number" ? ceilingTier(tier).maxCents : tier.maxCents;
+  return Math.min(ownerCents ?? MAX_SPEND_CEILING_CENTS, maxCents);
 }
 
 /** The Stripe billing threshold for an organization with this payment history (N7). */
@@ -205,6 +242,7 @@ export function billingThresholdCents(paidInvoices: number): number {
 
 /** "until the first monthly invoice is paid" / "until 3 monthly invoices are paid". */
 export function tierCondition(tier: CeilingTier): string | null {
+  if (tier.pastDue) return "while a payment is failing";
   if (!tier.next) return null;
   return tier.next.paidInvoices === 1
     ? "until the first monthly invoice is paid"
@@ -272,9 +310,11 @@ export function ceilingMessage(
   tierLimited: CeilingTier | null = null,
 ): string {
   const condition = tierLimited ? tierCondition(tierLimited) : null;
-  const raise = condition
-    ? `A new paid organization's limit is at most $${(ceilingCents / 100).toFixed(0)} ${condition}; then it can be raised in Billing. Until then, delete a library or narrow this one to index the rest.`
-    : "Raise the limit in Billing, or delete a library or narrow this one, to index the rest.";
+  const raise = tierLimited?.pastDue
+    ? `The limit is at most $${(ceilingCents / 100).toFixed(0)} while a payment is failing; update the card in Billing to restore it.`
+    : condition
+      ? `A new paid organization's limit is at most $${(ceilingCents / 100).toFixed(0)} ${condition}; then it can be raised in Billing. Until then, delete a library or narrow this one to index the rest.`
+      : "Raise the limit in Billing, or delete a library or narrow this one, to index the rest.";
   return `Adding more to this library would take your organization over its monthly spending limit of $${(ceilingCents / 100).toFixed(2)}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} ${raise} The next sync adds what fits.`;
 }
 
@@ -323,10 +363,11 @@ export async function loadOrgLimits(
   const otherLibrariesBytes = others.reduce((s, l) => s + l.storedBytes, 0);
 
   const blocked = billing.syncSuspended ? SUSPENDED_MESSAGE : null;
-  // N7: the owner's limit, but never above what the payment history allows.
-  const tier = ceilingTier(await countPaidUsageInvoices(db, organizationId));
+  // N7: the owner's limit, but never above what the payment history allows (F5: the first
+  // tier while a payment is failing).
+  const tier = await creditTier(db, organizationId, billing.row);
   const ownerCeiling = billing.row?.spendCeilingCents ?? null;
-  const ceiling = effectiveCeilingCents(ownerCeiling, tier.paidInvoices);
+  const ceiling = effectiveCeilingCents(ownerCeiling, tier);
   const tierLimited = ceiling < (ownerCeiling ?? MAX_SPEND_CEILING_CENTS) ? tier : null;
 
   // Projected invoice for the period: closed days so far, plus every remaining day at
