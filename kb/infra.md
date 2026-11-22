@@ -1,0 +1,623 @@
+# Infrastructure
+
+Google Cloud project **`stillshoko`** (display name "Shoko"), project number **671821410117**, billing account `019291-2CC1C9-145786`, region `us-central1`. Terraform in `infra/`, state in `gs://stillshoko-tfstate` (versioned, uniform access, public access prevented). Production database on Neon. Decisions: D8, D9, D11, D13, D14, D15, D19, D23.
+
+## What is live (since 2026-11-22)
+
+`build/launch` at `872f2cd` runs since 2026-11-22 19:27 UTC: images `web:872f2cdb4d17-d28833`, `mcp:872f2cdb4d17`, `worker:872f2cdb4d17`, migrations `0000` to `0012` applied (13 rows in `drizzle.__drizzle_migrations`), Terraform from the same commit (drift check "No changes" at 19:29). It is `81859e5` (deployed 18:25 UTC: the third security review's fixes and their three re-checks, PRs #19, #21, #22; activation metrics, PR #18; the launch kit, PR #17; the Stripe test-mode fixes, PR #20) plus two fixes found by that evening's production check, `2a38e83` (19:06, Better Auth's Origin refusals logged as warnings) and `872f2cd` (a stale active organization redirects instead of logging an uncaught error); see "Verified on 2026-11-22 (third security review, deploy `81859e5e311f`)". Before: `cb96f5d3ac0a` (15:26 UTC, the second security review's fixes plus `bcc6f02`, `e08bca3`, `7ad9bb2`), `0863cc6`, `5258fc6cf310` (launch, 12:49 UTC), `555d7b32e29e`, the release `9d6bd64b0ebb` and the foundation `f51fed2f0f39`. Billing runs without Stripe: everyone is on the free plan and the pricing and Billing pages say paid plans cannot be bought yet.
+
+| Service | URL | Access |
+|---|---|---|
+| web | https://web-671821410117.us-central1.run.app | public. OAuth issuer, sign-up, dashboard |
+| mcp | https://mcp-671821410117.us-central1.run.app/mcp | public. MCP endpoint (protected resource) |
+| worker | https://worker-671821410117.us-central1.run.app | private: ingress `internal` since 2026-11-22 13:54 UTC (the internet gets 404 from Google's front end), and only `tasks-invoker` may invoke. Cloud Tasks and Cloud Scheduler in this project still reach it on the run.app URL (proved after the change: Scheduler ticks and Tasks syncs and deletions answered 200) |
+
+Cloud Run also answers on the older `*-<hash>-uc.a.run.app` hostnames; the apps advertise only the deterministic URLs above. The custom domain is not live yet (see "Custom domain").
+
+```mermaid
+C4Container
+  title Shoko production on 2026-11-22 (build/launch at 872f2cd)
+  Person(user, "User", "Browser")
+  System_Ext(client, "MCP client", "Claude, Cursor, headless agent")
+  System_Ext(neon, "Neon Postgres", "free plan, aws-us-east-2, pooled endpoint, TLS")
+  System_Ext(github, "GitHub", "public repositories, REST API")
+  System_Ext(resend, "Resend", "email from stillshoko.com")
+  System_Ext(tpuf, "turbopuffer", "gcp-us-central1")
+  System_Ext(voyage, "Voyage AI", "embeddings")
+
+  System_Boundary(gcp, "GCP project stillshoko, us-central1") {
+    Container(web, "web", "Next.js, Cloud Run", "OAuth authorization server, sign-up, dashboard")
+    Container(mcp, "mcp", "Hono, Cloud Run", "POST /mcp, protected-resource metadata")
+    Container(worker, "worker", "Hono, Cloud Run, ingress internal", "sync engine, tick, library deletion")
+    Container(migrate, "migrate", "Cloud Run job", "worker image, node db/migrate.mjs")
+    Container(sched, "worker-tick", "Cloud Scheduler", "every 5 min, enabled")
+    Container(tasks, "sync-jobs, sync-jobs-free", "Cloud Tasks queues", "OIDC as tasks-invoker; free-plan syncs use sync-jobs-free")
+    Container(sm, "Secret Manager", "11 secrets", "each service mounts only its own")
+    Container(logs, "Cloud Logging", "_Default bucket", "exclusion drops request-log entries whose URL carries a token or invitation id")
+  }
+
+  Rel(user, web, "HTTPS")
+  Rel(client, web, "OAuth 2.1: DCR, authorize, token")
+  Rel(client, mcp, "MCP over HTTPS, Bearer JWT or shk_ key")
+  Rel(web, neon, "pg pool, TLS")
+  Rel(mcp, neon, "pg pool, TLS: signing keys, access")
+  Rel(worker, neon, "pg pool, TLS")
+  Rel(migrate, neon, "migrations")
+  Rel(web, resend, "password reset, invitations")
+  Rel(web, tasks, "enqueue sync, deletion")
+  Rel(worker, tasks, "enqueue continuation, tick work")
+  Rel(web, github, "validate a repository")
+  Rel(sched, worker, "POST /internal/tick, OIDC")
+  Rel(tasks, worker, "POST /sync, /internal/delete-library, OIDC")
+  Rel(worker, github, "list and fetch")
+  Rel(worker, voyage, "document embeddings, paced to 3 req / 10k tok per min")
+  Rel(worker, tpuf, "write, delete namespace")
+  Rel(mcp, tpuf, "query")
+  Rel(mcp, voyage, "query embeddings")
+  Rel(web, logs, "request lines, path without query")
+  Rel(worker, logs, "request lines, sync results")
+```
+
+## What exists in GCP
+
+| Thing | Name |
+|---|---|
+| Cloud Run services | `web` (512 MiB), `mcp` (256 MiB), `worker` (512 MiB, 1200 s timeout, concurrency 4, ingress `internal` since 2026-11-22). All: 1 vCPU, min 0, max 3 instances, request-based billing, startup CPU boost, no VPC connector. web and mcp have ingress `all` |
+| Cloud Run job | `migrate`: worker image, `node db/migrate.mjs`, runs as `worker-runtime`, no retries, 300 s timeout |
+| Cloud Scheduler | `worker-tick`, `*/5 * * * *` UTC, POST `worker` + `/internal/tick` with OIDC as `tasks-invoker`. Enabled since 2026-11-22 (`worker_tick_paused = false`); ticks answered 200 |
+| Service accounts | `web-runtime`, `mcp-runtime`, `worker-runtime`, `tasks-invoker`, `deployer` (all `@stillshoko.iam.gserviceaccount.com`). Names are `*-runtime` because account ids need 6+ characters |
+| Artifact Registry | Docker repo `us-central1-docker.pkg.dev/stillshoko/shoko`; keeps the 5 most recent versions, deletes untagged after 3 days. One release is about 210 MB compressed (web 96, mcp 57, worker 57) |
+| Cloud Tasks queues | `sync-jobs` (not `sync`: that name was reserved by an earlier deleted queue for a week): 2 dispatches/s, 3 concurrent, 5 attempts, backoff 10s to 300s. `sync-jobs-free`: 1 dispatch/s, 1 concurrent, same retries, for free-plan syncs so they cannot starve paid ones; its name reaches web and worker as `TASKS_QUEUE_FREE`; since `build/launch` every free-plan sync goes there (seen in production: `executedLastMinuteCount` 1 on `sync-jobs-free`, none on `sync-jobs`) |
+| Workload Identity Federation | pool `github`, provider `github`. Condition: repository `krmrn42/shoko` and its numeric id `1467317431` (applied 2026-11-22, second security review I-4), `ref == refs/heads/main`, `environment == production`, `job_workflow_ref == krmrn42/shoko/.github/workflows/deploy.yml@refs/heads/main`. `workloadIdentityUser` on `deployer` is bound to the single subject `repo:krmrn42/shoko:environment:production` (since 2026-11-22; before, any branch or workflow of the repository could impersonate the deployer) |
+| Budget | "Shoko monthly", $5, alerts at 50%, 90%, 100% of actual spend, emails billing admins |
+| APIs | run, artifactregistry, secretmanager, cloudtasks, cloudscheduler, iam, iamcredentials, sts, cloudresourcemanager, aiplatform, billingbudgets, monitoring, logging (plus serviceusage, cloudbilling) |
+| Domain mappings | none yet (`domain_mappings_enabled = false`; the domain is not verified for the Terraform account, see "Custom domain"). Route 53 already points the apex, `www` and `mcp` at Google's front end (since 2026-11-22 17:09 UTC) |
+| Logging exclusion | `run-request-urls-with-credentials` (`infra/logging.tf`, since 2026-11-22): Cloud Run's own request log (`run.googleapis.com/requests`) stores the full URL and referer, and the email-verification link, the password-reset page and invitations carry a credential there. Entries whose URL or referer contains `token=` or `/accept-invitation/` are not stored (probed 2026-11-22: a control URL was stored, the token and invitation URLs were not). mcp and worker still write their own request line (path only); web writes none for pages, so those requests leave no entry at all |
+
+IAM besides secrets: `web` and `worker` are Cloud Tasks enqueuers on both queues and may act as `tasks-invoker` (the worker enqueues continuations, the tick's due syncs and re-sent deletions to `/sync` and `/internal/delete-library`); No service has `roles/aiplatform.user` (removed in the second security review, I-4: the Vertex fallback embedder is not used; switching `embedding_provider` to `vertex` needs it back for `mcp` and `worker`); `allUsers` may invoke `web` and `mcp`; only `tasks-invoker` may invoke `worker`, and `worker` has internal ingress (Cloud Tasks and Cloud Scheduler in this project reach its run.app URL; the internet gets 404). Workload Identity Federation pins the repository by name and numeric id (`github_repository_id`). `deployer` has `artifactregistry.writer` on the repo, `run.developer` and `serviceusage.serviceUsageConsumer` on the project, `serviceAccountUser` on the three runtime accounts, and `storage.objectAdmin` on the state bucket only.
+
+## Database (Neon)
+
+| | |
+|---|---|
+| Project | `damp-shape-40885855`, region `aws-us-east-2`, Postgres 18, org `org-empty-truth-18795370`, plan **free** (`subscription_type: free_v3`) |
+| Branch | `production` (`br-raspy-wildflower-be47vfsq`), default and primary |
+| Database / role | `neondb` / `neondb_owner` (the defaults; the project is dedicated to Shoko, so no separate database or role) |
+| Endpoint | `ep-aged-hat-be0sezjo`, read-write, 0.25 to 2 CU autoscaling. The app connects to the **pooled** host `ep-aged-hat-be0sezjo-pooler.c-9.us-east-2.aws.neon.tech` (PgBouncer, transaction mode) |
+| Scale to zero | on: `suspend_timeout_seconds: 0` means the plan default (5 minutes idle); the free plan cannot turn it off. Measured resume: first query on an idle endpoint about 1.2 s from this machine, 0.45 s warm |
+| Free-plan limits seen through the API | 1 GiB logical size per branch (`branch_logical_size_limit_bytes: 1073741824`), 10 branches, 6 h history (point-in-time restore window), max 2 CU. Neon's published free allowance also caps compute hours per month; the API does not report it |
+| Schema | 35 tables in `public` plus `drizzle.__drizzle_migrations` (33 before 0010 and 0011 added `mcp_tool_days` and `sign_up_proofs`); migrations `0000` to `0012` applied 2026-11-22 (`0010_activation`, `0011_signup_proofs`, `0012_billing_credit_reset` with `81859e5` at 18:24 UTC, in journal order; production had no users, so 0011's deletion of `signup-contended:%` counters changed no row; `0003` to `0005` with the launch deploy, `0006_jwks_expiry` with `5258fc6`, `0007_sec2_sync_engine`, `0008_billing_credit_control` and `0009_no_unverified_sessions` with `0863cc6`; production had no users, libraries, sessions or grants, so 0007's backfill and 0009's revocations changed no row). The signing key minted at the foundation deploy now expires 2027-02-20 08:45 UTC; Better Auth mints the next one on the first token signed after that, and the old one verifies for 30 more days |
+
+`database-url` holds the pooled connection string with `sslmode=verify-full&channel_binding=require`. `verify-full` is what `pg` 8.x already does for `require` (it warns about it on every start otherwise) and is also what libpq calls certificate plus hostname checking. Neon refuses non-TLS connections (checked: "connection is insecure").
+
+**Driver and the pooler, verified 2026-11-22** with `pg` 8.23.1 (the app's driver, through Drizzle and Better Auth) against the pooled host: 20 concurrent parameterized queries, 20 named prepared statements reused across pooled clients, and a transaction with a temp table all succeed. Neon's PgBouncer supports protocol-level prepared statements, and Drizzle's node-postgres driver sends unnamed statements anyway, so no driver change is needed. Migrations also run through the pooler (Drizzle's migrator uses one transaction, no session state). Pool size stays at `DATABASE_POOL_MAX=5` per instance (3 instances x 3 services x 5 = 45, well under the pooler's limit).
+
+## Secrets
+
+Values never pass through Terraform or its state. Each has exactly one enabled version. Readers are derived from the per-service env map in `infra/services.tf`.
+
+| Secret | Env var | Mounted in | Value |
+|---|---|---|---|
+| `database-url` | DATABASE_URL | web, mcp, worker, migrate job | Neon pooled URL (v1) |
+| `better-auth-secret` | BETTER_AUTH_SECRET | web | generated (v1) |
+| `api-key-pepper` | API_KEY_PEPPER | web (creates `shk_` keys), mcp (checks them) | generated 32 bytes (v1). Separate so rotating `better-auth-secret` cannot invalidate `shk_` keys |
+| `token-encryption-key` | TOKEN_ENCRYPTION_KEY | web (encrypts pasted tokens), worker (decrypts) | generated 32 bytes (v1) |
+| `turbopuffer-api-key` | TURBOPUFFER_API_KEY | mcp, worker | owner's key (v1) |
+| `voyage-api-key` | VOYAGE_API_KEY | mcp (queries), worker (documents) | owner's key (v1) |
+| `resend-api-key` | RESEND_API_KEY | web (required: web does not start in production without it) | owner's key (v1) |
+| `github-token` | GITHUB_TOKEN | (web, worker once it has a version) | none yet, not mounted, no reader. Owner action 10 |
+| `stripe-secret-key` | STRIPE_SECRET_KEY | (web: checkout, portal; worker: usage to the meter; once it has a version and is in `optional_secrets_ready`) | none, not mounted, no reader |
+| `stripe-webhook-secret` | STRIPE_WEBHOOK_SECRET | (web once ready) | none, not mounted, no reader |
+| `worker-shared-secret` | WORKER_SHARED_SECRET | not mounted | generated (v1). Local dev and CI only: in production Cloud Run IAM consumes the Authorization header before the worker sees it, so the worker is reached only through Cloud Tasks or Scheduler OIDC |
+
+Not created: `EDGE_SECRET` (only for the Cloudflare fallback in D19; when set, mcp answers 404 to anything without the header).
+
+Secret readers (`roles/secretmanager.secretAccessor`) are derived from what each service actually mounts (`local.mounted_secret_env`), so they match exactly; an optional secret without a version has no reader.
+
+Plain env (`infra/services.tf`):
+
+| Variable | web | mcp | worker |
+|---|---|---|---|
+| `EMBEDDING_PROVIDER=voyage` | yes | yes | yes |
+| `WEB_PUBLIC_URL`, `MCP_PUBLIC_URL` | yes | yes | (removed from the worker with the launch deploy: it reads neither) |
+| `WORKER_URL`, `GCP_PROJECT_ID`, `TASKS_QUEUE=sync-jobs`, `TASKS_QUEUE_FREE=sync-jobs-free`, `TASKS_LOCATION`, `TASKS_INVOKER_SA` | yes | | yes |
+| `TURBOPUFFER_REGION=gcp-us-central1` | | yes | yes |
+| `TURBOPUFFER_NAMESPACE_PREFIX=lib_` (production's prefix, I5; never change it while namespaces exist) | | yes | yes |
+| `EMAIL_FROM="Shoko <hello@stillshoko.com>"`, `TRUSTED_PROXY_HOPS=0` (L6; verified in production on 2026-11-22: the app keys on the address Google's front end appends last) | yes | | |
+| `STRIPE_PRICE_ID`, `STRIPE_PORTAL_CONFIGURATION_ID`, `STRIPE_AUTOMATIC_TAX` (only when the Terraform variables are set, owner action 12; not set today) | yes | | |
+| `FREE_DAILY_EMBED_BYTES=200000000` (H2; counted in `counters` as `free-embed-bytes:<date>`) | | | yes |
+| `VOYAGE_REQUESTS_PER_MINUTE=3`, `VOYAGE_TOKENS_PER_MINUTE=10000` (Terraform `voyage_requests_per_minute` / `voyage_tokens_per_minute`; `null` removes them, owner action 11) | | | yes |
+
+The images set `NODE_ENV=production`, `PORT=8080` and `SHOKO_SERVICE` (web, mcp, worker). mcp embeds one short query per semantic or hybrid search and does not pace itself; while a sync is embedding under the 3-requests-a-minute cap, a query can get a 429, and hybrid then falls back to keyword with a note.
+
+### Per-service configuration (since 2026-11-22)
+
+`packages/config` declares every variable each service reads (`SERVICE_ENV`, since `build/launch`) and, with `SHOKO_SERVICE` set by each image, ignores the rest, so a service behaves locally as in production; `packages/config/test/service-env.test.ts` parses `infra/services.tf` and fails if a service is given a variable it does not declare or cannot start with what it gets. It validates per service: web needs `RESEND_API_KEY` in production (since `build/launch`),  `BETTER_AUTH_SECRET`, `TOKEN_ENCRYPTION_KEY` and a way to reach the worker; mcp needs `API_KEY_PEPPER` (or the auth secret to derive it) and the embedding key; the worker needs `TOKEN_ENCRYPTION_KEY`, the embedding key and Cloud Tasks. Reading a value a service was not given throws a `ConfigError` naming it. Without `SHOKO_SERVICE` (local development, scripts) everything is required. So mcp no longer holds the token-encryption key or the auth secret, web no longer holds the Voyage key, and the worker no longer holds the auth secret or Stripe.
+
+## Public URLs, issuer and audience
+
+| Value | Comes from | Today |
+|---|---|---|
+| OAuth issuer (`iss` in every access token, AS metadata `issuer`, `iss` on the authorization response) | `WEB_PUBLIC_URL` (`config.auth.issuer`; Better Auth `baseURL`; JWT plugin issuer) | `https://web-671821410117.us-central1.run.app` |
+| Authorization endpoints | `WEB_PUBLIC_URL` + `/api/auth/oauth2/...` | |
+| Protected resource (`resource` in PRM, `aud` in tokens, RFC 8707 `resource` parameter clients must send) | `MCP_PUBLIC_URL` + `/mcp` (`config.mcp.resource`) | `https://mcp-671821410117.us-central1.run.app/mcp` |
+| PRM location in the 401 challenge | `MCP_PUBLIC_URL` + `/.well-known/oauth-protected-resource/mcp` | |
+| Trusted browser origin for sign-in (CSRF) and allowed `Origin` on `POST /mcp` | `WEB_PUBLIC_URL` | |
+| Session cookies | host-only on the web host, `__Secure-` prefix on https | |
+| `oauth_resources` row | Better Auth seeds a row for `config.mcp.resource` on first use, **insert-only**: a new URL adds a row, the old one stays | one row, the run.app resource |
+
+Terraform sets both from `web_public_url` / `mcp_public_url` (empty = the run.app URL), so the switch is a variable change. Its consequences are not.
+
+## Switch to the custom domain
+
+Prerequisites: mappings created and certificates provisioned (owner actions 1b and 1c, "Custom domain: DNS records" in owner-actions.md), and `curl https://stillshoko.com/api/health` and `curl https://mcp.stillshoko.com/health` both answer.
+
+1. In `infra/variables.tf` set `web_public_url = "https://stillshoko.com"` and `mcp_public_url = "https://mcp.stillshoko.com"`, commit, `infra/deploy.sh <ref>`.
+2. Check the documents: `curl https://mcp.stillshoko.com/.well-known/oauth-protected-resource/mcp` shows `resource: https://mcp.stillshoko.com/mcp` and `authorization_servers: ["https://stillshoko.com"]`; `curl https://stillshoko.com/.well-known/oauth-authorization-server` shows `issuer: https://stillshoko.com`.
+3. Run the live check against the new URLs ("Verify a deploy" below).
+4. Delete the stale resource row so the old audience can no longer be minted: `delete from oauth_resources where identifier = 'https://mcp-671821410117.us-central1.run.app/mcp';` (cascades its client links).
+
+What breaks for clients connected before the switch:
+
+- **Every access token stops working at once.** Their `iss` is the run.app web URL and their `aud` the run.app MCP URL; mcp now checks the new issuer and audience and answers 401 `invalid_token`.
+- **Refresh does not rescue them.** A client refreshes at the token endpoint it discovered (the run.app web URL still reaches the same service) with `resource` = the old URL. Until step 4 the old `oauth_resources` row still exists, so Better Auth may mint a token with the new issuer and the old audience, which mcp rejects; after step 4 the refresh fails with `invalid_target`. Either way the client must authorize again.
+- **A client configured with the old MCP URL cannot simply re-authorize.** The old host still serves mcp, but its metadata now says `resource: https://mcp.stillshoko.com/mcp`, which does not match the URL the client was given; spec-following clients (Claude among them) refuse a mismatched resource. Users must remove the server and add `https://mcp.stillshoko.com/mcp`.
+- **Browser sessions end**: cookies are host-only on the run.app host. Users sign in again on stillshoko.com. Sign-in forms served from the old host fail the trusted-origin check.
+- **Unaffected:** `shk_` API keys (no issuer or audience; the pepper does not change), users, organizations, libraries, grants, JWT signing keys, DCR client ids (they are rows in the same database; clients usually register again anyway because they key registrations by issuer).
+- `www.stillshoko.com` answers 308 to the same path and query on `https://stillshoko.com` (apps/web/proxy.ts, driven by `WEB_PUBLIC_URL`), so nobody signs in on www.
+- **The web image must be rebuilt**: prerendered pages carry the public URLs in canonical and Open Graph tags. `infra/deploy.sh` reads the URLs from Terraform, passes them as build args and tags web `<sha>-<hash of the URLs>`, so step 1 builds a new web image by itself.
+
+With no real users before launch, do the switch before announcing anything.
+
+## Deploy
+
+Everything goes through `infra/deploy.sh` (needs git, docker, gcloud logged in as an owner, ADC, terraform). Terraform's state backend bills its requests to the ADC quota project; since 2026-11-22 ~19:10 UTC that project on this machine (`krmrn-source`) is deleted, so `terraform init` fails with "bucket doesn't exist … project was not found" until the owner runs `gcloud auth application-default set-quota-project stillshoko` (or prefixes the command with `GOOGLE_CLOUD_QUOTA_PROJECT=stillshoko`, as the 19:27 deploy did):
+
+```sh
+infra/deploy.sh                 # deploy HEAD; asks before migrating and before applying
+infra/deploy.sh <ref> --yes     # any commit, branch or tag, no prompts
+infra/deploy.sh --plan          # drift check: plan against the tags running now (exit 0 = no changes)
+```
+
+`<ref>` selects the images; the Terraform configuration always comes from the current checkout, so `infra/deploy.sh <older-sha>` with today's `infra/` redeploys old code on today's infrastructure. It builds the three images from `git archive <ref>` (the committed tree only), tags mcp and worker with the 12-character SHA and web with `<sha>-<6 hex of the public URLs>` (web bakes `WEB_PUBLIC_URL` / `MCP_PUBLIC_URL`, read from Terraform, into its prerendered pages), skips tags already in Artifact Registry, points the `migrate` job at the new worker image and runs it, then plans and applies all of Terraform with the new tags, and finally curls the health endpoints. A redeploy of the same ref is a no-op.
+
+Terraform refuses a plan without image tags (`deploy_services` defaults to `true` and the tags have no default), so a bare `terraform apply` can neither deploy a missing image nor destroy the services. For a manual plan use the tags that are running: `infra/deploy.sh --plan`.
+
+`.github/workflows/deploy.yml` does the same as the `deployer` service account (WIF, no keys): build, push, targeted apply of the migrate job, run it, targeted apply of the services (`-refresh=false`; the deployer cannot change IAM). It runs only on `main` in the GitHub Environment `production` (the owner sets required reviewers), its actions are pinned to commit SHAs, and only that workflow on main can impersonate the deployer. The deployer has no secret role, but it rolls out images that run as the runtime accounts, which read their secrets, so running the workflow is equivalent to secret access. **Unproven**: never run, and it cannot be dispatched until the file is on the default branch.
+
+Targeted applies refuse to run while a `moved` block has not been applied yet ("Moved resource instances excluded by targeting"). The release deploy hit this with the enqueuer bindings; the fix was a one-time `terraform apply -target=google_cloud_tasks_queue_iam_member.enqueuer` with the image-tag variables, then `deploy.sh` again. Whoever adds a `moved` block next: apply it once (untargeted or targeted at it) before the next deploy. Changes to IAM, Scheduler, secrets mounts or domain mappings still need `infra/deploy.sh` run by the owner.
+
+## Roll back
+
+Re-deploy an earlier commit (its images are still in the registry if it was one of the last 5 versions):
+
+```sh
+infra/deploy.sh <older-sha> --yes
+```
+
+Faster, outside Terraform (then re-run `deploy.sh` with that SHA so state matches):
+
+```sh
+gcloud run revisions list --service web --region us-central1 --project stillshoko
+gcloud run services update-traffic web --to-revisions <revision>=100 --region us-central1 --project stillshoko
+```
+
+Migrations are forward-only (Drizzle). Roll back code only to a version compatible with the current schema; write expand-then-contract migrations so the previous release keeps working.
+
+## Logs
+
+```sh
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="mcp"' \
+  --project stillshoko --freshness 1h --limit 50 --format json
+gcloud logging read 'resource.type="cloud_run_revision" AND severity>=WARNING' --project stillshoko --freshness 1d
+gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="migrate"' --project stillshoko --freshness 1d
+```
+
+The apps log one JSON line per request (`httpRequest` with method, path without query, status, latency, user agent). They never log tokens, keys or Authorization headers. Cloud Run's own request log (`run.googleapis.com/requests`, the entries with `httpRequest.requestUrl`) is different: it stores the full URL, query included, and the referer. The exclusion `run-request-urls-with-credentials` (`infra/logging.tf`) drops the entries that carry `token=` or `/accept-invitation/` (web logs no request line of its own for pages, so those requests leave no entry); anything new that puts a credential in a URL needs a line there too. Better Auth's own log lines go through the sanitiser (seen in production: `Sign-up attempt for existing email: [email]`, 8 times on 2026-11-22, never with an address). Requests Better Auth refuses for their Origin or a callback or redirect URL are logged as warnings, not errors (since `2a38e83`), so an ERROR line means something is broken, not that someone sent a bad request.
+
+## Rotate a secret
+
+```sh
+openssl rand -base64 32 | tr -d '\n' | gcloud secrets versions add better-auth-secret --project stillshoko --data-file=-
+# bump secret_generation in infra/variables.tf (1 -> 2), commit, then:
+infra/deploy.sh <running-sha> --yes      # rolls new revisions of all three services
+gcloud secrets versions disable <old-version> --secret better-auth-secret --project stillshoko
+```
+
+Services read `latest` at instance start, so the new revisions pick up the new value (the `migrate` job reads it on its next run). Do not force a revision with `gcloud run services update --update-labels`: Terraform sees the label as drift (tried 2026-11-22). What each rotation does:
+
+- `better-auth-secret`: signs out everyone and makes the stored JWKS private key undecryptable (Better Auth encrypts it with this secret), so web can no longer sign tokens. Delete the `jwkss` rows in the same change so Better Auth creates a new key; that also invalidates outstanding access tokens (mcp verifies against the stored public keys; tokens live 1 hour), so connected clients refresh or re-authorize. API keys survive (separate pepper).
+- `api-key-pepper`: invalidates every `shk_` key. Only on compromise.
+- `token-encryption-key`: needs re-encryption of stored source tokens with a new key id (`TOKEN_ENCRYPTION_KEY_ID`); not built yet.
+- `database-url`: reset the role password in Neon (`neondb_owner`), add the new pooled URL, redeploy all three services and the job.
+- Third-party keys: create the new key at the vendor, add the version, roll the services, revoke the old key at the vendor.
+
+## Verify a deploy
+
+```sh
+# from the repo root; values come from Secret Manager and stay in the process environment
+export WEB_PUBLIC_URL=https://web-671821410117.us-central1.run.app
+export MCP_PUBLIC_URL=https://mcp-671821410117.us-central1.run.app
+export DATABASE_URL="$(gcloud secrets versions access latest --secret database-url --project stillshoko)"
+export BETTER_AUTH_SECRET="$(gcloud secrets versions access latest --secret better-auth-secret --project stillshoko)"
+export API_KEY_PEPPER="$(gcloud secrets versions access latest --secret api-key-pepper --project stillshoko)"
+E2E_CLEANUP=1 pnpm --filter @shoko/mcp e2e:live
+```
+
+It signs up a throwaway `delivered+flow-…@resend.dev` user (sign-up sends a real verification email; Resend's test address accepts it and reaches nobody), registers a client, runs authorization code + PKCE with `resource`, token, refresh rotation, `list_libraries` over OAuth (2026-07-28 and 2025-06-18 clients) and with an API key, checks a wrong-audience token is rejected, then deletes the user, its organization and the client.
+
+Orphaned search namespaces (H1), dry run against production (lists, deletes nothing; `--apply` deletes). The script validates the worker's configuration, so it needs the worker's variables:
+
+```sh
+export DATABASE_URL="$(gcloud secrets versions access latest --secret database-url --project stillshoko)"
+export TURBOPUFFER_API_KEY="$(gcloud secrets versions access latest --secret turbopuffer-api-key --project stillshoko)"
+export VOYAGE_API_KEY="$(gcloud secrets versions access latest --secret voyage-api-key --project stillshoko)"
+export TOKEN_ENCRYPTION_KEY="$(gcloud secrets versions access latest --secret token-encryption-key --project stillshoko)"
+NODE_ENV=production SHOKO_SERVICE=worker EMBEDDING_PROVIDER=voyage TURBOPUFFER_REGION=gcp-us-central1 \
+  TURBOPUFFER_NAMESPACE_PREFIX=lib_ pnpm --filter @shoko/worker orphans
+```
+
+## Verified on 2026-11-22 (third security review, deploy `81859e5e311f`)
+
+On the run.app URLs, by doing it, 18:24 to 19:30 UTC, on `81859e5` and then on the two fixes it led to (`2a38e83` at 19:06, `872f2cd` at 19:27): headless Chromium (Chrome for Testing 1234 build, a fresh profile per person) driven by `playwright-core` wherever a browser matters, `fetch` from Node for the raw auth answers and MCP JSON-RPC, the Resend API for the emails, SQL on Neon for state and counters, the turbopuffer API for namespaces, Claude Code 2.1.330 as the real client. Every account used a `delivered+v3-…@resend.dev` address. Traffic stayed modest: about 35 sign-ups in all, never more than three within 10 s from this machine.
+
+**Test interventions, so the numbers read right.** Shoko allows 5 sign-ups an hour per network, and every check ran from one machine, so the harness deleted the `signup-ip:<network>` counter row between groups of sign-ups (logged each time; never during the per-network check itself). Better Auth's own per-IP limiter on `/sign-up/email` and `/sign-in/email` answers 429 `{message}` to a fourth request within 10 s of the previous one, and every request restarts the window. Checks spaced 4 s apart therefore hit it twice (one squatter sign-in and the fresh-address sign-up probe); both were re-run with 11 s spacing and passed. Both 429s were address-independent.
+
+| Step | How | Observed | Timing |
+|---|---|---|---|
+| Local gate | `git merge --no-ff origin/build/security-fixes-5` (PR #22) into `build/launch` → `81859e5`; `pnpm install --frozen-lockfile`, typecheck, lint, format:check, test, build, the three Docker images from `git archive`; `E2E_PASS=fake scripts/e2e-local.sh` on a new database `shoko_e2e_launch` (not the shared `shoko`) | all green: 802 tests passed, 14 skipped; three images built; e2e 26 of 26 steps, the fresh database at 13 migrations; CI on PR #16 green (typecheck/lint/test/build and the three image jobs); PR #22 shows merged | tests 145 s |
+| Pre-launch SQL | the read-only query in launch-checklist.md, plus counts | 0 rows; 0 users; only `jwkss` (1) and `oauth_resources` (1) held rows; 10 migration rows | |
+| Plan | `infra/deploy.sh --plan` (running tags: "No changes"), then `terraform plan` with the new tags | 0 to add, 4 to change, 0 to destroy: the three service images `cb96f5d3ac0a` → `81859e5e311f` (web `-d28833`, the run.app URLs) and the migrate job's worker image. Nothing else (the only `infra/` change since `cb96f5d` is a comment in `logging.tf`) | |
+| Deploy | `infra/deploy.sh 81859e5e311f --yes` | images built (cache) and pushed; migrate job `migrate-ltdfz` succeeded; apply 0 added, 3 changed, 0 destroyed; health 200; drift check afterwards "No changes" | 118 s |
+| Migrations | `drizzle.__drizzle_migrations`; `to_regclass` and `information_schema` | 13 rows; the three new rows carry the journal `when` of 0010 (1795363328273), 0011 (1795366675924) and 0012 (1795366676924), later than 0009's (1795354343116), so none was skipped; `mcp_tool_days`, `sign_up_proofs`, `users.signup_source`, `subscriptions.credit_history_since` all exist; 35 tables in `public` | migrate job about 45 s |
+| 3a standing checks | `curl` | web `/api/health`, mcp `/health` 200; AS metadata, OIDC configuration, `security.txt`, JWKS (one Ed25519 key), PRM (both paths) 200 JSON, mcp AS mirror byte-identical, issuer the web run.app URL, S256, revocation accepts `none`; `POST /mcp` without token 401 with `resource_metadata` and `scope`; `GET` and `DELETE /mcp` 405 `Allow: POST`; worker 404 from Google's front end; home, pricing, docs, terms, privacy, security, subprocessors, changelog, connect, sign-up, sign-in, forgot-password 200; `/docs` 308; `/connect.md`, `/docs/tools.md` markdown, `/llms.txt` text; unknown path 404; canonical and `og:url` on the run.app host, no `localhost`; llms.txt, sitemap and connect.md link only the two run.app hosts | warm 0.11 to 0.56 s |
+| 3a headers and CSP | `curl -D -`; Chromium on 20 public and auth pages (including `/?ref=…`, reset-password, choose-password, accept-invitation, a 404) and 10 dashboard pages (plus pricing again) | nonce CSP with `strict-dynamic`, fresh nonce per request, HSTS, nosniff, DENY, referrer and permissions policies; mcp `default-src 'none'` also on 401; HTML `no-store`, static assets `immutable`. **0 CSP violations** over every browser step of the evening (each script logged its count: 0). 362 scripts on the 31 pages; the only two without a nonce are chunks a nonced script inserts on the 404 page, which `strict-dynamic` allows | |
+| 3b sign-up cookie | browser sign-up | 200, "Check your email … Open it in this browser"; cookie `__Host-shoko-sign-up`: HttpOnly, Secure, SameSite=Lax, Path=/, host-only (no Domain), 7 days; no session cookie | |
+| 3b same browser | the emailed link opened in the sign-up's browser | "Verify your email for Shoko" from Resend; landed on `/app` signed in; `email_verified` true; 1 session | 2 s |
+| 3b other browser | the link opened in a fresh browser | `/api/auth/verify-email?token=…` 302 → `/choose-password?token=…&next=/app` 200, both `Referrer-Policy: no-referrer`; "One more step on this device"; after the GET: still unverified, 0 sessions, `verifications` rows 0 → 0, password hash unchanged (the GET created nothing). Saving a new password: "Your address is verified. Your password is set and you are signed in on this device. Continue" → `/app`; verified, 1 session; the sign-up's password then 401, the chosen one 200 | |
+| 3b unverified sign-in | the right password of an unverified account, then a wrong one | both 401 `INVALID_EMAIL_OR_PASSWORD`; the page "Wrong email or password. Just created your account? Open the link in the verification email first. Send it again"; "Send it again" showed "If an account for this address is waiting for verification, we sent a new link" and Resend delivered a new verification email | |
+| 3b reset | `/forgot-password`, the emailed link, a new password | "If an account exists for that address …"; "Reset your Shoko password"; `/reset-password?token=…` with `no-referrer`; "Password changed. You are signed out everywhere. Connected agents stay connected"; old password 401, new 200; the link again "This link is not valid or was already used" | |
+| 3c attacker first, owner after | per scenario a new address: the attacker signs up in browser A, the owner in browser O (same user id: re-claimed in place, new password hash); the owner clicks inbox email 1 (the attacker's) in one run and email 2 (their own) in the other, then the other email | both runs: the click landed on `/app` signed in, the second click too; verified; the attacker's password 401, the owner's 200 | |
+| 3c attacker re-signs up after the owner | attacker, owner, attacker again (4 s apart); the owner clicks every email in the inbox in their browser | the third sign-up 200 (re-claim; its email not sent, the address's per-network share of 2 was used); two emails in the inbox; each click led to `/choose-password` (the proof now belonged to the attacker's browser); the owner chose a password and was signed in; verified; the attacker's first and latest passwords 401, the owner's sign-up password 401, the chosen one 200 | |
+| 3c identical answers | `fetch` without cookies, a fresh, a pending and a verified address, 11 s apart | sign-up: all three 200, keys `token,user`, Set-Cookie `__Host-shoko-sign-up` only, 1,114 to 1,171 ms (floor 1 s); sign-in (wrong password): all 401 `code,message` `INVALID_EMAIL_OR_PASSWORD`, no cookie, 349 to 361 ms; resend: all 200 `status`, no cookie, 722 to 894 ms; reset: all 200 `message,status`, no cookie, 313 to 399 ms. The 1 s floor is a sign-up rule; the other three have none and showed no state-dependent gap | |
+| 3d foreign Origin | sign-up for a pending address with `Origin: https://evil.example`, no cookie | 403 `INVALID_ORIGIN`; counters unchanged (diff of every row); the pending account's name and hash unchanged (no re-claim); no email | |
+| 3d resend with another session | signed in as a verified account, resend for a pending address carrying that session | 400 `EMAIL_MISMATCH`; counters unchanged; no email | |
+| 3d KELVIN SIGN | the pending address with U+212A in place of `k`, on sign-up, resend and reset | 400 `VALIDATION_ERROR`, 400 `INVALID_EMAIL`, 400 `INVALID_EMAIL`; counters unchanged; users 9 → 9; no email | |
+| 3d 300-character address | sign-up, resend, reset, sign-in | all 400 `INVALID_EMAIL`; counters unchanged; no account longer than 254 characters; no email to it in Resend | |
+| 3d per-network limit | counter reset, then 6 sign-ups 11 s apart | 200 × 5, then 429 `TOO_MANY_SIGNUPS`; `signup-ip:<network>` = 5 | |
+| 3e sign-up source | `/?ref=test_source`, then `/sign-up` in the same browser | `users.signup_source` = `test_source` (the outsider, without `ref`: null) | |
+| 3e activation, API key | `tools/list` and 8 tool calls with the `prod-bot` key (one more `list_libraries` earlier), one call to an unknown library | `mcp_tool_days` for the organization: `glob/agent=1`, `grep/agent=2`, `list_libraries/agent=2`, `read/agent=1`, `search/agent=3`, exactly the successful calls; the unknown-library error not counted (the harness's first assertion forgot the earlier `list_libraries`; the counts are right) | read 5 s after |
+| 3e activation, OAuth | DCR client, PKCE, `resource`; `list_libraries`, `search` with the query `unique-query-text-zebra-quokka`, `grep x2d` | `grep/user=1`, `list_libraries/user=1`, `search/user=1`; columns `organization_id, day, tool, principal_type, calls, first_call_at, last_call_at`; neither query string anywhere in the rows | |
+| 3f shared free identity | owner (`delivered+v3-owner-…`) adds esr, outsider (`delivered+v3-outsider-…`) adds ydkjs | one counter row `library-creates:2026-11-22:id:<HMAC>` for both, 0 → 1 → 2: plus-addresses of one inbox share the daily creation count | |
+| 3f remove member | member made admin; created agent `member-bot` and 2 keys; the owner removes them | dialog: "Remove Member Three? … They created 2 active API keys for this organization's agents. Keys keep working after they leave unless you revoke them. Also revoke these keys" (checked by default); after Remove: the key 200 → 401 "The API key is invalid, revoked or expired", 0 active `member-bot` keys, membership gone, audit `api_key.revoke` × 2 | at once |
+| 3g every tool with the key | JSON-RPC | `tools/list` 5 tools, all `readOnlyHint`; `list_libraries` esr; `glob **` 13 paths; `grep replace\(` `index.js:9`, `:10`; keyword, semantic and hybrid search with the expected top hits (`test.js`, `index.js:1-11`, `readme.md`); `read index.js` 11 lines; `grep ^(a\|aa)+$` no match; unknown library "Library not found or not accessible"; answers fenced in `<document-text id="…">` | 0.18 to 0.47 s |
+| 3g member without a grant | invited (Members page), accepted ("Join Owner Three … Accept"), OAuth token for the owner's organization | token `org` = the owner's; `list_libraries` empty; esr by name and by id "Library not found or not accessible"; search "You cannot read any library yet" | |
+| 3g other organization | the outsider, OAuth in its own organization | `list_libraries` shows only ydkjs; esr by name and by id "Library not found or not accessible" | |
+| 3g Claude Code | `claude mcp add --transport http shoko-prod <mcp>/mcp`, `claude mcp login --no-browser` under `script`, consent in Chromium as the owner, one `claude -p` with only `mcp__shoko-prod`, `--max-budget-usd 1` | CIMD client `https://claude.ai/oauth/claude-code-client-metadata` ("Claude Code"), PKCE S256, `resource`, `libraries:read offline_access`, `prompt=consent`; Connected; the answer was correct and cited `esr:index.js:9`, `:10` and `:6-7` | 15 s, 3 turns, $0.57 |
+| 3g disconnect | Connect page, Disconnect on Claude Code | Claude Code's consent gone, no live refresh token; the other three consents untouched; `claude mcp get` "Needs authentication"; entry removed afterwards | immediate |
+| 3i billing off | Billing (owner) and pricing (anonymous) | Billing "Paid plans are not available yet." and the per-person allowance sentence; no Upgrade button; pricing "Paid plans cannot be purchased yet" | |
+| 3e activation under CPU throttling | the `prod-bot` key, `list_libraries` 8 times 45 s apart on the warm instance; then 3 times 60 s apart starting on the first request to a new revision (`2a38e83`, a new instance whose pool had not connected); the row read 1 s and 10 s after each call, 2 minutes after the last, and once more after a `/health` request | 8 of 8 and 3 of 3: each call was in the row 1 s after its answer (the first call on the new instance took 1.6 s); 2 minutes later still 8 and 3; no undercount. The write is started before the response is sent and finishes within the request in practice; not proved for an instance that is shut down right after a response | |
+| 3f grep fairness | the outsider's organization (OAuth) sends two greps `[^\x01\x02]{1,1000}[\x01\x02]$\|\.$` with `limit` 500 over ydkjs (19 documents, 164 KB indexed then) at once; 150 ms later the owner's organization (API key) greps `replace\(` in esr; three rounds | the normal grep answered every time, correct (`index.js:9`, `:10`), in 0.50, 0.50 and 0.53 s (alone, warm: 0.22 to 0.25 s; first 0.63 s); the slow ones 3.2 to 3.6 s each, 416 to 462 matching lines, no error. Before F3 the same kind of normal grep waited for the whole slow job (1.6 s on `0863cc6`) | |
+| 3g delete an organization | the outsider deletes its organization (ydkjs still syncing) from Settings | lands on `/app`; its OAuth token 401 "The user is no longer a member of the organization" at once; ydkjs row and namespace gone at +74.8 s (the slice held its lease; `/internal/delete-library` 409 until it stopped, as before) | access at once; index 75 s |
+| 3g delete accounts | the outsider (no organization left: `/no-organization` offers "Delete your account"), the member (removed from the owner's organization: "Choose an organization", Open, Settings), the owner (organization with esr and the agent) | each to `/sign-in?deleted=1` with "Your account is deleted…"; sign-in 401; user rows gone; the owner's Settings said "Owner Three is deleted, with its libraries and their search indexes (within minutes), because you are its only member"; the `prod-bot` key 401 at +1.1 s; esr's row and namespace gone at +4.8 s; organization row gone | |
+| 3h logs | `gcloud logging read` over every log of the project, 18:24 to 19:29 UTC, 3,558 entries, scanned by pattern | 0 5xx. Better Auth's "Sign-up attempt for existing email" appears 8 times, always as `[email]`, never with an address; 0 entries contain `token=` (the exclusion covered `/api/auth/verify-email?token=`, `/choose-password?token=` and `/reset-password?token=`); no JWT, `shk_` key, bearer value, connection string, vendor key, invitation URL, test password or query text; email addresses only in Cloud Audit Logs (the owner's account). **15 ERROR entries, all on the old revisions, all from two defects found here and fixed** (next rows); 0 on `web-00013` (`872f2cd`). Warnings: the expected 400, 401, 403, 404, 405, 409, 429, "Invalid password", "User not found", "document deferred by embedding rate limit" | |
+| Found: Origin refusal at ERROR | 3d's foreign-Origin sign-up | Better Auth's origin check logged "Invalid origin: https://evil.example" at ERROR (`web-00011`), so anyone could write error-level lines. **Fixed in `2a38e83`**: the logger bridge sends Better Auth's origin, callback and redirect URL refusals as warnings (`betterAuthLogLevel`, `packages/auth/src/server.ts`; test in `apps/web/test/log-redaction.test.ts`, fails on the old code). Re-checked on `web-00012`: the same request 403 `INVALID_ORIGIN`, no counter changed, the line at WARNING | |
+| Found: uncaught error for a stale organization | a person removed from the organization their session had active (or who deleted it) opens a dashboard page | the layout redirected to `/no-organization`, but the page, rendered in parallel, threw "You are not a member of this organization." and Next logged an uncaught server error, one pair of ERROR lines per page (reproduced on `web-00012` for Settings, Libraries, Agents and Connect). **Fixed in `872f2cd`**: the dashboard context checks the membership of the active organization and redirects first (`apps/web/lib/dashboard/server.ts`; test `apps/web/test/stale-active-organization.test.ts`, fails on the old code). Re-checked on `web-00013`: the removed member's four pages and the owner's two after deleting the organization all land on `/no-organization`, 0 ERROR entries; both accounts then deleted themselves | |
+| Fix deploys | `infra/deploy.sh 2a38e83 --yes`, `infra/deploy.sh 872f2cd --yes`; standing checks again; `infra/deploy.sh --plan` | each: migrate job (no new migration), 0 added, 3 changed, health 200; the standing checks on `872f2cd` identical to the first run; 0 CSP violations; drift check "No changes" with `872f2cdb4d17` running. The second deploy first failed in `terraform init`: the gcloud application-default credentials' quota project `krmrn-source` was deleted (`DELETE_REQUESTED`) between 19:03 and 19:20 UTC, outside this work, and the state bucket answered "project not found". It ran with `GOOGLE_CLOUD_QUOTA_PROJECT=stillshoko` in the deploy's environment only; no gcloud configuration was changed (owner action below) | 182 s, 193 s |
+| Cleanup | accounts deleted through the app as above; then SQL for the 14 test accounts that never signed in (pending, squatter and probe addresses with empty personal organizations), 4 OAuth clients, counters, rate-limit and verification rows; again after the fix re-check | remaining in production at 19:29: the `jwkss` signing key and the `oauth_resources` row for the run.app resource; the other 33 of 35 tables empty (`mcp_tool_days` rows went with their organizations); turbopuffer lists no `lib_` namespace; both queues empty; Claude Code's local server entry removed | |
+| Custom domain (step 6) | `gcloud domains list-user-verified --project stillshoko` | still only slipstreamai.dev and streetrace.ai: skipped, no AWS call made | |
+
+## Verified on 2026-11-22 (security review 2, deploys `0863cc6c95c8` to `cb96f5d3ac0a`)
+
+On the run.app URLs, by doing it, 13:50 to 15:30 UTC: headless Chromium (Chrome for Testing 1234 build, own profile per person) driven by `playwright-core` for the dashboard and consent, `curl` and a JSON-RPC script for MCP, the Resend API for the emails, SQL on Neon and the turbopuffer API for state, Voyage's own token count for the embedding finding, and Claude Code 2.1.330 as the real client. Every account used a `delivered+s2-…@resend.dev` address.
+
+| Step | How | Observed | Timing |
+|---|---|---|---|
+| Local gate | after merging `build/security-fixes-2` (`0863cc6`): `pnpm install`, typecheck, lint, format:check, test, build, three Docker images | all green: 74 test files, 732 tests passed (3 files, 14 tests skipped: the live GitHub and turbopuffer tests that need keys); the three images built | |
+| Plan | `infra/deploy.sh --plan` (running tags), then the deploy's own plan with the new tags | exactly the expected diff: worker ingress `INGRESS_TRAFFIC_ALL` to `INGRESS_TRAFFIC_INTERNAL_ONLY`; WIF provider condition gains `assertion.repository_id == "1467317431"` and the mapping `attribute.repository_id` (the id was checked with `gh api repos/krmrn42/shoko`); `vertex_user` bindings for mcp and worker destroyed; new images for the three services; no env, secret, queue or other IAM change | |
+| Migrations | row counts before and after on Neon | before: 7 migration rows, 0 users, 0 unverified users, 0 sessions, consents, refresh tokens, API keys, libraries, `deleting` libraries; after: 10 rows (`0007` to `0009` added), every other count unchanged (both data migrations were no-ops) | migrate job inside the 2 min 24 s deploy |
+| Deploy `0863cc6` | `infra/deploy.sh 0863cc6c95c8 --yes` | migrate job succeeded; apply 0 added, 4 changed, 2 destroyed; health 200 | 2 min 24 s |
+| Worker ingress `internal` | curl from the internet; Scheduler forced run and the next scheduled ticks; a real sync through Cloud Tasks | worker `/health`, `POST /sync`, `POST /internal/tick` on both run.app hostnames: 404 from Google's front end (before: 403); `worker-tick` forced at 13:54:54 and scheduled at 13:55:07 and 14:00:37: `POST /internal/tick` 200 from Google-Cloud-Scheduler; library `esr` added at 13:57:10, `POST /sync` from Google-Cloud-Tasks at 13:57:11, 200, 13 documents, Ready. Kept `internal` | tick 1 min after apply; sync 1 s after the click |
+| Later deploys | `infra/deploy.sh bcc6f02 --yes` (first attempt: Terraform's refresh failed on an unreachable IPv6 route from this machine after the migrate job had run; the re-run reused the images and applied), `e08bca3`, `7ad9bb2`, `cb96f5d`; `infra/deploy.sh --plan` after each | each: migrate job (no new migration), 3 changed, health 200; drift check "No changes" with `cb96f5d3ac0a` running | about 3 min each |
+| IAM after the apply | `gcloud iam workload-identity-pools providers describe`, `get-iam-policy` on the project and the worker | the provider condition reads repository, `repository_id == "1467317431"`, `refs/heads/main`, environment `production`, the deploy workflow; no `roles/aiplatform.user` binding left; runtime and deployer roles as before; only `tasks-invoker` may invoke the worker | |
+| Standing checks | `curl` | web `/api/health`, mcp `/health` 200; AS metadata, OIDC configuration, `security.txt`, JWKS, PRM (both paths) 200 JSON, mcp AS mirror byte-identical, issuer the web run.app URL, S256 only, revocation accepts `none`; `POST /mcp` without token 401 with `resource_metadata` and `scope`; `GET` and `DELETE /mcp` 405 `Allow: POST`; home, pricing, three docs pages, terms, privacy, security, subprocessors, changelog, connect, sign-up, sign-in, forgot-password 200; `/docs` 308; `/connect.md` and `/docs/tools.md` markdown, `/llms.txt` text; unknown path 404; canonical and `og:url` on the run.app host, no `localhost`; llms.txt, sitemap and connect.md link only the two run.app hosts | warm 0.10 to 0.33 s |
+| Security headers and CSP | `curl -D -`; Chromium console on 31 pages (17 public and auth pages including reset-password, the contended-sign-up page and accept-invitation, 13 dashboard pages including billing and settings, a consent page) | headers as on the launch check (nonce CSP with `strict-dynamic`, fresh nonce per request, HSTS, nosniff, DENY, referrer and permissions policies; mcp `default-src 'none'` also on 401; HTML `no-store`, static assets `immutable`); 379 scripts, every one with a nonce; **0 CSP violations** | |
+| N1 sign-up, no session | browser, `delivered+s2-owner@…` | sign-up 200 `{token: null, user}` without a cookie; "Check your email … You cannot sign in until the address is verified"; `get-session` null; sign-in before verifying 403 `EMAIL_NOT_VERIFIED` and the page "Verify your email first" with "Send the link again"; the emailed link landed on `/app` signed in, `emailVerified` true, 1 session | link to dashboard 2.6 s |
+| N1 squatter | `delivered+s2-squat@…`: sign-up with P1, not verified; sign-up again with P2; compared with a fresh address and an already verified one | the three answers identical: 200, keys `token,user`, same user fields, `token` null, `emailVerified` false, no cookie, same "Check your email" page; the second sign-up replaced the user row (new id) and marked the address contended; emails: one "Verify your email for Shoko" per sign-up, same text; the verified owner got "Someone tried to create a Shoko account with your email". Sign-in: P1 401 `INVALID_EMAIL_OR_PASSWORD`, P2 403 `EMAIL_NOT_VERIFIED`. P1's link: dead (to sign-in, nothing verified); P2's link: to `/forgot-password?reason=repeated-sign-up`, "This address was signed up more than once … we cannot tell whose password was chosen last", still unverified, 0 sessions. Reset link from the inbox → "Password changed … Disconnect all agents and revoke keys"; address verified; then P1 401, P2 401, the new password 200 | |
+| N1 verifying revokes | — | under the new rules no session, grant or key can exist before verification (checked: 0 sessions before the owner's link, 1 after); the revocation itself is covered by `apps/web/test/email-verification.test.ts` and migration 0009 (no rows to revoke in production) | |
+| N6 junk sign-ups | 12 invalid attempts from the browser's origin (short, empty and 200-character passwords, an invalid address), then a real sign-up | junk answered 400 (`PASSWORD_TOO_SHORT`, validation) and, from the fourth on, 429 from Better Auth's own 3-per-10-seconds limit on `/sign-up/email`; Shoko's counters unchanged (`signup-ip` 1, `signup-global` 1), no user created; the real sign-up 2 s later was also refused by that 10-second limit, 90 s later it went through (counters 2 and 2) and its link verified | |
+| I-9 renamed repository | add `sindresorhus/ansi-regex` (now `chalk/ansi-regex`) | Full, 16 documents, 59.7 KB, then deleted | 2 min 10 s |
+| Group, agent, key | dashboard | group `readers`, agent `prod-bot` (not in Everyone), key shown once, `esr` granted | |
+| Every tool with the key | JSON-RPC | `tools/list` 5 tools, all `readOnlyHint`; `list_libraries` esr, 13 documents; `glob **` the 13 paths; `grep replace\(` `index.js:9`, `:10`; keyword, semantic and hybrid search with the expected top hits; `read index.js` the 11 lines; `grep ^(a\|aa)+$` no match; unknown library "Library not found or not accessible"; every answer fenced in `<document-text id="…">` | 0.18 to 0.51 s |
+| N3 library creations | the owner (esr, ansi-regex and ky made 3 that day) created and deleted `octocat/Hello-World` 7 times while ky's sync held the free queue, then tried an 8th | counter `library-creates:<day>:<person>` 4 … 10; the 11th: "The free plan adds up to 10 libraries a day, and you have added that many today (deleted ones count too). Try again after 00:00 UTC." The 7 queued syncs later found their libraries gone (45 ms each, no GitHub call) | 6.6 s per create-and-delete |
+| N3 Billing | Billing page | **found**: the per-person daily allowance (150 MB, 10 libraries) was on pricing and docs but not on Billing; added in `e08bca3`, now "Each person may also index up to 150 MB of text and add up to 10 libraries a day (UTC) …" | |
+| Sync under Voyage's limit | `sindresorhus/ky` (1.3 MB) | **failed** on `0863cc6`: the first batch (small files plus `media/logo.svg`, 42.9 KB) was rate limited in every slice and nothing was ever indexed (4 slices, 7 minutes, 0 documents). Voyage counts that SVG at 5,417 tokens per 6,000 characters against the estimate's 2,000. Fixed in `bcc6f02` (a rate-limited batch of several documents halves the batch size for the rest of the run, regression test in `apps/worker/test/seams.test.ts`); on `bcc6f02` the same repository wrote its first documents in the second slice. **Found next**: GitHub lists a repository as one page, so the halved size stayed at one document per batch for the whole repository; `getify/You-Dont-Know-JS` indexed about 6.5 KB a minute. Fixed in `7ad9bb2` (the size doubles again after each batch that goes in); on `7ad9bb2` the same run's batch size went back from 1 to 8 within minutes and it indexed about 13 KB a minute, between documents too large for the limit (deferred after their 2-minute wait) | |
+| N2 delete while syncing | `ky` (owner, 14:06, before the fix) and `ky3` (member, 14:30, after the fix: namespace written, 5 documents) deleted from the dashboard while a slice ran | at once: MCP `list_libraries` without it (0.5 s after the click), `grep` on it "Library not found or not accessible", the dashboard list shows it Deleting and the free allowance no longer counts it. `/internal/delete-library` answered 409 `locked` while the slice held its lease (3 tries for ky3), the slice ended at its next checkpoint (ky3: 40 s later, a rate-limit hand-off), then the deletion ran: namespace and row gone (ky: +9 s, it had no namespace; ky3: +71 s). The slices enqueued afterwards answered in 50 to 70 ms (gone). Ticks at 14:35 and 14:40: neither came back. Orphan dry run: 2 namespaces scanned (the live libraries), 0 orphaned | access at once; index 9 to 71 s |
+| N4 grep | the member's agent key over `slick` and `getify/You-Dont-Know-JS` (about 330 KB indexed, long prose lines); the reviewer's pattern and variants; a normal regex; `[^\x01\x02]{1,1000}[\x01\x02]$\|\.$` with `limit` 500 (remote regex matches nearly every chunk, local matching is slow per long line) alone and two at once, with `list_libraries` and a simple grep sent 150 to 200 ms later | refused: "The pattern is too complex (it compiles to about 90,089 steps; the limit is 2,500)…" in 89 to 253 ms; normal regex answered; the slow pattern: "Matching stopped at the 1.5 s time limit before every candidate passage was checked; some matches may be missing", server latency 1.56 to 1.88 s (2.26 s for the second of two at once: one grep worker on a 1-vCPU instance); `list_libraries` at the same moment 0.15 to 0.77 s; the simple grep waited for the grep worker (1.6 s). With less text indexed (about 150 KB) the same pattern finished in 1.13 to 1.28 s without stopping | |
+| N11 consent | a DCR client registered as "Claude" with redirect `https://evil.example/callback`; Claude Code's own login | DCR: "Allow an application at evil.example to search your libraries? Published by Not verified. It calls itself "Claude". Any application can choose that name. Will return to evil.example"; Claude Code (CIMD): "Allow Claude Code from claude.ai … Published by claude.ai. Returns to localhost:51468. Not claude.ai. A program on this computer. Allow only if you just started it." | |
+| I-1 | `POST /mcp` with `Authorization: Bearer bnVsbA.e30.x` | 401 `invalid_token`, no ERROR line | 0.14 s |
+| Claude Code | `claude mcp add --transport http shoko-prod <mcp>/mcp`, `claude mcp login --no-browser` under `script`, consent in Chromium, one `claude -p` with only `mcp__shoko-prod` | CIMD client, PKCE S256, `resource`, `libraries:read offline_access`; "Authenticated", Connected; the answer was correct and cited `esr:index.js:9`, `:10`, `:7`, `:6`, `:2-3` and `esr:test.js` lines; tool calls 0.16 to 0.27 s on the server | 14.1 s, 7 turns, $0.60 |
+| Disconnect | Connect page, Disconnect | consent and refresh token gone in the same request; Claude's health check 3 s later: `POST /mcp` 401, refresh 400, "Needs authentication" | immediate |
+| Logout | log in again (Connected), `claude mcp logout` | two `POST /api/auth/oauth2/revoke`, both 200; no refresh-token row, consent gone, the access token's `jti` listed; server entry removed | |
+| Password reset and I-8 | the owner, with an OAuth token and the `prod-bot` key both answering 200 | neutral "If an account exists…"; email delivered; "Password changed. You are signed out everywhere. Connected agents stay connected; you can disconnect them below"; right after, key and token still 200 (as the page says); "Disconnect all agents and revoke keys": key 401, token 401, refresh 400, 0 sessions; the link again "not valid or was already used"; old password 401, new 200 | |
+| N5 invitations | the organization renamed to `Acme "Billing" https://evil.example/login`; one invitation to the member, then four to `delivered+s2-invitee@…` (each cancelled before the next) | subject "You are invited to an organization on Shoko"; body `Organization name: "Acme 'Billing' https[:][/][/]evil[.]example[/]login"`, `Invited by: "Owner Two"`, "Both names were typed by the person who sent the invitation; Shoko does not check them"; invitations 1 to 3 emailed ("We emailed them this link"), the 4th not ("We did not email it: too many invitations went out recently… Send them this link yourself") with the link shown; Resend: 3 to the invitee, 1 to the member; a sign-up right after the burst got its verification email 3 s later and it verified | |
+| Member without a grant | the member accepted (invitation page "Join Owner Two … Accept"), took an OAuth token for Owner Two (DCR, PKCE, `resource`, organization picker) | `list_libraries` empty; esr by name and by id "Library not found or not accessible"; search "You cannot read any library yet"; no library name on the dashboard, libraries, groups, members, agents, billing, connect or settings pages with Owner Two active; the library page 404 | |
+| Grant | the owner added the member to `readers` | `list_libraries` shows esr; `grep x2d` `index.js:10`, `test.js:14` | immediate |
+| Other organization | a verified user in their own organization, OAuth | `list_libraries` empty; esr by name and by id not accessible; search "You cannot read any library yet" | |
+| Delete an organization (H1) | the owner deleted Owner Two (esr, the agent, the member) from Settings; the member's OAuth token for it taken first | submitted 15:17:12.9; the owner landed on "Create an organization" (no organization left); `/internal/delete-library` 200 at 15:17:13.8; the member's token at 15:17:14.4: 401 "The user is no longer a member of the organization"; organization, library rows and namespace gone by then | about 1.5 s |
+| Delete an account (H1) | the member, sole owner of Member Two (slick, You-Dont-Know-JS while it synced, an agent key) | to `/sign-in?deleted=1`: "Your account is deleted. You are signed out. Organizations you were the only member of are being deleted with their search indexes."; the agent key 401 "The API key is invalid, revoked or expired" at +2.6 s; sign-in 401; user row gone at once; slick's namespace at +2 s; You-Dont-Know-JS's slice held its lease (409), stopped itself as "gone" 13 s later, deletion done at +33 s | 33 s |
+| Other accounts | the other organization's user, the squatter's address (signed in with the password set by reset) and the owner, each from Settings | each to `/sign-in?deleted=1` with the notice. The owner had no organization left and was sent to "Create an organization" instead of Settings: an account without an organization could not reach "Delete your account" until it created one (it did, and deleting the account deleted it). Fixed in `cb96f5d`: that page now offers "Delete your account"; checked in production with a fresh account (signed up, verified, deleted its organization, deleted the account from that page, `/sign-in?deleted=1`, user row gone, 0 CSP violations) | |
+| Cleanup | accounts as above; SQL for what is not anyone's: 6 OAuth clients (Claude Code's CIMD row, the DCR clients of the checks) and their resource links, 1 revoked-token row, 1 rate-limit row, 15 counters | remaining in production (re-checked 15:27 after the last check): the `jwkss` signing key and the `oauth_resources` row for the run.app resource; the other 31 of 33 tables empty; turbopuffer lists no namespace; the orphan dry run scans 0; both queues empty | |
+| Logs | `gcloud logging read` over all services and the migrate job, 13:50 to 15:30, 5,611 entries, scanned by pattern | 0 ERROR, 0 5xx; warnings are the expected 400, 401, 403, 404, 405, 409 (deletion while a slice held the lease), 429 (Better Auth's sign-up limit), Better Auth's "Invalid password", "Password is too short", "User not found", and the worker's "document deferred by embedding rate limit" and "sync failed" (the deferrals); no JWT, `shk_` key, bearer value, connection string, Resend, Voyage, turbopuffer or Stripe key, token or code parameter, invitation URL, test password or search query text; email addresses only in Cloud Audit Logs (the owner's account, `EMAIL_FROM` in the service configuration), none of the test addresses | |
+
+### Cold start (2026-11-22 15:15 UTC, `7ad9bb2`)
+
+After 17 minutes without traffic to web (last request 14:58:58) and 15 to mcp (15:00:19); the worker kept syncing, so Neon was awake. Four requests at once; the logs show one new instance each for web and mcp. Time to first byte from this machine:
+
+| Request | Cold | Right after | Server latency, cold | Launch (cold) |
+|---|---|---|---|---|
+| mcp `POST /mcp` without token (401) | 1.89 s | 0.11 s | 1.60 s | 2.64 s |
+| mcp `search` with an API key (keyword) | 2.80 s | 0.28 s | 0.92 s (queued behind the instance start) | 2.53 s |
+| web `GET /` | 3.13 s | 0.17 s | 1.78 s | 4.01 s |
+| web `POST /api/auth/oauth2/token` (bogus code, 400) | 3.48 s | 0.22 s | 3.15 s | 4.32 s |
+
+All within Claude's roughly 10 s allowance and a little faster than at launch; nothing changed.
+
+## Verified on 2026-11-22 (launch, deploys `555d7b32e29e` and `5258fc6cf310`)
+
+On the run.app URLs, by doing it: headless Chromium 158 driven by `playwright-core` (own profile per user) for the dashboard, `curl` and a small JSON-RPC script for MCP, the Resend API for the emails, SQL on Neon and the turbopuffer API for state, and Claude Code 2.1.330 as the real client. Every test account used a `delivered+…@resend.dev` address. Times are UTC.
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant W as web
+  participant Q as Cloud Tasks (sync-jobs-free)
+  participant K as worker
+  participant T as turbopuffer
+  participant M as mcp
+  B->>W: delete organization (Settings)
+  W->>W: access gone at once (members, keys, consents)
+  W->>Q: one deletion task per library
+  M-->>B: next MCP call 401 "no longer a member"
+  Q->>K: POST /internal/delete-library (OIDC)
+  K->>T: delete namespace lib_<id>
+  K->>K: delete library rows, then the organization row
+```
+
+| Step | How | Observed | Timing |
+|---|---|---|---|
+| Plan | `infra/deploy.sh --plan`, then `terraform plan` with the launch tags | exactly the expected diff: new images; web `+TRUSTED_PROXY_HOPS`; mcp `+TURBOPUFFER_NAMESPACE_PREFIX`; worker `−WEB_PUBLIC_URL −MCP_PUBLIC_URL +TURBOPUFFER_NAMESPACE_PREFIX +FREE_DAILY_EMBED_BYTES`; migrate job image; 4 to change, nothing added or destroyed, no secret, IAM, queue or service change | |
+| Deploy `555d7b3` | `infra/deploy.sh 555d7b3 --yes` | three images built, migrate job applied 0003, 0004, 0005 (6 rows), apply 3 changed, health 200; drift check "No changes" | 3 min 14 s (warm Docker cache) |
+| Deploy `5258fc6` | after the fixes below | migrate applied 0006 (7 rows), apply 1 added (the logging exclusion), 3 changed; drift check "No changes" | 2 min 26 s |
+| Basics | `curl` | web `/api/health`, mcp `/health` 200; AS metadata, OIDC configuration, `security.txt`, JWKS (one Ed25519 key), PRM (both paths), mcp AS mirror (byte-identical) 200 JSON; issuer the web run.app URL; revocation accepts `none`; `POST /mcp` without token 401 with `resource_metadata` and `scope`; `GET` and `DELETE /mcp` 405 `Allow: POST`; worker 403 from Google's front end; home, pricing, docs, terms, privacy, security, subprocessors, changelog, connect, sign-up, sign-in, forgot-password 200; `/docs` 308; `/connect.md`, `/docs/tools.md` markdown, `/llms.txt` text; unknown path 404; canonical and `og:url` on the run.app host, no `localhost`; llms.txt, sitemap and connect.md link only the run.app hosts | warm 0.11 to 0.43 s |
+| Security headers | `curl -D -` | web: CSP with a fresh nonce per request and `strict-dynamic` (no `unsafe-inline`), `frame-ancestors 'none'`, HSTS two years with subdomains, `nosniff`, `X-Frame-Options: DENY`, `strict-origin-when-cross-origin`, a permissions policy; HTML `private, no-cache, no-store`; `/_next/static` `public, max-age=31536000, immutable`. mcp (also on 401): `default-src 'none'; frame-ancestors 'none'`, HSTS, `nosniff`, `DENY`, `no-referrer` | |
+| CSP in the browser | Chromium console | 0 violations and a nonce on every script: home, pricing, two docs pages, terms, sign-up, sign-in, forgot-password, reset-password, accept-invitation, consent, every dashboard page including billing and settings | |
+| Client address (L6) | forged `X-Forwarded-For` (single, two entries, garbage plus a forged `X-Shoko-Client-Ip`), `Forwarded` and `X-Real-IP`; then the `rate_limits` keys | all four requests counted in the real address's bucket, no forged address anywhere: Google's front end appends the connecting address last, and `TRUSTED_PROXY_HOPS=0` takes it. Shoko's own sign-up limit keys on it too (`signup-ip:<address>`; it refused the sixth sign-up within the hour, and the check's counter row was deleted to go on) | |
+| Sign-up | browser | "Check your email"; no session (`get-session` null), `/app` goes to sign-in; Resend: "Verify your email for Shoko" from `Shoko <hello@stillshoko.com>`, delivered, link on the web host; opening it lands on `/app` signed in, `emailVerified` true, personal organization active | link to dashboard 2.2 s |
+| Registered address again | API and form | identical 200 `{token: null, user}` without a cookie, with a made-up id; same "Check your email" page; the real owner gets "Someone tried to create a Shoko account with your email" | 0.62 vs 0.77 s |
+| Unverified account | sign in, add a library, open an invitation, call the accept endpoint | can sign in (banner); Add library: "Verify your email address first…"; invitation page: "Verify your email first"; `POST /api/auth/organization/accept-invitation` 403 `EMAIL_VERIFICATION_REQUIRED…` | |
+| Password reset | `/forgot-password`, Resend, `/reset-password` | neutral "If an account exists…"; email delivered; "Password changed. You are signed out everywhere. Connected agents stay connected"; old password 401, new 200; the same link again: "This link is not valid or was already used" | 3 s |
+| Add a library | dashboard, public GitHub `sindresorhus/escape-string-regexp`, Everyone unchecked | submitted 12:32:33.5; `POST /sync` from Google-Cloud-Tasks 12:32:34.7, dispatched by `sync-jobs-free` (`executedLastMinuteCount` 1; `sync-jobs` none); run **Full**, 13 seen and added, 5,432 bytes; namespace `lib_<id>` | queued to ready about 5 s |
+| Sync now | dashboard | run **Changes only**, manual, 0 seen, 0 bytes, 0.9 s; worker "sync succeeded" kind delta; turbopuffer `last_write_at` still the full sync's (no index write), no embedding. GitHub calls are not logged; by the code a no-change delta is one conditional branch-head request | 0.9 s |
+| Cooldown | press again | button disabled with "Next manual sync from 13:33 UTC"; from a stale page whose button was still enabled, the server answered "A library can be synced by hand once an hour on the free plan. Next possible at 13:53 UTC." and queued nothing | |
+| Non-empty delta | — | skipped: a library's branch cannot be changed after creation (only name and frequency), and a source change forces a full sync anyway (D14a) | |
+| Renamed repository | add `sindresorhus/ansi-regex` (now `chalk/ansi-regex`) | **failed** on `555d7b3`: "GitHub redirected the request to api.github.com, which Shoko does not follow" (GitHub's 301 for a renamed repository). Fixed in `16f11f4`; on `5258fc6`: Full, 16 documents, 59.7 KB | 2 min 9 s (Voyage pacing) |
+| Group, agent, key | dashboard | group `readers`; agent `prod-bot` (Everyone unchecked) added to it; library granted; key shown once | |
+| Every tool with the key | JSON-RPC over `POST <mcp>/mcp` | `tools/list`: 5 tools, all `readOnlyHint`; `list_libraries`: esr, 13 documents; `glob **`: the 13 real paths; `grep replace\(`: `index.js:9`, `:10`, the real lines; keyword `escapeStringRegexp`: test.js, index.test-d.ts, index.d.ts, index.js; semantic "how do I make user input safe to put inside a regular expression pattern": top hit `index.js:1-11`; hybrid "which characters get escaped": readme, index.d.ts, index.js; `read index.js`: the 11 real lines; every answer fenced in `<document-text id="…">`; `grep ^(a\|aa)+$` and `(a+)+$`: no match in 227 and 242 ms; unknown library: "Library not found or not accessible" | 0.19 to 0.49 s (first call 1.2 s) |
+| Invitation | Members, invite `delivered+shoko-member@resend.dev` | link shown; "Join Owner One on Shoko" delivered | |
+| Only the invited, verified address | another verified account opens the link; then the invited address | other account: "This invitation is not valid… sent to a different email address"; invited and verified: Accept, joined | |
+| Member without a grant | OAuth (DCR, PKCE, `resource`, consent with organization picker) | `list_libraries` empty; grep and read by name and by id: "not found or not accessible"; search: "You cannot read any library yet"; no library name on dashboard, group, member, agent, billing, connect or settings pages (the group shows Libraries (0); library and member details 404) | |
+| Grant | owner adds the member to `readers` | `list_libraries` shows esr; `grep x2d`: `index.js:10`, `test.js:14` | immediate |
+| Other organization | a verified user in their own organization, OAuth | `list_libraries` empty; esr by name and by id: "not found or not accessible" | |
+| Organization limit | Settings, New organization; Better Auth's endpoint | second and third created; fourth: "You have reached the maximum number of organizations"; `POST /api/auth/organization/create` 403 | |
+| Billing and pricing | Billing page of a new organization; pricing page | Billing: "Paid plans are not available yet. Everyone is on the free plan for now."; free allowance "5 KB of 100 MB, 1 of 3 libraries", shared with the person's other organizations; pricing: "Paid plans cannot be purchased yet. Checkout is not available." | |
+| Claude Code | `claude mcp add --transport http shoko-prod <mcp>/mcp`, `claude mcp login --no-browser` under `script`, consent in Chromium, `claude -p` with only `mcp__shoko-prod` | CIMD client `https://claude.ai/oauth/claude-code-client-metadata`, PKCE S256, `resource`, `libraries:read offline_access`, `prompt=consent`; consent "Allow Claude Code from claude.ai…, Published by claude.ai"; Connected; answer correct, citing `esr:index.js:9`, `:10`, `:7`, `:6`, `:2-3`; mcp log: discover, tools/list, 4 tool calls, longest 1.4 s, no listen stream, nothing held, no "Truncated response body" | 13.7 s, 6 turns |
+| Disconnect | Connect page, Disconnect | next `claude -p`: `POST /mcp` 401 at once, refresh 400, "Needs authentication" | immediate |
+| Logout | log in again, `claude mcp logout` | two `POST /api/auth/oauth2/revoke`, both 200; no refresh-token row for the client, consent gone, the access token's `jti` listed; server entry removed | |
+| Delete a library | dashboard | submitted 12:54:42.3; `POST /internal/delete-library` 200 at 12:54:42.7; namespace, library, document, run and grant rows gone | about 1 s |
+| Delete an organization (H1) | Settings; the organization held library `ar`; an MCP token for it taken first | to the next organization; MCP with its token 401 "no longer a member" 1 s later; set-active to it 403; gone from the list; deletion task 12:55:30.5; at +3 s namespace, library rows, memberships and the organization row gone, no tick needed | 3 s |
+| Delete an account (H1) | the member, sole owner of "Member Two" (library `mesr`) and member of another organization | to `/sign-in?deleted=1`; MCP tokens for both organizations 401; sign-in 401; at +3 s user, sessions, memberships, consents, refresh tokens, "Member Two" and its library gone; turbopuffer lists no namespace | 3 s |
+| Orphans | `pnpm --filter @shoko/worker orphans` (dry run, production database and turbopuffer) | "Scanned 0 namespace(s) with prefix "lib_". 0 orphaned" | |
+| Live check | `E2E_CLEANUP=1 pnpm --filter @shoko/mcp e2e:live` | all steps passed, signing up `delivered+flow-…@resend.dev` | 8 s |
+| IAM (M2) | `get-iam-policy` on project, service accounts, registry, bucket, worker; WIF provider | as `infra/iam.tf` and `wif.tf` say: deployer has run.developer and serviceUsageConsumer (project), artifactregistry.writer (repository), objectAdmin (state bucket), serviceAccountUser on the three runtime accounts; workloadIdentityUser only for `repo:krmrn42/shoko:environment:production`; the provider condition pins repository, main, environment and workflow; no project-level secret accessor; only `tasks-invoker` may invoke the worker | |
+| Signing key | `jwkss` | the foundation key had `expires_at` NULL and would never rotate; fixed by `0006` (`936066c`): expires 2027-02-20 08:45:05 | |
+| Logs | `gcloud logging read` over all services and the migrate job, 12:20 to 13:18, 2,338 entries, scanned by pattern | no 5xx, no ERROR entry; warnings are the expected 401, 403, 404, 405, 429 and Better Auth's "Invalid password" and "User not found"; no JWT outside URLs, no `shk_` key, bearer value, connection string, Resend, Voyage, turbopuffer or Stripe key, password or search query text; emails only in Cloud Audit Logs (the owner's account, service accounts, `EMAIL_FROM`). **Found:** Cloud Run's request log held 5 verification links, 3 reset-page URLs and 25 invitation URLs (12:32 to 12:40); fixed by the exclusion (`2463e21`, applied 12:49); none since. No "Truncated response body" | |
+| Cleanup | accounts deleted through Settings (each deleted its organizations and libraries through the worker), then SQL for the test OAuth clients, the revoked-token row, rate-limit and counter rows; the leftover Stripe test webhook endpoint deleted with the test key | remaining in production: the `jwkss` signing key and the `oauth_resources` row for the run.app resource; the other 30 tables empty; turbopuffer lists no namespace | |
+
+### Cold start (2026-11-22 13:16 UTC, launch)
+
+After 16 minutes without traffic to web and mcp (the worker's 5-minute tick kept running, so Neon may have been awake), six requests at once; the logs show new instances for both services. Time to first byte from this machine:
+
+| Request | Cold | Right after | Server latency, cold | Before (release, cold) |
+|---|---|---|---|---|
+| mcp `POST /mcp` without token (401) | 2.64 s | 0.12 s | 2.07 s | 1.21 s |
+| mcp `search` with an API key (keyword) | 2.53 s | 0.29 s | 2.21 s | 3.39 s |
+| web `GET /` (rendered per request since `build/launch`) | 4.01 s | 0.15 s | 2.89 s | 3.87 s |
+| web `GET /pricing` | 4.00 s | 0.36 s | 3.79 s | |
+| web `GET /.well-known/oauth-authorization-server` | 4.22 s | 0.12 s | 3.09 s | 4.17 s |
+| web `POST /api/auth/oauth2/token` (bogus code, 400) | 4.32 s | 0.20 s | 3.20 s | 4.70 s |
+
+Warm, 20 sequential requests each: home p50 0.123 s (p90 0.127), `/docs/tools` p50 0.127 s (one 2.3 s outlier, a new instance), `/pricing` p50 0.115 s, a `/_next/static` chunk p50 0.104 s, `/api/health` p50 0.106 s. Rendering every page per request (for the CSP nonce) costs nothing measurable warm; the release's single warm samples were 0.33 to 0.53 s. HTML stays `private, no-store` (a nonce page must not be cached); static assets are `immutable` for a year. The unauthenticated mcp 401 is slower cold than before (2.6 s against 1.2 s; both mcp requests started their own instance, the first container listened 1.2 s after start, the second 2.4 s); everything stays well inside Claude's roughly 10 s allowance, so nothing was changed.
+
+## Verified on 2026-11-22 (release, deploy `9d6bd64b0ebb`)
+
+On the run.app URLs, by doing it: a headless Chromium (Playwright, own profiles per user) for the dashboard, `curl` and a small JSON-RPC script for MCP, and Claude Code 2.1.330 as the real client. Test users used `delivered+…@resend.dev` addresses. Times are UTC.
+
+| Step | How | Observed | Timing |
+|---|---|---|---|
+| Deploy | `infra/deploy.sh HEAD --yes` | first run stopped at the targeted migrate apply ("Moved resource instances excluded by targeting"); after a one-time targeted apply of the moved enqueuer bindings, build reused, migrate job ran (migration 0002), apply 1 added, 5 changed, 1 destroyed; health 200 | images built in about 6 min |
+| Drift | `infra/deploy.sh --plan` | "No changes" | |
+| Health, worker private | curl | web `/api/health`, mcp `/health` 200 JSON; worker `/health` and `POST /sync` 403 from Google's front end | 0.1 s warm |
+| Discovery | curl | AS metadata, OIDC configuration, PRM (both paths), mcp AS mirror, JWKS: 200 `application/json`; issuer = web run.app URL; `revocation_endpoint_auth_methods_supported` includes `none` | |
+| 401 challenge | `POST /mcp` without token | 401, `WWW-Authenticate: Bearer resource_metadata="<mcp>/.well-known/oauth-protected-resource/mcp", scope="libraries:read"` | |
+| Agent and public pages | curl | `/connect.md` 200 `text/markdown`; `/llms.txt` 200 `text/plain`; `/`, `/pricing`, `/docs/tools`, `/docs/sync-and-limits`, `/terms`, `/privacy`, `/security`, `/subprocessors` 200 `text/html`; `/docs` 308 to `/docs/quickstart`; `/docs/tools.md` 200 markdown; sitemap and robots 200; unknown path 404 | |
+| Canonical URLs | grep the HTML | `rel=canonical` and `og:url` on home, pricing and a docs page are the web run.app URL; no `localhost` in the home page; sitemap and llms.txt links use the run.app URLs | |
+| Sign-up | browser | account created, landed on `/app` ("Get started") | 1.3 s |
+| Add a library | browser, Add library: public GitHub `sindresorhus/escape-string-regexp`, Everyone unchecked | submitted 10:29:53.5; Cloud Tasks delivered `POST /sync` 10:29:54.5 (user agent Google-Cloud-Tasks, 200, OIDC checked by the worker); run started 10:29:55.2, finished 10:29:58.3: 13 seen, 13 added, 0 skipped, 1 slice; library Ready, 13 documents, 5 KB, `voyage-4-lite`; namespace `lib_<id>` in turbopuffer with the documented schema. The dashboard showed Queued, then Ready on its next refresh (the sync took 3 s, so Syncing was not caught on screen) | queued to ready 4.8 s |
+| Scheduler tick | logs | `POST /internal/tick` 200 from Google-Cloud-Scheduler every 5 minutes from 10:30 | |
+| Group, agent, key | browser | group `readers`; agent `release-bot` (Everyone unchecked) added to it; key created and shown once; library granted to the group | |
+| Every tool with the API key | JSON-RPC over `POST <mcp>/mcp` | `tools/list`: 5 tools, all `readOnlyHint`; `list_libraries`: esr, ready, 13 docs; `glob **`: the 13 real paths; `grep replace\(`: `index.js:9` and `:10`, the real lines; `search` keyword `escapeStringRegexp`: test.js, index.test-d.ts, index.d.ts; semantic paraphrase "how do I make user input safe to put inside a regular expression pattern": top hit `index.js:1-11`; hybrid "which characters get escaped": readme, index.d.ts, index.js; `read index.js`: the 11 real lines | 0.26 to 0.51 s each |
+| Real client: Claude Code | `claude mcp add --transport http shoko-prod <mcp>/mcp` in a throwaway directory, `claude mcp login --no-browser`, sign-in and consent in the browser, then `claude -p` with only `mcp__shoko-prod` allowed | CIMD client, PKCE, `resource`, `offline_access`; status Connected; asked which characters escapeStringRegexp escapes: correct answer citing `esr:index.js:9`, `:10`, `:6-7` and `esr:test.js` lines | answer in 16 s, 3 turns |
+| Disconnect | dashboard Connect page, Disconnect | consent deleted, refresh token marked revoked; the next `claude -p` got 401 on its first call, its refresh got 400, and the server showed "Needs authentication" | immediate |
+| Logout revocation | login again (a call worked), then `claude mcp logout` | two `POST /api/auth/oauth2/revoke` (refresh token, then access token), both **200**; no refresh-token row left, consent gone, the access token's `jti` listed. (After the disconnect above Claude had already dropped its tokens, so that logout sent nothing.) The server entry was removed afterwards | |
+| Invitation | Members, invite `delivered+shoko-member@resend.dev` | link shown to copy; Resend email "Join Release Owner on Shoko" from `Shoko <hello@stillshoko.com>`, delivered, link `https://web-…run.app/accept-invitation/…` | |
+| Second user, no grant | sign up, accept the invitation, OAuth token for the shared organization | dashboard "Nothing shared with you yet"; `list_libraries` empty; `grep` on esr: "Library not found or not accessible"; `search`: "You cannot read any library yet" | |
+| Grant | owner adds the member to `readers` | `list_libraries` shows esr; `grep x2d` returns `index.js:10` and `test.js:14` | immediate |
+| Other organization | third user, own organization, OAuth token | `read` esr by name and by library id: "Library not found or not accessible"; `list_libraries` empty | |
+| Password reset email | `POST /api/auth/request-password-reset` (there is no page for it) | 200; Resend email "Reset your Shoko password", delivered, link on the web run.app URL. No page exists to request a reset or to set the new password: **password reset is not usable by people** | |
+| Delete the library | dashboard, Delete library (type the name) | 10:59:23.5 submitted, list shows Deleting; Cloud Tasks `POST /internal/delete-library` 200 at 10:59:24.2; namespace gone from turbopuffer (`GET /v1/namespaces` empty), library, document and run rows gone | namespace gone within about 1 s |
+| Cleanup | SQL on Neon (organizations, then users, then the three OAuth clients, verifications, rate-limit row, revoked-jti row) | remaining in production: one `jwkss` row (the signing key) and one `oauth_resources` row (the run.app resource); 0 users, organizations, libraries, clients, consents, tokens, sessions, audit rows; no turbopuffer namespaces | |
+| Logs | `gcloud logging read` over all services and the migrate job, 10:20 to 11:05, 727 entries | no ERROR entries; warnings are the expected 401/403/404s, the token 400 after the disconnect, and "Truncated response body" for Claude Code's listen streams cut at 60 s. Scanned for JWTs, `shk_` keys, bearer values, connection strings, Resend/Voyage/turbopuffer/Stripe key shapes, `code=`, token parameters, reset tokens, test emails, passwords and the three search queries: none. Found: the invitation id appears in Cloud Run's own request log (request URL and referer of `/accept-invitation/<id>`), not in app logs | |
+
+### Cold start (2026-11-22 10:58 UTC, release)
+
+After 16 minutes without traffic to web and mcp (Neon suspended too), five requests at once; the logs show five "Starting new instance" events (web 3, mcp 2). Time to first byte from this machine:
+
+| Request | Cold | Right after | Server latency, cold |
+|---|---|---|---|
+| mcp `POST /mcp` without token (401) | 1.21 s | 0.13 s | 0.93 s |
+| mcp `search` with an API key (keyword; Neon resume, turbopuffer query) | 3.39 s | 0.98 s | 2.98 s |
+| web `GET /` | 3.87 s | 0.53 s | 3.54 s |
+| web `GET /.well-known/oauth-authorization-server` | 4.17 s | 0.78 s | 3.83 s |
+| web `POST /api/auth/oauth2/token` (bogus code, 400) | 4.70 s | 0.88 s | 4.32 s |
+
+Within Claude's roughly 10 s allowance and close to the foundation numbers; nothing changed.
+
+## Verified on 2026-11-22 (deploy `f51fed2f0f39`)
+
+| Check | How | Result |
+|---|---|---|
+| Health | `curl <web>/api/health`, `curl <mcp>/health` | 200 `{"status":"ok"}` both |
+| Worker is private | `curl <worker>/health`, `curl -X POST <worker>/sync` | 404 from Google's front end (internal ingress since the second security review; 403 before it was applied), request never reaches the app |
+| 401 challenge | `POST <mcp>/mcp` without token | 401, `WWW-Authenticate: Bearer resource_metadata="<mcp>/.well-known/oauth-protected-resource/mcp", scope="libraries:read"` |
+| Protected-resource metadata | `GET <mcp>/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` | identical: `resource` = `<mcp>/mcp`, `authorization_servers` = [`<web>`], `scopes_supported` = [`libraries:read`] (no `offline_access`), `bearer_methods_supported` = [`header`], `resource_name` Shoko, `resource_documentation` `<web>/connect.md` (404 until phase 3d) |
+| AS metadata | `GET <web>/.well-known/oauth-authorization-server` | `issuer` = `<web>`; S256 only; `client_id_metadata_document_supported: true`; `registration_endpoint`; `token_endpoint_auth_methods_supported` includes `none`; `authorization_response_iss_parameter_supported: true`; `scopes_supported` includes `offline_access` and `libraries:read`. The mcp mirror at `<mcp>/.well-known/oauth-authorization-server` is byte-identical |
+| OIDC discovery | `GET <web>/.well-known/openid-configuration` | same issuer, S256, same key set as the AS document |
+| JWKS | `GET <web>/api/auth/jwks` | one Ed25519 (EdDSA) key |
+| `resource` required | authorize without `resource` | 400 `invalid_target` naming `<mcp>/mcp` |
+| Scripted connect flow | `E2E_CLEANUP=1 pnpm --filter @shoko/mcp e2e:live` ("Verify a deploy") | all steps passed: DCR, sign-up into a personal organization (no email sent), authorize with PKCE and `resource`, consent, token (`aud` = `<mcp>/mcp`, `iss` = `<web>`, `org` claim), refresh rotation, `list_libraries` with a 2026-07-28 client and a 2025-06-18 client, an agent identity plus `shk_` API key, wrong-audience token rejected 401; test data deleted |
+| Real Claude client | Claude Code 2.1.330: `claude mcp add --transport http shoko-prod <mcp>/mcp`, `claude mcp login shoko-prod --no-browser` (under `script` for a TTY), sign-up and consent in a Playwright browser, then `claude -p` | `claude mcp get` showed "Needs authentication" after add. Claude used **CIMD** (`client_id=https://claude.ai/oauth/claude-code-client-metadata`), PKCE S256, `resource=<mcp>/mcp`, `scope=libraries:read offline_access`, `prompt=consent`, redirect `http://localhost:<port>/callback`. Better Auth fetched the metadata document, sent the browser to sign-in, then consent ("Allow Claude Code?", published by claude.ai). After Allow, Claude's local listener received the code: "Authenticated with shoko-prod", status **Connected**; in `claude -p` the tool list was `list_libraries` and calling it returned `{"libraries":[]}`. Then `claude mcp logout` (its revoke call got 400, see loose ends) and `claude mcp remove` |
+| Email | Resend API, from `Shoko <hello@stillshoko.com>` to `delivered@resend.dev` | accepted, `last_event: delivered`; domain `stillshoko.com` verified in Resend |
+| Vendor keys | turbopuffer `GET /v1/namespaces` in gcp-us-central1 | 200 |
+| Logs | `gcloud logging read` over all services and the job, 2 hours | no 5xx, no app errors; warnings are the expected 4xx above. Scanned for JWTs, `shk_` keys, bearer values, connection strings, Neon/Resend/Voyage/turbopuffer/Stripe key shapes, auth codes, refresh tokens, passwords and test emails: none |
+| Drift | `infra/deploy.sh --plan` | no changes |
+| Cleanup | test users, organizations, clients, rate-limit rows deleted | the database holds only the JWT signing key (`jwkss`) and the seeded `oauth_resources` row |
+
+### Cold start (2026-11-22 09:06 UTC)
+
+After 17 minutes without traffic (every service at zero instances; Neon suspended too, its timeout is 5 minutes), five requests fired at once from the development machine. The logs show five "Starting new instance" events, one per request, so each number is a true cold start. Time to first byte (`curl -w %{time_starttransfer}`):
+
+| Request | Cold | Warm | Server-side latency, cold (request log) |
+|---|---|---|---|
+| mcp `POST /mcp` without token (401) | 1.23 s | 0.12 s | 0.84 s |
+| mcp `GET /.well-known/oauth-protected-resource/mcp` | 2.61 s | 0.12 s | 2.16 s |
+| web `GET /.well-known/oauth-authorization-server` | 3.90 s | 0.31 s | 3.57 s |
+| web `GET /` | 4.20 s | 0.33 s | 3.77 s |
+| web `POST /api/auth/oauth2/token` (bogus code, 400; reads the database) | 4.45 s | 0.37 s | 4.10 s |
+
+Where the time goes: mcp's container is listening about 1 s after the instance starts (one esbuild bundle, no database work before the first authenticated call). web's TCP probe passes 1.1 to 2.2 s after start; the remaining 2 s of the first request is Next.js loading the route and Better Auth initialising, plus the Neon resume on the token call. Claude allows roughly 10 s for discovery and token calls; the worst case here is 4.5 s, so nothing was changed (startup CPU boost is already on). Cheapest levers if it ever creeps up: keep the PRM document static in mcp (already), lazy-load Better Auth plugins, or a Cloud Scheduler warm-up ping (has a cost in instance time, so not now).
+
+## Verified in Stripe test mode (2026-11-22, local, `build/stripe-e2e`)
+
+The paid path end to end against Stripe **test mode** (account `acct_1UeTgzD6tyGJigzU`, API version `2026-10-28.endive` pinned by the SDK; the account default is `2026-11-18.endive`), with the app running locally: web as a production build (`next build` + `next start`, `STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION=1`), the worker from source, Postgres database `shoko_stripe_e2e`, fake embedder, in-memory index (nothing reached turbopuffer or Voyage). Production was not touched.
+
+How it was driven (the harness lives outside the repo; nothing of it is committed):
+
+- **Time.** One Stripe test clock per scenario. The web and worker processes ran with a small `--import` shim that shifts `Date` to the test clock's frozen time, so webhook handling (`past_due_since`, `payment_failed_at`) and the worker's tick (usage days, grace, hide, delete) ran on Stripe's clock. Next renders pages **and runs server actions** with its own `Date`, so dashboard pages and actions (Upgrade, the limit form, organization deletion) ran at the real date, 22 November 2026; time-dependent results were read from the database and from the app's own functions (`loadBillingState`, `loadOrgLimits`, `@shoko/access`) called with the clock's time.
+- **Webhooks.** No Stripe CLI is installed. Events were read back with `events.list` and posted to `POST /api/stripe/webhook` signed with the configured secret (`stripe.webhooks.generateTestHeaderString`), only the eight handled types, oldest first. Events read this way are rendered in the account's default version (`2026-11-18.endive`); a production endpoint gets `2026-10-28.endive`. Both are `endive`, and the handler reads only ids and re-reads objects from the API.
+- **Customers** were created with `test_clock` and the organization's id in metadata and written to `subscriptions.stripe_customer_id` before clicking Upgrade (a clock can only be attached at creation; this is what `startCheckout` does otherwise). Checkout, the customer portal, the spending-limit form and organization deletion were clicked in headless Chromium.
+- Accounts were verified in the database (the production build prints emails but verification was not under test).
+
+| # | Check | Result | Evidence |
+|---|---|---|---|
+| 1 | `pnpm stripe:setup` creates or reuses product, meter, prices | ✅ | Two runs against `http://localhost:3200`: `product shoko_index: found`, `shoko_minimum: found`, meter `mtr_test_61VnvuUSle2i5SwgM41D6tyGJigzU6bo: found`, `price_1UeatqD6tyGJigzU0cpTdXXm (shoko_minimum_monthly_v1): found`, `price_1UeatqD6tyGJigzUkqJbX7LV (shoko_weighted_gb_days_v2): found`, portal `bpc_1UeXx9D6tyGJigzUtgQciGx8: updated`; nothing created. With a public placeholder URL: run 1 `webhook endpoint we_1Ued5lD6tyGJigzUbE6C04k2: created` (API version `2026-10-28.endive`, the eight events, secret written to the `--secret-file` with mode 600), run 2 `updated`; the endpoint was deleted afterwards |
+| 2 | Upgrade through Checkout: $5 now, state by webhook, limits change | ✅ | Checkout showed "$5.00 due today" (minimum line $5.00, usage line "Price varies"). Invoice `in_1UedScD6tyGJigzUArTqNPpR` `subscription_create`, paid 500, one line (the minimum, 22 Nov to 22 Dec). The success redirect was held back, so the row stayed `free` until the replayed `invoice.paid`, `customer.subscription.created`, `checkout.session.completed` (all 200 `applied`): then `paid/active`, `sub_1UedSeD6tyGJigzURzgC4d1G`, period 22 Nov 16:17:44 to 22 Dec, spending limit 5000. Stripe accepted `billing_thresholds.amount_gte: 5000` on the metered subscription. Billing then showed "Paid", "Projected $7.82", "Spending limit $50.00", the 5-minute library "billed as 20 MB" |
+| 3 | Usage to the meter, first GB not billed twice, renewal amount | ✅ | See the worked example below. Meter summary 45.858073 = the 30 days reported; preview and the renewal invoice `in_1UedULD6tyGJigzUaXaKiynA` ($7.64) agree to the cent |
+| 4 | Spending-limit tiers $50 → $500 → owner's own | ✅ (and F5 confirmed) | Before the first renewal: limit $50.00, Billing "at most $50.00 until the first monthly invoice is paid", threshold `amount_gte` 5000. After the paid renewal `in_1UedULD6tyGJigzUaXaKiynA` (one `billing_paid_invoices` row): threshold set to 50000 by the webhook; the form refused $600 (limit stayed $50.00) and saved $500. **F5, on the old code:** the next two renewals had usage under the 30 included GB-days (`in_1UedWgD6tyGJigzUkANyHdLU`: `18.484 GB-day × Tier 1 at $0.00`, total $5.00; `in_1UedXhD6tyGJigzUvOMXHHA3`: 14.1 GB-days, $5.00), both counted, and the form then accepted $1,000 (`spend_ceiling_cents` 100000): $20 in all bought the top tier. The new rule applied to the same four real invoices counts only `in_1UedULD6tyGJigzUaXaKiynA` (usage line 264 ¢); the line's product is read from `pricing.price_details.product` = `shoko_index` |
+| 5 | Failed renewal: grace, hidden at 14, deleted at 30, recovery | ✅ (and F5 confirmed) | Three organizations (B, C, E) on clock `clock_1UedYDD6tyGJigzU6zSWN33v`, upgraded with 4242, then default card `pm_card_chargeCustomerFail` (…0341). Renewal 22 Dec 16:23: `invoice.payment_failed` → `paid/past_due`, `payment_failed_at` 22 Dec 18:23:41 (the clock's time). `loadBillingState` at day 6: syncs allowed; at day 8: `syncSuspended`, every library blocked "Payment failed more than 7 days ago". Stripe retried 8 times (attempt 8 at day 14) and then cancelled each subscription with `cancellation_details.reason` `payment_failed` (B at 5 Jan 18:23:26, the account's current "Manage failed payments" setting). Webhook: `free/canceled`, `ended_for_nonpayment_at` set, owners emailed once ("These libraries are over the free plan: b-30mb-third, b-50mb-fourth. They stop being searchable on 5 January 2027 and are deleted on 21 January 2027."). Libraries 60, 30, 30, 50 MB: the first two fit, the third (total 120 MB) and the fourth (4th library) are over. Day 13 tick: nothing hidden (still `past_due`). Day 15 tick, the first after the hide date (max(failed + 14 days, ending) = 5 Jan 18:23:41): those two `withheld_for_nonpayment_at` set, `readableLibraryIds` for the owner leaves them out (`b-30mb-third=false b-50mb-fourth=false`). Day 29: still there; day 31 (delete date 21 Jan 18:23): the tick requested 4 deletions (B's and E's two) and the worker removed the rows; B keeps `b-60mb`, `b-30mb`. **Recovery:** C upgraded again through Checkout at day 18 → `paid/active`, both libraries searchable at once, nothing deleted at day 31. **F5, on the old code:** C's renewal invoice `in_1UedZoD6tyGJigzUUUzET2B2` ($5.00) was still `open` when that Checkout went through. **On the new code (E):** Upgrade answered "This organization has an unpaid invoice of $5.00 from its last paid plan. Pay it in Manage billing first, then upgrade."; the portal listed it under OUTSTANDING with "Pay invoice"; once paid (`in_1UedZpD6tyGJigzU8jdGzskH`), Checkout opened, the new subscription `sub_1UedolD6tyGJigzUEFwWyFJn` started at the $50 tier (`credit_history_since` = the ending, 5 Jan 18:13:20; threshold 5000) |
+| 6 | Voluntary cancel, re-subscribe, portal, organization deletion | ✅ (final usage on deletion: reported, then missed by the final invoice, as D18 accepts) | See "Voluntary cancel" below. Re-subscribe: Upgrade → Checkout → `sub_1UeeD9D6tyGJigzUCLuR7Gw8`, `paid/active`, `paid_since` the new start, nothing unpaid so the F5 check let it through. Organization deletion from Settings: the subscription was cancelled at once (`cancellation_details.comment` "Organization deleted in Shoko", `invoice_now` final invoice `in_1UeeDQD6tyGJigzUO8SXV6wb`), then the organization and its rows were gone and the browser landed on `/no-organization`. In that run the app ran at the real date and the clock months ahead, so the final-usage step found no days to send. Repeated with clocks that agree (G, clock at the real time, a 1,000 GB library, deleted 3 min 46 s after upgrading, the clock moved just past real time first so that Stripe cancels after the event as in production): Settings answered in 1.0 s, `sub_1UeeJQD6tyGJigzU22LRnIZF` cancelled at 17:16:01 with `invoice_now`, the meter showed 1.640069 GB-days for the customer (accepted, about 40 s later), but the final invoice `in_1UeeLZD6tyGJigzUGs0fdvSW` billed `0 GB-day`: the asynchronous race D18 accepts happens every time |
+| 7 | Webhook robustness | ✅ | Against the running route with real events (A on the old code, B on the new): an already processed event → 200 `duplicate_event`; the same new event twice at once → one `applied`, one `duplicate_event`, one `stripe_events` row; the oldest `customer.subscription.created` payload (status `active`, period ending 22 Dec) delivered last as a new event → `applied` but the row kept the current state (A: period end 22 Mar; B: still `free/canceled` after its ending), because the handler re-reads the subscription; wrong secret → 400 `invalid_signature`; body changed after signing → 400; no `Stripe-Signature` → 400 `missing_signature`; signed an hour earlier → 400 (5-minute tolerance); a correctly signed `livemode: true` event → 400 `livemode_mismatch`; none of the refused ones was recorded |
+
+**Voluntary cancel (A, new code).** In the customer portal (Manage billing → Cancel subscription → the reason dialog, "I no longer need it" → Cancel subscription) Stripe set `cancel_at` = the period end, 22 May 2027 16:17:44, with `cancel_at_period_end: false` (how the current API records a portal cancellation at period end) and `cancellation_details.feedback` `unused`. Webhook: `cancel_at_period_end: true`, `cancel_at` stored; Billing showed "The paid plan ends on 22 May." The tick 10 minutes before the end reported the partial last day: 16:17:44 of 24 h = 0.678981 × 0.564 = 0.382946 GB-days. At the end: `customer.subscription.deleted` → `free/canceled`, `ended_at` 22 May 16:17:44, no non-payment marker, libraries untouched. Final invoice `in_1UeeCsD6tyGJigzUp2b3Oc7T`: one line, `17.302946 GB-day × Tier 1 at $0.00` (30 × 0.564 + 0.382946), **no new $5**.
+
+**Recovery while past due (A, new code).** Renewal 4 (22 Mar 2027) failed on …0341: `paid/past_due`, `payment_failed_at` 22 Mar 18:17:49, grace to 29 Mar, warned hide/delete dates 5 and 21 April. The form refused $1,000 with "The limit can be at most $50.00 while a payment is failing" (F5; the owner's stored $1,000 stays, $50 is in force) and the threshold stayed at 50000. On day 3 the card was replaced with 4242 and the open invoice `in_1UedwzD6tyGJigzUG3f0Yp0G` paid: `active`, `past_due_since` and `payment_failed_at` cleared, the $500 tier back (one counted invoice).
+
+**Billing threshold (open question in D18, now answered).** E's new subscription (tier $50, `amount_gte` 5000): one day reported at 312 GB put the period's usage at 312.051024 GB-days = $47.01 (with the licensed $5: $52.01). A day of clock time later there was no threshold invoice. One more day at 30 GB took usage to 342.261024 GB-days = $52.04, and Stripe created `in_1UeduXD6tyGJigzU7FG7hvZg` (`subscription_threshold`, `30 GB-day × $0` + `312.261024 GB-day × Tier 2` = $52.04, no minimum line), paid at once. So `amount_gte` compares metered usage only. The new rule counted it (usage line > $0) and the webhook raised the threshold to 50000. The 312 GB was written to the library row directly; through the sync engine the $50 limit would have stopped the growth first. Not checked: what the next renewal bills for usage already invoiced by a threshold invoice.
+
+**Worked example (check 3).** Libraries: `docs-daily` 1.5 GB daily (×1), `tiny-hourly` 5 MB hourly (×1.6, billed at its 10 MB floor), `tiny-live` 10 MB every 5 minutes (×2.4, billed at its 20 MB floor). One full day = 1.5 × 1 + 0.010 × 1.6 + 0.020 × 2.4 = 1.5 + 0.016 + 0.048 = **1.564** weighted GB-days (`library_usage_days` held exactly 1.500000, 0.016000, 0.048000). The subscription started at 16:17:44 UTC, so 22 November counts 27,736 s / 86,400 s = 0.321019 of the day: 0.502073. Days 23 November to 21 December are 29 full days (21 December closes at 22 December 00:00, inside the period; 22 December closes after the renewal and goes to the next period): 29 × 1.564 = 45.356. Period total **45.858073**, the meter's summary for the customer. Invoice at renewal: next period's minimum $5.00 (in advance, 22 Dec to 22 Jan) + `30 GB-day × Tier 1 at $0.00` + `15.858073 GB-day × Tier 2 at $0.16666666666667` = 15.858073 × 16.666666666667 ¢ = 264.30 ¢ → **$2.64**; total **$7.64**, paid. The 30 GB-days the minimum pays for appear once, at $0, and the Checkout invoice had no usage line, so the first GB is not billed twice.
+
+**Found, not fixed.**
+
+- Final usage on organization deletion is reported but always misses the `invoice_now` invoice (check 6; D18 accepts it and now says so).
+- The Checkout success page shows the stale "Over the free plan's 100 MB" banner above "You are on the paid plan." when the page itself applied the subscription (`confirmCheckout`): the layout's banner is computed in parallel with the page. Cosmetic; gone on the next load.
+
+**Not verified, and why.**
+
+- Stripe delivering to a webhook endpoint (no Stripe CLI here, no public URL): events were replayed, correctly signed, from `events.list`.
+- A restricted key's permissions: the test key is a standard secret key, and restricted keys cannot be created through the API (owner-actions.md lists the permissions the calls need).
+- Dashboard text that depends on time (grace and hide dates as of a clock day): pages render at the real date in this harness; the same values were checked through `loadBillingState` at the clock's time.
+- Sync-engine enforcement with real syncs: libraries were rows with a size, so the spending limit was checked as `loadOrgLimits` output and the form, not as a sync leaving documents out.
+- What a renewal bills for usage a threshold invoice already billed.
+- While the app clock ran on A's timeline, the tick's reports for C and E (on another test clock, months behind) were refused with "The event timestamp cannot be in future" and stayed pending for retry: a harness artifact (two clocks, one app clock), and the retry behaved as designed.
+- Live mode.
+
+## Bootstrap, plan and apply (first time only)
+
+You need your own gcloud login and ADC (`gcloud auth application-default login`). The Terraform provider bills API calls to the project (`user_project_override`), which is what lets the budgets API accept user credentials.
+
+```sh
+infra/bootstrap.sh          # idempotent; project, billing link, base APIs, state bucket
+infra/deploy.sh             # everything else
+```
+
+Never change your default gcloud project for this; pass `--project=stillshoko`.
+
+## Revocation (RFC 7009), since 2026-11-22
+
+`POST /api/auth/oauth2/revoke` is answered by Shoko (`packages/auth/src/revocation.ts`, a Better Auth before-hook). Public clients authenticate with `client_id` only; the metadata lists `none` for revocation. A JWT access token's `jti` goes into `oauth_revoked_access_tokens` until it expires and mcp refuses it; a refresh token is deleted with its grant, and when it was the connection's last live refresh token the consent goes too, so every access token of that connection is refused at once. Unknown, retired or foreign tokens get 200. Better Auth's own endpoint answered 400 to all of Claude Code's revocations and, worse, deleted a client's live refresh token whenever it revoked the token it had just rotated away (Claude Code does that after every refresh).
+
+## Custom domain
+
+D19: `stillshoko.com` and `www` to web, `mcp.stillshoko.com` to mcp, through Cloud Run domain mappings (`infra/domains.tf`, gated by `domain_mappings_enabled`, default false). The owner's steps and the exact Route 53 records are in [owner-actions.md](owner-actions.md#custom-domain-dns-records-d19). Mapping the domain changes nothing the apps advertise; "Switch to the custom domain" above is the second, separate step.
+
+State on 2026-11-22 17:15 UTC:
+
+| Part | Status | Detail |
+|---|---|---|
+| DNS records | ✅ Done 2026-11-22 17:09 UTC (Route 53 change `C03897281WL3LGMH0X289`, CREATE only) | apex A `216.239.32.21`, `.34.21`, `.36.21`, `.38.21`; apex AAAA `2001:4860:4802:32::15`, `:34::15`, `:36::15`, `:38::15`; CNAME `www` and `mcp` to `ghs.googlehosted.com.`; all TTL 300. The 9 record sets that existed (NS, SOA, Workspace MX, apex TXT with SPF and the other account's `google-site-verification`, `_dmarc`, `google._domainkey`, `resend._domainkey`, `send` and `rsend` CNAMEs) are unchanged. Resolved at Route 53 and at 8.8.8.8 within a minute. Google's mapping docs no longer print fixed values (the mapping's `resourceRecords` are authoritative), so these are Google's standard `ghs` front-end addresses as in owner-actions.md; compare them with `terraform -chdir=infra output domain_mapping_records` once the mappings exist and fix any difference |
+| Verification for `shavkat.aynurin@gmail.com` | ❌ Not started | `gcloud domains list-user-verified` lists only slipstreamai.dev and streetrace.ai (re-checked 2026-11-22 18:12 UTC, before the `81859e5` deploy: unchanged, so no mapping was attempted). The Site Verification API refused the gcloud user's token (403 `ACCESS_TOKEN_SCOPE_INSUFFICIENT`: the token carries `cloud-platform`, not `siteverification`); no other credential or scope was sought. Owner action 1c |
+| Domain mappings | ❌ Not started | none exist (`domainmappings` list empty); they wait on verification |
+| Certificates, URL switch | ❌ Not started | wait on the mappings |
+
+Until the mappings exist, `http://stillshoko.com/` answers 404 from Google's front end and `https://` on the apex, `www` and `mcp` fails the TLS handshake (no certificate for those names). Nothing links to them, and the apps still advertise only the run.app URLs. No load balancer exists or can: the Compute Engine API is not enabled in `stillshoko`.
+
+## Tear down
+
+```sh
+terraform -chdir=infra destroy -var web_image_tag=x -var mcp_image_tag=x -var worker_image_tag=x
+gcloud projects delete stillshoko      # removes everything, including the state bucket, after 30 days
+```
+
+`terraform destroy` leaves the state bucket and APIs (`disable_on_destroy = false`). Deleting the project is the clean exit. The Neon project is separate (delete it in the Neon console).
+
+## Known issues and loose ends
+
+- **MCP listen streams**: fixed and verified in production on 2026-11-22. The server advertises `tools.listChanged: false`; Claude Code 2.1.330 opened no listen stream, no request was held, and no "Truncated response body" line appeared. `GET` and `DELETE /mcp` answer `405 Allow: POST`.
+- **Stale organization name after deleting one**: fixed in `a7fa778` (second review branch); not re-checked with a second organization left, because the owner deleted their only one.
+- **`/sign-in?deleted=1`** now shows "Your account is deleted…" (fixed in `a7fa778`, seen in production on 2026-11-22).
+- **An account without an organization** could not reach "Delete your account" (seen 2026-11-22); fixed in `cb96f5d`, the "Create an organization" page offers it.
+- **Better Auth clears the active organization** when someone asks to switch to an organization they are not in (`set-active` answers 403 and sets it to none); the dashboard then shows "Choose an organization". Harmless, seen when probing a deleted organization.
+- **GitHub calls are not counted per run.** The worker logs "sync succeeded" with the kind, not how many GitHub requests a run made; a no-change delta is one conditional branch-head request by the code (ETag, 304). Without the GitHub token (owner action 10) all of Cloud Run shares 60 unauthenticated calls an hour, and a renamed repository costs two requests per call (the 301, then the target).
+- **Worker deletion has no result line**: `/internal/delete-library` logs only its request line; the order (namespace, library rows, organization) was confirmed from the database.
+- **Turbopack warnings in the web build**: `instrumentation.ts` uses `process.exit` (not Edge-compatible; the proxy runs on Node, so harmless) and `packages/config/src/env-files.ts` reads files with dynamic paths, which makes Next trace the whole project into the server bundle. The web image is 98 MB either way.
+- **Database region.** Neon is in AWS us-east-2, Cloud Run in GCP us-central1, so every query crosses providers and roughly 1,000 km. Fine for the foundation; measure again when search traffic exists.
+- **GitHub deploy workflow never run** (needs the file on the default branch).
+- **Embedding under Voyage's free limit** (3 requests and 10K tokens a minute, until owner action 11). The token estimate is characters / 3; measured against Voyage's own count on 2026-11-22 it is about right for prose and code (1,441 to 1,978 real tokens per 6,000 characters) but 2.2 to 2.7 times too low for dense text (SVG path data 5,417, base64 4,426, CSV 4,720). Such a request can exceed 10K real tokens and is refused every time, and a document needing more than about two minutes of the budget (prose over about 60 KB, dense text over about 20 KB) is deferred, so its library ends in error ("1 document was not indexed…") until the limit goes. Since `bcc6f02` a refused batch of several documents no longer stalls the run (it halves the batch size for the rest of the run); before, `sindresorhus/ky` indexed nothing in seven minutes. Removing the cap (owner action 11) is the fix for the rest.
+- **A slice is not interrupted by a deletion while it waits on the embedding rate limit.** The deletion marker is checked before each batch's embedding and write, not during the wait; the slice ends at its next checkpoint (40 s later in production), `/internal/delete-library` answers 409 while the lease is held and Cloud Tasks retries it. Access goes at once either way; the namespace went 71 s after the click.
+- **Revocation is Shoko's code** (`packages/auth/src/revocation.ts`) in front of Better Auth's endpoint: re-check it, and whether Better Auth fixed its own, when upgrading Better Auth.
+
+## Deliberately not created
+
+- Custom domain mappings (verification pending, above).
+- Monitoring alerts and dashboards (no paid monitoring, D23).
+- Anything with a standing cost: load balancer, NAT, VPC connector, Cloud SQL, min instances above zero.

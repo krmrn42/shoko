@@ -1,0 +1,16 @@
+{
+  "name": "@shoko/jobs",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@shoko/config": "workspace:*",
+    "google-auth-library": "11.3.3"
+  }
+}

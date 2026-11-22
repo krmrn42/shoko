@@ -1,0 +1,1 @@
+ALTER TABLE "subscriptions" ADD COLUMN "credit_history_since" timestamp with time zone;

@@ -1,0 +1,729 @@
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  boolean,
+  check,
+  customType,
+  date,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+import { accounts, organizations, users } from "./auth";
+
+/**
+ * Shoko-owned tables. Conventions:
+ * - Every table carries `organization_id`, cascading from `organizations`.
+ * - Child rows reference parents by `(id, organization_id)` composite keys, so a row in
+ *   org A can never point at a row in org B, enforced by Postgres (research 3.5).
+ * - IDs are text UUIDs generated in the app; timestamps are timestamptz.
+ */
+
+const id = () =>
+  text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID());
+const orgId = () =>
+  text("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" });
+const createdAt = () => timestamp("created_at", { withTimezone: true }).defaultNow().notNull();
+const updatedAt = () =>
+  timestamp("updated_at", { withTimezone: true })
+    .defaultNow()
+    .notNull()
+    .$onUpdate(() => new Date());
+const bytes = (name: string) => bigint(name, { mode: "number" }).notNull().default(0);
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType: () => "bytea",
+});
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+export const principalType = pgEnum("principal_type", ["user", "agent"]);
+export const agentStatus = pgEnum("agent_status", ["active", "disabled"]);
+/** D4 launch connectors. Add new sources here (and a migration). */
+export const sourceType = pgEnum("source_type", [
+  "github_public",
+  "github",
+  "linear",
+  "notion",
+  "jira",
+  "confluence",
+]);
+/** D5: the only pricing multiplier. "live" runs every 5 minutes until webhooks exist. */
+export const syncFrequency = pgEnum("sync_frequency", ["daily", "hourly", "live"]);
+export const libraryStatus = pgEnum("library_status", [
+  "pending", // created, never synced
+  "syncing",
+  "ready",
+  "error",
+  "paused",
+  // Display only: set with `libraries.deletion_requested_at`, which is what every check
+  // reads (second security review N2).
+  "deleting",
+  // The plan's storage cap stopped the last sync from adding or growing documents.
+  // Deletions and shrinking updates were applied; what is indexed stays searchable.
+  "limit_reached",
+]);
+export const embeddingProvider = pgEnum("embedding_provider", ["voyage", "vertex", "fake"]);
+export const syncRunStatus = pgEnum("sync_run_status", [
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "cancelled",
+]);
+export const syncTrigger = pgEnum("sync_trigger", ["initial", "scheduled", "manual"]);
+/**
+ * D14a: a full sync lists the whole source and deletes what it did not see; a delta asks
+ * the source only for what changed since the last successful sync.
+ */
+export const syncKind = pgEnum("sync_kind", ["full", "delta"]);
+export const plan = pgEnum("plan", ["free", "paid"]);
+export const subscriptionState = pgEnum("subscription_state", [
+  "active",
+  "past_due",
+  "canceled",
+  "incomplete",
+]);
+export const actorType = pgEnum("actor_type", ["user", "agent", "system"]);
+
+// ---------------------------------------------------------------------------
+// Principals and access (D16, D17)
+// ---------------------------------------------------------------------------
+
+export const agentIdentities = pgTable(
+  "agent_identities",
+  {
+    id: id(),
+    organizationId: orgId(),
+    name: text("name").notNull(),
+    description: text("description"),
+    status: agentStatus("status").notNull().default("active"),
+    createdByUserId: text("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("agent_identities_id_org_uq").on(t.id, t.organizationId),
+    unique("agent_identities_org_name_uq").on(t.organizationId, t.name),
+  ],
+);
+
+/** `shk_` keys. Only an HMAC-SHA-256 (with server pepper) is stored; shown once. */
+export const agentApiKeys = pgTable(
+  "agent_api_keys",
+  {
+    id: id(),
+    organizationId: orgId(),
+    agentIdentityId: text("agent_identity_id").notNull(),
+    name: text("name"),
+    keyHash: text("key_hash").notNull(),
+    /** First characters, e.g. `shk_AbC1`, for display. */
+    start: text("start").notNull(),
+    last4: text("last4").notNull(),
+    createdByUserId: text("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("agent_api_keys_key_hash_uq").on(t.keyHash),
+    index("agent_api_keys_agent_idx").on(t.agentIdentityId),
+    foreignKey({
+      name: "agent_api_keys_agent_fk",
+      columns: [t.agentIdentityId, t.organizationId],
+      foreignColumns: [agentIdentities.id, agentIdentities.organizationId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const groups = pgTable(
+  "groups",
+  {
+    id: id(),
+    organizationId: orgId(),
+    name: text("name").notNull(),
+    description: text("description"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("groups_id_org_uq").on(t.id, t.organizationId),
+    unique("groups_org_name_uq").on(t.organizationId, t.name),
+  ],
+);
+
+/**
+ * Polymorphic membership: (principal_type, principal_id). The generated `user_id` and
+ * `agent_identity_id` columns exist only so Postgres can enforce the foreign keys and
+ * cascade deletes. Write `principal_type` + `principal_id`; never write the generated
+ * columns. Removing a user from an organization deletes their rows through the
+ * organization plugin's `afterRemoveMember` hook (see @shoko/auth).
+ */
+export const groupMembers = pgTable(
+  "group_members",
+  {
+    id: id(),
+    organizationId: orgId(),
+    groupId: text("group_id").notNull(),
+    principalType: principalType("principal_type").notNull(),
+    principalId: text("principal_id").notNull(),
+    userId: text("user_id").generatedAlwaysAs(
+      sql`CASE WHEN principal_type = 'user' THEN principal_id END`,
+    ),
+    agentIdentityId: text("agent_identity_id").generatedAlwaysAs(
+      sql`CASE WHEN principal_type = 'agent' THEN principal_id END`,
+    ),
+    addedByUserId: text("added_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("group_members_principal_uq").on(t.groupId, t.principalType, t.principalId),
+    index("group_members_lookup_idx").on(t.organizationId, t.principalType, t.principalId),
+    foreignKey({
+      name: "group_members_group_fk",
+      columns: [t.groupId, t.organizationId],
+      foreignColumns: [groups.id, groups.organizationId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "group_members_user_fk",
+      columns: [t.userId],
+      foreignColumns: [users.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "group_members_agent_fk",
+      columns: [t.agentIdentityId, t.organizationId],
+      foreignColumns: [agentIdentities.id, agentIdentities.organizationId],
+    }).onDelete("cascade"),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Libraries (D2, D12-D15)
+// ---------------------------------------------------------------------------
+
+export const libraries = pgTable(
+  "libraries",
+  {
+    id: id(),
+    organizationId: orgId(),
+    name: text("name").notNull(),
+    sourceType: sourceType("source_type").notNull(),
+    /** Non-secret source settings (repo URL, space keys, ...). Shape owned by @shoko/connectors. */
+    sourceConfig: jsonb("source_config").$type<Record<string, unknown>>().notNull().default({}),
+    /** D15: AES-256-GCM ciphertext of the customer's source token (iv | tag | data). */
+    credentialCiphertext: bytea("credential_ciphertext"),
+    /** Which encryption key produced the ciphertext, for rotation. */
+    credentialKeyId: text("credential_key_id"),
+    syncFrequency: syncFrequency("sync_frequency").notNull().default("daily"),
+    status: libraryStatus("status").notNull().default("pending"),
+    storedBytes: bytes("stored_bytes"),
+    documentCount: integer("document_count").notNull().default(0),
+    /** D13: recorded per library because switching provider means re-embedding. */
+    embeddingProvider: embeddingProvider("embedding_provider").notNull(),
+    embeddingModel: text("embedding_model").notNull(),
+    embeddingDimensions: integer("embedding_dimensions").notNull().default(512),
+    nextSyncAt: timestamp("next_sync_at", { withTimezone: true }),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    /**
+     * D14a: when the last successful full sync started. Null forces the next sync to be
+     * full (never fully synced, or a full re-sync was requested).
+     */
+    lastFullSyncAt: timestamp("last_full_sync_at", { withTimezone: true }),
+    /**
+     * D14a: where the next delta starts, written by the worker after each successful sync.
+     * Shape owned by apps/worker (sync engine); null means the next sync must be full.
+     */
+    deltaState: jsonb("delta_state").$type<Record<string, unknown>>(),
+    lastError: text("last_error"),
+    /**
+     * Second security review N2: when someone asked for this library to be deleted (the
+     * dashboard's library deletion, or its organization's). The only source of truth for
+     * "being deleted": access checks, lists, billing sums, the tick and the worker's
+     * deletion all key on it. Written only by deletion requests, never by the sync engine,
+     * so a running sync cannot undo it. `status` is set to `deleting` alongside, for display.
+     */
+    deletionRequestedAt: timestamp("deletion_requested_at", { withTimezone: true }),
+    /** Lease so overlapping syncs cannot run even after queue retries (hosting doc 3.5). */
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    /**
+     * Who holds the lease (N2, I-5): a random token per holder (sync slice or deletion).
+     * Every lease renewal, release and index write of a slice is conditional on it.
+     */
+    lockToken: text("lock_token"),
+    /** When the last manual sync ("Sync now") was accepted; the cooldown counts from it. */
+    manualSyncAt: timestamp("manual_sync_at", { withTimezone: true }),
+    /**
+     * Security review N7: not searchable since then, because the paid plan ended for
+     * non-payment and this library is over the free allowance (set and cleared by the
+     * worker's tick; cleared when the organization pays again). `@shoko/access` leaves it
+     * out of every read; the tick deletes it at the 30-day step.
+     */
+    withheldForNonpaymentAt: timestamp("withheld_for_nonpayment_at", { withTimezone: true }),
+    createdByUserId: text("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("libraries_id_org_uq").on(t.id, t.organizationId),
+    unique("libraries_org_name_uq").on(t.organizationId, t.name),
+    index("libraries_next_sync_idx").on(t.nextSyncAt),
+    index("libraries_deletion_requested_idx")
+      .on(t.deletionRequestedAt)
+      .where(sql`deletion_requested_at IS NOT NULL`),
+    check(
+      "libraries_credential_key_id_ck",
+      sql`(${t.credentialCiphertext} IS NULL) = (${t.credentialKeyId} IS NULL)`,
+    ),
+  ],
+);
+
+/** Group -> library read grant (D17). */
+export const libraryGrants = pgTable(
+  "library_grants",
+  {
+    organizationId: orgId(),
+    groupId: text("group_id").notNull(),
+    libraryId: text("library_id").notNull(),
+    grantedByUserId: text("granted_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ name: "library_grants_pk", columns: [t.groupId, t.libraryId] }),
+    index("library_grants_library_idx").on(t.libraryId),
+    foreignKey({
+      name: "library_grants_group_fk",
+      columns: [t.groupId, t.organizationId],
+      foreignColumns: [groups.id, groups.organizationId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "library_grants_library_fk",
+      columns: [t.libraryId, t.organizationId],
+      foreignColumns: [libraries.id, libraries.organizationId],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** Manifest only (path, hash, size) for diffing and billing. Content lives in turbopuffer. */
+export const documents = pgTable(
+  "documents",
+  {
+    id: id(),
+    organizationId: orgId(),
+    libraryId: text("library_id").notNull(),
+    /** Stable id in the source (blob path, page id, issue key). turbopuffer `doc_id`. */
+    sourceId: text("source_id").notNull(),
+    path: text("path").notNull(),
+    title: text("title"),
+    url: text("url"),
+    contentHash: text("content_hash").notNull(),
+    /**
+     * The source's cheap change detector from the listing (GitHub blob sha, `updatedAt`,
+     * page version). Equal version and path means the document is skipped without fetching.
+     */
+    sourceVersion: text("source_version"),
+    /**
+     * The sync run whose listing last saw this document. After a complete listing, rows
+     * with another value were deleted in the source (D14 full id-diff). No foreign key:
+     * runs may be pruned.
+     */
+    lastSeenRunId: text("last_seen_run_id"),
+    bytes: bytes("bytes"),
+    chunkCount: integer("chunk_count").notNull().default(0),
+    sourceUpdatedAt: timestamp("source_updated_at", { withTimezone: true }),
+    indexedAt: timestamp("indexed_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("documents_library_source_uq").on(t.libraryId, t.sourceId),
+    index("documents_library_path_idx").on(t.libraryId, t.path),
+    foreignKey({
+      name: "documents_library_fk",
+      columns: [t.libraryId, t.organizationId],
+      foreignColumns: [libraries.id, libraries.organizationId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export interface SyncCursor {
+  /** Connector-defined resume point. Opaque to everything but the connector. */
+  [key: string]: unknown;
+}
+
+export const syncRuns = pgTable(
+  "sync_runs",
+  {
+    id: id(),
+    organizationId: orgId(),
+    libraryId: text("library_id").notNull(),
+    trigger: syncTrigger("trigger").notNull(),
+    /** D14a: full listing with deletions, or changes only. Decided by the first slice. */
+    kind: syncKind("kind").notNull().default("full"),
+    status: syncRunStatus("status").notNull().default("queued"),
+    cursor: jsonb("cursor").$type<SyncCursor>(),
+    /** Number of resumable slices run so far (D14). */
+    slices: integer("slices").notNull().default(0),
+    documentsSeen: integer("documents_seen").notNull().default(0),
+    documentsAdded: integer("documents_added").notNull().default(0),
+    documentsUpdated: integer("documents_updated").notNull().default(0),
+    documentsDeleted: integer("documents_deleted").notNull().default(0),
+    documentsSkipped: integer("documents_skipped").notNull().default(0),
+    bytesIngested: bytes("bytes_ingested"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    error: text("error"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("sync_runs_library_created_idx").on(t.libraryId, t.createdAt),
+    // At most one active run per library (hosting doc 3.1).
+    uniqueIndex("sync_runs_one_active_uq")
+      .on(t.libraryId)
+      .where(sql`status IN ('queued', 'running')`),
+    foreignKey({
+      name: "sync_runs_library_fk",
+      columns: [t.libraryId, t.organizationId],
+      foreignColumns: [libraries.id, libraries.organizationId],
+    }).onDelete("cascade"),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Billing (D5, D18)
+// ---------------------------------------------------------------------------
+
+/**
+ * One row per organization per UTC day (D18). `weighted_gb_days` is the sum of the day's
+ * per-library peaks (`library_usage_days`) and is what goes to the Stripe meter once the
+ * day has closed. 1 GB = 10^9 bytes.
+ */
+export const usageDays = pgTable(
+  "usage_days",
+  {
+    organizationId: orgId(),
+    day: date("day", { mode: "string" }).notNull(),
+    storedBytes: bytes("stored_bytes"),
+    ingestedBytes: bytes("ingested_bytes"),
+    /** Sum of the day's library peaks of stored GB x weight (daily 1, hourly 1.6, live 2.4). */
+    weightedGbDays: numeric("weighted_gb_days", { precision: 14, scale: 6 }).notNull().default("0"),
+    reportedToStripeAt: timestamp("reported_to_stripe_at", { withTimezone: true }),
+    /** The value sent to the Stripe meter for this day, in weighted GB-days. */
+    reportedUnits: numeric("reported_units", { precision: 14, scale: 6 }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [primaryKey({ name: "usage_days_pk", columns: [t.organizationId, t.day] })],
+);
+
+/**
+ * Each library's peak for the day. No foreign key to `libraries`: a library deleted
+ * mid-month still counts for the days it was stored, and the bill keeps its name.
+ */
+export const libraryUsageDays = pgTable(
+  "library_usage_days",
+  {
+    organizationId: orgId(),
+    libraryId: text("library_id").notNull(),
+    day: date("day", { mode: "string" }).notNull(),
+    libraryName: text("library_name").notNull(),
+    /** The frequency the library was billed at (free plans: always daily). */
+    syncFrequency: syncFrequency("sync_frequency").notNull(),
+    storedBytes: bytes("stored_bytes"),
+    weightedGbDays: numeric("weighted_gb_days", { precision: 14, scale: 6 }).notNull().default("0"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    primaryKey({ name: "library_usage_days_pk", columns: [t.libraryId, t.day] }),
+    index("library_usage_days_org_day_idx").on(t.organizationId, t.day),
+  ],
+);
+
+export const subscriptions = pgTable(
+  "subscriptions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    plan: plan("plan").notNull().default("free"),
+    state: subscriptionState("state").notNull().default("active"),
+    stripeCustomerId: text("stripe_customer_id"),
+    stripeSubscriptionId: text("stripe_subscription_id"),
+    /** Stripe's own status (`active`, `past_due`, `unpaid`, ...), kept for support. */
+    stripeStatus: text("stripe_status"),
+    /** Monthly ceiling the customer set, in US cents. Null = no ceiling. */
+    spendCeilingCents: integer("spend_ceiling_cents"),
+    currentPeriodStart: timestamp("current_period_start", { withTimezone: true }),
+    currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
+    /** Start of the Stripe subscription: days that close after it are reported to the meter. */
+    paidSince: timestamp("paid_since", { withTimezone: true }),
+    /** The subscription ends at `cancel_at` and the organization returns to free. */
+    cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
+    cancelAt: timestamp("cancel_at", { withTimezone: true }),
+    /**
+     * Security review I-7: when the subscription ended (Stripe's `ended_at`), so the final
+     * partial day can still be reported after the row has gone back to free.
+     */
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    /** When the subscription went past due; syncing stops after the grace period. */
+    pastDueSince: timestamp("past_due_since", { withTimezone: true }),
+    /**
+     * Security review N7: the first failed payment of the current delinquency. Unlike
+     * `past_due_since` it survives a cancellation for non-payment, because the 14- and
+     * 30-day steps count from it. Cleared once the subscription is active again.
+     */
+    paymentFailedAt: timestamp("payment_failed_at", { withTimezone: true }),
+    /**
+     * N7: the subscription ended because it was not paid (Stripe cancelled it after failed
+     * payments or a dispute, or left it `unpaid`). Libraries over the free allowance then
+     * stop being searchable and are later deleted. Null for a voluntary cancellation.
+     */
+    endedForNonpaymentAt: timestamp("ended_for_nonpayment_at", { withTimezone: true }),
+    /** N7: the owners were emailed about that ending (once). */
+    nonpaymentNoticeSentAt: timestamp("nonpayment_notice_sent_at", { withTimezone: true }),
+    /**
+     * Security review F5: the last ending for non-payment. Only invoices paid after it count
+     * toward the spending limit's tier, so a defaulted organization starts again from the
+     * first tier. Never cleared (unlike `ended_for_nonpayment_at`, which a new subscription
+     * clears).
+     */
+    creditHistorySince: timestamp("credit_history_since", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("subscriptions_org_uq").on(t.organizationId),
+    uniqueIndex("subscriptions_stripe_customer_uq").on(t.stripeCustomerId),
+    uniqueIndex("subscriptions_stripe_subscription_uq").on(t.stripeSubscriptionId),
+  ],
+);
+
+/**
+ * Paid Stripe invoices that collected usage (security review N7): renewal, threshold and
+ * final invoices with an amount, not the Checkout invoice (`subscription_create`, which
+ * only carries the $5 paid in advance). Their count per organization sets the spending
+ * limit's tier ($50, then $500 after one, then the maximum after three). One row per
+ * invoice, so a repeated `invoice.paid` counts once; kept across subscriptions, so an
+ * organization that subscribes again keeps its history.
+ */
+export const billingPaidInvoices = pgTable(
+  "billing_paid_invoices",
+  {
+    stripeInvoiceId: text("stripe_invoice_id").primaryKey(),
+    organizationId: orgId(),
+    stripeSubscriptionId: text("stripe_subscription_id"),
+    billingReason: text("billing_reason"),
+    amountPaidCents: integer("amount_paid_cents").notNull(),
+    paidAt: timestamp("paid_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("billing_paid_invoices_org_idx").on(t.organizationId)],
+);
+
+/**
+ * Stripe webhook events already processed: idempotency by event id. A system table, so
+ * `organization_id` is nullable here (an ignored event may belong to no organization),
+ * unlike every tenant table.
+ */
+export const stripeEvents = pgTable("stripe_events", {
+  id: text("id").primaryKey(),
+  type: text("type").notNull(),
+  organizationId: text("organization_id").references(() => organizations.id, {
+    onDelete: "set null",
+  }),
+  /** Stripe's `created` time of the event. */
+  eventCreatedAt: timestamp("event_created_at", { withTimezone: true }).notNull(),
+  /** What the handler did with it, for support. */
+  outcome: text("outcome").notNull(),
+  processedAt: timestamp("processed_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+// ---------------------------------------------------------------------------
+// Organization lifecycle and counters (security review H1, H2)
+// ---------------------------------------------------------------------------
+
+/**
+ * Shoko's own facts about an organization, beside Better Auth's `organizations` row.
+ *
+ * - `created_by_user_id`: who created it. The free allowance (D6) is pooled across the free
+ *   organizations one person created, and a person may create only a few. No foreign key on
+ *   purpose: the attribution must survive the user's deletion.
+ * - `deletion_requested_at`: the organization is being deleted. Its members, invitations,
+ *   keys and connections are already gone and its libraries are `deleting`; the row itself
+ *   is removed by the worker once every library's index is deleted (see apps/worker).
+ *
+ * An organization without a row (created before this table, or by a test fixture) is a
+ * live organization with no known creator.
+ */
+export const organizationStates = pgTable(
+  "organization_states",
+  {
+    organizationId: text("organization_id")
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    createdByUserId: text("created_by_user_id"),
+    deletionRequestedAt: timestamp("deletion_requested_at", { withTimezone: true }),
+    deletionRequestedByUserId: text("deletion_requested_by_user_id"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("organization_states_created_by_idx").on(t.createdByUserId),
+    index("organization_states_deleting_idx")
+      .on(t.deletionRequestedAt)
+      .where(sql`deletion_requested_at IS NOT NULL`),
+  ],
+);
+
+/**
+ * Fixed-window counters shared by every instance: sign-up and email rate limits, and the
+ * global daily budget of free-plan embedding bytes. Global, so no `organization_id`.
+ * `consumeCounter` in @shoko/db/counters is the only writer.
+ */
+export const counters = pgTable(
+  "counters",
+  {
+    key: text("key").primaryKey(),
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    count: bigint("count", { mode: "number" }).notNull().default(0),
+    /** After this the row is stale and the tick deletes it. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("counters_expires_idx").on(t.expiresAt)],
+);
+
+/**
+ * Third security review (F1, F2): the browser that signed up. Sign-up sets a first-party
+ * HttpOnly cookie holding a random secret and stores only its SHA-256 here, bound to the
+ * account and to its password credential. A verification link opened by a browser that
+ * presents the secret verifies the address with that password; any other browser is sent
+ * to choose a password instead (packages/auth/src/sign-up-proof.ts). The row dies with the
+ * account or credential, is replaced by the next sign-up for the address, and is deleted at
+ * verification. Per user, so no `organization_id`.
+ */
+export const signUpProofs = pgTable("sign_up_proofs", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  accountId: text("account_id")
+    .notNull()
+    .references(() => accounts.id, { onDelete: "cascade" }),
+  secretHash: text("secret_hash").notNull(),
+  /**
+   * SHA-256 of the credential's password hash when the proof was made (review 4, R1/R4):
+   * the account row keeps its id when a later sign-up re-claims a never-verified address,
+   * so the proof is bound to this exact password, not only to the row.
+   */
+  credentialDigest: text("credential_digest").notNull(),
+  createdAt: createdAt(),
+});
+
+// ---------------------------------------------------------------------------
+// Audit
+// ---------------------------------------------------------------------------
+
+/**
+ * Who did what to which object: management actions taken in the dashboard (`library.create`,
+ * `grant.delete`, `api_key.revoke`, ...). MCP tool calls are NOT recorded here; they are
+ * counted in `mcp_tool_days`. Never store tokens, keys or query text here.
+ */
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    id: id(),
+    organizationId: orgId(),
+    actorType: actorType("actor_type").notNull(),
+    actorId: text("actor_id"),
+    /** Dotted verb, e.g. `library.create`, `grant.delete`, `api_key.revoke`. */
+    action: text("action").notNull(),
+    targetType: text("target_type"),
+    targetId: text("target_id"),
+    /** For OAuth-connected clients: the client id (CIMD URL or DCR id). */
+    oauthClientId: text("oauth_client_id"),
+    metadata: jsonb("metadata").$type<Record<string, unknown>>(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("audit_log_org_created_idx").on(t.organizationId, t.createdAt),
+    index("audit_log_target_idx").on(t.targetType, t.targetId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Activation
+// ---------------------------------------------------------------------------
+
+/**
+ * Successful MCP tool calls, counted per organization, UTC day, tool and principal type
+ * (`user` = signed in with OAuth, `agent` = API key). One row per combination, upserted
+ * with an increment, so the table grows with the number of days an organization is active,
+ * not with the number of calls. It answers "which organizations have had an agent call,
+ * when was the first, how many a day" and nothing else: no principal id, no client id, and
+ * never query text, patterns, paths or results (the privacy and security pages promise it).
+ * `first_call_at` is when the row was created, so min() over an organization is its first
+ * call. Written by `recordToolCall` in @shoko/db/tool-calls.
+ */
+export const mcpToolDays = pgTable(
+  "mcp_tool_days",
+  {
+    organizationId: orgId(),
+    day: date("day", { mode: "string" }).notNull(),
+    tool: text("tool").notNull(),
+    principalType: principalType("principal_type").notNull(),
+    calls: bigint("calls", { mode: "number" }).notNull().default(0),
+    firstCallAt: timestamp("first_call_at", { withTimezone: true }).notNull(),
+    lastCallAt: timestamp("last_call_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({
+      name: "mcp_tool_days_pk",
+      columns: [t.organizationId, t.day, t.tool, t.principalType],
+    }),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// OAuth access-token revocation (RFC 7009)
+// ---------------------------------------------------------------------------
+
+/**
+ * Access tokens are self-contained JWTs, so revoking one records its `jti` here until it
+ * would have expired anyway; the MCP verifier refuses a token whose `jti` is listed.
+ * Not organization-scoped: a token id is globally unique and carries no tenant data.
+ * Rows past `expires_at` are useless and are pruned on the next revocation.
+ */
+export const oauthRevokedAccessTokens = pgTable(
+  "oauth_revoked_access_tokens",
+  {
+    jti: text("jti").primaryKey(),
+    clientId: text("client_id").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("oauth_revoked_access_tokens_expires_idx").on(t.expiresAt)],
+);

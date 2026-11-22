@@ -1,0 +1,31 @@
+{
+  "name": "@shoko/mcp",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "node ../../scripts/bundle.mjs src/main.ts dist/main.mjs && node ../../scripts/bundle.mjs ../../packages/search/src/line-matcher-worker.ts dist/line-matcher-worker.mjs",
+    "start": "node dist/main.mjs",
+    "typecheck": "tsc --noEmit",
+    "e2e:live": "tsx scripts/e2e-live.ts",
+    "e2e:local": "tsx scripts/e2e-local.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@shoko/access": "workspace:*",
+    "@shoko/auth": "workspace:*",
+    "@shoko/config": "workspace:*",
+    "@shoko/db": "workspace:*",
+    "@shoko/mcp-tools": "workspace:*",
+    "@shoko/search": "workspace:*",
+    "hono": "4.13.20"
+  },
+  "devDependencies": {
+    "@better-auth/oauth-provider": "1.7.27",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@shoko/connectors": "workspace:*",
+    "@shoko/jobs": "workspace:*",
+    "drizzle-orm": "0.45.4"
+  }
+}

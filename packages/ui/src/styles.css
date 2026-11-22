@@ -1,0 +1,139 @@
+/*
+ * Shoko design system (D21): black and white only, IBM Plex Sans and Mono, self-hosted.
+ * Light and dark are both strictly monochrome. State is never carried by colour:
+ * use weight, borders, inversion and words.
+ *
+ * Import once from the app's global stylesheet:
+ *   @import "@shoko/ui/styles.css";
+ *   @source "<path to>/packages/ui/src";
+ */
+
+@import "@fontsource/ibm-plex-sans/latin-400.css";
+@import "@fontsource/ibm-plex-sans/latin-500.css";
+@import "@fontsource/ibm-plex-sans/latin-600.css";
+@import "@fontsource/ibm-plex-sans/latin-400-italic.css";
+@import "@fontsource/ibm-plex-mono/latin-400.css";
+@import "@fontsource/ibm-plex-mono/latin-500.css";
+
+@import "tailwindcss";
+@import "./prose.css";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* Remove Tailwind's palette, shadows and radii so no colour or depth can creep in. */
+@theme {
+  --color-*: initial;
+  --shadow-*: initial;
+  --inset-shadow-*: initial;
+  --drop-shadow-*: initial;
+  --text-shadow-*: initial;
+  --radius-*: initial;
+
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.375rem;
+  --text-base: 1rem;
+  --text-base--line-height: 1.625rem;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.75rem;
+  --text-xl: 1.375rem;
+  --text-xl--line-height: 1.875rem;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 2.25rem;
+  --text-3xl: 2.5rem;
+  --text-3xl--line-height: 3rem;
+
+  --radius-none: 0;
+}
+
+@theme inline {
+  --color-bg: var(--shoko-bg);
+  --color-fg: var(--shoko-fg);
+  /* Secondary text. A grey, never a hue; contrast >= 7:1 on bg in both themes. */
+  --color-muted: var(--shoko-muted);
+  --color-line: var(--shoko-line);
+  /* Hover and selected surfaces. */
+  --color-wash: var(--shoko-wash);
+  --color-transparent: transparent;
+  --color-current: currentColor;
+}
+
+:root {
+  --shoko-bg: #ffffff;
+  --shoko-fg: #000000;
+  --shoko-muted: #4a4a4a;
+  --shoko-line: #000000;
+  --shoko-wash: #f2f2f2;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --shoko-bg: #000000;
+    --shoko-fg: #ffffff;
+    --shoko-muted: #b8b8b8;
+    --shoko-line: #ffffff;
+    --shoko-wash: #161616;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --shoko-bg: #000000;
+  --shoko-fg: #ffffff;
+  --shoko-muted: #b8b8b8;
+  --shoko-line: #ffffff;
+  --shoko-wash: #161616;
+  color-scheme: dark;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background: var(--color-bg);
+    color: var(--color-fg);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
+  }
+  *,
+  ::before,
+  ::after {
+    border-color: var(--color-line);
+  }
+  ::selection {
+    background: var(--color-fg);
+    color: var(--color-bg);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-fg);
+    outline-offset: 2px;
+  }
+  /* Without colour, an underline is what makes a link a link. */
+  a {
+    text-decoration-line: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+  a:hover {
+    text-decoration-thickness: 2px;
+  }
+  code,
+  kbd,
+  pre,
+  samp {
+    font-family: var(--font-mono);
+  }
+  dialog::backdrop {
+    background: color-mix(in srgb, var(--color-bg) 85%, transparent);
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "name": "@shoko/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "node ../../scripts/bundle.mjs src/main.ts dist/main.mjs",
+    "start": "node dist/main.mjs",
+    "typecheck": "tsc --noEmit",
+    "orphans": "tsx scripts/orphan-namespaces.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@shoko/access": "workspace:*",
+    "@shoko/billing": "workspace:*",
+    "@shoko/config": "workspace:*",
+    "@shoko/connectors": "workspace:*",
+    "@shoko/db": "workspace:*",
+    "@shoko/jobs": "workspace:*",
+    "@shoko/search": "workspace:*",
+    "drizzle-orm": "0.45.4",
+    "hono": "4.13.20",
+    "jose": "6.2.18",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@shoko/auth": "workspace:*"
+  }
+}

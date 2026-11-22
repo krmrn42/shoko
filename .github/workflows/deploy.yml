@@ -1,0 +1,104 @@
+name: Deploy
+
+# Manual only. The same steps as infra/deploy.sh, run as the `deployer` service
+# account through Workload Identity Federation (no keys, no secrets in GitHub).
+# The deployer can push images, update and run Cloud Run services and jobs, and
+# read/write the Terraform state. It has no Secret Manager role of its own, but it
+# deploys images that run as the runtime accounts, and those read their mounted
+# secrets: whoever can run this workflow can in effect read production secrets.
+# So only this file, on main, in the `production` environment (required reviewers
+# set by the owner) may impersonate the deployer (infra/wif.tf). It cannot change
+# IAM, so first-time creation, IAM, Scheduler and domain changes go through
+# infra/deploy.sh run by the owner (see kb/infra.md), which stays the working path.
+#
+# workflow_dispatch only works once this file is on the default branch.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/shoko
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    environment: production
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
+
+      - run: gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.15.9
+          terraform_wrapper: false
+
+      # Same tags as infra/deploy.sh: the web image bakes in the public URLs, so its tag
+      # carries a hash of them.
+      - name: Build and push images (tag = 12-character commit SHA)
+        run: |
+          terraform -chdir=infra init -input=false >/dev/null
+          tf_local() {
+            echo "local.$1" | terraform -chdir=infra console \
+              -var web_image_tag=x -var mcp_image_tag=x -var worker_image_tag=x | tr -d '"'
+          }
+          WEB_URL="$(tf_local web_public_url)"
+          MCP_URL="$(tf_local mcp_public_url)"
+          TAG="${GITHUB_SHA::12}"
+          WEB_TAG="${TAG}-$(printf '%s %s' "$WEB_URL" "$MCP_URL" | sha256sum | cut -c1-6)"
+          for app in web mcp worker; do
+            tag="$TAG"; args=()
+            if [ "$app" = web ]; then
+              tag="$WEB_TAG"
+              args=(--build-arg "WEB_PUBLIC_URL=$WEB_URL" --build-arg "MCP_PUBLIC_URL=$MCP_URL")
+            fi
+            docker build --platform linux/amd64 "${args[@]}" \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              -f "apps/${app}/Dockerfile" -t "${REGISTRY}/${app}:${tag}" .
+            docker push --quiet "${REGISTRY}/${app}:${tag}"
+          done
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "WEB_TAG=${WEB_TAG}" >> "$GITHUB_ENV"
+
+      # Targeted applies with -refresh=false: the deployer may only change Cloud Run
+      # revisions and jobs. Everything else must already match the state.
+      - name: Point the migrate job at the new worker image
+        working-directory: infra
+        run: |
+          terraform apply -input=false -auto-approve -refresh=false \
+            -target=google_cloud_run_v2_job.migrate \
+            -var "web_image_tag=${WEB_TAG}" -var "mcp_image_tag=${TAG}" -var "worker_image_tag=${TAG}"
+
+      - name: Run migrations
+        run: gcloud run jobs execute migrate --project "${{ vars.GCP_PROJECT_ID }}" --region "${{ vars.GCP_REGION }}" --wait
+
+      - name: Roll out the services
+        working-directory: infra
+        run: |
+          terraform apply -input=false -auto-approve -refresh=false \
+            -target=google_cloud_run_v2_service.svc \
+            -var "web_image_tag=${WEB_TAG}" -var "mcp_image_tag=${TAG}" -var "worker_image_tag=${TAG}"
+
+      - name: Health
+        run: |
+          for app in web mcp; do
+            url="$(gcloud run services describe "$app" --project "${{ vars.GCP_PROJECT_ID }}" --region "${{ vars.GCP_REGION }}" --format='value(status.url)')"
+            path=/health; [ "$app" = web ] && path=/api/health
+            curl -fsS --max-time 30 "$url$path"; echo
+          done

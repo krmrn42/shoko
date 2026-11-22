@@ -1,0 +1,704 @@
+import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { readableLibraryIds } from "@shoko/access";
+import {
+  FREE_LIBRARY_CREATIONS_PER_DAY,
+  freeIdentityKey,
+  freeOwnerOf,
+  freePoolKey,
+  SYNC_INTERVAL_MS,
+  type SyncFrequency,
+} from "@shoko/billing";
+import { ConnectorError, encryptCredential, type SourceType } from "@shoko/connectors";
+import { schema } from "@shoko/db";
+import { consumeCounter } from "@shoko/db/counters";
+import { audit } from "./audit";
+import { ActionError, NotFoundError, ValidationError, type DashboardContext } from "./context";
+import { assertGroupsInOrg, ensureEveryoneGroup } from "./groups";
+import { addLibraryBlocker, allowedFrequencies, planFor, type PlanName } from "./plan";
+import { requireManage, requireMember, requireVerifiedEmail } from "./roles";
+import { parseSourceForm } from "./sources";
+
+/**
+ * Libraries (D2): one connected source each. The source token is encrypted here (D15)
+ * and never selected again by the web app: every read below uses `libraryColumns`, which
+ * exposes only whether a token exists.
+ */
+
+const L = schema.libraries;
+
+/**
+ * The status the dashboard shows: `deleting` whenever a deletion was requested (the marker
+ * no sync can clear, second security review N2), otherwise the stored status.
+ */
+const displayStatus = sql<
+  (typeof L.status.enumValues)[number]
+>`case when ${L.deletionRequestedAt} is not null then 'deleting'::library_status else ${L.status} end`;
+
+export const libraryColumns = {
+  id: L.id,
+  name: L.name,
+  sourceType: L.sourceType,
+  sourceConfig: L.sourceConfig,
+  syncFrequency: L.syncFrequency,
+  status: displayStatus,
+  storedBytes: L.storedBytes,
+  documentCount: L.documentCount,
+  nextSyncAt: L.nextSyncAt,
+  lastSyncedAt: L.lastSyncedAt,
+  lastError: L.lastError,
+  manualSyncAt: L.manualSyncAt,
+  createdAt: L.createdAt,
+  hasCredential: sql<boolean>`${L.credentialCiphertext} is not null`,
+};
+
+const FREQUENCIES: SyncFrequency[] = ["daily", "hourly", "live"];
+
+function inOrg(ctx: DashboardContext, libraryId: string) {
+  return and(eq(L.id, libraryId), eq(L.organizationId, ctx.actor.organizationId));
+}
+
+function validateLibraryName(raw: unknown): string {
+  const name = String(raw ?? "").trim();
+  if (!name) throw new ValidationError({ name: "Enter a name." });
+  if (name.length > 80) throw new ValidationError({ name: "Use 80 characters or fewer." });
+  return name;
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  const e = error as { code?: string; cause?: { code?: string } };
+  return e?.code === "23505" || e?.cause?.code === "23505";
+}
+
+async function activeRuns(ctx: DashboardContext, libraryIds: string[]) {
+  if (libraryIds.length === 0) return new Map<string, "queued" | "running">();
+  const rows = await ctx.db
+    .select({ libraryId: schema.syncRuns.libraryId, status: schema.syncRuns.status })
+    .from(schema.syncRuns)
+    .where(
+      and(
+        eq(schema.syncRuns.organizationId, ctx.actor.organizationId),
+        inArray(schema.syncRuns.libraryId, libraryIds),
+        inArray(schema.syncRuns.status, ["queued", "running"]),
+      ),
+    );
+  return new Map(rows.map((r) => [r.libraryId, r.status as "queued" | "running"]));
+}
+
+// ---------------------------------------------------------------------------
+// Reads
+// ---------------------------------------------------------------------------
+
+/**
+ * Libraries the actor sees: owners and admins see all of them (including ones being
+ * deleted); members see what @shoko/access says they can read.
+ */
+export async function listLibraries(ctx: DashboardContext) {
+  const me = await requireMember(ctx);
+  const where = me.isAdmin
+    ? eq(L.organizationId, ctx.actor.organizationId)
+    : await (async () => {
+        const ids = await readableLibraryIds(ctx.db, {
+          type: "user",
+          id: ctx.actor.userId,
+          organizationId: ctx.actor.organizationId,
+        });
+        return ids.length === 0
+          ? sql`false`
+          : and(eq(L.organizationId, ctx.actor.organizationId), inArray(L.id, ids));
+      })();
+  const rows = await ctx.db
+    .select(libraryColumns)
+    .from(L)
+    .where(where)
+    .orderBy(sql`lower(${L.name})`);
+  const runs = await activeRuns(
+    ctx,
+    rows.map((r) => r.id),
+  );
+  return rows.map((r) => ({ ...r, activeRun: runs.get(r.id) ?? null }));
+}
+
+export type LibraryRow = Awaited<ReturnType<typeof listLibraries>>[number];
+
+/** Null when the library does not exist, is in another organization, or is not readable. */
+export async function getLibrary(ctx: DashboardContext, libraryId: string) {
+  const me = await requireMember(ctx);
+  const rows = await ctx.db.select(libraryColumns).from(L).where(inOrg(ctx, libraryId)).limit(1);
+  const library = rows[0];
+  if (!library) return null;
+  if (!me.isAdmin) {
+    const ids = await readableLibraryIds(ctx.db, {
+      type: "user",
+      id: ctx.actor.userId,
+      organizationId: ctx.actor.organizationId,
+    });
+    if (!ids.includes(libraryId)) return null;
+  }
+  const runs = await ctx.db
+    .select({
+      id: schema.syncRuns.id,
+      trigger: schema.syncRuns.trigger,
+      kind: schema.syncRuns.kind,
+      status: schema.syncRuns.status,
+      documentsSeen: schema.syncRuns.documentsSeen,
+      documentsAdded: schema.syncRuns.documentsAdded,
+      documentsUpdated: schema.syncRuns.documentsUpdated,
+      documentsDeleted: schema.syncRuns.documentsDeleted,
+      documentsSkipped: schema.syncRuns.documentsSkipped,
+      startedAt: schema.syncRuns.startedAt,
+      finishedAt: schema.syncRuns.finishedAt,
+      createdAt: schema.syncRuns.createdAt,
+      error: schema.syncRuns.error,
+    })
+    .from(schema.syncRuns)
+    .where(
+      and(
+        eq(schema.syncRuns.libraryId, libraryId),
+        eq(schema.syncRuns.organizationId, ctx.actor.organizationId),
+      ),
+    )
+    .orderBy(desc(schema.syncRuns.createdAt))
+    .limit(10);
+  const activeRun = runs.find((r) => r.status === "queued" || r.status === "running");
+  return {
+    library: { ...library, activeRun: (activeRun?.status as "queued" | "running") ?? null },
+    runs,
+    canManage: me.can("library.manage"),
+    /** When "Sync now" is allowed again (H2 cooldown), or null when it is allowed now. */
+    nextManualSyncAt: nextManualSyncAt(
+      library.manualSyncAt,
+      await planFor(ctx.db, ctx.actor.organizationId),
+    ),
+  };
+}
+
+/** Owners and admins see every library; a member only one they can read (L4). */
+async function requireVisibleLibrary(ctx: DashboardContext, libraryId: string) {
+  const me = await requireMember(ctx);
+  if (me.isAdmin) return;
+  const ids = await readableLibraryIds(ctx.db, {
+    type: "user",
+    id: ctx.actor.userId,
+    organizationId: ctx.actor.organizationId,
+  });
+  if (!ids.includes(libraryId)) throw new NotFoundError("That library");
+}
+
+/**
+ * Who can read a library, as @shoko/access resolves it for every person and agent in the
+ * organization (D16): nothing here decides access, it only asks.
+ */
+export async function readersOf(ctx: DashboardContext, libraryId: string) {
+  await requireVisibleLibrary(ctx, libraryId);
+  const orgId = ctx.actor.organizationId;
+  const [people, agents, grantedGroups] = await Promise.all([
+    ctx.db
+      .select({
+        userId: schema.users.id,
+        name: schema.users.name,
+        email: schema.users.email,
+        role: schema.members.role,
+      })
+      .from(schema.members)
+      .innerJoin(schema.users, eq(schema.users.id, schema.members.userId))
+      .where(eq(schema.members.organizationId, orgId))
+      .orderBy(sql`lower(${schema.users.name})`),
+    ctx.db
+      .select({
+        id: schema.agentIdentities.id,
+        name: schema.agentIdentities.name,
+        status: schema.agentIdentities.status,
+      })
+      .from(schema.agentIdentities)
+      .where(eq(schema.agentIdentities.organizationId, orgId))
+      .orderBy(sql`lower(${schema.agentIdentities.name})`),
+    ctx.db
+      .select({ groupId: schema.libraryGrants.groupId })
+      .from(schema.libraryGrants)
+      .where(
+        and(
+          eq(schema.libraryGrants.organizationId, orgId),
+          eq(schema.libraryGrants.libraryId, libraryId),
+        ),
+      ),
+  ]);
+
+  const grantedGroupIds = new Set(grantedGroups.map((g) => g.groupId));
+  const memberships = await ctx.db
+    .select({
+      principalType: schema.groupMembers.principalType,
+      principalId: schema.groupMembers.principalId,
+      groupId: schema.groupMembers.groupId,
+      groupName: schema.groups.name,
+    })
+    .from(schema.groupMembers)
+    .innerJoin(
+      schema.groups,
+      and(
+        eq(schema.groups.id, schema.groupMembers.groupId),
+        eq(schema.groups.organizationId, schema.groupMembers.organizationId),
+      ),
+    )
+    .where(eq(schema.groupMembers.organizationId, orgId));
+  // For the "through" column only. The yes/no comes from readableLibraryIds below.
+  const via = (type: "user" | "agent", id: string) =>
+    memberships
+      .filter(
+        (m) => m.principalType === type && m.principalId === id && grantedGroupIds.has(m.groupId),
+      )
+      .map((m) => m.groupName);
+
+  const readablePeople = [];
+  for (const p of people) {
+    const ids = await readableLibraryIds(ctx.db, {
+      type: "user",
+      id: p.userId,
+      organizationId: orgId,
+    });
+    if (!ids.includes(libraryId)) continue;
+    const admin = /\b(owner|admin)\b/.test(p.role);
+    readablePeople.push({ ...p, through: admin ? [] : via("user", p.userId), byRole: admin });
+  }
+  const readableAgents = [];
+  for (const a of agents) {
+    const ids = await readableLibraryIds(ctx.db, {
+      type: "agent",
+      id: a.id,
+      organizationId: orgId,
+    });
+    if (ids.includes(libraryId)) readableAgents.push({ ...a, through: via("agent", a.id) });
+  }
+  return { people: readablePeople, agents: readableAgents };
+}
+
+/** Groups granted this library, and the organization's other groups (to add). */
+export async function libraryGroups(ctx: DashboardContext, libraryId: string) {
+  await requireVisibleLibrary(ctx, libraryId);
+  const all = await ctx.db
+    .select({
+      id: schema.groups.id,
+      name: schema.groups.name,
+      granted: sql<boolean>`exists (select 1 from ${schema.libraryGrants} lg where lg.group_id = "groups"."id" and lg.library_id = ${libraryId})`,
+    })
+    .from(schema.groups)
+    .where(eq(schema.groups.organizationId, ctx.actor.organizationId))
+    .orderBy(sql`lower(${schema.groups.name})`);
+  return { granted: all.filter((g) => g.granted), available: all.filter((g) => !g.granted) };
+}
+
+// ---------------------------------------------------------------------------
+// Writes
+// ---------------------------------------------------------------------------
+
+export interface CreateLibraryInput {
+  sourceType: string;
+  values: Record<string, string | undefined>;
+  credential?: string;
+  name?: string;
+  syncFrequency?: string;
+  /** Existing groups to grant. */
+  groupIds?: string[];
+  /** Grant the "Everyone" group, creating it if needed. */
+  everyone?: boolean;
+}
+
+export async function createLibrary(ctx: DashboardContext, input: CreateLibraryInput) {
+  await requireManage(ctx, "library.manage");
+  await requireVerifiedEmail(ctx);
+  const orgId = ctx.actor.organizationId;
+  const parsed = parseSourceForm(input.sourceType, input.values, input.credential);
+  const name = validateLibraryName(input.name?.trim() || parsed.suggestedName);
+
+  const plan = await planFor(ctx.db, orgId);
+  const frequency = (input.syncFrequency || "daily") as SyncFrequency;
+  if (!FREQUENCIES.includes(frequency))
+    throw new ValidationError({ syncFrequency: "Choose how often to sync." });
+  if (!allowedFrequencies(plan).includes(frequency)) {
+    throw new ValidationError({ syncFrequency: "The free plan syncs once a day." });
+  }
+  const groupIds = await assertGroupsInOrg(ctx, input.groupIds ?? []);
+
+  if (parsed.credential && !ctx.config.tokenEncryption) {
+    throw new ActionError(
+      "This server cannot store tokens yet. Ask whoever runs it to set TOKEN_ENCRYPTION_KEY.",
+    );
+  }
+
+  // A wrong token or an unreachable repository is refused here, with the source's message,
+  // instead of surfacing later as a failed sync.
+  await checkSource(ctx, parsed.type, parsed.sourceConfig, parsed.credential);
+
+  const libraryId = crypto.randomUUID();
+  const encrypted = parsed.credential
+    ? encryptCredential(parsed.credential, libraryId, ctx.config.tokenEncryption!)
+    : null;
+
+  try {
+    await ctx.db.transaction(async (tx) => {
+      // Serialise creates per free allowance (its creator, H2) so two tabs, or two of the
+      // same person's organizations, cannot both pass the free limit.
+      const lockKey = await freePoolKey(tx, orgId);
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`library-create:${lockKey}`}))`);
+      const blocker = await addLibraryBlocker(tx, orgId);
+      if (blocker) throw new ActionError(blocker);
+      if (plan === "free") {
+        // N3: at most 10 new libraries per person per UTC day on the free plan. Counted in
+        // this transaction, so a create that fails gives it back; a deletion does not.
+        // F4: "person" is the creator's address identity, so plus-addresses, Gmail dots and
+        // a deleted and re-created account share the count.
+        const now = new Date();
+        const day = now.toISOString().slice(0, 10);
+        const owner = await freeOwnerOf(
+          tx,
+          orgId,
+          freeIdentityKey(ctx.config.tokenEncryption?.key),
+        );
+        const { allowed } = await consumeCounter(tx, {
+          key: `library-creates:${day}:${owner.key}`,
+          windowMs: 26 * 60 * 60_000,
+          max: FREE_LIBRARY_CREATIONS_PER_DAY,
+          now,
+        });
+        if (!allowed) {
+          throw new ActionError(
+            `The free plan adds up to ${FREE_LIBRARY_CREATIONS_PER_DAY} libraries a day, and you have added that many today (deleted ones count too). Try again after 00:00 UTC.`,
+          );
+        }
+      }
+
+      await tx.insert(L).values({
+        id: libraryId,
+        organizationId: orgId,
+        name,
+        sourceType: parsed.type,
+        sourceConfig: parsed.sourceConfig,
+        credentialCiphertext: encrypted?.ciphertext ?? null,
+        credentialKeyId: encrypted?.keyId ?? null,
+        syncFrequency: frequency,
+        status: "pending",
+        embeddingProvider: ctx.config.embedding.provider,
+        embeddingModel: ctx.config.embedding.model,
+        embeddingDimensions: ctx.config.embedding.dimensions,
+        createdByUserId: ctx.actor.userId,
+      });
+
+      const grants = [...groupIds];
+      if (input.everyone) grants.push(await ensureEveryoneGroup(tx, orgId, ctx.actor.userId));
+      const unique = [...new Set(grants)];
+      if (unique.length > 0) {
+        await tx.insert(schema.libraryGrants).values(
+          unique.map((groupId) => ({
+            organizationId: orgId,
+            groupId,
+            libraryId,
+            grantedByUserId: ctx.actor.userId,
+          })),
+        );
+      }
+      await audit(
+        tx,
+        ctx.actor,
+        "library.create",
+        { type: "library", id: libraryId },
+        {
+          name,
+          sourceType: parsed.type,
+          syncFrequency: frequency,
+          groupIds: unique,
+        },
+      );
+    });
+  } catch (error) {
+    if (isUniqueViolation(error))
+      throw new ValidationError({ name: "A library with that name exists." });
+    throw error;
+  }
+
+  const queued = await queueSync(ctx, libraryId, "initial");
+  return { id: libraryId, queued };
+}
+
+/**
+ * Run the connector's `validate` (D4). Its `ConnectorError` messages are written for the
+ * person adding the source, so they are shown as is, on the token field when the source
+ * takes one. Anything else (Shoko could not reach the source) is a plain retry message.
+ */
+async function checkSource(
+  ctx: DashboardContext,
+  type: SourceType,
+  config: Record<string, unknown>,
+  credential: string | null,
+) {
+  if (!ctx.validateSource) return;
+  try {
+    await ctx.validateSource(type, { config, credential });
+  } catch (error) {
+    if (error instanceof ConnectorError) {
+      if ((error.kind === "auth" || error.kind === "forbidden") && credential !== null) {
+        throw new ValidationError({ credential: error.message });
+      }
+      throw new ActionError(error.message);
+    }
+    throw new ActionError("Shoko could not reach the source to check it. Try again in a minute.");
+  }
+}
+
+/** Enqueue a sync; on failure record a plain error on the library instead of throwing. */
+async function queueSync(
+  ctx: DashboardContext,
+  libraryId: string,
+  trigger: "initial" | "manual",
+): Promise<boolean> {
+  try {
+    // H2: free-plan syncs may go to their own queue (TASKS_QUEUE_FREE).
+    const plan = await planFor(ctx.db, ctx.actor.organizationId);
+    await ctx.jobs.enqueueSync({
+      organizationId: ctx.actor.organizationId,
+      libraryId,
+      trigger,
+      plan,
+    });
+    await ctx.db
+      .update(L)
+      .set({ lastError: null })
+      .where(and(inOrg(ctx, libraryId), sql`${L.lastError} = ${QUEUE_ERROR}`));
+    return true;
+  } catch {
+    await ctx.db.update(L).set({ lastError: QUEUE_ERROR }).where(inOrg(ctx, libraryId));
+    return false;
+  }
+}
+
+export const QUEUE_ERROR = "The sync could not be queued. Use Sync now to try again.";
+
+async function loadForWrite(ctx: DashboardContext, libraryId: string) {
+  const rows = await ctx.db
+    .select({
+      id: L.id,
+      name: L.name,
+      status: displayStatus,
+      sourceType: L.sourceType,
+      sourceConfig: L.sourceConfig,
+      hasCredential: libraryColumns.hasCredential,
+      lastSyncedAt: L.lastSyncedAt,
+    })
+    .from(L)
+    .where(inOrg(ctx, libraryId))
+    .limit(1);
+  const library = rows[0];
+  if (!library) throw new NotFoundError("That library");
+  return library;
+}
+
+export async function syncNow(ctx: DashboardContext, libraryId: string) {
+  await requireManage(ctx, "library.manage");
+  const library = await loadForWrite(ctx, libraryId);
+  if (library.status === "deleting") throw new ActionError("This library is being deleted.");
+  const runs = await activeRuns(ctx, [libraryId]);
+  if (runs.has(libraryId)) throw new ActionError("A sync is already queued or running.");
+  const plan = await planFor(ctx.db, ctx.actor.organizationId);
+  const slot = await claimManualSync(ctx, libraryId, plan);
+  if (!slot.ok) {
+    const per = plan === "paid" ? "every 5 minutes" : "once an hour on the free plan";
+    throw new ActionError(
+      `A library can be synced by hand ${per}. Next possible at ${formatUtc(slot.nextAt)}.`,
+    );
+  }
+  await audit(ctx.db, ctx.actor, "library.sync", { type: "library", id: libraryId });
+  const queued = await queueSync(ctx, libraryId, "manual");
+  if (!queued) {
+    // Give the slot back: nothing was queued.
+    await ctx.db.update(L).set({ manualSyncAt: slot.previous }).where(inOrg(ctx, libraryId));
+    throw new ActionError(QUEUE_ERROR);
+  }
+}
+
+/** Security review H2: how often "Sync now" (or a new token) may start a sync. */
+export const MANUAL_SYNC_COOLDOWN_MS = { free: 60 * 60_000, paid: 5 * 60_000 } as const;
+
+/** When the next manual sync is allowed, or null when it is allowed now. */
+export function nextManualSyncAt(
+  manualSyncAt: Date | null,
+  plan: PlanName,
+  now = Date.now(),
+): Date | null {
+  if (!manualSyncAt) return null;
+  const next = manualSyncAt.getTime() + MANUAL_SYNC_COOLDOWN_MS[plan];
+  return next > now ? new Date(next) : null;
+}
+
+/**
+ * Take the library's manual-sync slot: one conditional update, so two clicks (or two
+ * instances) cannot both pass. Enforced on the server whatever the page shows.
+ */
+async function claimManualSync(
+  ctx: DashboardContext,
+  libraryId: string,
+  plan: PlanName,
+): Promise<{ ok: true; previous: Date | null } | { ok: false; nextAt: Date }> {
+  const now = new Date();
+  const [before] = await ctx.db.select({ at: L.manualSyncAt }).from(L).where(inOrg(ctx, libraryId));
+  const claimed = await ctx.db
+    .update(L)
+    .set({ manualSyncAt: now })
+    .where(
+      and(
+        inOrg(ctx, libraryId),
+        or(
+          isNull(L.manualSyncAt),
+          lt(L.manualSyncAt, new Date(now.getTime() - MANUAL_SYNC_COOLDOWN_MS[plan])),
+        ),
+      ),
+    )
+    .returning({ id: L.id });
+  if (claimed.length > 0) return { ok: true, previous: before?.at ?? null };
+  const [row] = await ctx.db.select({ at: L.manualSyncAt }).from(L).where(inOrg(ctx, libraryId));
+  return {
+    ok: false,
+    nextAt: nextManualSyncAt(row?.at ?? now, plan) ?? new Date(now.getTime() + 60_000),
+  };
+}
+
+function formatUtc(at: Date): string {
+  return `${at.toISOString().slice(11, 16)} UTC`;
+}
+
+export async function updateLibrary(
+  ctx: DashboardContext,
+  libraryId: string,
+  input: { name?: unknown; syncFrequency?: unknown },
+) {
+  await requireManage(ctx, "library.manage");
+  const library = await loadForWrite(ctx, libraryId);
+  if (library.status === "deleting") throw new ActionError("This library is being deleted.");
+  const set: Partial<typeof L.$inferInsert> = {};
+  if (input.name !== undefined) set.name = validateLibraryName(input.name);
+  if (input.syncFrequency !== undefined) {
+    const frequency = String(input.syncFrequency) as SyncFrequency;
+    if (!FREQUENCIES.includes(frequency))
+      throw new ValidationError({ syncFrequency: "Choose how often to sync." });
+    const plan = await planFor(ctx.db, ctx.actor.organizationId);
+    if (!allowedFrequencies(plan).includes(frequency)) {
+      throw new ValidationError({ syncFrequency: "The free plan syncs once a day." });
+    }
+    set.syncFrequency = frequency;
+    if (library.lastSyncedAt) {
+      set.nextSyncAt = new Date(library.lastSyncedAt.getTime() + SYNC_INTERVAL_MS[frequency]);
+    }
+  }
+  if (Object.keys(set).length === 0) return;
+  try {
+    await ctx.db.transaction(async (tx) => {
+      await tx.update(L).set(set).where(inOrg(ctx, libraryId));
+      await audit(
+        tx,
+        ctx.actor,
+        "library.update",
+        { type: "library", id: libraryId },
+        {
+          ...(set.name ? { name: set.name } : {}),
+          ...(set.syncFrequency ? { syncFrequency: set.syncFrequency } : {}),
+        },
+      );
+    });
+  } catch (error) {
+    if (isUniqueViolation(error))
+      throw new ValidationError({ name: "A library with that name exists." });
+    throw error;
+  }
+}
+
+/** Replace the stored source token. The new one is encrypted and never shown again. */
+export async function replaceCredential(ctx: DashboardContext, libraryId: string, raw: unknown) {
+  await requireManage(ctx, "library.manage");
+  const library = await loadForWrite(ctx, libraryId);
+  if (library.status === "deleting") throw new ActionError("This library is being deleted.");
+  if (!library.hasCredential && library.sourceType === "github_public") {
+    throw new ActionError("This source does not use a token.");
+  }
+  const token = String(raw ?? "").trim();
+  if (!token) throw new ValidationError({ credential: "Paste the new token." });
+  if (token.length > 4096 || /\s/.test(token)) {
+    throw new ValidationError({ credential: "That does not look like a token." });
+  }
+  if (!ctx.config.tokenEncryption) {
+    throw new ActionError(
+      "This server cannot store tokens yet. Ask whoever runs it to set TOKEN_ENCRYPTION_KEY.",
+    );
+  }
+  await checkSource(ctx, library.sourceType, library.sourceConfig, token);
+  const encrypted = encryptCredential(token, libraryId, ctx.config.tokenEncryption);
+  await ctx.db.transaction(async (tx) => {
+    await tx
+      .update(L)
+      .set({
+        credentialCiphertext: encrypted.ciphertext,
+        credentialKeyId: encrypted.keyId,
+        lastError: null,
+      })
+      .where(inOrg(ctx, libraryId));
+    await audit(tx, ctx.actor, "library.credential_replace", { type: "library", id: libraryId });
+  });
+  // Sync with the new token so a bad one shows up quickly, unless a manual sync ran
+  // recently (the same cooldown as Sync now, H2); then the next scheduled sync uses it.
+  const runs = await activeRuns(ctx, [libraryId]);
+  if (runs.has(libraryId)) return;
+  const plan = await planFor(ctx.db, ctx.actor.organizationId);
+  if ((await claimManualSync(ctx, libraryId, plan)).ok) {
+    await queueSync(ctx, libraryId, "manual");
+  }
+}
+
+/**
+ * Typed-confirmation delete: mark the library as deleting (agents stop seeing it at once,
+ * D16) and ask the worker to drop its index and rows.
+ */
+export async function deleteLibrary(
+  ctx: DashboardContext,
+  libraryId: string,
+  confirmation: unknown,
+) {
+  await requireManage(ctx, "library.manage");
+  const library = await loadForWrite(ctx, libraryId);
+  if (String(confirmation ?? "").trim() !== library.name) {
+    throw new ValidationError({ confirmation: "Type the library name exactly." });
+  }
+  await ctx.db.transaction(async (tx) => {
+    // The marker is what access checks, the worker and the tick read; a running sync never
+    // writes it (N2). The first request's time is kept.
+    await tx
+      .update(L)
+      .set({
+        status: "deleting",
+        deletionRequestedAt: sql`coalesce(${L.deletionRequestedAt}, now())`,
+      })
+      .where(inOrg(ctx, libraryId));
+    await audit(
+      tx,
+      ctx.actor,
+      "library.delete",
+      { type: "library", id: libraryId },
+      { name: library.name },
+    );
+  });
+  try {
+    await ctx.jobs.enqueueLibraryDeletion({ organizationId: ctx.actor.organizationId, libraryId });
+  } catch {
+    throw new ActionError(
+      "The library is hidden from agents, but its index could not be queued for deletion. Try again from its page.",
+    );
+  }
+}
+
+/** For a library stuck in "deleting": ask the worker again. */
+export async function retryDeletion(ctx: DashboardContext, libraryId: string) {
+  await requireManage(ctx, "library.manage");
+  const library = await loadForWrite(ctx, libraryId);
+  if (library.status !== "deleting") throw new ActionError("This library is not being deleted.");
+  await audit(ctx.db, ctx.actor, "library.delete_retry", { type: "library", id: libraryId });
+  try {
+    await ctx.jobs.enqueueLibraryDeletion({ organizationId: ctx.actor.organizationId, libraryId });
+  } catch {
+    throw new ActionError("The deletion could not be queued. Try again in a minute.");
+  }
+}

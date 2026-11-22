@@ -1,0 +1,37 @@
+{
+  "name": "@shoko/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev --port 3100",
+    "build": "next build",
+    "start": "next start --port 3100",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@better-auth/oauth-provider": "1.7.27",
+    "@shoko/access": "workspace:*",
+    "@shoko/auth": "workspace:*",
+    "@shoko/billing": "workspace:*",
+    "@shoko/config": "workspace:*",
+    "@shoko/connectors": "workspace:*",
+    "@shoko/db": "workspace:*",
+    "@shoko/jobs": "workspace:*",
+    "@shoko/ui": "workspace:*",
+    "better-auth": "1.7.27",
+    "drizzle-orm": "0.45.4",
+    "marked": "18.2.1",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "server-only": "^0.0.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "tailwindcss": "4.3.5"
+  }
+}

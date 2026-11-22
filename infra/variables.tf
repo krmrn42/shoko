@@ -1,0 +1,180 @@
+variable "project_id" {
+  type    = string
+  default = "stillshoko"
+}
+
+variable "project_number" {
+  type    = string
+  default = "671821410117"
+}
+
+variable "region" {
+  type    = string
+  default = "us-central1"
+}
+
+variable "billing_account" {
+  type    = string
+  default = "019291-2CC1C9-145786"
+}
+
+variable "github_repository" {
+  description = "owner/name allowed to deploy through Workload Identity Federation."
+  type        = string
+  default     = "krmrn42/shoko"
+}
+
+variable "github_repository_id" {
+  description = "Numeric id of github_repository (gh api repos/<owner>/<name> --jq .id); WIF accepts only this id."
+  type        = string
+  default     = "1467317431"
+}
+
+variable "budget_usd" {
+  type    = number
+  default = 5
+}
+
+# ---- Cloud Run (services.tf) ----
+
+variable "deploy_services" {
+  description = "Create the Cloud Run services and the Scheduler job. true since the first deploy (2026-11-22); false DESTROYS them."
+  type        = bool
+  default     = true
+}
+
+# Image tags are the git short SHA. No default on purpose: deploy with
+# infra/deploy.sh, which passes the tag it built (a plan without tags fails fast).
+variable "web_image_tag" {
+  type    = string
+  default = ""
+}
+
+variable "mcp_image_tag" {
+  type    = string
+  default = ""
+}
+
+variable "worker_image_tag" {
+  type    = string
+  default = ""
+}
+
+variable "web_public_url" {
+  description = "Empty = the deterministic run.app URL. Custom domain: https://stillshoko.com (breaking change for connected clients, see kb/infra.md)."
+  type        = string
+  default     = ""
+}
+
+variable "mcp_public_url" {
+  description = "Empty = the deterministic run.app URL. Custom domain: https://mcp.stillshoko.com (changes the token audience, see kb/infra.md)."
+  type        = string
+  default     = ""
+}
+
+variable "optional_secrets_ready" {
+  description = "Optional secret ids that have an enabled version and are mounted. Cloud Run fails to deploy a reference to a secret with no version."
+  type        = set(string)
+  default     = ["turbopuffer-api-key", "voyage-api-key"]
+}
+
+variable "embedding_provider" {
+  description = "voyage, or vertex (fallback, ADC). D13."
+  type        = string
+  default     = "voyage"
+}
+
+variable "turbopuffer_region" {
+  type    = string
+  default = "gcp-us-central1"
+}
+
+variable "turbopuffer_namespace_prefix" {
+  description = "Prefix of every library namespace (I5). Production is lib_; changing it orphans every existing namespace."
+  type        = string
+  default     = "lib_"
+}
+
+variable "trusted_proxy_hops" {
+  description = "TRUSTED_PROXY_HOPS on web (L6): proxies that append to X-Forwarded-For after Google's front end. 0 while Cloud Run is reached directly; 1 behind one load balancer or Cloudflare."
+  type        = number
+  default     = 0
+}
+
+variable "free_daily_embed_bytes" {
+  description = "FREE_DAILY_EMBED_BYTES on the worker (H2): bytes all free-plan libraries together may embed per UTC day before free syncs pause until midnight. Decimal bytes."
+  type        = number
+  default     = 200000000
+}
+
+variable "stripe_price_id" {
+  description = "STRIPE_PRICE_ID on web, from `pnpm stripe:setup` (kb/owner-actions.md). Empty = not set. Billing turns on only when the price, stripe-secret-key and stripe-webhook-secret are all present."
+  type        = string
+  default     = ""
+}
+
+variable "stripe_portal_configuration_id" {
+  description = "STRIPE_PORTAL_CONFIGURATION_ID on web, from `pnpm stripe:setup`. Empty = Stripe's default portal configuration."
+  type        = string
+  default     = ""
+}
+
+variable "stripe_automatic_tax" {
+  description = "STRIPE_AUTOMATIC_TAX on web: Stripe Tax in Checkout. Off until the owner has registered for tax (D18)."
+  type        = bool
+  default     = false
+}
+
+variable "email_from" {
+  description = "Sender for Resend. The domain must be verified in Resend (stillshoko.com is)."
+  type        = string
+  default     = "Shoko <hello@stillshoko.com>"
+}
+
+variable "worker_tick_path" {
+  description = "Worker endpoint the Scheduler job calls every 5 minutes."
+  type        = string
+  default     = "/internal/tick"
+}
+
+variable "worker_tick_paused" {
+  description = "Pause the Scheduler tick (scheduled syncs, lost-run recovery, re-sent deletions)."
+  type        = bool
+  default     = false
+}
+
+# The Voyage account has no payment method yet, so Voyage allows 3 requests and 10,000
+# tokens per minute. The worker paces its document embeddings to this. Once a payment method
+# is added, set both to null (kb/owner-actions.md).
+variable "voyage_requests_per_minute" {
+  description = "VOYAGE_REQUESTS_PER_MINUTE on the worker; null = no client-side limit."
+  type        = number
+  default     = 3
+  nullable    = true
+}
+
+variable "voyage_tokens_per_minute" {
+  description = "VOYAGE_TOKENS_PER_MINUTE on the worker; null = no client-side limit."
+  type        = number
+  default     = 10000
+  nullable    = true
+}
+
+variable "secret_generation" {
+  description = "Bump after adding a new secret version: rolls new revisions of all services, which read `latest` at start."
+  type        = number
+  default     = 1
+}
+
+# ---- Custom domain (domains.tf, D19) ----
+
+variable "domain" {
+  type    = string
+  default = "stillshoko.com"
+}
+
+variable "domain_mappings_enabled" {
+  description = "Create Cloud Run domain mappings for the apex, www and mcp. Needs the domain verified for the Google account running Terraform first (kb/infra.md)."
+  type        = bool
+  default     = false
+}

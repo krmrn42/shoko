@@ -1,0 +1,318 @@
+import { createHash } from "node:crypto";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createDb } from "../src/client";
+import { migrationsFolder } from "../src/migrate";
+import { TEST_DATABASE_URL } from "../src/testing";
+
+/**
+ * The migration chain on real Postgres.
+ *
+ * Production has applied 0000_init through 0005_billing. Those files must never change
+ * (drizzle records each file's sha256), later migrations must sort after them, and a
+ * database migrated in two steps (through 0002, then to head) must end with exactly the
+ * schema of a fresh one. The security migration's backfill must attribute existing
+ * organizations to their oldest owner, and 0006 must give a signing key minted before
+ * rotation was configured an expiry.
+ */
+
+/** sha256 of the SQL files production applied (drizzle.__drizzle_migrations.hash). */
+const APPLIED_IN_PRODUCTION: Record<string, string> = {
+  "0000_init": "3c60f478d35b22b3771ff07f8eea039a0a00940f2a435e7fc1c8504eb51db65f",
+  "0001_ingestion_manifest": "cfc73192c372d0d6257eba98ce4ef8ad46f612dcc3f27f828bff60bac3bb41aa",
+  "0002_release_fixes": "a4e3eb511f53ee204ed20bdb0da58576b6cbb2ab22aa0235ded1c78089464726",
+  // Applied on 2026-11-22 with the build/launch deploy.
+  "0003_incremental_sync": "911c89a973185cf44ea3a88d29b817816c309d395045e2b38b13fb436a49f650",
+  "0004_security_review": "8729fa8f44d5bda746084b0bdf4bb0716645adc714d016e38161d3e3db923f23",
+  "0005_billing": "df54ebd3a6d8e459446a51a0e90c48d3644d2cc53442f3dd481cd5c32f95334e",
+  // Applied in production with the launch deploy that followed (launch head 560557c).
+  "0006_jwks_expiry": "5e4aaa50277d9a8caeabf7ae273a20739ab758ddf39ac9a458843c6fb352ab65",
+  // Applied in production with the second security review's deploy (0863cc6; still the
+  // files of the running commit cb96f5d).
+  "0007_sec2_sync_engine": "f2165ce50e73bd452c7f436169a32d9126731c70169d896f5d5864f1a925b14f",
+  "0008_billing_credit_control": "aa1d8aa1310008f431721fbeb053dc4722e088e0843e8eeb30394b3d0ed6f0d1",
+  "0009_no_unverified_sessions": "d77dc6d355aeee832fc0115367380fa1beb90006c334407372e593917fc125da",
+};
+
+interface Journal {
+  entries: Array<{ idx: number; when: number; tag: string }>;
+}
+
+const journal = (): Journal =>
+  JSON.parse(readFileSync(path.join(migrationsFolder, "meta/_journal.json"), "utf8"));
+const fileHash = (tag: string) =>
+  createHash("sha256")
+    .update(readFileSync(path.join(migrationsFolder, `${tag}.sql`)).toString())
+    .digest("hex");
+
+const base = new URL(TEST_DATABASE_URL);
+const dbName = (suffix: string) => `${base.pathname.slice(1)}_${suffix}`;
+const urlFor = (name: string) => {
+  const u = new URL(TEST_DATABASE_URL);
+  u.pathname = `/${name}`;
+  return u.toString();
+};
+
+async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+  const c = new pg.Client({ connectionString: TEST_DATABASE_URL });
+  await c.connect();
+  try {
+    return await fn(c);
+  } finally {
+    await c.end();
+  }
+}
+
+async function recreate(name: string) {
+  await admin(async (c) => {
+    await c.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    await c.query(`CREATE DATABASE "${name}"`);
+  });
+}
+
+async function migrateTo(url: string, folder: string) {
+  const db = createDb({ url, max: 1 });
+  try {
+    await migrate(db, { migrationsFolder: folder });
+  } finally {
+    await db.$client.end();
+  }
+}
+
+/** A copy of the migrations folder that stops after `lastTag`. */
+function folderThrough(lastTag: string): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "shoko-migrations-"));
+  cpSync(migrationsFolder, dir, { recursive: true });
+  const j = journal();
+  const end = j.entries.findIndex((e) => e.tag === lastTag);
+  expect(end).toBeGreaterThanOrEqual(0);
+  j.entries = j.entries.slice(0, end + 1);
+  writeFileSync(path.join(dir, "meta/_journal.json"), JSON.stringify(j));
+  return dir;
+}
+
+/** Everything that makes up the public schema, as sorted text lines. */
+async function schemaOf(url: string): Promise<string[]> {
+  const c = new pg.Client({ connectionString: url });
+  await c.connect();
+  try {
+    const q = async (sql: string) => (await c.query<{ line: string }>(sql)).rows.map((r) => r.line);
+    const lines = [
+      ...(await q(`SELECT format('column %s.%s %s %s null=%s default=%s', table_name, column_name,
+                    data_type, udt_name, is_nullable, coalesce(column_default, '-')) AS line
+                     FROM information_schema.columns WHERE table_schema = 'public'`)),
+      ...(await q(`SELECT format('generated %s.%s %s', table_name, column_name,
+                    coalesce(generation_expression, '-')) AS line
+                     FROM information_schema.columns
+                    WHERE table_schema = 'public' AND is_generated = 'ALWAYS'`)),
+      ...(await q(`SELECT format('constraint %s %s %s', conrelid::regclass, conname,
+                    pg_get_constraintdef(oid)) AS line
+                     FROM pg_constraint WHERE connamespace = 'public'::regnamespace`)),
+      ...(await q(`SELECT format('index %s', indexdef) AS line FROM pg_indexes
+                    WHERE schemaname = 'public'`)),
+      ...(await q(`SELECT format('enum %s %s', t.typname,
+                    string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder)) AS line
+                     FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
+                    WHERE t.typnamespace = 'public'::regnamespace GROUP BY t.typname`)),
+    ];
+    return lines.sort();
+  } finally {
+    await c.end();
+  }
+}
+
+describe("migration chain", () => {
+  const fresh = dbName("mig_fresh");
+  const step = dbName("mig_step");
+  const step6 = dbName("mig_step6");
+  const tmpDirs: string[] = [];
+
+  beforeAll(async () => {
+    await recreate(fresh);
+    await recreate(step);
+    await recreate(step6);
+  });
+  afterAll(async () => {
+    for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
+    await admin(async (c) => {
+      await c.query(`DROP DATABASE IF EXISTS "${fresh}" WITH (FORCE)`);
+      await c.query(`DROP DATABASE IF EXISTS "${step}" WITH (FORCE)`);
+      await c.query(`DROP DATABASE IF EXISTS "${step6}" WITH (FORCE)`);
+    });
+  });
+
+  it("keeps the migrations production applied byte for byte, and sorts new ones after them", () => {
+    const entries = journal().entries;
+    expect(entries.map((e) => e.tag)).toEqual([
+      "0000_init",
+      "0001_ingestion_manifest",
+      "0002_release_fixes",
+      "0003_incremental_sync",
+      "0004_security_review",
+      "0005_billing",
+      "0006_jwks_expiry",
+      "0007_sec2_sync_engine",
+      "0008_billing_credit_control",
+      "0009_no_unverified_sessions",
+      "0010_activation",
+      "0011_signup_proofs",
+      "0012_billing_credit_reset",
+    ]);
+    for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
+      expect(fileHash(tag), tag).toBe(hash);
+    }
+    // drizzle applies a migration only when its `when` is later than the last applied one.
+    for (let i = 1; i < entries.length; i++) {
+      expect(entries[i]!.when).toBeGreaterThan(entries[i - 1]!.when);
+      expect(entries[i]!.idx).toBe(i);
+    }
+  });
+
+  it("ends with the same schema fresh and in two steps, and backfills organization_states", async () => {
+    await migrateTo(urlFor(fresh), migrationsFolder);
+
+    // Production today: migrated through 0002_release_fixes, with data in it.
+    const through0002 = folderThrough("0002_release_fixes");
+    tmpDirs.push(through0002);
+    await migrateTo(urlFor(step), through0002);
+    const c = new pg.Client({ connectionString: urlFor(step) });
+    await c.connect();
+    try {
+      const at = (minutes: number) => new Date(Date.UTC(2026, 10, 22, 9, minutes));
+      for (const id of ["u-first-owner", "u-second-owner", "u-admin", "u-member"]) {
+        await c.query(
+          `INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+           VALUES ($1, $1, $1 || '@example.test', true, now(), now())`,
+          [id],
+        );
+      }
+      for (const id of ["org-a", "org-b", "org-ownerless"]) {
+        await c.query(
+          `INSERT INTO organizations (id, name, slug, created_at) VALUES ($1, $1, $1, now())`,
+          [id],
+        );
+      }
+      const member = (id: string, org: string, user: string, role: string, minute: number) =>
+        c.query(
+          `INSERT INTO members (id, organization_id, user_id, role, created_at)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [id, org, user, role, at(minute)],
+        );
+      // org-a: the admin joined first, then two owners; the oldest owner is the creator.
+      await member("m1", "org-a", "u-admin", "admin", 1);
+      await member("m2", "org-a", "u-first-owner", "owner", 2);
+      await member("m3", "org-a", "u-second-owner", "owner", 3);
+      await member("m4", "org-b", "u-second-owner", "owner", 4);
+      await member("m5", "org-b", "u-member", "member", 5);
+      await member("m6", "org-ownerless", "u-member", "member", 6);
+      const { rows: tables } = await c.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM information_schema.tables
+          WHERE table_schema = 'public' AND table_name = 'libraries'`,
+      );
+      expect(tables[0]!.n).toBe(1);
+      await c.query(
+        `INSERT INTO libraries (id, organization_id, name, source_type, source_config, status,
+                                stored_bytes, embedding_provider, embedding_model)
+         VALUES ('lib-1', 'org-a', 'docs', 'github_public', '{"repo":"o/r"}', 'limit_reached', 5,
+                 'fake', 'fake'),
+                ('lib-2', 'org-b', 'going', 'github_public', '{"repo":"o/r"}', 'deleting', 0,
+                 'fake', 'fake')`,
+      );
+      // Production's signing key was minted before rotation was configured: no expiry.
+      // A key minted after it keeps the expiry Better Auth gave it.
+      await c.query(
+        `INSERT INTO jwkss (id, public_key, private_key, created_at, expires_at) VALUES
+           ('key-legacy', 'pub', 'priv', '2026-11-22 08:45:05', NULL),
+           ('key-rotating', 'pub', 'priv', '2026-11-22 09:00:00', '2027-01-01 00:00:00')`,
+      );
+    } finally {
+      await c.end();
+    }
+
+    await migrateTo(urlFor(step), migrationsFolder);
+
+    expect(await schemaOf(urlFor(step))).toEqual(await schemaOf(urlFor(fresh)));
+
+    const after = new pg.Client({ connectionString: urlFor(step) });
+    await after.connect();
+    try {
+      const { rows } = await after.query<{ organization_id: string; created_by_user_id: string }>(
+        `SELECT organization_id, created_by_user_id FROM organization_states
+          ORDER BY organization_id`,
+      );
+      expect(rows).toEqual([
+        { organization_id: "org-a", created_by_user_id: "u-first-owner" },
+        { organization_id: "org-b", created_by_user_id: "u-second-owner" },
+        { organization_id: "org-ownerless", created_by_user_id: null },
+      ]);
+      const { rows: libs } = await after.query(
+        `SELECT id, status, stored_bytes::int AS bytes, manual_sync_at,
+                deletion_requested_at IS NOT NULL AS marked
+           FROM libraries ORDER BY id`,
+      );
+      // 0007 (second security review N2): a library being deleted gets the deletion marker.
+      expect(libs).toEqual([
+        { id: "lib-1", status: "limit_reached", bytes: 5, manual_sync_at: null, marked: false },
+        { id: "lib-2", status: "deleting", bytes: 0, manual_sync_at: null, marked: true },
+      ]);
+      const { rows: keys } = await after.query(
+        `SELECT id, to_char(expires_at, 'YYYY-MM-DD HH24:MI:SS') AS expires FROM jwkss ORDER BY id`,
+      );
+      expect(keys).toEqual([
+        { id: "key-legacy", expires: "2027-02-20 08:45:05" },
+        { id: "key-rotating", expires: "2027-01-01 00:00:00" },
+      ]);
+      const { rows: applied } = await after.query<{ hash: string }>(
+        `SELECT hash FROM drizzle.__drizzle_migrations ORDER BY created_at`,
+      );
+      expect(applied.map((a) => a.hash)).toEqual(journal().entries.map((e) => fileHash(e.tag)));
+      // Migrating again changes nothing.
+      await migrateTo(urlFor(step), migrationsFolder);
+      const { rows: again } = await after.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations`,
+      );
+      expect(again[0]!.n).toBe(journal().entries.length);
+    } finally {
+      await after.end();
+    }
+  });
+
+  it("from production today (through 0006) ends with the fresh schema, and ends unverified sessions (0009)", async () => {
+    await migrateTo(urlFor(fresh), migrationsFolder);
+    const through0006 = folderThrough("0006_jwks_expiry");
+    tmpDirs.push(through0006);
+    await migrateTo(urlFor(step6), through0006);
+    const c = new pg.Client({ connectionString: urlFor(step6) });
+    await c.connect();
+    try {
+      await c.query(
+        `INSERT INTO users (id, name, email, email_verified, created_at, updated_at) VALUES
+           ('u-verified', 'V', 'v@example.test', true, now(), now()),
+           ('u-pending', 'P', 'p@example.test', false, now(), now())`,
+      );
+      await c.query(
+        `INSERT INTO sessions (id, token, user_id, expires_at, created_at, updated_at) VALUES
+           ('s-verified', 't-verified', 'u-verified', now() + interval '1 day', now(), now()),
+           ('s-pending', 't-pending', 'u-pending', now() + interval '1 day', now(), now())`,
+      );
+    } finally {
+      await c.end();
+    }
+
+    await migrateTo(urlFor(step6), migrationsFolder);
+    expect(await schemaOf(urlFor(step6))).toEqual(await schemaOf(urlFor(fresh)));
+
+    const after = new pg.Client({ connectionString: urlFor(step6) });
+    await after.connect();
+    try {
+      const { rows } = await after.query(`SELECT id FROM sessions ORDER BY id`);
+      expect(rows).toEqual([{ id: "s-verified" }]);
+    } finally {
+      await after.end();
+    }
+  });
+});
