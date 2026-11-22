@@ -2,7 +2,7 @@
 
 Overall status: **NOT COMPLETE.** Production runs `build/launch` with both security reviews' fixes (deployed and verified on the run.app URLs on 2026-11-22, `cb96f5d3ac0a`; billing without Stripe, everyone on the free plan). The pull request "Shoko MVP" (`build/launch` into `main`) waits for the owner. Launch requirements still open, in the order they block (the runbook is [launch-checklist.md](launch-checklist.md)):
 
-1. Custom domain: verify `stillshoko.com` for the Terraform account, DNS records, certificates, URL switch. Owner (actions 1c, 1b), then the switch (owner or an agent with the owner's go-ahead).
+1. Custom domain: ✅ DNS records in Route 53 (2026-11-22 17:09 UTC). ❌ Verify `stillshoko.com` for the Terraform account (owner action 1c; an agent's Site Verification API attempt lacked the scope), then mappings, certificates and the URL switch (an agent can do these with the owner's go-ahead).
 2. GitHub token for public repositories. Owner (action 10).
 3. Voyage payment method, then remove the client-side cap. Owner (action 11). Until then a mid-sized repository takes an hour or more and large or dense documents are deferred.
 4. GitHub `production` environment and branch protection on `main` (security review N12). Owner (action 13).
@@ -25,9 +25,9 @@ Labels: ✅ Done, 🚧 In progress, ❌ Not started.
 | 3d | Marketing site, docs for humans and agents, legal pages | 🚧 In progress | ✅ Docs, pricing, terms, privacy and security pages match the product. ❌ Legal pages are drafts (owner action 8); the subprocessors page still carries a `[TODO owner]` note |
 | 3e | Password reset | ✅ Done | Round trip with "Disconnect all agents and revoke keys" verified in production on 2026-11-22 |
 | 4 | Billing: plans, limits, usage metering, Stripe | 🚧 In progress | ✅ Free plan with per-person allowance, 3-organization limit and 10 libraries a day verified in production. ✅ Built and tested: paid plan, $5 minimum up front, spending-limit tiers, non-payment timeline (second review N7 to N9, I-7). ❌ Stripe not configured in production (owner actions 6, 12); no paid path has run against Stripe beyond the setup script in test mode |
-| 5 | Deploy: images, Cloud Run services, tasks, scheduler, secrets | 🚧 In progress | ✅ Deployed 2026-11-22 (`cb96f5d3ac0a`, migrations 0000 to 0009, worker ingress internal, WIF pinned to the repository id, Vertex role removed; plan clean). ❌ Custom domain (owner actions 1b, 1c), GitHub deploy workflow never run (owner action 13 and the merge to `main`), GitHub token (owner action 10), Voyage payment method (owner action 11) |
+| 5 | Deploy: images, Cloud Run services, tasks, scheduler, secrets | 🚧 In progress | ✅ Deployed 2026-11-22 (`cb96f5d3ac0a`, migrations 0000 to 0009, worker ingress internal, WIF pinned to the repository id, Vertex role removed; plan clean). ❌ Custom domain (DNS records ✅ added; verification, owner action 1c, blocks the mappings), GitHub deploy workflow never run (owner action 13 and the merge to `main`), GitHub token (owner action 10), Voyage payment method (owner action 11) |
 | 6 | Verification: end-to-end test, security review, real MCP client connect | 🚧 In progress | ✅ Production verification of the second review's fixes on 2026-11-22 ([infra.md](infra.md), "Verified on 2026-11-22 (security review 2)"; [security-review.md](security-review.md) per finding). ❌ Not verified on a deployment: Stripe (N7, N8, N9, I-7), the custom domain, connectors other than public GitHub, an independent re-review of the deployment |
-| 7 | Domain, email, launch listings | ❌ Not started | Email (Resend) works in production; domain and listings need owner actions |
+| 7 | Domain, email, launch listings | 🚧 In progress | ✅ Email (Resend) works in production. ✅ Route 53 records for the apex, `www` and `mcp` (2026-11-22). ❌ Domain verification (owner action 1c), mappings, certificates, URL switch. ❌ Listings |
 
 Definition of ready to launch:
 
