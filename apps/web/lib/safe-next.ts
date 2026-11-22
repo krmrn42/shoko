@@ -6,6 +6,7 @@
  * parser browsers use, must stay on that origin, and may not contain a backslash or any
  * control character (raw or percent-encoded) at all.
  */
+// eslint-disable-next-line no-control-regex -- matching control characters is the point
 const FORBIDDEN = /[\\\u0000-\u001f\u007f]/;
 const FORBIDDEN_ENCODED = /%(?:5c|[01][0-9a-f]|7f)/i;
 
