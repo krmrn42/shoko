@@ -207,5 +207,15 @@ export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
         if (!isNotFound(error)) throw error;
       }
     },
+
+    async libraryExists(libraryId) {
+      try {
+        await client.namespace(namespaceForLibrary(libraryId, prefix)).metadata();
+        return true;
+      } catch (error) {
+        if (isNotFound(error)) return false;
+        throw error;
+      }
+    },
   };
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { and, count, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { MAX_FILE_BYTES, recordIngestedBytes, SYNC_INTERVAL_MS } from "@shoko/billing";
 import type { Logger } from "@shoko/config/logger";
@@ -47,7 +48,12 @@ import { effectiveFrequency, loadLimits, type OrgLimits } from "./limits";
  *
  * When the time budget runs out the cursor is saved, the lease released and the next slice
  * enqueued. Safe under retries and duplicate deliveries:
- * - a lease (`libraries.locked_until`) stops two slices of one library running at once;
+ * - a lease (`libraries.locked_until` with the holder's `lock_token`) stops two slices of one
+ *   library running at once; it is renewed, conditionally on the token, right before every
+ *   index write, so a slice that outlived its lease or whose library is being deleted
+ *   writes nothing more (second security review N2, I-5);
+ * - the library row's status and totals are only written while no deletion was requested
+ *   (`deletion_requested_at` is null), so a sync can never undo a deletion;
  * - a continuation names its slice number, and a slice already completed is not re-run;
  * - every step is idempotent: re-listing a page re-diffs it, and documents handled earlier
  *   in the run compare equal and are skipped.
@@ -207,34 +213,47 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
   const { db } = deps;
   const L = schema.libraries;
 
-  // 1. Lease.
+  // 1. Lease, with a token of its own: every later write of this slice checks it.
   let leaseUntil = new Date(startedAt + leaseMs);
+  const lockToken = randomUUID();
   const [library] = await db
     .update(L)
-    .set({ lockedUntil: leaseUntil })
+    .set({ lockedUntil: leaseUntil, lockToken })
     .where(
       and(
         eq(L.id, req.libraryId),
         eq(L.organizationId, req.organizationId),
-        ne(L.status, "deleting"),
+        isNull(L.deletionRequestedAt),
         or(isNull(L.lockedUntil), lt(L.lockedUntil, new Date(startedAt))),
       ),
     )
     .returning();
   if (!library) {
     const [exists] = await db
-      .select({ status: L.status })
+      .select({ deletionRequestedAt: L.deletionRequestedAt })
       .from(L)
       .where(and(eq(L.id, req.libraryId), eq(L.organizationId, req.organizationId)));
-    if (!exists || exists.status === "deleting") return { outcome: "gone" };
+    if (!exists || exists.deletionRequestedAt) return { outcome: "gone" };
     return { outcome: "locked" };
   }
 
+  /** This slice still holds the lease (nobody took it after it expired). */
+  const mine = () =>
+    and(eq(L.id, library.id), eq(L.lockToken, lockToken), eq(L.lockedUntil, leaseUntil));
+  /**
+   * Let go of the lease. `set` (status, totals, schedule) is written only while no deletion
+   * was requested: a library being deleted keeps its `deleting` state whatever this slice
+   * found (N2).
+   */
   const release = async (set: Partial<typeof L.$inferInsert> = {}) => {
-    await db
+    const done = await db
       .update(L)
-      .set({ ...set, lockedUntil: null })
-      .where(and(eq(L.id, library.id), eq(L.lockedUntil, leaseUntil)));
+      .set({ ...set, lockedUntil: null, lockToken: null })
+      .where(and(mine(), isNull(L.deletionRequestedAt)))
+      .returning({ id: L.id });
+    if (!done.length) {
+      await db.update(L).set({ lockedUntil: null, lockToken: null }).where(mine());
+    }
   };
 
   // 2. Run.
@@ -291,7 +310,10 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     })
     .where(eq(schema.syncRuns.id, runId));
   if (library.status !== "syncing") {
-    await db.update(L).set({ status: "syncing" }).where(eq(L.id, library.id));
+    await db
+      .update(L)
+      .set({ status: "syncing" })
+      .where(and(mine(), isNull(L.deletionRequestedAt)));
   }
 
   /** Persist counters and cursor; mark the slice as completed. */
@@ -350,6 +372,30 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     return { outcome: "failed" as const, runId, error: message };
   };
 
+  /**
+   * Renew the lease, only while this slice still holds it and no deletion was requested.
+   * Called after every page and batch and right before every index write (N2, I-5), so a
+   * slice that lost its lease or whose library is being deleted stops before it writes.
+   */
+  const guard = async () => {
+    const next = new Date(now() + leaseMs);
+    const [row] = await db
+      .update(L)
+      .set({ lockedUntil: next })
+      .where(and(mine(), isNull(L.deletionRequestedAt)))
+      .returning({ id: L.id });
+    if (row) {
+      leaseUntil = next;
+      return;
+    }
+    const [current] = await db
+      .select({ deletionRequestedAt: L.deletionRequestedAt })
+      .from(L)
+      .where(eq(L.id, library.id));
+    if (!current || current.deletionRequestedAt) throw new StopSlice("gone");
+    throw new StopSlice("lease_lost");
+  };
+
   try {
     // 3. Limits, credential, connector.
     limits = await loadLimits(db, library.organizationId, library.id);
@@ -374,6 +420,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
         if (indexed === 0) {
           // Nothing recorded as indexed: drop any rows a crashed attempt left behind, so
           // the namespace holds only the new model's vectors, then stamp the library.
+          await guard();
           await deps.index.deleteLibrary(library.id);
           await db
             .update(L)
@@ -382,7 +429,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
               embeddingModel: current.model,
               embeddingDimensions: current.dimensions,
             })
-            .where(eq(L.id, library.id));
+            .where(and(mine(), isNull(L.deletionRequestedAt)));
           log.info("library stamped with embedding model", { ...current, was: recorded });
         } else if (!deps.embedding.canEmbed(recorded)) {
           return await fail(
@@ -436,17 +483,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       deadline: startedAt + deps.sliceBudgetMs,
       now,
       isDelta: () => state.kind === "delta",
-      heartbeat: async () => {
-        const next = new Date(now() + leaseMs);
-        const [row] = await db
-          .update(L)
-          .set({ lockedUntil: next })
-          .where(and(eq(L.id, library.id), eq(L.lockedUntil, leaseUntil)))
-          .returning({ status: L.status });
-        if (!row) throw new StopSlice("lease_lost");
-        leaseUntil = next;
-        if (row.status === "deleting") throw new StopSlice("gone");
-      },
+      heartbeat: guard,
     };
 
     /** Turn this run into a full one (decided, or a delta the connector could not do). */
@@ -580,6 +617,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       }
       for (let i = 0; i < stale.length; i += 500) {
         const ids = stale.slice(i, i + 500).map((s) => s.sourceId);
+        await guard();
         await deps.index.deleteDocuments(library.id, ids);
         await db
           .delete(schema.documents)
@@ -634,12 +672,23 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       if (error.reason === "free_budget") {
         return await fail(FREE_BUDGET_PAUSED, { at: new Date(now() + error.retryAfterMs) });
       }
-      if (error.reason === "gone" || error.reason === "lease_lost") {
-        await checkpoint({}, false);
-        // Being deleted: let go of the lease at once so the deletion can proceed.
-        if (error.reason === "gone") await release();
+      if (error.reason === "gone") {
+        // Being deleted: end the run and let go of the lease at once so the deletion can
+        // proceed. Nothing on the library row changes (N2).
+        await checkpoint({
+          status: "cancelled",
+          error: "The library is being deleted.",
+          finishedAt: new Date(now()),
+        });
+        await release();
         log.info("slice stopped", { reason: error.reason });
-        return error.reason === "gone" ? { outcome: "gone" } : { outcome: "locked" };
+        return { outcome: "gone" };
+      }
+      if (error.reason === "lease_lost") {
+        // Another holder has the lease: write nothing more, leave the run to it.
+        await checkpoint({}, false);
+        log.info("slice stopped", { reason: error.reason });
+        return { outcome: "locked" };
       }
       // Budget used, or the embedding provider asked us to wait: save, release, hand off.
       await checkpoint();
@@ -757,6 +806,10 @@ interface PageContext {
   now: () => number;
   /** True while the run is a delta (D14a). */
   isDelta: () => boolean;
+  /**
+   * Renew the lease; throws StopSlice when it is lost or the library is being deleted.
+   * Called right before every index write.
+   */
   heartbeat: () => Promise<void>;
 }
 
@@ -952,6 +1005,7 @@ async function removeDocuments(p: PageContext, sourceIds: string[]): Promise<voi
       .where(and(eq(d.libraryId, p.library.id), inArray(d.sourceId, sourceIds.slice(i, i + 500))));
     if (!rows.length) continue;
     const present = rows.map((r) => r.sourceId);
+    await p.heartbeat();
     await p.deps.index.deleteDocuments(p.library.id, present);
     const gone = await p.deps.db
       .delete(d)
@@ -1046,6 +1100,8 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
       ...(doc.updatedAt === undefined ? {} : { updatedAt: doc.updatedAt }),
     }));
     let indexed;
+    // Still the lease holder, and nobody asked for deletion: only then write (N2, I-5).
+    await p.heartbeat();
     try {
       indexed = await p.deps.index.upsertDocuments(p.library.id, docs);
     } catch (error) {

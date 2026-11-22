@@ -568,7 +568,7 @@ describe("sync engine", () => {
     source.onList = () =>
       db
         .update(schema.libraries)
-        .set({ status: "deleting" })
+        .set({ status: "deleting", deletionRequestedAt: new Date() })
         .where(eq(schema.libraries.id, lib.id));
     const deps = engineDeps(db, source);
     // Marked for deletion while the first page is listed: stops at the next heartbeat.

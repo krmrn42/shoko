@@ -332,6 +332,17 @@ describe("libraries", () => {
       await readableLibraryIds(db, { type: "user", id: t.member.userId, organizationId: t.orgId }),
     ).toEqual([]);
     expect(await auditActions(t.orgId)).toContain("library.delete");
+    // Second security review N2: the marker is what everything reads, and a status written
+    // later (a sync that was running) does not bring the library back.
+    await db.update(schema.libraries).set({ status: "ready" }).where(eq(schema.libraries.id, id));
+    const [row] = await db.select().from(schema.libraries).where(eq(schema.libraries.id, id));
+    expect(row!.deletionRequestedAt).not.toBeNull();
+    expect((await getLibrary(t.asOwner, id))!.library.status).toBe("deleting");
+    expect((await listLibraries(t.asOwner)).find((l) => l.id === id)!.status).toBe("deleting");
+    expect(
+      await readableLibraryIds(db, { type: "user", id: t.member.userId, organizationId: t.orgId }),
+    ).toEqual([]);
+    await expect(syncNow(t.asOwner, id)).rejects.toThrow(/being deleted/);
   });
 
   it("lists who can read a library, resolved through @shoko/access", async () => {

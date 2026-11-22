@@ -49,6 +49,10 @@ export class MemoryLibraryIndex implements LibraryIndex {
     this.libraries.delete(libraryId);
   }
 
+  async libraryExists(libraryId: string): Promise<boolean> {
+    return this.libraries.has(libraryId);
+  }
+
   documents(libraryId: string): IndexableDocument[] {
     return [...(this.libraries.get(libraryId)?.values() ?? [])].sort((a, b) =>
       a.path.localeCompare(b.path),

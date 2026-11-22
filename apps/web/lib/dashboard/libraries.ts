@@ -18,13 +18,21 @@ import { parseSourceForm } from "./sources";
 
 const L = schema.libraries;
 
+/**
+ * The status the dashboard shows: `deleting` whenever a deletion was requested (the marker
+ * no sync can clear, second security review N2), otherwise the stored status.
+ */
+const displayStatus = sql<
+  (typeof L.status.enumValues)[number]
+>`case when ${L.deletionRequestedAt} is not null then 'deleting'::library_status else ${L.status} end`;
+
 export const libraryColumns = {
   id: L.id,
   name: L.name,
   sourceType: L.sourceType,
   sourceConfig: L.sourceConfig,
   syncFrequency: L.syncFrequency,
-  status: L.status,
+  status: displayStatus,
   storedBytes: L.storedBytes,
   documentCount: L.documentCount,
   nextSyncAt: L.nextSyncAt,
@@ -436,7 +444,7 @@ async function loadForWrite(ctx: DashboardContext, libraryId: string) {
     .select({
       id: L.id,
       name: L.name,
-      status: L.status,
+      status: displayStatus,
       sourceType: L.sourceType,
       sourceConfig: L.sourceConfig,
       hasCredential: libraryColumns.hasCredential,
@@ -624,7 +632,15 @@ export async function deleteLibrary(
     throw new ValidationError({ confirmation: "Type the library name exactly." });
   }
   await ctx.db.transaction(async (tx) => {
-    await tx.update(L).set({ status: "deleting" }).where(inOrg(ctx, libraryId));
+    // The marker is what access checks, the worker and the tick read; a running sync never
+    // writes it (N2). The first request's time is kept.
+    await tx
+      .update(L)
+      .set({
+        status: "deleting",
+        deletionRequestedAt: sql`coalesce(${L.deletionRequestedAt}, now())`,
+      })
+      .where(inOrg(ctx, libraryId));
     await audit(
       tx,
       ctx.actor,

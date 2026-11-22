@@ -3,7 +3,7 @@
  * the index's validation and dedupe rules, hash/bytes agreement, the embedding model
  * recorded per library (D13), and the embedding provider's rate limit.
  */
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Connector, SourceDocument } from "@shoko/connectors";
 import { schema, type Database } from "@shoko/db";
@@ -72,6 +72,7 @@ function realIndex() {
     },
     deleteDocuments: (l, ids) => inner.deleteDocuments(l, ids),
     deleteLibrary: (l) => inner.deleteLibrary(l),
+    libraryExists: (l) => inner.libraryExists(l),
   };
   return { index, client, results };
 }
@@ -285,7 +286,7 @@ describe("deletion while syncing", () => {
     source.onList = () =>
       db
         .update(schema.libraries)
-        .set({ status: "deleting" })
+        .set({ status: "deleting", deletionRequestedAt: new Date() })
         .where(eq(schema.libraries.id, lib.id));
     const deps = engineDeps(db, source);
     expect((await runSyncSlice(deps, req(lib))).outcome).toBe("gone");
@@ -349,11 +350,14 @@ describe("sizing and scheduling under the rate limit", () => {
 describe("tick", () => {
   it("re-sends a deletion that did not finish, once the lease is free", async () => {
     const org = await makeOrg(db);
-    const lib = await makeLibrary(db, org, { status: "deleting" });
-    const fresh = await makeLibrary(db, org, { status: "deleting" });
-    await db.execute(
-      sql`UPDATE libraries SET updated_at = now() - interval '11 minutes' WHERE id = ${lib.id}`,
-    );
+    const lib = await makeLibrary(db, org, {
+      status: "deleting",
+      deletionRequestedAt: new Date(Date.now() - 11 * 60_000),
+    });
+    const fresh = await makeLibrary(db, org, {
+      status: "deleting",
+      deletionRequestedAt: new Date(),
+    });
     const sent: string[] = [];
     const result = await runTick({
       db,

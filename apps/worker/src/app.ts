@@ -226,7 +226,9 @@ export function createWorkerApp(deps: WorkerAppDeps) {
       () => deleteLibrary({ db, index, ...(deps.now ? { now: deps.now } : {}) }, parsed.data),
       (outcome) => {
         // `locked`: a sync slice is finishing; Cloud Tasks retries. `not_marked`: refused.
-        const status = outcome === "locked" || outcome === "not_marked" ? 409 : 200;
+        // `retry`: the namespace reappeared after deletion; Cloud Tasks and the tick retry.
+        const status =
+          outcome === "retry" ? 503 : outcome === "locked" || outcome === "not_marked" ? 409 : 200;
         return c.json({ outcome }, status);
       },
     );

@@ -37,4 +37,9 @@ export interface LibraryIndex {
   deleteDocuments(libraryId: string, sourceIds: string[]): Promise<void>;
   /** Delete the whole namespace. Safe when it does not exist. */
   deleteLibrary(libraryId: string): Promise<void>;
+  /**
+   * Whether the library's namespace exists (second security review I-5: the worker checks
+   * a deleted namespace stayed deleted before it removes the library row).
+   */
+  libraryExists(libraryId: string): Promise<boolean>;
 }

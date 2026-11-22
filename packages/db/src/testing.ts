@@ -85,6 +85,8 @@ export function fixtures(db: Database) {
           sourceType: "github_public",
           sourceConfig: { repo: "example/example" },
           status,
+          // A library being deleted carries the deletion marker, as the dashboard writes it.
+          deletionRequestedAt: status === "deleting" ? new Date() : null,
           embeddingProvider: "fake",
           embeddingModel: "fake",
         })

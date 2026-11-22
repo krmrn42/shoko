@@ -107,7 +107,7 @@ export async function switchOrganization(ctx: DashboardContext, organizationId: 
 /**
  * Request an organization's deletion (security review H1). In one transaction the
  * organization disappears for everyone: its libraries become `deleting` (invisible to
- * agents), its members, invitations, OAuth connections and tokens go, and its agents are
+ * agents; `deletion_requested_at` is set, which no sync can undo), its members, invitations, OAuth connections and tokens go, and its agents are
  * disabled with their keys revoked. The organization row stays until the worker has deleted
  * every library's search namespace; then the worker (or the tick, which retries) removes it
  * with `finishOrganizationDeletion`. An organization without libraries goes at once.
@@ -134,7 +134,10 @@ async function requestOrganizationDeletion(ctx: DashboardContext, organizationId
       });
     const marked = await tx
       .update(schema.libraries)
-      .set({ status: "deleting" })
+      .set({
+        status: "deleting",
+        deletionRequestedAt: sql`coalesce(${schema.libraries.deletionRequestedAt}, ${now.toISOString()}::timestamptz)`,
+      })
       .where(eq(schema.libraries.organizationId, organizationId))
       .returning({ id: schema.libraries.id });
     await tx
@@ -314,7 +317,7 @@ export async function organizationSummary(ctx: DashboardContext) {
   await requireMember(ctx);
   const [counts] = await ctx.db
     .select({
-      libraries: sql<number>`(select count(*)::int from ${schema.libraries} l where l.organization_id = ${ctx.actor.organizationId} and l.status <> 'deleting')`,
+      libraries: sql<number>`(select count(*)::int from ${schema.libraries} l where l.organization_id = ${ctx.actor.organizationId} and l.deletion_requested_at is null)`,
       members: sql<number>`(select count(*)::int from ${schema.members} m where m.organization_id = ${ctx.actor.organizationId})`,
       agents: sql<number>`(select count(*)::int from ${schema.agentIdentities} a where a.organization_id = ${ctx.actor.organizationId})`,
     })

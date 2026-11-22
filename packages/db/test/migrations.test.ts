@@ -139,6 +139,7 @@ describe("migration chain", () => {
       "0003_incremental_sync",
       "0004_security_review",
       "0005_billing",
+      "0006_sec2_sync_engine",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -196,6 +197,8 @@ describe("migration chain", () => {
         `INSERT INTO libraries (id, organization_id, name, source_type, source_config, status,
                                 stored_bytes, embedding_provider, embedding_model)
          VALUES ('lib-1', 'org-a', 'docs', 'github_public', '{"repo":"o/r"}', 'limit_reached', 5,
+                 'fake', 'fake'),
+                ('lib-2', 'org-b', 'going', 'github_public', '{"repo":"o/r"}', 'deleting', 0,
                  'fake', 'fake')`,
       );
     } finally {
@@ -219,10 +222,14 @@ describe("migration chain", () => {
         { organization_id: "org-ownerless", created_by_user_id: null },
       ]);
       const { rows: libs } = await after.query(
-        `SELECT id, status, stored_bytes::int AS bytes, manual_sync_at FROM libraries`,
+        `SELECT id, status, stored_bytes::int AS bytes, manual_sync_at,
+                deletion_requested_at IS NOT NULL AS marked
+           FROM libraries ORDER BY id`,
       );
+      // 0006 (second security review N2): a library being deleted gets the deletion marker.
       expect(libs).toEqual([
-        { id: "lib-1", status: "limit_reached", bytes: 5, manual_sync_at: null },
+        { id: "lib-1", status: "limit_reached", bytes: 5, manual_sync_at: null, marked: false },
+        { id: "lib-2", status: "deleting", bytes: 0, manual_sync_at: null, marked: true },
       ]);
       const { rows: applied } = await after.query<{ hash: string }>(
         `SELECT hash FROM drizzle.__drizzle_migrations ORDER BY created_at`,
@@ -233,7 +240,7 @@ describe("migration chain", () => {
       const { rows: again } = await after.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations`,
       );
-      expect(again[0]!.n).toBe(6);
+      expect(again[0]!.n).toBe(7);
     } finally {
       await after.end();
     }

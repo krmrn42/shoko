@@ -161,8 +161,10 @@ describe("LibraryIndex", () => {
       "docs/big.md",
       "docs/setup.md",
     ]);
+    expect(await index().libraryExists(LIB)).toBe(true);
     await index().deleteLibrary(LIB);
     expect(tp.store.has(`lib_${LIB}`)).toBe(false);
+    expect(await index().libraryExists(LIB)).toBe(false);
     await index().deleteLibrary(LIB);
     await index().deleteDocuments(LIB, ["a"]);
     expect((await search.glob(LIB, "**")).entries).toEqual([]);

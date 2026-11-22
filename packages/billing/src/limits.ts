@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, lte, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gte, isNull, lte, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
 import {
   BILLING_DAYS_PER_MONTH,
@@ -167,7 +167,7 @@ export async function loadOrgLimits(
   const libs = await db
     .select({ id: L.id, storedBytes: L.storedBytes, syncFrequency: L.syncFrequency })
     .from(L)
-    .where(and(eq(L.organizationId, organizationId), ne(L.status, "deleting")))
+    .where(and(eq(L.organizationId, organizationId), isNull(L.deletionRequestedAt)))
     .orderBy(asc(L.createdAt), asc(L.id));
   const others = libs.filter((l) => l.id !== libraryId);
   const otherLibrariesBytes = others.reduce((s, l) => s + l.storedBytes, 0);
