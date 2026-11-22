@@ -37,7 +37,7 @@ You pay by card. The ${{minimum}} minimum is charged when you upgrade and at the
 
 ## Spending limit
 
-A paid organization has a monthly spending limit, $50 to start. The owner changes it in **Billing**. When the projected bill for the month would pass the limit, syncs add only what fits, the same way as at the free plan's {{freeMb}} MB: deletions and changes that do not grow a document are still applied, new and growing content waits, and the library shows **Limit reached**. Everything indexed stays searchable. Billing says so. Raise the limit to index the rest.
+A paid organization has a monthly spending limit, $50 to start. The owner changes it in **Billing**. A new paid organization can raise it to at most $50 until its first monthly invoice is paid, then to at most $500 until three are paid, then to any amount up to $100,000. The first payment at upgrade does not count. Once a month's usage reaches $500 ($50 before the first monthly invoice is paid), Stripe invoices it straight away instead of waiting for the end of the month. When the projected bill for the month would pass the limit, syncs add only what fits, the same way as at the free plan's {{freeMb}} MB: deletions and changes that do not grow a document are still applied, new and growing content waits, and the library shows **Limit reached**. Everything indexed stays searchable. Billing says so. Raise the limit to index the rest.
 
 ## Upgrade, manage, cancel
 

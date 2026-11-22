@@ -5,6 +5,10 @@ import { fixtures, setupTestDatabase } from "@shoko/db/testing";
 import {
   DEFAULT_SPEND_CEILING_CENTS,
   SUSPENDED_MESSAGE,
+  billingThresholdCents,
+  ceilingTier,
+  countPaidUsageInvoices,
+  effectiveCeilingCents,
   handleStripeEvent,
   loadBillingState,
   loadOrgLimits,
@@ -12,6 +16,7 @@ import {
 import {
   checkoutCompleted,
   fakeEvent,
+  fakeInvoice,
   fakeStripeApi,
   fakeSubscription,
   invoiceFor,
@@ -425,5 +430,173 @@ describe("Stripe webhook handling", () => {
       ),
     ).toEqual({ outcome: "unknown_organization" });
     expect(await t.db.select().from(schema.subscriptions)).toHaveLength(0);
+  });
+});
+
+describe("credit control: spending-limit tiers and billing thresholds (N7)", () => {
+  const paidEvent = (invoiceId: string, subscription = "sub_1") =>
+    fakeEvent("invoice.paid", { ...invoiceFor(subscription), id: invoiceId });
+
+  it("counts paid invoices that collected usage, once each, and raises the tier", async () => {
+    const { org, api } = await paidOrg();
+    const f = fixtures(t.db);
+    const lib = await f.library(org.id);
+    // The owner asks for $1,000; a new paid organization gets at most $50.
+    await t.db
+      .update(schema.subscriptions)
+      .set({ spendCeilingCents: 100_000 })
+      .where(eq(schema.subscriptions.organizationId, org.id));
+    const ceiling = async () => {
+      const limits = await loadOrgLimits(t.db, org.id, lib.id);
+      return limits.capMessage(1).match(/spending limit of \$([\d.]+)/)![1];
+    };
+    expect(await ceiling()).toBe("50.00");
+    expect((await loadOrgLimits(t.db, org.id, lib.id)).capMessage(1)).toMatch(
+      /at most \$50 until the first monthly invoice is paid/,
+    );
+
+    // The Checkout invoice carries only the $5 paid in advance: it does not count.
+    api.invoices.set(
+      "in_create",
+      fakeInvoice({
+        id: "in_create",
+        subscription: "sub_1",
+        customer: "cus_1",
+        billingReason: "subscription_create",
+        amountPaid: 500,
+      }),
+    );
+    await handleStripeEvent(t.db, paidEvent("in_create"), api.deps);
+    // Neither does an open invoice, a $0 one, or another customer's.
+    api.invoices.set(
+      "in_open",
+      fakeInvoice({ id: "in_open", subscription: "sub_1", customer: "cus_1", status: "open" }),
+    );
+    api.invoices.set(
+      "in_zero",
+      fakeInvoice({ id: "in_zero", subscription: "sub_1", customer: "cus_1", amountPaid: 0 }),
+    );
+    api.invoices.set(
+      "in_other",
+      fakeInvoice({ id: "in_other", subscription: "sub_1", customer: "cus_other" }),
+    );
+    for (const id of ["in_open", "in_zero", "in_other"]) {
+      await handleStripeEvent(t.db, paidEvent(id), api.deps);
+    }
+    expect(await countPaidUsageInvoices(t.db, org.id)).toBe(0);
+    expect(await ceiling()).toBe("50.00");
+
+    // The first renewal (next $5 in advance + last month's usage) is paid: $500.
+    api.invoices.set(
+      "in_cycle_1",
+      fakeInvoice({ id: "in_cycle_1", subscription: "sub_1", customer: "cus_1" }),
+    );
+    await handleStripeEvent(t.db, paidEvent("in_cycle_1"), api.deps);
+    // The same invoice again (a second event for it) counts once.
+    await handleStripeEvent(t.db, paidEvent("in_cycle_1"), api.deps);
+    expect(await countPaidUsageInvoices(t.db, org.id)).toBe(1);
+    expect(await ceiling()).toBe("500.00");
+    expect((await loadOrgLimits(t.db, org.id, lib.id)).capMessage(1)).toMatch(
+      /until 3 monthly invoices are paid/,
+    );
+
+    for (const id of ["in_threshold", "in_cycle_2"]) {
+      api.invoices.set(
+        id,
+        fakeInvoice({
+          id,
+          subscription: "sub_1",
+          customer: "cus_1",
+          billingReason: id === "in_threshold" ? "subscription_threshold" : "subscription_cycle",
+        }),
+      );
+      await handleStripeEvent(t.db, paidEvent(id), api.deps);
+    }
+    expect(await countPaidUsageInvoices(t.db, org.id)).toBe(3);
+    // Third paid invoice: the owner's own $1,000 applies.
+    expect(await ceiling()).toBe("1000.00");
+    expect((await loadOrgLimits(t.db, org.id, lib.id)).capMessage(1)).toMatch(/Raise the limit/);
+  });
+
+  it("caps a paid organization without an owner limit at the tier too", async () => {
+    const { org } = await paidOrg();
+    await t.db
+      .update(schema.subscriptions)
+      .set({ spendCeilingCents: null })
+      .where(eq(schema.subscriptions.organizationId, org.id));
+    const lib = await fixtures(t.db).library(org.id);
+    const limits = await loadOrgLimits(t.db, org.id, lib.id);
+    expect(limits.maxOrgBytes).not.toBeNull();
+    expect(limits.capMessage(1)).toMatch(/spending limit of \$50\.00/);
+  });
+
+  it("sets Stripe's billing threshold to the tier, and only when it changes", async () => {
+    const { org, api } = await paidOrg();
+    // Checkout completion set $50 (tier 1).
+    expect(api.calls.thresholds).toEqual([{ subscription: "sub_1", amountCents: 5_000 }]);
+    await handleStripeEvent(
+      t.db,
+      fakeEvent("customer.subscription.updated", { id: "sub_1" }),
+      api.deps,
+    );
+    expect(api.calls.thresholds).toHaveLength(1);
+    api.invoices.set(
+      "in_c1",
+      fakeInvoice({ id: "in_c1", subscription: "sub_1", customer: "cus_1" }),
+    );
+    await handleStripeEvent(t.db, paidEvent("in_c1"), api.deps);
+    expect(api.calls.thresholds.at(-1)).toEqual({ subscription: "sub_1", amountCents: 50_000 });
+    // At the top tier the threshold stays $500: an established organization with a high
+    // limit is still invoiced every $500 of usage.
+    expect(billingThresholdCents(3)).toBe(50_000);
+    expect(billingThresholdCents(10)).toBe(50_000);
+    // A free organization gets no threshold call.
+    api.subscriptions.set(
+      "sub_1",
+      fakeSubscription({ id: "sub_1", customer: "cus_1", status: "canceled" }),
+    );
+    const before = api.calls.thresholds.length;
+    await handleStripeEvent(
+      t.db,
+      fakeEvent("customer.subscription.deleted", { id: "sub_1" }),
+      api.deps,
+    );
+    expect(api.calls.thresholds).toHaveLength(before);
+    expect((await subscriptionOf(t.db, org.id))!.plan).toBe("free");
+  });
+
+  it("still applies the plan when Stripe refuses the billing threshold", async () => {
+    const org = await fixtures(t.db).organization();
+    const api = fakeStripeApi();
+    api.subscriptions.set(
+      "sub_t",
+      fakeSubscription({ id: "sub_t", customer: "cus_t", status: "active" }),
+    );
+    const deps = {
+      ...api.deps,
+      setBillingThreshold: async () => {
+        throw new Error("stripe said no");
+      },
+    };
+    const r = await handleStripeEvent(
+      t.db,
+      fakeEvent(
+        "checkout.session.completed",
+        checkoutCompleted({ organizationId: org.id, customer: "cus_t", subscription: "sub_t" }),
+      ),
+      deps,
+    );
+    expect(r.outcome).toBe("applied");
+    expect((await subscriptionOf(t.db, org.id))!.plan).toBe("paid");
+  });
+
+  it("defines the tiers as $50, then $500 after one paid invoice, then the maximum after three", () => {
+    expect(ceilingTier(0)).toMatchObject({ maxCents: 5_000, next: { paidInvoices: 1 } });
+    expect(ceilingTier(1)).toMatchObject({ maxCents: 50_000, next: { paidInvoices: 3 } });
+    expect(ceilingTier(2).maxCents).toBe(50_000);
+    expect(ceilingTier(3)).toMatchObject({ maxCents: 10_000_000, next: null });
+    expect(effectiveCeilingCents(2_000, 0)).toBe(2_000);
+    expect(effectiveCeilingCents(null, 0)).toBe(5_000);
+    expect(effectiveCeilingCents(80_000, 1)).toBe(50_000);
   });
 });

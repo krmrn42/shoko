@@ -223,8 +223,36 @@ describe("spending limit", () => {
     await expect(setSpendCeiling(t.asOwner, "4")).rejects.toBeInstanceOf(ValidationError);
     await expect(setSpendCeiling(t.asOwner, "12.5")).rejects.toBeInstanceOf(ValidationError);
     await expect(setSpendCeiling(t.asOwner, "abc")).rejects.toBeInstanceOf(ValidationError);
-    expect(await setSpendCeiling(t.asOwner, "$80")).toBe(8000);
-    expect((await row(t.orgId))!.spendCeilingCents).toBe(8000);
+    expect(await setSpendCeiling(t.asOwner, "$40")).toBe(4000);
+    expect((await row(t.orgId))!.spendCeilingCents).toBe(4000);
+  });
+
+  it("refuses a limit above the tier the payment history allows (N7)", async () => {
+    const t = await team();
+    const refused = setSpendCeiling(t.asOwner, "80");
+    await expect(refused).rejects.toBeInstanceOf(ValidationError);
+    await expect(refused).rejects.toMatchObject({
+      fieldErrors: {
+        ceiling:
+          "The limit can be at most $50 until the first monthly invoice is paid. Then you can raise it.",
+      },
+    });
+    expect(await setSpendCeiling(t.asOwner, "50")).toBe(5000);
+    const paidInvoice = (n: number) => ({
+      stripeInvoiceId: `in_${t.orgId.slice(0, 8)}_${n}`,
+      organizationId: t.orgId,
+      amountPaidCents: 600,
+      paidAt: new Date(),
+    });
+    await db.insert(schema.billingPaidInvoices).values(paidInvoice(1));
+    expect(await setSpendCeiling(t.asOwner, "500")).toBe(50_000);
+    await expect(setSpendCeiling(t.asOwner, "501")).rejects.toMatchObject({
+      fieldErrors: {
+        ceiling: expect.stringMatching(/at most \$500 until 3 monthly invoices are paid/),
+      },
+    });
+    await db.insert(schema.billingPaidInvoices).values([paidInvoice(2), paidInvoice(3)]);
+    expect(await setSpendCeiling(t.asOwner, "100000")).toBe(10_000_000);
   });
 
   it("shows the projection, costs by library and the limit notice", async () => {

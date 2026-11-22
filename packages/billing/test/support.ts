@@ -78,12 +78,42 @@ export function invoiceFor(subscription: string) {
   };
 }
 
-/** A fake Stripe API: subscriptions as they are "now", and a record of calls. */
+/** A paid (or not) invoice as `invoices.retrieve` returns it; only the fields Shoko reads. */
+export function fakeInvoice(input: {
+  id: string;
+  subscription: string;
+  customer: string;
+  status?: Stripe.Invoice.Status;
+  billingReason?: Stripe.Invoice.BillingReason;
+  amountPaid?: number;
+}): Stripe.Invoice {
+  return {
+    id: input.id,
+    object: "invoice",
+    customer: input.customer,
+    status: input.status ?? "paid",
+    billing_reason: input.billingReason ?? "subscription_cycle",
+    amount_paid: input.amountPaid ?? 1234,
+    status_transitions: { paid_at: Math.floor(Date.now() / 1000) },
+    parent: {
+      type: "subscription_details",
+      subscription_details: { subscription: input.subscription, metadata: {} },
+    },
+  } as unknown as Stripe.Invoice;
+}
+
+/** A fake Stripe API: subscriptions and invoices as they are "now", and a record of calls. */
 export function fakeStripeApi() {
   const subscriptions = new Map<string, Stripe.Subscription>();
-  const calls = { retrieve: 0, cancelled: [] as string[] };
+  const invoices = new Map<string, Stripe.Invoice>();
+  const calls = {
+    retrieve: 0,
+    cancelled: [] as string[],
+    thresholds: [] as Array<{ subscription: string; amountCents: number }>,
+  };
   return {
     subscriptions,
+    invoices,
     calls,
     deps: {
       retrieveSubscription: async (id: string) => {
@@ -91,6 +121,20 @@ export function fakeStripeApi() {
         const s = subscriptions.get(id);
         if (!s) throw new Error(`no such subscription: ${id}`);
         return s;
+      },
+      // An invoice the test did not set up answers as an unpaid one, which never counts.
+      retrieveInvoice: async (id: string) =>
+        invoices.get(id) ??
+        fakeInvoice({ id, subscription: "", customer: "", status: "open", amountPaid: 0 }),
+      setBillingThreshold: async (subscription: string, amountCents: number) => {
+        calls.thresholds.push({ subscription, amountCents });
+        const s = subscriptions.get(subscription);
+        if (s) {
+          subscriptions.set(subscription, {
+            ...s,
+            billing_thresholds: { amount_gte: amountCents, reset_billing_cycle_anchor: false },
+          });
+        }
       },
       cancelSubscription: async (id: string) => {
         calls.cancelled.push(id);

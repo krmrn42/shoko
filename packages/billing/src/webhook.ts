@@ -3,7 +3,12 @@ import type Stripe from "stripe";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
 import { DEFAULT_SPEND_CEILING_CENTS } from "./units";
-import { isPaidRow, type SubscriptionRow } from "./limits";
+import {
+  billingThresholdCents,
+  countPaidUsageInvoices,
+  isPaidRow,
+  type SubscriptionRow,
+} from "./limits";
 
 /**
  * Stripe webhook handling (D18). The caller verifies the signature (stripe.ts); this
@@ -20,6 +25,13 @@ export type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 export interface WebhookDeps {
   retrieveSubscription(id: string): Promise<Stripe.Subscription>;
+  /** Re-reads an invoice named by `invoice.paid` (N7: paid invoices set the limit's tier). */
+  retrieveInvoice?(id: string): Promise<Stripe.Invoice>;
+  /**
+   * Sets the subscription's billing threshold: Stripe invoices mid-period once usage
+   * reaches `amountCents` (N7).
+   */
+  setBillingThreshold?(subscriptionId: string, amountCents: number): Promise<void>;
   /** Cancels a second subscription for an organization that already pays. */
   cancelSubscription?(id: string): Promise<void>;
   logger?: Logger;
@@ -106,7 +118,11 @@ async function dispatch(tx: Tx, event: Stripe.Event, deps: WebhookDeps): Promise
     case "customer.subscription.paused":
     case "customer.subscription.resumed":
       return syncSubscription(tx, event.data.object.id, deps);
-    case "invoice.paid":
+    case "invoice.paid": {
+      const subscriptionId = idOf(event.data.object.parent?.subscription_details?.subscription);
+      if (!subscriptionId) return { outcome: "ignored" };
+      return syncSubscription(tx, subscriptionId, deps, undefined, event.data.object.id);
+    }
     case "invoice.payment_failed": {
       const subscriptionId = idOf(event.data.object.parent?.subscription_details?.subscription);
       if (!subscriptionId) return { outcome: "ignored" };
@@ -149,12 +165,15 @@ export async function applyCheckout(
 /**
  * Fetch the subscription's current state from Stripe and write it to its organization.
  * Must run inside a transaction: the per-subscription lock is held until it commits.
+ * `paidInvoiceId` (from `invoice.paid`) is re-read from Stripe and counted toward the
+ * spending limit's tier when it collected usage (N7).
  */
 export async function syncSubscription(
   tx: Tx,
   subscriptionId: string,
   deps: WebhookDeps,
   organizationHint?: string,
+  paidInvoiceId?: string,
 ): Promise<WebhookResult> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${subscriptionId}, 0))`);
   const sub = await deps.retrieveSubscription(subscriptionId);
@@ -184,6 +203,14 @@ export async function syncSubscription(
   }
   if (row?.stripeCustomerId && customerId && row.stripeCustomerId !== customerId) {
     return { outcome: "customer_mismatch", organizationId };
+  }
+  if (paidInvoiceId && deps.retrieveInvoice && customerId) {
+    await recordPaidInvoice(
+      tx,
+      organizationId,
+      customerId,
+      await deps.retrieveInvoice(paidInvoiceId),
+    );
   }
 
   const mapped = mapStatus(sub.status);
@@ -243,6 +270,25 @@ export async function syncSubscription(
     await tx.insert(S).values({ organizationId, ...values });
   }
 
+  // N7: Stripe invoices mid-period once usage reaches the tier's amount. Set when it differs
+  // (the update's own `customer.subscription.updated` then finds it equal: no loop). A
+  // failure is logged, not thrown: the spending limit already enforces the tier, and the
+  // plan must not stay unapplied because of it. The next event for the subscription retries.
+  if (paid && deps.setBillingThreshold) {
+    const desired = billingThresholdCents(await countPaidUsageInvoices(tx, organizationId));
+    if ((sub.billing_thresholds?.amount_gte ?? null) !== desired) {
+      try {
+        await deps.setBillingThreshold(sub.id, desired);
+      } catch (error) {
+        deps.logger?.warn("could not set the Stripe billing threshold", {
+          organizationId,
+          subscriptionId: sub.id,
+          error,
+        });
+      }
+    }
+  }
+
   // Upgrading takes effect at once: libraries held back by the free plan sync now.
   if (paid && !isPaidRow(row)) {
     await tx
@@ -256,6 +302,36 @@ export async function syncSubscription(
       );
   }
   return { outcome: "applied", organizationId };
+}
+
+/**
+ * Count a paid invoice toward the spending limit's tier (N7), once per invoice id. Only an
+ * invoice that is paid, belongs to this customer, collected money and is not the Checkout
+ * invoice (`subscription_create`, which carries only the $5 paid in advance) counts: it
+ * shows the card pays for usage after the fact.
+ */
+async function recordPaidInvoice(
+  tx: Tx,
+  organizationId: string,
+  customerId: string,
+  invoice: Stripe.Invoice,
+): Promise<void> {
+  if (invoice.status !== "paid") return;
+  if (invoice.billing_reason === "subscription_create") return;
+  if (!(invoice.amount_paid > 0)) return;
+  if (idOf(invoice.customer) !== customerId) return;
+  const paidAt = invoice.status_transitions?.paid_at;
+  await tx
+    .insert(schema.billingPaidInvoices)
+    .values({
+      stripeInvoiceId: invoice.id,
+      organizationId,
+      stripeSubscriptionId: idOf(invoice.parent?.subscription_details?.subscription),
+      billingReason: invoice.billing_reason ?? null,
+      amountPaidCents: invoice.amount_paid,
+      paidAt: paidAt ? new Date(paidAt * 1000) : new Date(),
+    })
+    .onConflictDoNothing();
 }
 
 /** Stripe's subscription status to Shoko's plan and state. */

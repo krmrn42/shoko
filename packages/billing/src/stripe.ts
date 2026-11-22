@@ -169,6 +169,12 @@ export function createBillingGateway(settings: StripeSettings, client?: Stripe):
     webhookDeps(logger) {
       return {
         retrieveSubscription: (id) => stripe.subscriptions.retrieve(id),
+        retrieveInvoice: (id) => stripe.invoices.retrieve(id),
+        setBillingThreshold: async (id, amountCents) => {
+          await stripe.subscriptions.update(id, {
+            billing_thresholds: { amount_gte: amountCents, reset_billing_cycle_anchor: false },
+          });
+        },
         cancelSubscription: async (id) => {
           await stripe.subscriptions.cancel(id, { prorate: false, invoice_now: false });
         },

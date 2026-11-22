@@ -128,7 +128,7 @@ One rule set for full syncs and deltas (`loadOrgLimits` in `@shoko/billing`, enf
 | Free, daily free budget used up (`FREE_DAILY_EMBED_BYTES`, all free accounts) | pauses before embedding | none until 00:00 UTC | a delta's already-applied deletions stay; a full sync applies none | `error`, "paused until 00:00 UTC", next sync after midnight | same |
 | Cancelled (period over) | as free | as free | as free | as free | as free |
 | Paid | yes | indexed | applied | `ready` | `sync-jobs`, its frequency (deltas between one full sync a day), Sync now every 5 minutes |
-| Paid, spending limit reached (projected period bill) | yes | only what fits | applied | `limit_reached`, points to Billing | same |
+| Paid, spending limit reached (projected period bill; the limit in force is the owner's, at most $50 until one usage invoice is paid and $500 until three, N7) | yes | only what fits | applied | `limit_reached`, points to Billing | same |
 | Paid, payment failed, within 7 days | yes | indexed | applied | `ready` | same |
 | Paid, payment failed for more than 7 days | no | none | none | `error`, "Payment failed" | same |
 

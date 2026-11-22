@@ -473,6 +473,28 @@ export const subscriptions = pgTable(
 );
 
 /**
+ * Paid Stripe invoices that collected usage (security review N7): renewal, threshold and
+ * final invoices with an amount, not the Checkout invoice (`subscription_create`, which
+ * only carries the $5 paid in advance). Their count per organization sets the spending
+ * limit's tier ($50, then $500 after one, then the maximum after three). One row per
+ * invoice, so a repeated `invoice.paid` counts once; kept across subscriptions, so an
+ * organization that subscribes again keeps its history.
+ */
+export const billingPaidInvoices = pgTable(
+  "billing_paid_invoices",
+  {
+    stripeInvoiceId: text("stripe_invoice_id").primaryKey(),
+    organizationId: orgId(),
+    stripeSubscriptionId: text("stripe_subscription_id"),
+    billingReason: text("billing_reason"),
+    amountPaidCents: integer("amount_paid_cents").notNull(),
+    paidAt: timestamp("paid_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("billing_paid_invoices_org_idx").on(t.organizationId)],
+);
+
+/**
  * Stripe webhook events already processed: idempotency by event id. A system table, so
  * `organization_id` is nullable here (an ignored event may belong to no organization),
  * unlike every tenant table.

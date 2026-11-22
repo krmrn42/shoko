@@ -164,6 +164,14 @@ export default async function BillingPage({
             title="Spending limit"
             description="When the projected bill for the period reaches the limit, new content stops being indexed. Search keeps working."
           >
+            {b.ceilingTier.condition ? (
+              <p className="mb-4 max-w-prose text-sm text-muted">
+                The limit can be at most {formatCents(b.ceilingTier.maxCents)}{" "}
+                {b.ceilingTier.condition}
+                {b.ceilingTier.next ? `, then ${formatCents(b.ceilingTier.next.maxCents)}` : ""}.
+                Paid invoices so far: {b.ceilingTier.paidInvoices}.
+              </p>
+            ) : null}
             {owner ? (
               <div className="max-w-md">
                 <SpendCeilingForm

@@ -43,6 +43,13 @@
       "when": 1795347785236,
       "tag": "0005_billing",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795352536983,
+      "tag": "0006_billing_credit_control",
+      "breakpoints": true
     }
   ]
 }

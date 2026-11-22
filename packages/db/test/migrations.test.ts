@@ -139,6 +139,7 @@ describe("migration chain", () => {
       "0003_incremental_sync",
       "0004_security_review",
       "0005_billing",
+      "0006_billing_credit_control",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -233,7 +234,7 @@ describe("migration chain", () => {
       const { rows: again } = await after.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations`,
       );
-      expect(again[0]!.n).toBe(6);
+      expect(again[0]!.n).toBe(journal().entries.length);
     } finally {
       await after.end();
     }

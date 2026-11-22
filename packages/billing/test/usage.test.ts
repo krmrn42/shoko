@@ -259,11 +259,14 @@ describe("limits", () => {
     expect(forOther.maxOrgBytes).toBe(Math.floor(((300 - 120) / 18 / 1.6) * GB));
   });
 
-  it("has no size limit on a paid plan without a spending limit", async () => {
+  it("caps a paid plan without a spending limit at its tier (N7: $50 until an invoice is paid)", async () => {
     const org = await fixtures(t.db).organization();
     await paid(org.id);
     const lib = await library(org.id, 5 * GB);
-    expect((await loadOrgLimits(t.db, org.id, lib.id, now)).maxOrgBytes).toBeNull();
+    // $50 = 300 units, nothing accrued, 18 days left: 300 / 18 GB at daily sync.
+    expect((await loadOrgLimits(t.db, org.id, lib.id, now)).maxOrgBytes).toBe(
+      Math.floor((300 / 18) * GB),
+    );
   });
 
   it("gives the free plan 100,000,000 bytes and three libraries", async () => {

@@ -39,6 +39,25 @@ export const DEFAULT_SPEND_CEILING_CENTS = 5_000;
 export const MIN_SPEND_CEILING_CENTS = PAID_MINIMUM_CENTS;
 export const MAX_SPEND_CEILING_CENTS = 10_000_000;
 
+/**
+ * Credit control (security review N7): the highest spending limit an organization may have
+ * in force, by how many invoices that collected usage it has paid (the Checkout invoice,
+ * which only carries the $5 in advance, does not count). The owner's own limit applies
+ * when it is lower. Ordered by `paidInvoices`.
+ */
+export const SPEND_CEILING_TIERS = [
+  { paidInvoices: 0, maxCents: 5_000 },
+  { paidInvoices: 1, maxCents: 50_000 },
+  { paidInvoices: 3, maxCents: MAX_SPEND_CEILING_CENTS },
+] as const;
+
+/**
+ * Stripe invoices mid-period once a period's usage reaches this much (subscription
+ * `billing_thresholds.amount_gte`), at most: the tier's limit, capped at $500 so an
+ * established organization with a high limit is still invoiced every $500 (N7).
+ */
+export const MAX_BILLING_THRESHOLD_CENTS = 50_000;
+
 /** A failed payment keeps libraries syncing for this long, then syncing stops. */
 export const PAST_DUE_GRACE_DAYS = 7;
 

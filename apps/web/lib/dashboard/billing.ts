@@ -11,14 +11,18 @@ import {
   applyCheckout,
   billableBytes,
   calendarMonthWindow,
+  ceilingTier,
   closedDays,
+  countPaidUsageInvoices,
   dailyUnits,
+  effectiveCeilingCents,
   effectiveFrequency,
   formatBytes,
   freePoolUsage,
   loadBillingState,
   projectWindow,
   remainingDays,
+  tierCondition,
   usageCents,
   windowFor,
   type BillingState,
@@ -141,7 +145,10 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     dailyUnits: todayUnits,
     remainingDays: remainingDays(window, now),
   });
-  const ceilingCents = paid ? (row?.spendCeilingCents ?? null) : null;
+  // N7: the limit in force is the owner's, capped by the tier the payment history allows.
+  const tier = ceilingTier(await countPaidUsageInvoices(ctx.db, orgId));
+  const ownerCeilingCents = row?.spendCeilingCents ?? null;
+  const ceilingCents = paid ? effectiveCeilingCents(ownerCeilingCents, tier.paidInvoices) : null;
 
   return {
     canManage: me.can("billing.manage"),
@@ -156,6 +163,10 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     accruedCents: usageCents(accrued),
     projection,
     ceilingCents,
+    /** The owner's own limit (may be above `ceilingCents` while the tier caps it). */
+    ownerCeilingCents,
+    /** N7: the highest limit allowed now, and when it rises. */
+    ceilingTier: { ...tier, condition: tierCondition(tier) },
     minimumCents: PAID_MINIMUM_CENTS,
     limits: FREE_TIER,
     prices: PRICE_CENTS_PER_GB_MONTH,
@@ -319,6 +330,13 @@ export async function setSpendCeiling(ctx: DashboardContext, dollarsText: string
     });
   }
   const cents = dollars * 100;
+  // N7: a new paid organization's limit is capped until it has paid for usage.
+  const tier = ceilingTier(await countPaidUsageInvoices(ctx.db, ctx.actor.organizationId));
+  if (cents > tier.maxCents) {
+    throw new ValidationError({
+      ceiling: `The limit can be at most $${(tier.maxCents / 100).toLocaleString("en")} ${tierCondition(tier)}. Then you can raise it.`,
+    });
+  }
   const S = schema.subscriptions;
   await ctx.db
     .insert(S)
