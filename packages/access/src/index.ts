@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
 import { isOrganizationGone } from "./organizations";
 
@@ -61,8 +61,11 @@ export async function getMemberRoles(
 
 const isAdminRole = (roles: OrgRole[]) => roles.includes("owner") || roles.includes("admin");
 
-/** Libraries that exist for agents: everything except those being deleted. */
-const visibleLibrary = ne(schema.libraries.status, "deleting");
+/**
+ * Libraries that exist for agents: everything whose deletion nobody requested. Keyed on
+ * the deletion marker, which a sync can never clear (second security review N2).
+ */
+const visibleLibrary = isNull(schema.libraries.deletionRequestedAt);
 
 /**
  * The set of library ids `principal` may read in its organization, sorted.

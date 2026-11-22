@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { schema } from "@shoko/db";
 import type { DashboardContext } from "./context";
 import { viewerLibraryScope } from "./groups";
@@ -14,8 +14,8 @@ export async function onboardingState(ctx: DashboardContext) {
   const orgId = ctx.actor.organizationId;
   const [row] = await ctx.db
     .select({
-      libraries: sql<number>`(select count(*)::int from ${schema.libraries} l where l.organization_id = ${orgId} and l.status <> 'deleting')`,
-      synced: sql<number>`(select count(*)::int from ${schema.libraries} l where l.organization_id = ${orgId} and l.status <> 'deleting' and l.last_synced_at is not null)`,
+      libraries: sql<number>`(select count(*)::int from ${schema.libraries} l where l.organization_id = ${orgId} and l.deletion_requested_at is null)`,
+      synced: sql<number>`(select count(*)::int from ${schema.libraries} l where l.organization_id = ${orgId} and l.deletion_requested_at is null and l.last_synced_at is not null)`,
       consents: sql<number>`(select count(*)::int from ${schema.oauthConsents} c where c.reference_id = ${orgId})`,
       keysUsed: sql<number>`(select count(*)::int from ${schema.agentApiKeys} k where k.organization_id = ${orgId} and k.last_used_at is not null)`,
     })
@@ -28,7 +28,9 @@ export async function onboardingState(ctx: DashboardContext) {
       status: schema.libraries.status,
     })
     .from(schema.libraries)
-    .where(and(eq(schema.libraries.organizationId, orgId), ne(schema.libraries.status, "deleting")))
+    .where(
+      and(eq(schema.libraries.organizationId, orgId), isNull(schema.libraries.deletionRequestedAt)),
+    )
     .orderBy(schema.libraries.createdAt)
     .limit(1);
   const added = (row?.libraries ?? 0) > 0;
@@ -57,7 +59,7 @@ export async function anySyncing(ctx: DashboardContext) {
       and(
         eq(schema.libraries.organizationId, ctx.actor.organizationId),
         isNotNull(schema.libraries.id),
-        sql`${schema.libraries.status} in ('pending', 'syncing', 'deleting')`,
+        sql`(${schema.libraries.status} in ('pending', 'syncing') or ${schema.libraries.deletionRequestedAt} is not null)`,
       ),
     )
     .limit(1);

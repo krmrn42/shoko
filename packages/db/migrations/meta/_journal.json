@@ -50,6 +50,13 @@
       "when": 1795351459687,
       "tag": "0006_jwks_expiry",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795353704043,
+      "tag": "0007_sec2_sync_engine",
+      "breakpoints": true
     }
   ]
 }

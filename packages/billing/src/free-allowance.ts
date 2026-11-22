@@ -64,7 +64,7 @@ export async function freePoolLibraries(
            orgs.map((o) => sql`${o}`),
            sql`, `,
          )})
-           AND status <> 'deleting'
+           AND deletion_requested_at IS NULL
          ORDER BY created_at ASC, id ASC`,
   );
   return rows.map((r) => ({

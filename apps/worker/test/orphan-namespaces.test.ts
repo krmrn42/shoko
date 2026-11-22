@@ -27,14 +27,24 @@ describe("cleanOrphanNamespaces", () => {
     await write(orphan);
     await write("dev_lib_not.a.library");
     await write(`lib_${crypto.randomUUID()}`); // another environment's prefix: never touched
+    // Second security review I-6: only an exact library id after the prefix is a candidate.
+    const lookalikes = [
+      "dev_lib_test-1700000000000", // the live search tests' namespaces
+      `dev_lib_staging-${crypto.randomUUID()}`,
+      `dev_lib_${crypto.randomUUID()}-old`,
+      `dev_lib_${crypto.randomUUID().toUpperCase()}`,
+      `dev_lib_${crypto.randomUUID().replaceAll("-", "")}`,
+      "dev_lib_",
+    ];
+    for (const ns of lookalikes) await write(ns);
 
     const dry = await cleanOrphanNamespaces(
       { db: t.db, client: tp, prefix: "dev_lib_" },
       { apply: false },
     );
-    expect(dry.scanned).toBe(4);
+    expect(dry.scanned).toBe(4 + lookalikes.length);
     expect(dry.orphans).toEqual([orphan]);
-    expect(dry.skipped).toEqual(["dev_lib_not.a.library"]);
+    expect(dry.skipped.sort()).toEqual(["dev_lib_not.a.library", ...lookalikes].sort());
     expect(dry.deleted).toEqual([]);
     expect(tp.store.has(orphan)).toBe(true);
 
@@ -44,7 +54,8 @@ describe("cleanOrphanNamespaces", () => {
     );
     expect(applied.deleted).toEqual([orphan]);
     expect(tp.store.has(orphan)).toBe(false);
-    expect([...tp.store.keys()]).toHaveLength(4);
+    expect([...tp.store.keys()]).toHaveLength(4 + lookalikes.length);
+    for (const ns of lookalikes) expect(tp.store.has(ns)).toBe(true);
   });
 
   it("refuses to run without a prefix", async () => {

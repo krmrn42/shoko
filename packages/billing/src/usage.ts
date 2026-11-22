@@ -1,4 +1,4 @@
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
 import { dailyUnits, roundUnits, usageDay } from "./pricing";
 import type { SyncFrequency } from "./units";
@@ -59,7 +59,7 @@ export async function recordStorageSnapshot(
         syncFrequency: L.syncFrequency,
       })
       .from(L)
-      .where(and(eq(L.organizationId, organizationId), ne(L.status, "deleting")));
+      .where(and(eq(L.organizationId, organizationId), isNull(L.deletionRequestedAt)));
     const storedBytes = libs.reduce((s, l) => s + l.storedBytes, 0);
     if (reported?.at) {
       return { storedBytes, weightedGbDays: 0 };

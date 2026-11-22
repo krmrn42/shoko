@@ -46,6 +46,13 @@ export const FREE_TIER = {
   allowedFrequencies: ["daily"] as readonly SyncFrequency[],
 } as const;
 
+/**
+ * Second security review N3: libraries one person may add per UTC day on the free plan,
+ * across the free organizations they created. Deleting a library does not give one back,
+ * so delete-and-re-add cannot be repeated all day.
+ */
+export const FREE_LIBRARY_CREATIONS_PER_DAY = 10;
+
 /** D6: per-file cap on extracted text, all plans. */
 export const MAX_FILE_BYTES = 1 * BYTES_PER_MB;
 

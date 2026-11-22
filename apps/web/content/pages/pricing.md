@@ -15,7 +15,7 @@ Per GB of extracted text per month:
 | Hourly          | ${{rateHourly}}        |
 | Every 5 minutes | ${{rateLive}}          |
 
-- Free: {{freeMb}} MB and {{freeLibraries}} libraries, with daily sync. No card. The allowance is per person: it is shared by the free organizations you create (up to 3). Free indexing also shares a daily capacity across all free accounts; when a busy day uses it up, free syncs pause until 00:00 UTC.
+- Free: {{freeMb}} MB and {{freeLibraries}} libraries, with daily sync. No card. The allowance is per person: it is shared by the free organizations you create (up to 3). Each person may index up to {{freeDailyMb}} MB of text and add up to {{freeAddsPerDay}} libraries a day (UTC); deleting a library does not give either back. Free indexing also shares a daily capacity across all free accounts, sized so that no one person can use it up; if many people use it on the same day, free syncs pause until 00:00 UTC.
 - Paid: ${{minimum}} monthly minimum, which includes 1 GB at daily sync for 30 days. No free part beyond that. Billed monthly, after the month.
 - Each day counts each library's largest size that day; a month in the price is 30 days.
 - Hourly libraries are billed as at least {{minHourlyMb}} MB and every-5-minutes libraries as at least {{minLiveMb}} MB.

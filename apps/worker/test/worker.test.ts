@@ -194,7 +194,11 @@ describe("delete-library", () => {
     expect(await deleteLibrary({ db, index }, ids)).toBe("not_marked");
     await db
       .update(schema.libraries)
-      .set({ status: "deleting", lockedUntil: new Date(Date.now() + 60_000) })
+      .set({
+        status: "deleting",
+        deletionRequestedAt: new Date(),
+        lockedUntil: new Date(Date.now() + 60_000),
+      })
       .where(eq(schema.libraries.id, lib.id));
     expect(await deleteLibrary({ db, index }, ids)).toBe("locked");
     await db

@@ -71,7 +71,9 @@ export const libraryStatus = pgEnum("library_status", [
   "ready",
   "error",
   "paused",
-  "deleting", // namespace deletion in progress; invisible to agents
+  // Display only: set with `libraries.deletion_requested_at`, which is what every check
+  // reads (second security review N2).
+  "deleting",
   // The plan's storage cap stopped the last sync from adding or growing documents.
   // Deletions and shrinking updates were applied; what is indexed stays searchable.
   "limit_reached",
@@ -254,8 +256,21 @@ export const libraries = pgTable(
      */
     deltaState: jsonb("delta_state").$type<Record<string, unknown>>(),
     lastError: text("last_error"),
+    /**
+     * Second security review N2: when someone asked for this library to be deleted (the
+     * dashboard's library deletion, or its organization's). The only source of truth for
+     * "being deleted": access checks, lists, billing sums, the tick and the worker's
+     * deletion all key on it. Written only by deletion requests, never by the sync engine,
+     * so a running sync cannot undo it. `status` is set to `deleting` alongside, for display.
+     */
+    deletionRequestedAt: timestamp("deletion_requested_at", { withTimezone: true }),
     /** Lease so overlapping syncs cannot run even after queue retries (hosting doc 3.5). */
     lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    /**
+     * Who holds the lease (N2, I-5): a random token per holder (sync slice or deletion).
+     * Every lease renewal, release and index write of a slice is conditional on it.
+     */
+    lockToken: text("lock_token"),
     /** When the last manual sync ("Sync now") was accepted; the cooldown counts from it. */
     manualSyncAt: timestamp("manual_sync_at", { withTimezone: true }),
     createdByUserId: text("created_by_user_id").references(() => users.id, {
@@ -268,6 +283,9 @@ export const libraries = pgTable(
     unique("libraries_id_org_uq").on(t.id, t.organizationId),
     unique("libraries_org_name_uq").on(t.organizationId, t.name),
     index("libraries_next_sync_idx").on(t.nextSyncAt),
+    index("libraries_deletion_requested_idx")
+      .on(t.deletionRequestedAt)
+      .where(sql`deletion_requested_at IS NOT NULL`),
     check(
       "libraries_credential_key_id_ck",
       sql`(${t.credentialCiphertext} IS NULL) = (${t.credentialKeyId} IS NULL)`,

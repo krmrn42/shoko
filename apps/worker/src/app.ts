@@ -91,7 +91,11 @@ export function createWorkerApp(deps: WorkerAppDeps) {
         ...job,
         plan: job.plan ?? ((await isPaid(db, job.organizationId)) ? "paid" : "free"),
       }));
-  const reserveFreeEmbedBytes = freeEmbedBudget(db, config.freeDailyEmbedBytes, deps.now);
+  const reserveFreeEmbedBytes = freeEmbedBudget(
+    db,
+    { dailyBytes: config.freeDailyEmbedBytes },
+    deps.now,
+  );
   const enqueueDeletion = deps.enqueueDeletion ?? jobs.enqueueLibraryDeletion;
   const embedding = deps.embedding ?? embeddingPolicy(config);
   const batchBytes = syncBatchBytes(config);
@@ -226,7 +230,9 @@ export function createWorkerApp(deps: WorkerAppDeps) {
       () => deleteLibrary({ db, index, ...(deps.now ? { now: deps.now } : {}) }, parsed.data),
       (outcome) => {
         // `locked`: a sync slice is finishing; Cloud Tasks retries. `not_marked`: refused.
-        const status = outcome === "locked" || outcome === "not_marked" ? 409 : 200;
+        // `retry`: the namespace reappeared after deletion; Cloud Tasks and the tick retry.
+        const status =
+          outcome === "retry" ? 503 : outcome === "locked" || outcome === "not_marked" ? 409 : 200;
         return c.json({ outcome }, status);
       },
     );

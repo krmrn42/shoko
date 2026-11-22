@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, lte, ne, sql } from "drizzle-orm";
+import { and, asc, eq, gte, isNull, lte, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
 import {
   BILLING_DAYS_PER_MONTH,
@@ -23,6 +23,13 @@ import { freePoolLibraries } from "./free-allowance";
  * organization without a row, or without Stripe configured, is on the free plan.
  */
 export type SubscriptionRow = typeof schema.subscriptions.$inferSelect;
+
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+/**
+ * A database handle or an open transaction: the sync engine re-reads the limits inside a
+ * transaction that holds the pool's storage lock (second security review N10).
+ */
+export type DbOrTx = Database | Tx;
 
 export interface BillingState {
   /** The plan in force now. */
@@ -55,7 +62,7 @@ export function billingStateFromRow(row: SubscriptionRow | null, now: Date): Bil
 }
 
 export async function loadBillingState(
-  db: Database,
+  db: DbOrTx,
   organizationId: string,
   now: Date = new Date(),
 ): Promise<BillingState> {
@@ -80,7 +87,7 @@ export function windowFor(row: SubscriptionRow | null, now: Date): BillingWindow
 
 /** Weighted GB-days of the days already closed in the window. */
 export async function accruedUnits(
-  db: Database,
+  db: DbOrTx,
   organizationId: string,
   window: BillingWindow,
   now: Date,
@@ -135,7 +142,7 @@ export function ceilingMessage(ceilingCents: number, notAddedCount: number): str
 }
 
 export async function loadOrgLimits(
-  db: Database,
+  db: DbOrTx,
   organizationId: string,
   libraryId: string,
   now: Date = new Date(),
@@ -167,7 +174,7 @@ export async function loadOrgLimits(
   const libs = await db
     .select({ id: L.id, storedBytes: L.storedBytes, syncFrequency: L.syncFrequency })
     .from(L)
-    .where(and(eq(L.organizationId, organizationId), ne(L.status, "deleting")))
+    .where(and(eq(L.organizationId, organizationId), isNull(L.deletionRequestedAt)))
     .orderBy(asc(L.createdAt), asc(L.id));
   const others = libs.filter((l) => l.id !== libraryId);
   const otherLibrariesBytes = others.reduce((s, l) => s + l.storedBytes, 0);

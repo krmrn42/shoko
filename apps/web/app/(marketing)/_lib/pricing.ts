@@ -6,11 +6,13 @@ import {
   BILLING_DAYS_PER_MONTH,
   BYTES_PER_GB,
   BYTES_PER_MB,
+  FREE_LIBRARY_CREATIONS_PER_DAY,
   FREE_TIER,
   MIN_BILLABLE_BYTES,
   PAID_MINIMUM_CENTS,
   PRICE_CENTS_PER_GB_MONTH,
 } from "@shoko/billing/units";
+import { FREE_PERSON_DAILY_EMBED_BYTES } from "@shoko/config/free-embedding";
 
 export const frequencies = [
   { id: "daily", label: "Daily", every: "Once a day", rate: PRICE_CENTS_PER_GB_MONTH.daily / 100 },
@@ -34,6 +36,10 @@ export const pricing = {
   minimumMonthly: PAID_MINIMUM_CENTS / 100,
   freeMegabytes: FREE_TIER.maxStoredBytes / BYTES_PER_MB,
   freeLibraries: FREE_TIER.maxLibraries,
+  /** N3: text one person's free organizations may index per UTC day, in MB. */
+  freeDailyIndexMegabytes: FREE_PERSON_DAILY_EMBED_BYTES / BYTES_PER_MB,
+  /** N3: libraries one person may add per UTC day on the free plan. */
+  freeLibraryAddsPerDay: FREE_LIBRARY_CREATIONS_PER_DAY,
   /** 1 GB is 10^9 bytes of extracted text (market-and-pricing 3.1). */
   bytesPerGb: BYTES_PER_GB,
   /** A month in the price is 30 days; the bill counts the days in the period. */

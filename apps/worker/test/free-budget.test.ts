@@ -27,13 +27,50 @@ afterAll(() => close());
 const NOON = Date.parse("2026-11-22T12:00:00.000Z");
 
 describe("freeEmbedBudget", () => {
+  // Scaled down: shared 1000, of which 100 reserved; 600 per person; reserve for a person's
+  // first 50 bytes of the day.
+  const scaled = {
+    dailyBytes: 1000,
+    personBytes: 600,
+    reserveBytes: 100,
+    reservePerPersonBytes: 50,
+  };
+
   it("shares one byte budget per UTC day, atomically", async () => {
-    const reserve = freeEmbedBudget(db, 1000, () => NOON);
-    const results = await Promise.all(Array.from({ length: 20 }, () => reserve(100)));
-    expect(results.filter((r) => r.allowed)).toHaveLength(10);
+    const reserve = freeEmbedBudget(db, scaled, () => NOON);
+    // 20 people, 100 bytes each, at once: the unreserved 900 serve nine of them.
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => reserve(100, `user:${i}`)),
+    );
+    expect(results.filter((r) => r.allowed)).toHaveLength(9);
+    expect(results.filter((r) => !r.allowed).every((r) => r.reason === "global")).toBe(true);
     expect(results[0]!.resumeAt.toISOString()).toBe("2026-11-23T00:00:00.000Z");
-    const tomorrow = freeEmbedBudget(db, 1000, () => NOON + 24 * 60 * 60_000);
-    expect((await tomorrow(100)).allowed).toBe(true);
+    const tomorrow = freeEmbedBudget(db, scaled, () => NOON + 24 * 60 * 60_000);
+    expect((await tomorrow(100, "user:0")).allowed).toBe(true);
+  });
+
+  it("caps each person, and keeps counting after deletions (N3)", async () => {
+    const reserve = freeEmbedBudget(db, scaled, () => NOON);
+    for (let i = 0; i < 6; i++) expect((await reserve(100, "user:a")).allowed).toBe(true);
+    // The person's 600 are used; nothing is ever given back for the day.
+    expect(await reserve(1, "user:a")).toMatchObject({ allowed: false, reason: "person" });
+    // Someone else is not affected: 300 of the unreserved budget are left.
+    expect((await reserve(300, "user:b")).allowed).toBe(true);
+    expect(await reserve(1, "user:b")).toMatchObject({ allowed: false, reason: "global" });
+    // Once the unreserved part is gone, a first sync of the day still gets its 50 bytes.
+    expect((await reserve(30, "user:c")).allowed).toBe(true);
+    expect((await reserve(20, "user:c")).allowed).toBe(true);
+    expect(await reserve(1, "user:c")).toMatchObject({ allowed: false, reason: "global" });
+    // A refused batch takes nothing (user:c's refused byte left the reserve at 50 of 100).
+    expect(await reserve(40, "user:d")).toMatchObject({ allowed: true });
+    expect(await reserve(10, "user:e")).toMatchObject({ allowed: true });
+    expect(await reserve(1, "user:f")).toMatchObject({ allowed: false, reason: "global" });
+  });
+
+  it("refuses limits one person could use up", () => {
+    expect(() =>
+      freeEmbedBudget(db, { dailyBytes: 1000, personBytes: 900, reserveBytes: 100 }),
+    ).toThrow(/must exceed/);
   });
 });
 
@@ -74,7 +111,11 @@ describe("sync engine with the budget", () => {
   it("indexes when the budget allows, and never asks for a paid library", async () => {
     const free = await setup(false);
     const freeDeps = engineDeps(db, free.source, {
-      reserveFreeEmbedBytes: freeEmbedBudget(db, 1e6),
+      reserveFreeEmbedBytes: freeEmbedBudget(db, {
+        dailyBytes: 1e6,
+        personBytes: 5e5,
+        reserveBytes: 1e5,
+      }),
     });
     await expect(
       runSyncSlice(freeDeps, {

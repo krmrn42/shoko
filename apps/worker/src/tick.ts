@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { finishOrganizationDeletion, organizationsBeingDeleted } from "@shoko/access";
 import { recordStorageSnapshot, SYNC_INTERVAL_MS } from "@shoko/billing";
 import type { Logger } from "@shoko/config/logger";
@@ -16,7 +16,8 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  *    the ones that have been stuck too long;
  * 3. write today's `usage_days` storage snapshot for every organization with libraries;
  * 4. re-ask for deletions that did not finish (the worker refused while a slice held the
- *    lease, or a direct local call was lost), so a `deleting` library never lingers;
+ *    lease, or a direct local call was lost), so a library whose deletion was requested
+ *    (`deletion_requested_at`, second security review N2) never lingers;
  * 5. finish organization deletions (security review H1): an organization whose deletion
  *    was requested is removed once none of its libraries is left;
  * 6. delete dynamically registered OAuth clients nobody approved within a day, and
@@ -51,7 +52,7 @@ const NEW_LIBRARY_GRACE_MS = 2 * 60_000;
 const STALL_EXTRA_MS = 10 * 60_000;
 /** Give up on a run that has made no progress for this long. */
 const ABANDON_AFTER_MS = 6 * 60 * 60_000;
-/** A library still `deleting` this long after its last change gets its deletion re-sent. */
+/** A library still not deleted this long after its deletion was requested gets it re-sent. */
 const DELETION_RETRY_MS = 10 * 60_000;
 
 export async function runTick(deps: TickDeps): Promise<TickResult> {
@@ -89,7 +90,8 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     .from(L)
     .where(
       and(
-        notInArray(L.status, ["deleting", "paused"]),
+        isNull(L.deletionRequestedAt),
+        ne(L.status, "paused"),
         or(
           lte(L.nextSyncAt, at),
           and(isNull(L.nextSyncAt), lt(L.createdAt, new Date(now() - NEW_LIBRARY_GRACE_MS))),
@@ -161,7 +163,7 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
         inArray(R.status, ["queued", "running"]),
         lt(R.updatedAt, stalledBefore),
         or(isNull(L.lockedUntil), lt(L.lockedUntil, at)),
-        sql`${L.status} <> 'deleting'`,
+        isNull(L.deletionRequestedAt),
       ),
     )
     .limit(deps.batch ?? 100);
@@ -176,7 +178,7 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
       await db
         .update(L)
         .set({ status: "error", lastError: message })
-        .where(eq(L.id, run.libraryId));
+        .where(and(eq(L.id, run.libraryId), isNull(L.deletionRequestedAt)));
       result.abandoned++;
       continue;
     }
@@ -212,9 +214,9 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
       .from(L)
       .where(
         and(
-          eq(L.status, "deleting"),
+          isNotNull(L.deletionRequestedAt),
           or(isNull(L.lockedUntil), lt(L.lockedUntil, at)),
-          lt(L.updatedAt, new Date(now() - DELETION_RETRY_MS)),
+          lt(L.deletionRequestedAt, new Date(now() - DELETION_RETRY_MS)),
         ),
       )
       .limit(deps.batch ?? 100);
@@ -233,8 +235,8 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
   for (const organizationId of await organizationsBeingDeleted(db, deps.batch ?? 100)) {
     await db
       .update(L)
-      .set({ status: "deleting" })
-      .where(and(eq(L.organizationId, organizationId), sql`${L.status} <> 'deleting'`));
+      .set({ status: "deleting", deletionRequestedAt: at })
+      .where(and(eq(L.organizationId, organizationId), isNull(L.deletionRequestedAt)));
     if (await finishOrganizationDeletion(db, organizationId)) result.organizationsDeleted++;
   }
 

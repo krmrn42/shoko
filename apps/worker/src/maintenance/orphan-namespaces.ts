@@ -7,10 +7,13 @@ import { isNotFound, type TpufClient } from "@shoko/search";
  * behind by the organization-deletion bug fixed in the security review (H1), or by any
  * future path that drops a library row without its namespace.
  *
- * Only names that start with `prefix` and end in a library-id-shaped suffix are looked at,
- * so another environment's namespaces (a different prefix, I5) are never touched. A
- * library that still has a row, in any state including `deleting`, is not an orphan: the
- * worker deletes those itself.
+ * Only names that are exactly `prefix` followed by a library id are looked at: library ids
+ * are lowercase canonical UUIDs (`crypto.randomUUID()`), and nothing else after the prefix
+ * qualifies (second security review I-6: a looser pattern also matched names such as the
+ * live tests' `dev_lib_test-*` or another environment's `<prefix>staging-...`). Another
+ * environment's namespaces (a different prefix, I5) are never touched. A library that
+ * still has a row, in any state including one being deleted, is not an orphan: the worker
+ * deletes those itself.
  */
 export interface OrphanReport {
   scanned: number;
@@ -20,7 +23,8 @@ export interface OrphanReport {
   skipped: string[];
 }
 
-const LIBRARY_ID = /^[A-Za-z0-9-]{1,100}$/;
+/** A library id: a lowercase canonical UUID, nothing before or after it. */
+export const LIBRARY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export async function cleanOrphanNamespaces(
   deps: { db: Pick<Database, "select">; client: TpufClient; prefix: string },

@@ -1,4 +1,4 @@
-import { and, eq, notInArray, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
@@ -251,7 +251,8 @@ export async function syncSubscription(
       .where(
         and(
           eq(schema.libraries.organizationId, organizationId),
-          notInArray(schema.libraries.status, ["deleting", "paused"]),
+          isNull(schema.libraries.deletionRequestedAt),
+          ne(schema.libraries.status, "paused"),
         ),
       );
   }

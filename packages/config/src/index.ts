@@ -1,6 +1,7 @@
 import { hkdfSync } from "node:crypto";
 import { z } from "zod";
 import { loadLocalEnvFiles } from "./env-files";
+import { FREE_EMBED_RESERVE_BYTES, FREE_PERSON_DAILY_EMBED_BYTES } from "./free-embedding";
 
 export { loadLocalEnvFiles, ENV_FILES } from "./env-files";
 
@@ -55,6 +56,12 @@ export const DEFAULT_KNOWN_PUBLISHERS = [
   "vscode.dev",
   "cursor.com",
 ] as const;
+
+export {
+  FREE_EMBED_RESERVE_BYTES,
+  FREE_PERSON_DAILY_EMBED_BYTES,
+  FREE_RESERVE_PER_PERSON_BYTES,
+} from "./free-embedding";
 
 const envObject = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -380,6 +387,13 @@ function envSchemaFor(forced?: Service) {
             "required in production: sign-up needs email verification, so web refuses to start without email",
           );
       }
+      // N3: one person's allowance must leave room for others in the unreserved part of
+      // the budget, so no single person can pause free indexing for everyone.
+      if (env.FREE_DAILY_EMBED_BYTES <= FREE_PERSON_DAILY_EMBED_BYTES + FREE_EMBED_RESERVE_BYTES)
+        issue(
+          "FREE_DAILY_EMBED_BYTES",
+          `must be more than ${FREE_PERSON_DAILY_EMBED_BYTES + FREE_EMBED_RESERVE_BYTES} (one person's daily allowance plus the reserve for first syncs)`,
+        );
       if (env.NODE_ENV !== "production" && env.TURBOPUFFER_NAMESPACE_PREFIX === "lib_")
         issue(
           "TURBOPUFFER_NAMESPACE_PREFIX",

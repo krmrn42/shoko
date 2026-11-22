@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, like, lte, ne, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, like, lte, sql } from "drizzle-orm";
 import {
   DEFAULT_SPEND_CEILING_CENTS,
   FREE_TIER,
@@ -78,7 +78,7 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
   const libs = await ctx.db
     .select({ id: L.id, name: L.name, storedBytes: L.storedBytes, syncFrequency: L.syncFrequency })
     .from(L)
-    .where(and(eq(L.organizationId, orgId), ne(L.status, "deleting")))
+    .where(and(eq(L.organizationId, orgId), isNull(L.deletionRequestedAt)))
     .orderBy(sql`${L.storedBytes} desc`, L.name);
 
   const window = paid ? windowFor(row, now) : calendarMonthWindow(now);

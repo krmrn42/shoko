@@ -1,6 +1,11 @@
 /** Configuration added by the security review fixes (kb/security-review.md). */
 import { describe, expect, it } from "vitest";
-import { ConfigError, parseConfig } from "../src/index";
+import {
+  ConfigError,
+  FREE_EMBED_RESERVE_BYTES,
+  FREE_PERSON_DAILY_EMBED_BYTES,
+  parseConfig,
+} from "../src/index";
 
 const base = {
   DATABASE_URL: "postgres://u:p@localhost:5432/db",
@@ -28,8 +33,20 @@ describe("L6: trusted proxy hops", () => {
 describe("H2: free-plan budget and queue", () => {
   it("defaults the daily free embedding budget to 200 MB", () => {
     expect(parseConfig(base).freeDailyEmbedBytes).toBe(200_000_000);
-    expect(parseConfig({ ...base, FREE_DAILY_EMBED_BYTES: "1000" }).freeDailyEmbedBytes).toBe(1000);
+    expect(parseConfig({ ...base, FREE_DAILY_EMBED_BYTES: "500000000" }).freeDailyEmbedBytes).toBe(
+      500_000_000,
+    );
     expect(() => parseConfig({ ...base, FREE_DAILY_EMBED_BYTES: "0" })).toThrow(ConfigError);
+  });
+
+  it("refuses a global budget one person's allowance and the reserve could use up (N3)", () => {
+    const floor = FREE_PERSON_DAILY_EMBED_BYTES + FREE_EMBED_RESERVE_BYTES;
+    expect(floor).toBe(175_000_000);
+    expect(() => parseConfig({ ...base, FREE_DAILY_EMBED_BYTES: String(floor) })).toThrow(
+      /FREE_DAILY_EMBED_BYTES: must be more than 175000000/,
+    );
+    expect(() => parseConfig({ ...base, FREE_DAILY_EMBED_BYTES: "1000" })).toThrow(ConfigError);
+    expect(parseConfig({ ...base, FREE_DAILY_EMBED_BYTES: String(floor + 1) })).toBeTruthy();
   });
 
   it("reads the optional free-plan queue next to the normal one", () => {
