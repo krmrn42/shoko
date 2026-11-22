@@ -177,7 +177,13 @@ const config = parseConfig({
   WEB_PUBLIC_URL: WEB,
   MCP_PUBLIC_URL: MCP,
 });
-const auth = createAuth({ config, db: t.db, nextjs: false });
+const outbox: Array<{ to: string; text: string }> = [];
+const auth = createAuth({
+  config,
+  db: t.db,
+  nextjs: false,
+  sendEmail: async (message) => void outbox.push(message),
+});
 
 for (const real of Object.values(REAL)) served.set(real.client_id, real);
 const jwks = async (alg: "ES256" | "RS256") => {
@@ -201,6 +207,12 @@ async function signedInCookie(): Promise<string> {
       )
     ).ok,
   ).toBe(true);
+  // No session before verification (N1): open the link the sign-up emailed.
+  const link = outbox
+    .filter((m) => m.to === email)
+    .flatMap((m) => m.text.match(/https?:\/\/\S+\/verify-email\S+/g) ?? [])
+    .pop()!;
+  expect((await auth.handler(new Request(link, { redirect: "manual" }))).status).toBeLessThan(400);
   const res = await auth.handler(
     new Request(`${WEB}/api/auth/sign-in/email`, { method: "POST", headers, body }),
   );
