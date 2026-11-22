@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, count, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
-import { MAX_FILE_BYTES, recordIngestedBytes, SYNC_INTERVAL_MS } from "@shoko/billing";
+import { freePoolKey, MAX_FILE_BYTES, recordIngestedBytes, SYNC_INTERVAL_MS } from "@shoko/billing";
 import type { Logger } from "@shoko/config/logger";
 import {
   ConnectorError,
@@ -798,6 +798,7 @@ interface PageContext {
   pageSkipped: Set<string>;
   log: Logger;
   counters: Counters;
+  /** Re-read under the storage lock before every batch (N10). */
   limits: OrgLimits;
   ctx: ConnectorContext;
   connector: Connector;
@@ -1049,25 +1050,57 @@ async function markSeenWithVersions(
   );
 }
 
-async function upsertBatch(p: PageContext, pending: Pending[]) {
-  // Storage cap: a new document, or a change that grows one, is left out when it does not
-  // fit; changes that keep or shrink the size always go through. The run carries on, so
-  // the complete listing still deletes what the source deleted.
-  let accepted = pending;
-  const capped: Pending[] = [];
-  if (p.limits.maxOrgBytes !== null) {
-    accepted = [];
+/**
+ * Storage cap, decided atomically per free pool or paid organization (second security
+ * review N10): under a transaction-scoped advisory lock on the pool, the limits are read
+ * again (`loadOrgLimits` in @shoko/billing, which also computes the spending-limit
+ * allowance) with every other library's current bytes, the batch is cut to what fits, and
+ * the growth it may add is reserved at once on this library's `stored_bytes`, so a library
+ * of the same pool syncing at the same moment sees it. Release writes the real total.
+ *
+ * A new document, or a change that grows one, is left out when it does not fit; changes
+ * that keep or shrink the size always go through.
+ */
+async function capToStorage(
+  p: PageContext,
+  pending: Pending[],
+): Promise<{ accepted: Pending[]; capped: Pending[] }> {
+  const { db } = p.deps;
+  const orgId = p.library.organizationId;
+  return db.transaction(async (tx) => {
+    const key = p.limits.plan === "free" ? await freePoolKey(tx, orgId) : `org:${orgId}`;
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`storage:${key}`}))`);
+    p.limits = await loadLimits(tx, orgId, p.library.id, new Date(p.now()));
+    const accepted: Pending[] = [];
+    const capped: Pending[] = [];
+    const max = p.limits.maxOrgBytes;
     let projected = p.limits.otherLibrariesBytes + p.libStored;
+    let growth = 0;
     for (const item of pending) {
       const delta = item.bytes - (item.previous?.bytes ?? 0);
-      if (delta > 0 && projected + delta > p.limits.maxOrgBytes) {
+      if (max !== null && delta > 0 && projected + delta > max) {
         capped.push(item);
         continue;
       }
       projected += delta;
+      if (delta > 0) growth += delta;
       accepted.push(item);
     }
-  }
+    await tx
+      .update(schema.libraries)
+      .set({ storedBytes: p.libStored + growth })
+      .where(eq(schema.libraries.id, p.library.id));
+    return { accepted, capped };
+  });
+}
+
+async function upsertBatch(p: PageContext, pending: Pending[]) {
+  // Storage cap (see capToStorage). The run carries on, so the complete listing still
+  // deletes what the source deleted.
+  const { accepted, capped } =
+    p.limits.maxOrgBytes !== null
+      ? await capToStorage(p, pending)
+      : { accepted: pending, capped: [] as Pending[] };
   /** Not seen by this run before (see processPage on exact counters). */
   const firstSeen = (item: Pending) => item.previous?.lastSeenRunId !== p.runId;
   /** Counted only once this batch is settled, so a rate-limit hand-off does not count twice. */
