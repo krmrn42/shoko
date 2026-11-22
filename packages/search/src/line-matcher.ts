@@ -77,7 +77,11 @@ export interface LineMatcherPool {
 
 export interface LineMatcherPoolOptions {
   size?: number;
-  /** Jobs that may wait for a worker. Default 8 per worker. */
+  /**
+   * Jobs that may wait for a worker. Default 64: one organization alone may submit 12 at
+   * once (2 greps x 6 libraries), a queued job holds no memory its grep call does not hold
+   * anyway, and it leaves the queue by its deadline at the latest.
+   */
   maxQueue?: number;
   /** Grace after the deadline before a worker still matching is terminated. */
   killGraceMs?: number;
@@ -134,7 +138,7 @@ interface Slot {
 
 export function createLineMatcherPool(options: LineMatcherPoolOptions = {}): LineMatcherPool {
   const size = options.size ?? poolSize();
-  const maxQueue = options.maxQueue ?? size * 8;
+  const maxQueue = options.maxQueue ?? 64;
   const killGraceMs = options.killGraceMs ?? 10;
   const slots: Slot[] = Array.from({ length: size }, () => ({ worker: null, job: null }));
   const queue: Job[] = [];
@@ -209,17 +213,22 @@ export function createLineMatcherPool(options: LineMatcherPoolOptions = {}): Lin
   const run = (slot: Slot, job: Job) => {
     slot.job = job;
     job.slot = slot;
-    slot.worker ??= spawn(slot);
     const { texts, source, flags, maxMatches, maxLineChars, deadline } = job.input;
-    slot.worker.postMessage({
-      id: job.id,
-      texts,
-      source,
-      flags,
-      maxMatches,
-      maxLineChars,
-      deadline,
-    } satisfies MatchJob & { id: number });
+    try {
+      slot.worker ??= spawn(slot);
+      slot.worker.postMessage({
+        id: job.id,
+        texts,
+        source,
+        flags,
+        maxMatches,
+        maxLineChars,
+        deadline,
+      } satisfies MatchJob & { id: number });
+    } catch (error) {
+      discard(slot);
+      fail(job, error);
+    }
   };
 
   function dispatch() {
