@@ -68,7 +68,7 @@ export E2E_WEB_LOG="$LOGS/web.log"
 echo "pass=$E2E_PASS offline=$OFFLINE ports web=$WEB_PORT mcp=$MCP_PORT worker=$WORKER_PORT logs=$LOGS ledger=$E2E_LEDGER"
 
 pnpm db:migrate >"$LOGS/migrate.log" 2>&1
-if [[ ! -f apps/mcp/dist/main.mjs || ! -f apps/worker/dist/main.mjs ]]; then
+if [[ ! -f apps/mcp/dist/main.mjs || ! -f apps/mcp/dist/line-matcher-worker.mjs || ! -f apps/worker/dist/main.mjs ]]; then
   pnpm build >"$LOGS/build.log" 2>&1
 fi
 

@@ -49,7 +49,23 @@ export {
   contentBytes,
   decodeDocumentBytes,
 } from "./text";
-export { compileGrepPattern, globToRegExp, PatternError, type CompiledPattern } from "./regex";
+export {
+  compileGrepPattern,
+  globToRegExp,
+  MAX_PROGRAM_SIZE,
+  PatternError,
+  type CompiledPattern,
+} from "./regex";
+export {
+  createGrepBudget,
+  createLineMatcherPool,
+  GrepBusyError,
+  poolSize,
+  sharedLineMatcherPool,
+  type GrepBudget,
+  type LineMatcherPool,
+  type LineMatcherPoolOptions,
+} from "./line-matcher";
 export { SearchError, SearchUnavailableError } from "./errors";
 export * from "./search-service";
 export {

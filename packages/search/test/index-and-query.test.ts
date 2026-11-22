@@ -253,7 +253,12 @@ describe("grep", () => {
   });
 
   it("returns nothing for a library that was never indexed", async () => {
-    expect(await search.grep("test-never", "x")).toEqual({ matches: [], truncated: false });
+    expect(await search.grep("test-never", "x")).toEqual({
+      matches: [],
+      truncated: false,
+      stopped: false,
+      clippedLines: 0,
+    });
   });
 });
 
