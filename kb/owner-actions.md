@@ -19,6 +19,8 @@ Things only the owner can do. The build does not wait for these; each one unlock
 | 11 | Add a payment method to the Voyage AI account, then remove the client-side cap (steps below, "Voyage payment method") | ❌ Not started | Embedding at full speed: today the worker paces itself to Voyage's 3 requests and 10,000 tokens a minute, so a first sync of a mid-sized repository takes hours |
 | 12 | Stripe go-live (steps below, "Stripe go-live") | ❌ Not started — needs action 6 (charges enabled) first; the code runs without Stripe and keeps everyone on free | Paid plans in production |
 | 13 | Create the `production` GitHub Environment in the repository settings with yourself as required reviewer | ❌ Not started | The deploy workflow (`.github/workflows/deploy.yml` runs only in that environment, and Workload Identity Federation accepts only it) |
+| 13b | Protect `main` (Settings > Branches: require a pull request and no force pushes; or a ruleset) | ❌ Not started — second security review N12 | Only reviewed code reaches the deploy identity, which accepts any `main` push in `production` |
+| 13c | After the next `terraform apply`: check that the 5-minute tick still answers 200 and a sync still runs (worker ingress is now internal, I-4) | ❌ Not started | Confirms Cloud Tasks and Scheduler reach internal ingress |
 
 ## Stripe go-live
 

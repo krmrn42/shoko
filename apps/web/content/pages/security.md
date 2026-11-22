@@ -43,9 +43,9 @@ The text we extract from your sources is stored in the search index at turbopuff
 
 ## Deletion
 
-Deleting a library hides it from agents at once, then deletes its index, its document manifest and its stored token, usually within minutes.
+Deleting a library hides it from agents at once, then deletes its index, its document manifest and its stored token, usually within minutes. A sync running at that moment stops before its next write and cannot bring the library back; Shoko checks that the index is gone before it removes the library's records, and retries until it is.
 
-You can delete an organization, or your account, in **Settings**. The organization disappears at once: nobody can sign in to it and no agent or key can read it. Shoko then deletes each library's search index and, once all are gone, the organization's remaining records. This usually takes minutes; if the search service is down, Shoko keeps retrying until it is done. Deleting your account also deletes the organizations you are the only member of. You can also email {{support}}.
+You can delete an organization, or your account, in **Settings**. The organization disappears at once: nobody can sign in to it and no agent or key can read it. Shoko then deletes each library's search index and, once all are gone, the organization's remaining records. This usually takes minutes; if the search service is down, Shoko keeps retrying until it is done. Deleting your account also deletes the organizations you are the only member of. Deleting an organization on a paid plan first cancels that plan with Stripe; if Stripe cannot be reached, nothing is deleted and you can try again. You can also email {{support}}.
 
 A document deleted in the source, or one the token can no longer read, leaves the index at the next sync for GitHub, and at the latest with the daily full sync, within a day, for other sources, as long as the library's syncs succeed. A library whose sync failed, is paused or is blocked keeps its last index until it syncs again or you delete it. See [Sync and limits](/docs/sync-and-limits).
 
