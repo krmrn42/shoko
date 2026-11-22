@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { getAuth, resetTokenState } from "@shoko/auth";
 import { AuthFrame } from "@shoko/ui";
+import { safeNext } from "@/lib/auth";
 import { first } from "@/lib/oauth";
 import { ResetPasswordForm, TokenRefused } from "./reset-password-form";
 
@@ -12,7 +13,9 @@ export default async function ResetPasswordPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const token = first((await searchParams).token);
+  const params = await searchParams;
+  const token = first(params.token);
+  const next = safeNext(first(params.next));
   const state = await resetTokenState(getAuth(), token);
   if (state !== "valid" || !token) {
     return (
@@ -23,7 +26,7 @@ export default async function ResetPasswordPage({
   }
   return (
     <AuthFrame title="Choose a new password">
-      <ResetPasswordForm token={token} />
+      <ResetPasswordForm token={token} next={next} />
     </AuthFrame>
   );
 }

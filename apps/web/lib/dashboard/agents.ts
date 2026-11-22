@@ -68,11 +68,22 @@ export async function getAgent(ctx: DashboardContext, agentId: string) {
     .limit(1);
   const agent = rows[0];
   if (!agent) return null;
-  const keys = await ctx.db
-    .select(keyColumns)
+  // Who created each key, and whether they are still a member, so an admin can find and
+  // revoke keys of someone who left (security review F6).
+  const keyRows = await ctx.db
+    .select({
+      ...keyColumns,
+      createdByName: schema.users.name,
+      creatorIsMember: sql<boolean>`exists (select 1 from ${schema.members} m where m.user_id = ${K.createdByUserId} and m.organization_id = ${K.organizationId})`,
+    })
     .from(K)
+    .leftJoin(schema.users, eq(schema.users.id, K.createdByUserId))
     .where(and(eq(K.agentIdentityId, agentId), eq(K.organizationId, ctx.actor.organizationId)))
     .orderBy(sql`${K.revokedAt} is not null`, desc(K.createdAt));
+  const keys = keyRows.map(({ createdByName, creatorIsMember, ...key }) => ({
+    ...key,
+    createdBy: createdByName === null ? null : { name: createdByName, isMember: creatorIsMember },
+  }));
   return { agent, keys };
 }
 

@@ -75,6 +75,7 @@ export function ConfirmDialog({
   description,
   confirmLabel = "Delete",
   pending = false,
+  children,
 }: {
   open: boolean;
   onClose: () => void;
@@ -83,6 +84,8 @@ export function ConfirmDialog({
   description: ReactNode;
   confirmLabel?: string;
   pending?: boolean;
+  /** Options shown under the description, e.g. a checkbox that widens the action. */
+  children?: ReactNode;
 }) {
   return (
     <Dialog
@@ -100,7 +103,9 @@ export function ConfirmDialog({
           </Button>
         </>
       }
-    />
+    >
+      {children}
+    </Dialog>
   );
 }
 

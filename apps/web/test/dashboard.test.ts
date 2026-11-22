@@ -237,6 +237,44 @@ describe("libraries", () => {
     await createLibrary(t.asOwner, publicRepo("octo/r10", "r10"));
   });
 
+  it("plus-addresses, Gmail dots and a re-created account share one person's daily count (F4)", async () => {
+    const tag = Math.random().toString(36).slice(2, 8);
+    const as = async (email: string) => {
+      await h.signUpUnverified("Plus", undefined, email);
+      const cookie = await h.verifyEmail(email);
+      const headers = new Headers({ cookie, origin: "http://web.test" });
+      const session = (await h.auth.api.getSession({ headers }))!;
+      return h.ctxFor({
+        userId: session.user.id,
+        email,
+        organizationId: session.session.activeOrganizationId as string,
+        headers,
+      });
+    };
+    const first = await as(`f4.${tag}+one@gmail.com`);
+    for (let i = 0; i < 6; i++) {
+      const { id } = await createLibrary(first, publicRepo(`octo/p${i}`, `p${i}`));
+      await deleteLibrary(first, id, `p${i}`);
+    }
+    // Another account of the same inbox: 4 left for the day, not 10.
+    const second = await as(`f4${tag}+two@googlemail.com`);
+    for (let i = 0; i < 4; i++) {
+      const { id } = await createLibrary(second, publicRepo(`octo/q${i}`, `q${i}`));
+      await deleteLibrary(second, id, `q${i}`);
+    }
+    await expect(createLibrary(second, publicRepo("octo/q4", "q4"))).rejects.toThrow(
+      /up to 10 libraries a day/,
+    );
+    // No counter row holds the address.
+    const { rows } = await db.execute<{ key: string }>(
+      sql`select key from counters where key like ${"library-creates:%"}`,
+    );
+    expect(rows.some((r) => r.key.includes("gmail") || r.key.includes(tag))).toBe(false);
+    // A different address is a different person.
+    const other = await as(`f4-other-${tag}@example.test`);
+    await createLibrary(other, publicRepo("octo/o", "o"));
+  });
+
   it("encrypts the source token and never returns it", async () => {
     const t = await team();
     const token = "github_pat_SECRET1234567890";

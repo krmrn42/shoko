@@ -28,7 +28,7 @@ No advertising, and no analytics scripts. The public pages of this site make no 
 
 ## Cookies
 
-Shoko sets one cookie to keep you signed in, when you sign in. There are no advertising or analytics cookies and so no cookie banner. Stripe may set its own cookies on its hosted payment pages.
+Shoko sets two cookies, both strictly necessary and set only by its own site. When you sign in, one keeps you signed in. When you create an account, the other holds a random value for 7 days so that the verification link, opened in the same browser, can sign you in; we store only a hash of it, and delete that when the address is verified. There are no advertising or analytics cookies and so no cookie banner. Stripe may set its own cookies on its hosted payment pages.
 
 ## Why we use it
 

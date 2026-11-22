@@ -125,7 +125,7 @@ export default async function MembersPage() {
             confirm={{
               title: "Leave this organization?",
               description:
-                "You lose access to its libraries at once. Someone will have to invite you to come back.",
+                "You lose access to its libraries at once. Someone will have to invite you to come back. API keys you created for its agents keep working until an admin revokes them.",
               confirmLabel: "Leave",
             }}
           >

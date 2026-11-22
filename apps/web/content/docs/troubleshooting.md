@@ -7,8 +7,9 @@ description: Fixes for sign-in loops, empty library lists, failed syncs and miss
 
 ## I cannot sign in
 
-- No verification email: check spam, then press **Send the link again** (it appears after you sign up, and when you try to sign in before verifying). "We could not send the email" means sending failed on our side; try again in a minute.
-- The verification link took you to "Choose your password": the address was signed up more than once before it was verified, so neither password is trusted. Ask for the link on that page; opening it lets you choose the password and verifies the address.
+- No verification email: check spam, then press **Send the link again** (it appears after you sign up, and when sign-in says "Wrong email or password"). "We could not send the email" means sending failed on our side; try again in a minute.
+- Sign-in says "Wrong email or password" right after signing up: you have not opened the verification link yet. Until then sign-in answers as for a wrong password, whatever you type.
+- The verification link took you to "Choose your password": you opened it in a different browser or device from the one you signed up in (or someone else signed up with your address). Choose a password there; that verifies the address and signs you in on that device. Opened in the browser you signed up in, the link signs you in directly.
 - An invitation said "We did not email it": too many invitations went out recently from you, your organization or to that address. Copy the link from the Members page and send it yourself.
 - Forgot the password: **Forgot password?** on the sign-in page. The link works once, for 1 hour. Setting a new password signs you out everywhere.
 

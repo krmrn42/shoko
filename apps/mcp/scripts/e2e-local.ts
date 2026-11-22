@@ -108,15 +108,22 @@ async function verifyFromLog(email: string, jar = new CookieJar()) {
     if (!link) await sleep(100);
   }
   check(link, `no verification email to ${email} in ${log}`);
-  const res = await http(link, { redirect: "manual" });
+  // In the browser that signed up: the jar holds the sign-up's cookie (F1).
+  const res = await http(link, { redirect: "manual", headers: { Cookie: jar.header() } });
   check(res.status < 400, `verify-email ${res.status}`);
+  check(
+    res.headers.getSetCookie().some((c) => c.includes("session_token")),
+    `verify-email did not sign in (went to ${res.headers.get("location")})`,
+  );
   jar.store(res);
   return jar;
 }
 
 /** For runOAuthFlow: open the verification link the web app logged for `email`. */
-const verifyOwner = async (email: string) => {
-  await verifyFromLog(email);
+const verifyOwner = async (email: string, signUpCookie: string) => {
+  const jar = new CookieJar();
+  jar.add(signUpCookie);
+  await verifyFromLog(email, jar);
 };
 
 async function signUp(name: string) {
@@ -128,7 +135,9 @@ async function signUp(name: string) {
   });
   check(res.ok, `sign-up ${res.status}`);
   const { user } = (await res.json()) as { user: { id: string } };
-  const jar = await verifyFromLog(email);
+  const signUpJar = new CookieJar();
+  signUpJar.store(res);
+  const jar = await verifyFromLog(email, signUpJar);
   return { userId: user.id, email, jar };
 }
 

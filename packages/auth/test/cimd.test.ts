@@ -200,19 +200,24 @@ async function signedInCookie(): Promise<string> {
   const email = `cimd-${randomBytes(4).toString("hex")}@example.test`;
   const body = JSON.stringify({ name: "CIMD", email, password: "cimd-test-password-1" });
   const headers = { "Content-Type": "application/json", Origin: WEB };
-  expect(
-    (
-      await auth.handler(
-        new Request(`${WEB}/api/auth/sign-up/email`, { method: "POST", headers, body }),
-      )
-    ).ok,
-  ).toBe(true);
+  const signUp = await auth.handler(
+    new Request(`${WEB}/api/auth/sign-up/email`, { method: "POST", headers, body }),
+  );
+  expect(signUp.ok).toBe(true);
+  // The link verifies in the browser that signed up (F1): it presents the sign-up's cookie.
+  const signUpCookie = signUp.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .join("; ");
   // No session before verification (N1): open the link the sign-up emailed.
   const link = outbox
     .filter((m) => m.to === email)
     .flatMap((m) => m.text.match(/https?:\/\/\S+\/verify-email\S+/g) ?? [])
     .pop()!;
-  expect((await auth.handler(new Request(link, { redirect: "manual" }))).status).toBeLessThan(400);
+  const verified = await auth.handler(
+    new Request(link, { redirect: "manual", headers: { cookie: signUpCookie } }),
+  );
+  expect(verified.headers.getSetCookie().some((c) => c.includes("session_token"))).toBe(true);
   const res = await auth.handler(
     new Request(`${WEB}/api/auth/sign-in/email`, { method: "POST", headers, body }),
   );

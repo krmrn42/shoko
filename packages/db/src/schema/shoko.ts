@@ -18,7 +18,7 @@ import {
   unique,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
-import { organizations, users } from "./auth";
+import { accounts, organizations, users } from "./auth";
 
 /**
  * Shoko-owned tables. Conventions:
@@ -609,6 +609,32 @@ export const counters = pgTable(
   },
   (t) => [index("counters_expires_idx").on(t.expiresAt)],
 );
+
+/**
+ * Third security review (F1, F2): the browser that signed up. Sign-up sets a first-party
+ * HttpOnly cookie holding a random secret and stores only its SHA-256 here, bound to the
+ * account and to its password credential. A verification link opened by a browser that
+ * presents the secret verifies the address with that password; any other browser is sent
+ * to choose a password instead (packages/auth/src/sign-up-proof.ts). The row dies with the
+ * account or credential, is replaced by the next sign-up for the address, and is deleted at
+ * verification. Per user, so no `organization_id`.
+ */
+export const signUpProofs = pgTable("sign_up_proofs", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  accountId: text("account_id")
+    .notNull()
+    .references(() => accounts.id, { onDelete: "cascade" }),
+  secretHash: text("secret_hash").notNull(),
+  /**
+   * SHA-256 of the credential's password hash when the proof was made (review 4, R1/R4):
+   * the account row keeps its id when a later sign-up re-claims a never-verified address,
+   * so the proof is bound to this exact password, not only to the row.
+   */
+  credentialDigest: text("credential_digest").notNull(),
+  createdAt: createdAt(),
+});
 
 // ---------------------------------------------------------------------------
 // Audit

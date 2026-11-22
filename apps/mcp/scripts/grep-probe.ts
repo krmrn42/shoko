@@ -43,7 +43,8 @@ async function measure(pattern: string) {
     last = now;
   }, 1);
   const started = performance.now();
-  const settled = await grepLibraries(search, libraries, pattern);
+  // A fixed organization key: the probe runs outside any tool call.
+  const settled = await grepLibraries(search, libraries, pattern, { organization: "grep-probe" });
   stall = Math.max(stall, performance.now() - last);
   clearInterval(timer);
   const results = settled.map((s) =>
@@ -59,7 +60,8 @@ async function measure(pattern: string) {
 
 const quick = await measure("^TODO");
 console.log(JSON.stringify(quick));
-// Six libraries, one 1.5 s budget for the call: all must stop by then.
+// Six libraries, one 1.5 s budget of matching time for the call: all must stop by then
+// (the pool is otherwise idle, so matching time is wall time here).
 const slow = await measure("[a-j]{1,1000}[0-9!]$");
 console.log(JSON.stringify(slow));
 const ok =

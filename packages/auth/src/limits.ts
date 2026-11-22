@@ -13,36 +13,84 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** Emails Shoko sends unprompted to one address (verification, "you already have an
- * account"): at most this many per hour. */
-export const EMAILS_PER_ADDRESS_PER_HOUR = 3;
-
-/** Takes one from the address's hourly email budget; false when it is used up. */
-export async function underEmailLimit(db: Database, email: string): Promise<boolean> {
-  const { allowed } = await consumeCounter(db, {
-    key: `email:${email.trim().toLowerCase()}`,
-    windowMs: HOUR,
-    max: EMAILS_PER_ADDRESS_PER_HOUR,
-  });
-  return allowed;
-}
-
+/**
+ * Emails a sign-up sends to one address (the verification link, or "you already have an
+ * account"): at most this many per hour. Over it, the sign-up still does everything else
+ * (a never-verified account is still re-claimed) and sends nothing.
+ */
+export const SIGN_UP_EMAILS_PER_ADDRESS_PER_HOUR = 3;
+/** Verification links re-sent to one address through the public resend endpoint. */
+export const RESEND_EMAILS_PER_ADDRESS_PER_HOUR = 3;
 /** Password-reset requests for one address per hour, whether or not it has an account. */
 export const RESET_REQUESTS_PER_ADDRESS_PER_HOUR = 3;
+/**
+ * Of each per-address budget, one client network (an IPv6 /64) may take at most this many an
+ * hour (review 4, R1), so a single attacker cannot hold all of an address's emails; the rest
+ * stays for requests from anywhere else. Taken first, so a requester over its share does not
+ * spend the address's budget either.
+ */
+export const EMAILS_PER_ADDRESS_PER_REQUESTER_PER_HOUR = 2;
 
 /**
- * Takes one from the address's hourly reset budget; false when it is used up. Counted for
- * every request, before Better Auth looks the address up, so the refusal says nothing about
- * whether an account exists. A budget of its own, so sign-up notices sent to an address do
- * not use up its owner's resets.
+ * Take one from `kind`'s hourly budget for `email`: first the requester's share, then the
+ * address's. False when either is used up. Counted for every address, so the answer says
+ * nothing about whether an account exists.
  */
-export async function underResetLimit(db: Database, email: string): Promise<boolean> {
-  const { allowed } = await consumeCounter(db, {
-    key: `reset-email:${email.trim().toLowerCase()}`,
-    windowMs: HOUR,
-    max: RESET_REQUESTS_PER_ADDRESS_PER_HOUR,
-  });
-  return allowed;
+async function takeAddressBudget(
+  db: Database,
+  kind: string,
+  email: string,
+  ip: string | null,
+  max: number,
+): Promise<boolean> {
+  // Lower-cased only, as Better Auth matches addresses; a padded address is another key (and
+  // one Better Auth refuses as invalid anyway).
+  const address = email.toLowerCase();
+  const requester = rateLimitKeyForIp(ip);
+  if (requester) {
+    const share = await consumeCounter(db, {
+      key: `${kind}:${address}:from:${requester}`,
+      windowMs: HOUR,
+      max: EMAILS_PER_ADDRESS_PER_REQUESTER_PER_HOUR,
+    });
+    if (!share.allowed) return false;
+  }
+  return (await consumeCounter(db, { key: `${kind}:${address}`, windowMs: HOUR, max })).allowed;
+}
+
+/**
+ * The address's sign-up email budget. Its own budget (third security review, F1): the
+ * public resend endpoint cannot spend it, and nothing a sign-up does besides emailing
+ * depends on it.
+ */
+export async function underSignUpEmailLimit(
+  db: Database,
+  email: string,
+  ip: string | null = null,
+): Promise<boolean> {
+  return takeAddressBudget(db, "signup-email", email, ip, SIGN_UP_EMAILS_PER_ADDRESS_PER_HOUR);
+}
+
+/** The address's resend budget. */
+export async function underResendLimit(
+  db: Database,
+  email: string,
+  ip: string | null = null,
+): Promise<boolean> {
+  return takeAddressBudget(db, "resend-email", email, ip, RESEND_EMAILS_PER_ADDRESS_PER_HOUR);
+}
+
+/**
+ * The address's reset budget, counted for every request before Better Auth looks the
+ * address up, so the refusal says nothing about whether an account exists. A budget of its
+ * own, so sign-up notices sent to an address do not use up its owner's resets.
+ */
+export async function underResetLimit(
+  db: Database,
+  email: string,
+  ip: string | null = null,
+): Promise<boolean> {
+  return takeAddressBudget(db, "reset-email", email, ip, RESET_REQUESTS_PER_ADDRESS_PER_HOUR);
 }
 
 // ---------------------------------------------------------------------------

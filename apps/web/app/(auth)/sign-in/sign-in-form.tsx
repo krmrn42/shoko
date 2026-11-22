@@ -17,6 +17,14 @@ export function SignInForm({ next }: { next: string }) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [unverified, setUnverified] = useState<string | null>(null);
+  const [lastEmail, setLastEmail] = useState<string | null>(null);
+
+  /** Re-send the verification link; answered alike whether or not the address has an account. */
+  async function resend(email: string) {
+    const { error } = await authClient.sendVerificationEmail({ email, callbackURL: next });
+    if (error) setError(error.message ?? "Could not send the link. Try again later.");
+    else setUnverified(email);
+  }
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -31,22 +39,42 @@ export function SignInForm({ next }: { next: string }) {
     });
     if (error) {
       setPending(false);
-      // N1: an unverified account has no session; only someone who knows its password
-      // learns that it exists.
-      if (error.code === "EMAIL_NOT_VERIFIED") setUnverified(email);
-      else setError(error.message ?? "Sign-in failed");
+      // N1/F2: an unverified account has no session, and the server answers it exactly as a
+      // wrong password, so the page cannot tell either; it offers the verification email.
+      if (error.code === "INVALID_EMAIL_OR_PASSWORD") {
+        setError("Wrong email or password.");
+        setLastEmail(email);
+      } else setError(error.message ?? "Sign-in failed");
       return;
     }
     continueAfterAuth(data, next);
   }
 
   if (unverified) {
-    return <CheckEmail email={unverified} next={next} title="Verify your email first" />;
+    return (
+      <CheckEmail
+        email={unverified}
+        next={next}
+        title="Verify your email"
+        sent="If an account for this address is waiting for verification, we sent a new link to"
+      />
+    );
   }
 
   return (
     <form onSubmit={onSubmit} className="space-y-5" noValidate>
-      {error ? <Notice tone="error" title={error} /> : null}
+      {error ? (
+        <Notice tone="error" title={error}>
+          {lastEmail ? (
+            <p className="mt-1">
+              Just created your account? Open the link in the verification email first.{" "}
+              <button type="button" className="underline" onClick={() => resend(lastEmail)}>
+                Send it again
+              </button>
+            </p>
+          ) : null}
+        </Notice>
+      ) : null}
       <Field label="Email" htmlFor="email">
         <Input id="email" name="email" type="email" autoComplete="email" required />
       </Field>

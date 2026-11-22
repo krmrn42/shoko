@@ -78,6 +78,13 @@
       "when": 1795363328273,
       "tag": "0010_activation",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795366675924,
+      "tag": "0011_signup_proofs",
+      "breakpoints": true
     }
   ]
 }

@@ -38,6 +38,8 @@ An agent identity is a name for an unattended agent, such as `support-bot`. It b
 
 Create one under **Agents**, add it to a group, and create an API key for it. The key starts with `shk_`, is shown once, and acts as that agent identity. Shoko stores only a hash, so a lost key cannot be recovered: revoke it and create another. Revoke a key from the agent's page. Disabling the agent stops all its keys at once.
 
+API keys belong to the agent, so they keep working when the person who created them leaves. When you remove someone from **Members**, Shoko shows how many active keys they created and revokes them unless you untick **Also revoke these keys**. When someone leaves on their own, their keys stay until an owner or admin revokes them; the agent's page shows who created each key.
+
 ## Interactive clients
 
 When someone connects Claude, Cursor or another client with OAuth, the client acts as that person. It can read exactly the libraries that person can read.

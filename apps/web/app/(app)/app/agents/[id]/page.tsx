@@ -128,6 +128,7 @@ export default async function AgentPage({
                 <Tr>
                   <Th>Key</Th>
                   <Th className="hidden sm:table-cell">Created</Th>
+                  <Th className="hidden md:table-cell">Created by</Th>
                   <Th>Last used</Th>
                   <Th>
                     <span className="sr-only">Actions</span>
@@ -145,6 +146,18 @@ export default async function AgentPage({
                     </Td>
                     <Td className="hidden whitespace-nowrap sm:table-cell">
                       {formatDate(k.createdAt)}
+                    </Td>
+                    <Td className="hidden md:table-cell">
+                      {k.createdBy ? (
+                        <>
+                          {k.createdBy.name}
+                          {k.createdBy.isMember ? null : (
+                            <span className="block text-xs text-muted">No longer a member</span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-muted">Deleted account</span>
+                      )}
                     </Td>
                     <Td className="whitespace-nowrap">{formatRelative(k.lastUsedAt)}</Td>
                     <Td className="text-right">

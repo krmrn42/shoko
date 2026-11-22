@@ -60,11 +60,15 @@ export {
   createGrepBudget,
   createLineMatcherPool,
   GrepBusyError,
+  GrepQuotaError,
+  LINE_MATCHER_DEFAULTS,
   poolSize,
   sharedLineMatcherPool,
   type GrepBudget,
   type LineMatcherPool,
   type LineMatcherPoolOptions,
+  type MatchLinesInput,
+  type MatchResult,
 } from "./line-matcher";
 export { SearchError, SearchUnavailableError } from "./errors";
 export * from "./search-service";

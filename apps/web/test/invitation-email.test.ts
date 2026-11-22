@@ -86,12 +86,18 @@ const fresh = (name: string) =>
 /** A verified, signed-in account; `ageDays` backdates it. */
 async function person(name: string, ageDays = 0): Promise<DashboardContext & { email: string }> {
   const email = fresh(name);
-  await post("/sign-up/email", { name, email, password: PASSWORD });
+  // The link verifies in the browser that signed up: send the sign-up's cookie (F1).
+  const signUpCookie = (await post("/sign-up/email", { name, email, password: PASSWORD })).headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .join("; ");
   const link = outbox
     .filter((m) => m.to === email)
     .pop()!
     .text.match(/https?:\/\/\S+verify-email\S+/)![0];
-  const res = await auth.handler(new Request(link, { redirect: "manual" }));
+  const res = await auth.handler(
+    new Request(link, { redirect: "manual", headers: { cookie: signUpCookie } }),
+  );
   const cookie = res.headers
     .getSetCookie()
     .map((c) => c.split(";")[0])

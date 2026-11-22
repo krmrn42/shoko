@@ -10,3 +10,4 @@ export * from "./free-allowance";
 export * from "./limits";
 export * from "./report";
 export * from "./webhook";
+export * from "./free-identity";

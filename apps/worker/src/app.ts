@@ -2,6 +2,8 @@ import { Hono, type Context } from "hono";
 import type { JWTVerifyGetKey } from "jose";
 import { z } from "zod";
 import {
+  freeIdentityKey,
+  freeOwnerOf,
   MAX_FILE_BYTES,
   reportFinalDays,
   reportUsage,
@@ -99,9 +101,21 @@ export function createWorkerApp(deps: WorkerAppDeps) {
       }));
   const reserveFreeEmbedBytes = freeEmbedBudget(
     db,
-    { dailyBytes: config.freeDailyEmbedBytes },
+    {
+      dailyBytes: config.freeDailyEmbedBytes,
+      // F4: one warning a day when free indexing pauses for everyone.
+      onExhausted: (day) =>
+        logger.warn("free daily embedding budget used up; free syncs pause until 00:00 UTC", {
+          alert: "free-embed-budget-exhausted",
+          day,
+          dailyBytes: config.freeDailyEmbedBytes,
+        }),
+    },
     deps.now,
   );
+  // F4: per-person free budgets belong to the creator's address identity.
+  const identityKey = freeIdentityKey(config.tokenEncryption?.key);
+  const freeOwnerFor = (organizationId: string) => freeOwnerOf(db, organizationId, identityKey);
   const enqueueDeletion = deps.enqueueDeletion ?? jobs.enqueueLibraryDeletion;
   const embedding = deps.embedding ?? embeddingPolicy(config);
   const batchBytes = syncBatchBytes(config);
@@ -181,6 +195,7 @@ export function createWorkerApp(deps: WorkerAppDeps) {
             maxFileBytes: MAX_FILE_BYTES,
             embedding,
             reserveFreeEmbedBytes,
+            freeOwnerFor,
             ...(batchBytes ? { batchBytes } : {}),
             ...(deps.now ? { now: deps.now } : {}),
           },
