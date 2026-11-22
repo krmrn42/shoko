@@ -3,3 +3,4 @@ packages/db/migrations/
 .next/
 dist/
 kb/
+infra/.terraform/
