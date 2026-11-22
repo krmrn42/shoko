@@ -21,10 +21,13 @@ Libraries in different organizations are separate. Each library has its own sear
 
 ## Accounts
 
-- Sign-up sends a link to verify your email address. Until it is verified, an account can look around but cannot add libraries, invite people or create agents and keys. An invitation can be accepted only by an account whose verified address matches it.
-- Sign-up answers the same whether or not an address already has an account; the owner of an existing address gets an email instead.
-- Forgot your password? The sign-in page sends a reset link, only to an address with an account, and answers the same either way. The link works once, for 1 hour. Setting a new password signs you out everywhere and marks the address verified; connected agents stay connected until you disconnect them on the Connect page (on an account whose address was never verified, they are disconnected).
-- Sign-ups are rate-limited per network address and overall, and one person can create at most 3 organizations. The free plan's allowance belongs to the person who creates the organizations, not to each organization.
+- Sign-up sends a link to verify your email address. Nobody can sign in to an account until its address is verified: there is no session before that. An invitation can be accepted only by an account whose verified address matches it.
+- If someone signs up with an address that nobody has verified yet, the earlier sign-up is replaced: its password stops working and a new link goes to the address. So a person who registers your address before you cannot keep a password on it. If an address is signed up more than once before it is verified, its verification link does not sign anyone in; the owner of the inbox chooses the password with a reset link instead.
+- Verifying an address signs out every other session of the account, disconnects its agents and revokes its API keys, so nothing set up before the address was proven survives.
+- Sign-up answers the same whether the address is new, waiting for verification or already verified; the owner of a verified address gets an email instead, and that account is never changed by a sign-up.
+- Forgot your password? The sign-in page sends a reset link, only to an address with an account, and answers the same either way. The link works once, for 1 hour. Setting a new password signs you out everywhere and marks the address verified; the page then offers to disconnect every agent and revoke every API key you created. Otherwise connected agents stay connected until you disconnect them on the Connect page.
+- Sign-ups are rate-limited per network address (an IPv6 network counts as one address) and, when many accounts are created at once, slowed for everyone rather than stopped. One person can create at most 3 organizations. The free plan's allowance belongs to the person who creates the organizations, not to each organization.
+- Invitation emails are limited per recipient, per sender and per organization; their subject is fixed, and the organization's and inviter's names appear only as quoted text that Shoko marks as typed by the sender. Every invitation also has a link you can send yourself.
 
 ## Tokens and keys
 

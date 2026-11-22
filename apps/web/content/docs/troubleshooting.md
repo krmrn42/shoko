@@ -7,7 +7,9 @@ description: Fixes for sign-in loops, empty library lists, failed syncs and miss
 
 ## I cannot sign in
 
-- No verification email: check spam, then sign in and press **Send the link again** on the banner. "We could not send the email" means sending failed on our side; try again in a minute.
+- No verification email: check spam, then press **Send the link again** (it appears after you sign up, and when you try to sign in before verifying). "We could not send the email" means sending failed on our side; try again in a minute.
+- The verification link took you to "Choose your password": the address was signed up more than once before it was verified, so neither password is trusted. Ask for the link on that page; opening it lets you choose the password and verifies the address.
+- An invitation said "We did not email it": too many invitations went out recently from you, your organization or to that address. Copy the link from the Members page and send it yourself.
 - Forgot the password: **Forgot password?** on the sign-in page. The link works once, for 1 hour. Setting a new password signs you out everywhere.
 
 ## The agent gets a 401 or keeps asking me to sign in
@@ -49,10 +51,6 @@ Fix the cause, then press **Sync now** on the library's page (once an hour per l
 ## A tool says it was rate limited
 
 `Rate limit reached. Retry in N s.` Each person or agent gets about 60 tool calls in a burst, then one per second. An organization as a whole gets about 300 calls in a burst, then five per second, and runs at most two `grep` calls at a time (`Too many grep calls are running for your organization`). Wait and retry.
-
-## I cannot add a library, invite people or create an agent
-
-Verify your email address first: open the link we sent when you signed up, or send it again from the banner in the dashboard.
 
 ## ChatGPT or Claude does not show the option to add a server
 
