@@ -67,7 +67,7 @@ await ns.write({
 
 | Need | Supported natively? | Evidence |
 |---|---|---|
-| Glob on path | **Yes**: `['path','Glob','src/**/*.ts']`, `NotGlob`; needs `glob: true` on the attribute (works on `string` and `[]string`) | [T] 9 matches incl. `src/big.ts` (so `**/` matches zero dirs); `{a,big1*}.md` brace alternation worked [T]; [D https://turbopuffer.com/docs/query] |
+| Glob on path | **Yes**: `['path','Glob','src/**/*.ts']`, `NotGlob`; needs `glob: true` on the attribute (works on `string` and `[]string`) | [T] 9 matches incl. `src/big.ts` (so `**/` matches zero dirs); `{a,big1*}.md` brace alternation worked [T]; [D https://turbopuffer.com/docs/query]. **Correction 2026-11-22 [T]: `*` also matches `/`**: `*.md` matched `docs/sub/c.md` and `docs/*.md` matched `docs/sub/c.md`; `?` is one character. |
 | Case-insensitive glob | **Yes**: `IGlob`, `NotIGlob` | [T] `docs/**` matched `Docs/Guide/...` with IGlob (16) but only 8 with Glob. Glob is case-sensitive. |
 | Regex over content | **Yes**: `['content','Regex','pattern']`; needs `regex: true`; Rust-regex-like syntax, **no look-around or backreferences** | [T] lookahead returned `400 ... look-around ... not supported`; [D] |
 | Regex over large text | **Yes, up to 8 MiB per attribute** when `filterable: false` | [T] 130 KB and 1.36 MB documents matched `TODO.*fix` and a literal in about 10 ms after indexing |
@@ -103,12 +103,12 @@ Needs `full_text_search: true` (or object: `tokenizer` default `word_v4`, `stemm
 ### 1.5 Hybrid
 
 - **A single `Sum` of BM25 and ANN is rejected**: `400 vector queries cannot be used in Sum aggregations` [T].
-- Use `ns.multiQuery({ queries: [bm25Query, annQuery], rerank_by: ['RRF'] })` (needs >= 2 subqueries); result is `results[0].rows` with RRF scores in `$dist` (e.g. 0.0164 = 1/61) [T; D https://turbopuffer.com/docs/query, https://turbopuffer.com/docs/hybrid]. Without `rerank_by`, `results[i].rows` are returned per subquery for client-side fusion [T]. `compute_attributes` lets each subquery compute the other's score for custom fusion [D hybrid docs]. Max 16 subqueries, single consistent snapshot [D].
+- Use `ns.multiQuery({ queries: [bm25Query, annQuery], rerank_by: ['RRF'] })` (needs >= 2 subqueries); result is `results[0].rows` with RRF scores in `$dist` (e.g. 0.0164 = 1/61). A plain BM25 query also reports its score in `$dist` (higher is better; there is no `$score`) [T 2026-11-22] [T; D https://turbopuffer.com/docs/query, https://turbopuffer.com/docs/hybrid]. Without `rerank_by`, `results[i].rows` are returned per subquery for client-side fusion [T]. `compute_attributes` lets each subquery compute the other's score for custom fusion [D hybrid docs]. Max 16 subqueries, single consistent snapshot [D].
 
 ### 1.6 Pagination and ordering
 
 - `limit` is a number or `{ total, per }`; max total 10,000; `offset` requires an explicit `rank_by` and `limit+offset` under 10,000 [T error: "`offset` requires an explicit `rank_by`"; D].
-- **Cursor paging beyond 10k or stable paging: `rank_by: ['id','asc']` with `filters: ['id','Gt', lastId]`** worked [T]. `rank_by: ['path','asc']` also worked on a filterable attribute [T].
+- **Cursor paging beyond 10k or stable paging: `rank_by: ['id','asc']` with `filters: ['id','Gt', lastId]`** worked [T]. `rank_by: ['path','asc']` also worked on a filterable attribute [T]. Multi-attribute ordering `rank_by: [['path','asc'],['chunk','asc']]` works [T 2026-11-22].
 - `include_attributes` default is `id` only; use `true` or a list [D]. `exclude_attributes` exists [D].
 - Aggregations: `aggregate_by: { n: ['Count'] }`, with `group_by` (<= 10k groups) [T]. Useful for counts per `source` and for "count of documents". Count is exact at query time but **bills a 1.28 GB query** like any other [T].
 
@@ -248,7 +248,16 @@ Quality for mixed code+prose [I, no benchmark was run and the Voyage page gives 
 - Regex scalability is documented but not load-tested; literal-free patterns on multi-GB namespaces may be slow or time out. Add per-query timeouts and require a path glob or a literal for big libraries.
 - `^`/`$` semantics, no look-around, no multiline-spanning matches across chunk boundaries: agents expecting ripgrep behaviour will hit edge cases.
 - Default BM25 tokenizer will not split `camelCase`/`snake_case`; keyword search on partial identifiers may disappoint; Regex fills the gap.
-- Atomicity of "delete_by_filter + upsert in one request" is documented, not tested here.
+- Atomicity of "delete_by_filter + upsert in one request" is documented, not tested here. **Update 2026-11-22 [T]:** a write with `delete_by_filter: doc_id = d` (matching every old row) plus an upsert of `d:0` left exactly the new `d:0`, so the filter delete runs before the upserts in one request. Whether a concurrent reader can see an intermediate state was not observable; Shoko's replace deletes only `chunk >= new count`, which is safe either way.
 - Gemini and Voyage prices/free tiers change; Vertex embedding price for gemini-embedding-001 was only confirmed via third-party listings, and Voyage code-4 price was not retrieved.
 - Vendor risk: turbopuffer's pricing changed three times in 2026 [D pricing log]; keep the index rebuildable from source (the manifest design does this) and the embedding model pinned and recorded per library.
 - gcp-us-central1 is compute-constrained [D]; some regions may lack capacity at launch.
+
+## 7. Measured during the search build (2026-11-22)
+
+All [T], SDK `@turbopuffer/turbopuffer` 2.14.0, region **gcp-us-central1** (D12; no capacity errors), from `packages/search/test/live.test.ts`:
+
+- **Fixture:** 26 documents, 18,449 bytes of text, 31 chunk rows (512-dim f32 vectors). The indexing write carried 18,334 content bytes and was billed **106,523 `billable_logical_bytes_written`** (about 5.8x raw). Vectors alone are 31 x 2,048 B = 63,488 B, so content plus attributes was about 43 KB, consistent with the ~2x for regex+FTS text in section 0.2. With ~600-byte average chunks, vectors dominate written bytes; at the ~1.5 KB chunks real documents produce, expect about 3-4x raw [I]. Single-document updates were billed about 2.3 KB each.
+- **Latency from the dev machine to gcp-us-central1:** whole-fixture index 0.93 s (one Voyage call + one write); glob 72 ms; grep 88-92 ms (including the app-side regex worker); keyword 69 ms; read 67-187 ms; semantic and hybrid about 0.2 s including the Voyage query embedding; delete one document 0.72 s.
+- **Voyage without a payment method is capped at 3 requests and 10K tokens per minute** (429 body: "You have not yet added your payment method ... reduced rate limits of 3 RPM and 10K TPM"). The rate-limit page's 2,000 RPM / 16M TPM figures apply only after a payment method is added. At 10K TPM, ingest is about 30 KB of text per minute and query-time semantic search fails after the third query in a minute (hybrid then falls back to keyword). **Owner action: add a payment method in the Voyage dashboard** (the free token allowance still applies).
+
