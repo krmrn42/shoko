@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { AuthFrame } from "@shoko/ui";
 import { safeNext } from "@/lib/auth";
+import { first, toQueryString } from "@/lib/oauth";
 import { SignUpForm } from "./sign-up-form";
 
 export const metadata = { title: "Create account" };
@@ -8,10 +9,10 @@ export const metadata = { title: "Create account" };
 export default async function SignUpPage({
   searchParams,
 }: {
-  searchParams: Promise<Record<string, string>>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const query = new URLSearchParams(params).toString();
+  const query = toQueryString(params);
   return (
     <AuthFrame
       title="Create account"
@@ -21,7 +22,7 @@ export default async function SignUpPage({
         </>
       }
     >
-      <SignUpForm next={safeNext(params.next)} />
+      <SignUpForm next={safeNext(first(params.next))} />
     </AuthFrame>
   );
 }

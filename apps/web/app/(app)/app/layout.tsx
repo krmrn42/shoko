@@ -36,7 +36,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
                   {session.user.name}
                 </p>
                 <p className="truncate text-xs text-muted">{session.user.email}</p>
-                <SignOutButton variant="ghost" size="sm" className="px-0" />
+                <SignOutButton variant="ghost" size="sm" className="px-0!" />
               </div>
             }
           >

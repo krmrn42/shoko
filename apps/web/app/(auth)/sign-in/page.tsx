@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { AuthFrame } from "@shoko/ui";
 import { safeNext } from "@/lib/auth";
+import { first, toQueryString } from "@/lib/oauth";
 import { SignInForm } from "./sign-in-form";
 
 export const metadata = { title: "Sign in" };
@@ -8,12 +9,12 @@ export const metadata = { title: "Sign in" };
 export default async function SignInPage({
   searchParams,
 }: {
-  searchParams: Promise<Record<string, string>>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const next = safeNext(params.next);
+  const next = safeNext(first(params.next));
   // Keep the OAuth authorization query when moving between sign-in and sign-up.
-  const query = new URLSearchParams(params).toString();
+  const query = toQueryString(params);
   return (
     <AuthFrame
       title="Sign in"

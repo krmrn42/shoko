@@ -2,7 +2,7 @@ import { headers } from "next/headers";
 import { getAuth } from "@shoko/auth";
 import { AuthFrame, Notice } from "@shoko/ui";
 import { requireSession } from "@/lib/auth";
-import { describeScopes, hostOf } from "@/lib/oauth";
+import { describeScopes, first, hostOf, toQueryString } from "@/lib/oauth";
 import { ConsentForm } from "./consent-form";
 
 export const metadata = { title: "Allow access" };
@@ -14,11 +14,11 @@ export const metadata = { title: "Allow access" };
 export default async function ConsentPage({
   searchParams,
 }: {
-  searchParams: Promise<Record<string, string>>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const session = await requireSession(`/consent?${new URLSearchParams(params).toString()}`);
-  const clientId = params.client_id ?? "";
+  const session = await requireSession(`/consent?${toQueryString(params)}`);
+  const clientId = first(params.client_id) ?? "";
 
   const client = await getAuth()
     .api.getOAuthClientPublic({ query: { client_id: clientId }, headers: await headers() })
@@ -35,8 +35,8 @@ export default async function ConsentPage({
   const name = client.client_name ?? "An application";
   // For CIMD clients the client id is a URL: name its host, not the self-asserted name.
   const clientHost = hostOf(clientId);
-  const redirectHost = hostOf(params.redirect_uri);
-  const scopes = describeScopes(params.scope);
+  const redirectHost = hostOf(first(params.redirect_uri));
+  const scopes = describeScopes(first(params.scope));
   const orgName = session.session.activeOrganizationId ? await activeOrgName() : null;
 
   return (

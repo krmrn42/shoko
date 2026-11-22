@@ -21,3 +21,21 @@ export function hostOf(value: string | undefined): string | null {
     return null;
   }
 }
+
+/**
+ * Serialise Next.js `searchParams` back into a query string, keeping repeated keys.
+ * Better Auth's signed authorization query repeats `ba_param`; joining arrays with commas
+ * (what `new URLSearchParams(record)` does) breaks the signature.
+ */
+export function toQueryString(params: Record<string, string | string[] | undefined>): string {
+  const out = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    for (const v of ([] as Array<string | undefined>).concat(value))
+      if (v !== undefined) out.append(key, v);
+  }
+  return out.toString();
+}
+
+export function first(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}

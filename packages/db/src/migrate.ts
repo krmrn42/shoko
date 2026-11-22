@@ -3,7 +3,9 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { loadLocalEnvFiles } from "@shoko/config";
 import { createDb } from "./client";
 
-export const migrationsFolder = fileURLToPath(new URL("../migrations", import.meta.url));
+/** packages/db/migrations; override with MIGRATIONS_DIR (the worker image sets its own). */
+export const migrationsFolder =
+  process.env.MIGRATIONS_DIR ?? fileURLToPath(new URL("../migrations", import.meta.url));
 
 /** Apply every pending migration in packages/db/migrations. Idempotent. */
 export async function runMigrations(url: string): Promise<void> {
