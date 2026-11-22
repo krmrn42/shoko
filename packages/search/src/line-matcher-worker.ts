@@ -2,6 +2,12 @@
  * The line-matching worker thread for grep (security review N4). See line-matcher.ts for
  * the pool that runs it.
  *
+ * The pool hands a job over in time slices: each message says where to start (text and
+ * line) and how long to run before stopping between lines (`sliceMs`); "done" says where
+ * to resume (`next`) when the slice ended before the last line, and how long the slice ran
+ * (`elapsedMs`). Both are measured here, from the message's arrival, so a slice that ran
+ * to its end is charged at least `sliceMs`.
+ *
  * Node starts this file directly: the TypeScript source under tsx and vitest (Node strips
  * the types), `line-matcher-worker.mjs` next to the bundle in apps/mcp (a second esbuild
  * entry, see its `build` script). So it imports nothing relative, only `re2js` and
@@ -19,18 +25,37 @@ export interface LineMatch {
   column: number;
 }
 
+/** A position in a job's texts: line `line` of text `text`. */
+export interface TextPosition {
+  text: number;
+  line: number;
+}
+
 export interface MatchJob {
-  texts: string[];
+  /**
+   * The texts. Null on a later slice of the job this worker received last (the pool
+   * tracks that), so they are not copied again.
+   */
+  texts: string[] | null;
   /** RE2 syntax, as produced by `compileGrepPattern` (`source`). */
   source: string;
   /** "i" for case-insensitive, "" otherwise. */
   flags: string;
-  /** Stop after this many matching lines (`more` says whether another existed). */
+  /** Stop after this many matching lines in all (`more` says whether another existed). */
   maxMatches: number;
   /** Only the first this-many characters of a longer line are matched. */
   maxLineChars: number;
-  /** `Date.now()` at which to stop between lines. */
-  deadline: number;
+  /**
+   * Length of this slice: stop between lines once this many ms have passed since the
+   * worker received the message (measured in the worker, like `elapsedMs`).
+   */
+  sliceMs: number;
+  /** Where this slice starts ({0, 0} for the first). */
+  start: TextPosition;
+  /** Matching lines found by earlier slices (they count toward `maxMatches`). */
+  found: number;
+  /** Clipped lines counted by earlier slices; `clippedLines` counts on from here. */
+  clippedLines: number;
 }
 
 /** Worker to pool. `matches` arrive in order across "progress" messages and "done". */
@@ -42,9 +67,13 @@ export type WorkerMessage =
       matches: LineMatch[];
       clippedLines: number;
       more: boolean;
-      stopped: boolean;
+      /** Where to resume: the slice reached its deadline first. Null when finished. */
+      next: TextPosition | null;
+      /** Time this slice spent matching, measured in the worker. */
+      elapsedMs: number;
     }
-  | { id: number; type: "error"; message: string };
+  /** `pattern`: RE2 rejected the pattern (the agent's fault); otherwise an internal error. */
+  | { id: number; type: "error"; message: string; pattern: boolean };
 
 /** Marker in `workerData` so importing this module elsewhere never starts a listener. */
 export const WORKER_MARKER = "shoko-line-matcher";
@@ -61,22 +90,26 @@ export function firstMatch(re: RE2JS, line: string): number {
 }
 
 /**
- * Match `job` synchronously. `onText` receives each text's matches as soon as that text
- * is done, so a caller that is cut off still has everything found so far.
+ * Match one slice of a job synchronously, until `performance.now()` reaches `deadline`.
+ * `onText` receives each text's matches as soon as that text is done, so a caller that is
+ * cut off still has everything found so far.
  */
 export function scanTexts(
   re: RE2JS,
-  job: Omit<MatchJob, "source" | "flags">,
+  job: Omit<MatchJob, "source" | "flags" | "texts" | "sliceMs"> & {
+    texts: string[];
+    deadline: number;
+  },
   onText: (matches: LineMatch[], clippedLines: number) => void = () => undefined,
-): { matches: LineMatch[]; clippedLines: number; more: boolean; stopped: boolean } {
-  let found = 0;
-  let clippedLines = 0;
+): { matches: LineMatch[]; clippedLines: number; more: boolean; next: TextPosition | null } {
+  let found = job.found;
+  let clippedLines = job.clippedLines;
   let pending: LineMatch[] = [];
-  for (let t = 0; t < job.texts.length; t++) {
+  for (let t = job.start.text; t < job.texts.length; t++) {
     const lines = job.texts[t]!.split("\n");
-    for (let l = 0; l < lines.length; l++) {
-      if (Date.now() >= job.deadline)
-        return { matches: pending, clippedLines, more: false, stopped: true };
+    for (let l = t === job.start.text ? job.start.line : 0; l < lines.length; l++) {
+      if (performance.now() >= job.deadline)
+        return { matches: pending, clippedLines, more: false, next: { text: t, line: l } };
       let line = lines[l]!;
       if (line.length > job.maxLineChars) {
         line = line.slice(0, job.maxLineChars);
@@ -85,7 +118,7 @@ export function scanTexts(
       const column = firstMatch(re, line);
       if (column === -1) continue;
       if (found >= job.maxMatches)
-        return { matches: pending, clippedLines, more: true, stopped: false };
+        return { matches: pending, clippedLines, more: true, next: null };
       pending.push({ text: t, line: l, column });
       found++;
     }
@@ -94,27 +127,47 @@ export function scanTexts(
       pending = [];
     }
   }
-  return { matches: pending, clippedLines, more: false, stopped: false };
+  return { matches: pending, clippedLines, more: false, next: null };
 }
 
 if (parentPort && workerData === WORKER_MARKER) {
   const port = parentPort;
   let cached: { key: string; re: RE2JS } | null = null;
+  // The texts of the job this worker received last, kept for its later slices.
+  let held: { id: number; texts: string[] } | null = null;
   port.on("message", (msg: MatchJob & { id: number }) => {
     const { id } = msg;
+    const started = performance.now();
+    const fail = (message: string, pattern: boolean) => {
+      held = null;
+      port.postMessage({ id, type: "error", message, pattern } satisfies WorkerMessage);
+    };
+    if (msg.texts) held = { id, texts: msg.texts };
+    if (held?.id !== id) return fail("the grep worker no longer holds this job's texts", false);
+    const key = `${msg.flags}\u0000${msg.source}`;
+    if (cached?.key !== key) {
+      try {
+        cached = { key, re: compileLineRegex(msg.source, msg.flags) };
+      } catch (error) {
+        return fail(error instanceof Error ? error.message : String(error), true);
+      }
+    }
     try {
-      const key = `${msg.flags}\u0000${msg.source}`;
-      if (cached?.key !== key) cached = { key, re: compileLineRegex(msg.source, msg.flags) };
-      const result = scanTexts(cached.re, msg, (matches, clippedLines) =>
-        port.postMessage({ id, type: "progress", matches, clippedLines } satisfies WorkerMessage),
+      const result = scanTexts(
+        cached.re,
+        { ...msg, texts: held.texts, deadline: started + msg.sliceMs },
+        (matches, clippedLines) =>
+          port.postMessage({ id, type: "progress", matches, clippedLines } satisfies WorkerMessage),
       );
-      port.postMessage({ id, type: "done", ...result } satisfies WorkerMessage);
-    } catch (error) {
+      if (!result.next) held = null;
       port.postMessage({
         id,
-        type: "error",
-        message: error instanceof Error ? error.message : String(error),
+        type: "done",
+        ...result,
+        elapsedMs: performance.now() - started,
       } satisfies WorkerMessage);
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error), false);
     }
   });
 }

@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { compileGrepPattern, GrepBusyError, grepLibraries, PatternError } from "@shoko/search";
+import {
+  compileGrepPattern,
+  GrepBusyError,
+  grepLibraries,
+  GrepQuotaError,
+  PatternError,
+} from "@shoko/search";
 import { documentBlock, grepLine, plural } from "../format";
 import {
   isToolResult,
@@ -16,6 +22,10 @@ import { libraryArg, safeFailure } from "./shared";
  * matches with 10 lines of context each could otherwise come to megabytes.
  */
 export const MAX_OUTPUT_BYTES = 256 * 1024;
+
+/** Every library that could have matched waited too long for a matching worker (F3). */
+const BUSY_BEFORE_ANY_MATCH =
+  "The server is busy with other grep calls: matching stopped before any line matched. Retry in a few seconds.";
 
 export const grep = defineTool({
   name: "grep",
@@ -59,11 +69,14 @@ export const grep = defineTool({
     const limit = args.limit ?? 50;
     const context = args.context ?? 0;
 
-    // One time budget for the whole call, across every library (security review N4).
+    // One time budget for the whole call, across every library (security review N4). The
+    // matching pool shares its workers fairly between organizations and limits each one's
+    // matching time (F3), so the organization comes from the principal, never from args.
     const settled = await grepLibraries(search, libraries, args.pattern, {
       limit,
       context,
       ignoreCase: args.ignore_case,
+      organization: ctx.principal.organizationId,
       ...(args.glob ? { glob: args.glob } : {}),
     });
 
@@ -75,16 +88,24 @@ export const grep = defineTool({
     let truncated = false;
     let tooBig = false;
     let stopped = false;
+    let busy = false;
     let clippedLines = 0;
     for (const s of settled) {
       if ("error" in s) {
-        if (s.error instanceof PatternError || s.error instanceof GrepBusyError)
+        if (
+          s.error instanceof PatternError ||
+          s.error instanceof GrepBusyError ||
+          s.error instanceof GrepQuotaError
+        )
           return toolError(s.error.message);
         notes.push(safeFailure(ctx, s.library, s.error, "grep"));
         continue;
       }
       truncated ||= s.value.truncated;
-      stopped ||= s.value.stopped;
+      // stopped: the call's matching time ran out; busy: a library waited too long for a
+      // matching worker (the server was busy with other grep calls).
+      if (s.value.stopped && s.value.busy) busy = true;
+      else stopped ||= s.value.stopped;
       clippedLines += s.value.clippedLines;
       for (const m of s.value.matches) {
         if (shown === limit || tooBig) {
@@ -109,16 +130,17 @@ export const grep = defineTool({
       }
     }
 
+    if (shown === 0 && busy) return toolError(BUSY_BEFORE_ANY_MATCH);
     if (shown === 0 && stopped) {
       return toolError(
-        `The pattern took too long to evaluate: matching stopped at the ${search.limits.regexTimeoutMs / 1000} s time limit before any line matched. Narrow it with glob or library, or use a more specific pattern.`,
+        `The pattern took too long to evaluate: matching stopped at the ${search.limits.regexTimeoutMs / 1000} s matching time limit before any line matched. Narrow it with glob or library, or use a more specific pattern.`,
       );
     }
     const out =
       shown === 0
         ? [`No lines match ${JSON.stringify(args.pattern)}.`]
         : [
-            `${plural(shown, "matching line")} in ${plural(docs.size, "document")}${truncated ? " (more exist)" : stopped ? " (more may exist)" : ""}:`,
+            `${plural(shown, "matching line")} in ${plural(docs.size, "document")}${truncated ? " (more exist)" : stopped || busy ? " (more may exist)" : ""}:`,
             ...documentBlock(lines),
           ];
     if (tooBig) {
@@ -134,7 +156,12 @@ export const grep = defineTool({
     }
     if (stopped) {
       out.push(
-        `Matching stopped at the ${search.limits.regexTimeoutMs / 1000} s time limit before every candidate passage was checked; some matches may be missing. Narrow with glob or library, or make the pattern more specific.`,
+        `Matching stopped at the ${search.limits.regexTimeoutMs / 1000} s matching time limit before every candidate passage was checked; some matches may be missing. Narrow with glob or library, or make the pattern more specific.`,
+      );
+    }
+    if (busy) {
+      out.push(
+        "The server was busy with other grep calls, so not every candidate passage was checked; some matches may be missing. Retry in a few seconds for complete results.",
       );
     }
     if (clippedLines > 0) {

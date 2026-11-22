@@ -13,6 +13,7 @@ import {
   createSearchService,
   embedderResolver,
   GrepBusyError,
+  GrepQuotaError,
   type SearchService,
 } from "@shoko/search";
 import { createMemoryTurbopuffer } from "@shoko/search/testing";
@@ -385,10 +386,68 @@ describe("output", () => {
     const some = await call(p.member, "grep", { pattern: "^Run" }, { search: stopped(true) });
     expect(some.isError).toBe(false);
     expect(some.text).toMatch(/^1 matching line in 1 document \(more may exist\):/);
-    expect(some.text).toMatch(/Matching stopped at the 1\.5 s time limit/);
+    expect(some.text).toMatch(/Matching stopped at the 1\.5 s matching time limit/);
+    expect(some.text).not.toMatch(/busy/);
     const none = await call(p.member, "grep", { pattern: "^Run" }, { search: stopped(false) });
     expect(none.isError).toBe(true);
     expect(none.text).toMatch(/took too long .* before any line matched/);
+  });
+
+  it("grep says the server was busy when matching waited too long for a worker (F3)", async () => {
+    const waited = (matches: boolean): SearchService => ({
+      ...search,
+      grep: async (...args) => {
+        const r = await search.grep(...args);
+        return { ...r, matches: matches ? r.matches : [], stopped: true, busy: true };
+      },
+    });
+    const some = await call(p.member, "grep", { pattern: "^Run" }, { search: waited(true) });
+    expect(some.isError).toBe(false);
+    expect(some.text).toMatch(/^1 matching line in 1 document \(more may exist\):/);
+    expect(some.text).toMatch(
+      /The server was busy with other grep calls, so not every candidate passage was checked; some matches may be missing\. Retry in a few seconds/,
+    );
+    expect(some.text).not.toMatch(/time limit/);
+    const none = await call(p.member, "grep", { pattern: "^Run" }, { search: waited(false) });
+    expect(none).toEqual({
+      isError: true,
+      text: "The server is busy with other grep calls: matching stopped before any line matched. Retry in a few seconds.",
+    });
+  });
+
+  it("grep runs for the caller's organization, from the principal (F3)", async () => {
+    const seen: Array<string | undefined> = [];
+    const recording: SearchService = {
+      ...search,
+      grep: async (libraryId, pattern, opts) => {
+        seen.push(opts?.organization);
+        return search.grep(libraryId, pattern, opts);
+      },
+    };
+    await call(p.member, "grep", { pattern: "^Run" }, { search: recording });
+    await call(p.agent, "grep", { pattern: "^Run" }, { search: recording });
+    await call(p.outsider, "grep", { pattern: "x" }, { search: recording });
+    expect(seen.length).toBeGreaterThanOrEqual(3);
+    const orgA = p.member.organizationId;
+    expect(p.agent.organizationId).toBe(orgA);
+    expect(seen.filter((o) => o === orgA).length).toBe(seen.length - 1);
+    expect(seen.at(-1)).toBe(p.outsider.organizationId);
+    expect(p.outsider.organizationId).not.toBe(orgA);
+    // Not an argument the agent can set.
+    const res = await call(p.member, "grep", { pattern: "x", organization: "other" });
+    expect(res.isError).toBe(true);
+  });
+
+  it("grep relays the per-organization matching-time limit as a tool error (F3)", async () => {
+    const quota: SearchService = {
+      ...search,
+      grep: () => Promise.reject(new GrepQuotaError(12, 30_000, 60_000)),
+    };
+    const res = await call(p.member, "grep", { pattern: "^Run" }, { search: quota });
+    expect(res).toEqual({
+      isError: true,
+      text: "Your organization's grep calls have used their matching time on this server for now (30 s per minute). Retry in 12 s, and prefer specific patterns narrowed with glob or library.",
+    });
   });
 
   it("grep asks to retry when the matching pool is saturated (N4)", async () => {
