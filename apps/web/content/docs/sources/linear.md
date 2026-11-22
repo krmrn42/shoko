@@ -21,7 +21,7 @@ In Shoko you can enter team keys such as `ENG, OPS` to index only those teams. L
 
 ## What gets indexed
 
-- Issues, with their description, their first 50 comments, and a header with team, status, priority, assignee, creator, project, cycle, labels and dates. Path: `ENG/ENG-123.md`.
+- Issues, with their description, up to 500 comments, and a header with team, status, priority, assignee, creator, project, cycle, labels and dates. Path: `ENG/ENG-123.md`.
 - Projects, with their description and content. Path: `projects/<name>-<id>.md`.
 - Documents. Path: `docs/<title>-<id>.md`.
 
@@ -29,7 +29,7 @@ With team keys set, projects and documents are limited to those teams too.
 
 ## What is skipped
 
-Archived issues, projects and documents. Comments after the first 50 on an issue. Attachments and files. Anything the key cannot read.
+Archived issues, projects and documents. Comments after the first 500 on an issue. Attachments and files. Anything the key cannot read.
 
 ## Permissions
 

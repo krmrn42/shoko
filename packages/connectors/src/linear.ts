@@ -12,7 +12,8 @@ import { chunks, keyList, metadataHeader, pathSegment, requireCredential } from 
 /**
  * Linear (D4) over GraphQL with a personal API key. Lists issues, then projects, then
  * documents (light fields only, 250 per page), and fetches changed ones in batches of 50
- * with `id: { in: [...] }`. `teamKeys` narrows all three.
+ * with `id: { in: [...] }`. `teamKeys` narrows all three. An issue's first 50 comments come
+ * with the batch; more are paged from `issue.comments` up to MAX_COMMENTS.
  *
  * Paths: `ENG/ENG-123.md`, `projects/<name>-<slugId>.md`, `docs/<title>-<slugId>.md`.
  * `sourceId` is `issue:<uuid>` / `project:<uuid>` / `document:<uuid>`; `version` is
@@ -21,6 +22,12 @@ import { chunks, keyList, metadataHeader, pathSegment, requireCredential } from 
 const ENDPOINT = "https://api.linear.app/graphql";
 const LIST_PAGE = 250;
 const FETCH_BATCH = 50;
+/** Comments fetched with an issue batch, then per page from the issue (Linear allows 250). */
+const FIRST_COMMENTS = 50;
+const COMMENT_PAGE = 100;
+/** Same bound as Jira: later comments on a very long thread are not indexed. */
+const MAX_COMMENTS = 500;
+const COMMENT_FIELDS = "body createdAt user { name displayName }";
 
 type Phase = "issues" | "projects" | "documents";
 const PHASES: Phase[] = ["issues", "projects", "documents"];
@@ -114,7 +121,7 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
     issues: `id identifier title url updatedAt createdAt description priorityLabel
       team { key name } state { name } assignee { name displayName } creator { name displayName }
       project { name } cycle { name number } labels(first: 20) { nodes { name } }
-      comments(first: 50) { nodes { body createdAt user { name displayName } } }`,
+      comments(first: ${FIRST_COMMENTS}) { nodes { ${COMMENT_FIELDS} } pageInfo { hasNextPage endCursor } }`,
     projects: `id name slugId url updatedAt description content status { name }
       lead { name displayName } targetDate`,
     documents:
@@ -122,6 +129,7 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
   };
 
   type Node = Record<string, unknown> & { id: string; updatedAt: string; url?: string };
+  type Comment = { body: string; createdAt: string; user: unknown };
 
   function toRef(phase: Phase, n: Node): SourceDocumentRef {
     const base = { url: n.url, version: n.updatedAt, updatedAt: new Date(n.updatedAt) };
@@ -176,9 +184,7 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
         ["Updated", n.updatedAt.slice(0, 10)],
         ["URL", n.url],
       ]);
-      const comments =
-        (n.comments as Connection<{ body: string; createdAt: string; user: unknown }> | null)
-          ?.nodes ?? [];
+      const comments = (n.comments as Connection<Comment> | null)?.nodes ?? [];
       const parts = [header, (n.description as string | null)?.trim() ?? ""];
       if (comments.length) {
         parts.push(
@@ -223,6 +229,28 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
         : "documents";
   const idOf = (ref: SourceDocumentRef) => ref.sourceId.slice(ref.sourceId.indexOf(":") + 1);
 
+  /** Pages the rest of an issue's comments into its node, up to MAX_COMMENTS in all. */
+  async function moreComments(ctx: ConnectorContext, n: Node) {
+    const conn = n.comments as Connection<Comment> | null;
+    if (!conn?.pageInfo?.hasNextPage) return;
+    const nodes = [...conn.nodes];
+    let after = conn.pageInfo.endCursor;
+    while (after && nodes.length < MAX_COMMENTS) {
+      const data = await gql<{ issue: { comments: Connection<Comment> } | null }>(
+        ctx,
+        `query Comments($id: String!, $after: String, $first: Int!) {
+          issue(id: $id) { comments(first: $first, after: $after) { nodes { ${COMMENT_FIELDS} } pageInfo { hasNextPage endCursor } } }
+        }`,
+        { id: n.id, after, first: Math.min(COMMENT_PAGE, MAX_COMMENTS - nodes.length) },
+      );
+      const page = data.issue?.comments;
+      if (!page?.nodes.length) break;
+      nodes.push(...page.nodes);
+      after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+    }
+    n.comments = { ...conn, nodes: nodes.slice(0, MAX_COMMENTS) };
+  }
+
   async function* fetchBatch(
     ctx: ConnectorContext,
     refs: SourceDocumentRef[],
@@ -242,6 +270,7 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
         const byId = new Map(data[phase].nodes.map((n) => [n.id, n]));
         for (const ref of batch) {
           const n = byId.get(idOf(ref));
+          if (n && phase === "issues") await moreComments(ctx, n);
           yield { ref, document: n ? render(phase, ref, n) : null };
         }
       }

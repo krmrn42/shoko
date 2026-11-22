@@ -1,6 +1,6 @@
 import { Badge, type BadgeVariant } from "@shoko/ui";
 
-type Status = "pending" | "syncing" | "ready" | "error" | "paused" | "deleting";
+type Status = "pending" | "syncing" | "ready" | "error" | "paused" | "deleting" | "limit_reached";
 
 /**
  * One word for a library's state. Solid (inverted) means look at it; outline is normal;
@@ -13,6 +13,8 @@ export function libraryStatus(
 ): { label: string; variant: BadgeVariant } {
   if (status === "deleting") return { label: "Deleting", variant: "muted" };
   if (status === "error") return { label: "Error", variant: "solid" };
+  // Searchable and kept up to date, but the plan's storage cap left documents out.
+  if (status === "limit_reached") return { label: "Limit reached", variant: "solid" };
   if (status === "syncing" || activeRun === "running")
     return { label: "Syncing", variant: "solid" };
   if (status === "pending" || activeRun === "queued") {

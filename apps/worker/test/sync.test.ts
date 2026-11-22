@@ -5,7 +5,7 @@ import { FREE_TIER } from "@shoko/billing";
 import { ConnectorError, encryptCredential } from "@shoko/connectors";
 import { schema, type Database } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
-import { runSyncSlice, type SyncRequest } from "../src/sync/engine";
+import { runSyncSlice, type SyncDeps, type SyncRequest } from "../src/sync/engine";
 import { engineDeps, FakeSource, makeLibrary, makeOrg } from "./support";
 
 let db: Database;
@@ -206,6 +206,89 @@ describe("sync engine", () => {
     expect((await library(lib.id)).lockedUntil).toBeNull();
   });
 
+  /** Deps whose clock moves 10 s per list and fetch, so slices run out of budget mid-page. */
+  function slicedDeps(source: FakeSource, overrides: Partial<SyncDeps> = {}) {
+    let clock = 1_000_000_000_000;
+    source.onList = () => (clock += 10_000);
+    return engineDeps(db, source, {
+      sliceBudgetMs: 25_000,
+      now: () => clock,
+      batchDocs: 1,
+      fetchConcurrency: 1,
+      connectorFor: () => {
+        const c = source.connector();
+        return {
+          ...c,
+          fetch: async (ctx, ref) => {
+            clock += 10_000;
+            return c.fetch(ctx, ref);
+          },
+        };
+      },
+      ...overrides,
+    });
+  }
+
+  it("counts each document once per run however many slices re-list its page", async () => {
+    const org = await makeOrg(db);
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.pageSize = 4;
+    // Skipped at listing (too big) and after fetching (blank), on the first page.
+    source.put("a-big", "x".repeat(200));
+    source.put("a-blank", "   ");
+    for (let i = 0; i < 9; i++) source.put(`d${i}`, `doc ${i}`);
+    const deps = slicedDeps(source, { maxFileBytes: 100 });
+
+    const outcomes = await syncToEnd(deps, req(lib));
+    expect(outcomes.length).toBeGreaterThan(3);
+    expect(outcomes.at(-1)!.outcome).toBe("succeeded");
+    const [run] = await runs(lib.id);
+    expect(run).toMatchObject({
+      status: "succeeded",
+      slices: outcomes.length,
+      documentsSeen: 11,
+      documentsAdded: 9,
+      documentsSkipped: 2,
+    });
+
+    // A second run, also in slices: nothing changed, so it only sees and skips.
+    const again = await syncToEnd(deps, req(lib));
+    expect(again.length).toBeGreaterThan(1);
+    const second = (await runs(lib.id)).find((r) => r.id !== run!.id)!;
+    expect(second).toMatchObject({
+      status: "succeeded",
+      documentsSeen: 11,
+      documentsAdded: 0,
+      documentsUpdated: 0,
+      documentsSkipped: 2,
+    });
+  });
+
+  it("counts documents left out by the storage cap once per run across slices", async () => {
+    const org = await makeOrg(db);
+    await makeLibrary(db, org, { storedBytes: FREE_TIER.maxStoredBytes - 20 });
+    const lib = await makeLibrary(db, org);
+    const source = new FakeSource();
+    source.pageSize = 4;
+    // 5 bytes each: the first four fit, the other six do not.
+    for (let i = 0; i < 10; i++) source.put(`d${i}`, `doc ${i}`);
+    const deps = slicedDeps(source);
+
+    const outcomes = await syncToEnd(deps, req(lib));
+    expect(outcomes.length).toBeGreaterThan(3);
+    const [run] = await runs(lib.id);
+    expect(run).toMatchObject({
+      status: "succeeded",
+      documentsSeen: 10,
+      documentsAdded: 4,
+      documentsSkipped: 6,
+    });
+    const l = await library(lib.id);
+    expect(l.status).toBe("limit_reached");
+    expect(l.lastError).toMatch(/did not add 6 new or grown documents/);
+  });
+
   it("is safe under duplicate deliveries and refuses to run two slices at once", async () => {
     const org = await makeOrg(db);
     const lib = await makeLibrary(db, org);
@@ -253,26 +336,98 @@ describe("sync engine", () => {
     expect(await runSyncSlice(deps, { ...next, slice: 9 })).toMatchObject({ outcome: "duplicate" });
   });
 
-  it("stops cleanly at the free plan's storage cap, keeping what fit", async () => {
+  it("at the free plan's storage cap, still applies deletions and shrinking updates and skips only what does not fit", async () => {
     const org = await makeOrg(db);
-    await makeLibrary(db, org, { storedBytes: FREE_TIER.maxStoredBytes - 25 });
+    const other = await makeLibrary(db, org, { storedBytes: FREE_TIER.maxStoredBytes - 25 });
     const lib = await makeLibrary(db, org);
     const source = new FakeSource();
-    source.put("a", "x".repeat(20));
-    source.put("b", "y".repeat(20));
+    source.put("a", "a".repeat(10));
+    source.put("b", "b".repeat(10));
+    source.put("e", "e".repeat(4));
     const deps = engineDeps(db, source);
+    expect((await runSyncSlice(deps, req(lib))).outcome).toBe("succeeded");
+    expect(await library(lib.id)).toMatchObject({ status: "ready", storedBytes: 24 });
+
+    // 1 byte of room left. a is deleted at the source, b shrinks, e grows, c is new.
+    source.docs.delete("a");
+    source.put("b", "B".repeat(5), "v2");
+    source.put("c", "c".repeat(12));
+    source.put("e", "E".repeat(12), "v2");
     const outcome = await runSyncSlice(deps, req(lib));
-    expect(outcome).toMatchObject({
-      outcome: "failed",
-      error: expect.stringMatching(/free plan's 100 MB/),
+    expect(outcome.outcome).toBe("succeeded");
+
+    // The deletion and the shrinking update are applied; e keeps its indexed version.
+    expect(deps.index.documents(lib.id).map((d) => [d.sourceId, d.content])).toEqual([
+      ["b", "BBBBB"],
+      ["e", "eeee"],
+    ]);
+    const m = await manifest(lib.id);
+    expect([...m.keys()].sort()).toEqual(["b", "e"]);
+    // e keeps its old version and c has no row, so the next sync fetches both again.
+    expect(m.get("e")).toMatchObject({ sourceVersion: "v1", bytes: 4 });
+    expect(m.get("b")).toMatchObject({ sourceVersion: "v2", bytes: 5 });
+
+    const run = (await runs(lib.id)).find((r) => r.id === (outcome as { runId: string }).runId)!;
+    expect(run).toMatchObject({
+      status: "succeeded",
+      documentsDeleted: 1,
+      documentsUpdated: 1,
+      documentsAdded: 0,
+      documentsSkipped: 2,
     });
-    expect(deps.index.documents(lib.id).map((d) => d.sourceId)).toEqual(["a"]);
     const l = await library(lib.id);
-    expect(l).toMatchObject({ status: "error", storedBytes: 20, lockedUntil: null });
-    expect(l.lastError).toMatch(/Upgrade/);
+    expect(l).toMatchObject({ status: "limit_reached", storedBytes: 9, lockedUntil: null });
+    expect(l.lastError).toMatch(/free plan's 100 MB/);
+    expect(l.lastError).toMatch(/2 new or grown documents/);
+    expect(l.lastError).toMatch(/upgrade/i);
+    expect(l.lastSyncedAt).not.toBeNull();
+    expect(l.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000);
+
+    // Room again: the next sync adds what was left out and the library is ready.
+    await db
+      .update(schema.libraries)
+      .set({ storedBytes: 0 })
+      .where(eq(schema.libraries.id, other.id));
+    expect((await runSyncSlice(deps, req(lib))).outcome).toBe("succeeded");
+    expect(deps.index.documents(lib.id).map((d) => [d.sourceId, d.content])).toEqual([
+      ["b", "BBBBB"],
+      ["c", "c".repeat(12)],
+      ["e", "E".repeat(12)],
+    ]);
+    expect(await library(lib.id)).toMatchObject({ status: "ready", lastError: null });
   });
 
-  it("honours a paid organization's spend ceiling, and lets paid plans past 100 MB", async () => {
+  it("keeps a library already over the cap in step with deletions and same-size changes", async () => {
+    const org = await makeOrg(db);
+    await makeLibrary(db, org, { storedBytes: FREE_TIER.maxStoredBytes + 1000 });
+    const lib = await makeLibrary(db, org);
+    await db.insert(schema.documents).values(
+      ["x", "y"].map((id) => ({
+        organizationId: org,
+        libraryId: lib.id,
+        sourceId: id,
+        path: `${id}.md`,
+        title: id,
+        contentHash: "old",
+        sourceVersion: "v0",
+        bytes: 3,
+      })),
+    );
+    const source = new FakeSource();
+    source.put("x", "XXX");
+    source.put("n", "new");
+    const deps = engineDeps(db, source);
+    expect((await runSyncSlice(deps, req(lib))).outcome).toBe("succeeded");
+    expect(deps.index.documents(lib.id).map((d) => [d.sourceId, d.content])).toEqual([
+      ["x", "XXX"],
+    ]);
+    expect([...(await manifest(lib.id)).keys()]).toEqual(["x"]);
+    const l = await library(lib.id);
+    expect(l.status).toBe("limit_reached");
+    expect(l.lastError).toMatch(/1 new or grown document\b/);
+  });
+
+  it("honours a paid organization's spend ceiling the same way, and lets paid plans past 100 MB", async () => {
     const org = await makeOrg(db);
     await db
       .insert(schema.subscriptions)
@@ -281,10 +436,11 @@ describe("sync engine", () => {
     const source = new FakeSource();
     source.put("a", "content");
     const capped = await runSyncSlice(engineDeps(db, source), req(lib));
-    expect(capped).toMatchObject({
-      outcome: "failed",
-      error: expect.stringMatching(/spending limit of \$0\.00/),
-    });
+    expect(capped.outcome).toBe("succeeded");
+    const l = await library(lib.id);
+    expect(l.status).toBe("limit_reached");
+    expect(l.lastError).toMatch(/spending limit of \$0\.00/);
+    expect(l.lastError).toMatch(/1 new or grown document\b/);
 
     await db
       .update(schema.subscriptions)
@@ -292,6 +448,7 @@ describe("sync engine", () => {
       .where(eq(schema.subscriptions.organizationId, org));
     await makeLibrary(db, org, { storedBytes: FREE_TIER.maxStoredBytes * 2 });
     expect((await runSyncSlice(engineDeps(db, source), req(lib))).outcome).toBe("succeeded");
+    expect(await library(lib.id)).toMatchObject({ status: "ready", lastError: null });
   });
 
   it("refuses a free organization's fourth library", async () => {

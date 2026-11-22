@@ -48,7 +48,15 @@ The {{freeMb}} MB is shared by all libraries in the organization.
 
 The free plan does not let you add a library once the organization has {{freeLibraries}} libraries or its {{freeMb}} MB is full.
 
-When a sync would take the organization over {{freeMb}} MB, Shoko indexes the documents that fit, stops, and marks the sync failed with a message that the limit was reached. Everything already indexed stays searchable. Until there is room again, each sync of that library stops the same way: new documents and changes that do not fit are not indexed, and documents deleted at the source stay in the index, because removals happen only at the end of a sync that finishes. Delete a library, or upgrade, to make room.
+When a sync would take the organization over {{freeMb}} MB, Shoko keeps syncing that library with what fits:
+
+- Documents deleted at the source are removed from the index.
+- Changes that keep a document the same size or make it smaller are indexed.
+- New documents, and changes that make a document larger, are indexed while they fit. The rest are left out, and a document whose change was left out keeps its last indexed version.
+
+The sync finishes normally and the library shows **Limit reached** with a message saying how many new or grown documents were not added. Everything that is indexed stays searchable, and agents see `limit_reached` in `list_libraries` and a note under their results. The library keeps syncing daily, so deletions and changes that fit keep being applied, and each sync tries the left-out documents again. To make room, delete a library, narrow this one to fewer repositories, projects, spaces or teams, or upgrade. The next sync after that adds what fits, and the library shows **Ready** again once nothing is left out.
+
+A paid plan with a monthly spending limit behaves the same way when a sync would pass the limit, with a message pointing to Billing to raise it.
 
 If an organization has more than {{freeLibraries}} libraries on the free plan, for example after a paid plan ends, only the {{freeLibraries}} oldest sync. The others keep what they had indexed and show why they do not sync.
 

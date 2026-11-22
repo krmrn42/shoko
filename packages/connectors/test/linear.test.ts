@@ -161,6 +161,82 @@ describe("Linear connector", () => {
     );
   });
 
+  /** A recorded Linear that holds `total` comments on issue i1 and pages them by cursor. */
+  function commentsServer(total: number) {
+    const all = Array.from({ length: total }, (_, i) => ({
+      body: `comment ${i + 1}`,
+      createdAt: new Date(Date.UTC(2026, 0, 1) + i * 60_000).toISOString(),
+      user: { displayName: "ada" },
+    }));
+    const slice = (after: string | null, first: number) => {
+      const start = after ? Number(after) : 0;
+      const end = Math.min(start + first, all.length);
+      return page(all.slice(start, end), end < all.length ? String(end) : null);
+    };
+    return mockFetch(
+      on("POST", "/graphql", (call) => {
+        const { query, variables } = body(call);
+        if (query.includes("issues(")) {
+          return json({
+            data: {
+              issues: {
+                nodes: [
+                  {
+                    id: "i1",
+                    identifier: "ENG-1",
+                    title: "Busy issue",
+                    url: "u1",
+                    updatedAt: "2026-11-05T10:00:00.000Z",
+                    team: { key: "ENG", name: "Engineering" },
+                    labels: { nodes: [] },
+                    comments: slice(null, 50),
+                  },
+                ],
+              },
+            },
+          });
+        }
+        expect(variables.id).toBe("i1");
+        return json({
+          data: {
+            issue: {
+              comments: slice(variables.after as string, variables.first as number),
+            },
+          },
+        });
+      }),
+    );
+  }
+
+  it("pages an issue's comments past the first 50", async () => {
+    const { fetch, calls } = commentsServer(120);
+    const [result] = await collect(
+      createLinearConnector({ fetch }).fetchMany!(ctx({}, "lin_api_x"), [
+        { sourceId: "issue:i1", path: "ENG/ENG-1.md" },
+      ]),
+    );
+    const content = result!.document!.content;
+    expect(calls).toHaveLength(2);
+    expect(body(calls[1]!).variables).toMatchObject({ id: "i1", after: "50" });
+    expect(content.match(/\*\*ada\*\*/g)).toHaveLength(120);
+    expect(content).toContain("comment 51\n");
+    expect(content.endsWith("comment 120")).toBe(true);
+  });
+
+  it("stops at 500 comments on an issue", async () => {
+    const { fetch, calls } = commentsServer(800);
+    const [result] = await collect(
+      createLinearConnector({ fetch }).fetchMany!(ctx({}, "lin_api_x"), [
+        { sourceId: "issue:i1", path: "ENG/ENG-1.md" },
+      ]),
+    );
+    const content = result!.document!.content;
+    expect(content.match(/\*\*ada\*\*/g)).toHaveLength(500);
+    expect(content.endsWith("comment 500")).toBe(true);
+    // 50 with the issue, then pages of at most 100 that never ask past the bound.
+    expect(calls.slice(1).map((c) => body(c).variables.first)).toEqual([100, 100, 100, 100, 50]);
+  });
+
   it("explains a bad key, unknown team keys, and waits out a rate limit", async () => {
     const bad = mockFetch(
       on("POST", "/graphql", () =>

@@ -80,10 +80,19 @@ export function isToolResult(v: unknown): v is ToolResult {
 
 /**
  * Notes for libraries whose index may be incomplete because their first sync has not
- * finished. Search still runs on whatever is already indexed.
+ * finished, or because the plan's storage cap left documents out (`limit_reached`). Search
+ * still runs on whatever is already indexed.
  */
 export function syncNotes(libraries: LibraryTarget[]): string[] {
-  return libraries
-    .filter((l) => l.lastSyncedAt === null && l.status !== "ready")
-    .map((l) => `Note: ${l.name} has not finished its first sync; results may be incomplete.`);
+  return libraries.flatMap((l) => {
+    if (l.status === "limit_reached") {
+      return [
+        `Note: ${l.name} reached its plan's storage limit; some new or changed documents are not indexed.`,
+      ];
+    }
+    if (l.lastSyncedAt === null && l.status !== "ready") {
+      return [`Note: ${l.name} has not finished its first sync; results may be incomplete.`];
+    }
+    return [];
+  });
 }
