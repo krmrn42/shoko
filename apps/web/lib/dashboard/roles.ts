@@ -5,6 +5,8 @@ import {
   type ManagementAction,
   type OrgRole,
 } from "@shoko/access";
+import { eq } from "drizzle-orm";
+import { schema } from "@shoko/db";
 import type { DashboardContext } from "./context";
 import { ActionError } from "./context";
 
@@ -33,4 +35,21 @@ export async function requireMember(ctx: DashboardContext): Promise<Membership> 
 /** Management guard (D17): owners and admins, through @shoko/access. */
 export function requireManage(ctx: DashboardContext, action: ManagementAction) {
   return assertCanManage(ctx.db, ctx.actor.userId, ctx.actor.organizationId, action);
+}
+
+/** Thrown when an operation needs a verified email (security review H2). */
+export const VERIFY_EMAIL_FIRST =
+  "Verify your email address first: open the link we sent you, or send it again from the dashboard.";
+
+/**
+ * Adding libraries, inviting people and creating agents or keys cost money or reach other
+ * people, so they need a verified email address (security review H2). Browsing does not.
+ */
+export async function requireVerifiedEmail(ctx: DashboardContext): Promise<void> {
+  const rows = await ctx.db
+    .select({ verified: schema.users.emailVerified })
+    .from(schema.users)
+    .where(eq(schema.users.id, ctx.actor.userId))
+    .limit(1);
+  if (!rows[0]?.verified) throw new ActionError(VERIFY_EMAIL_FIRST);
 }

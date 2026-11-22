@@ -1,8 +1,11 @@
 import { and, eq, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
+import { finishOrganizationDeletion, organizationsBeingDeleted } from "@shoko/access";
 import { recordStorageSnapshot, SYNC_INTERVAL_MS } from "@shoko/billing";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
+import { deleteExpiredCounters } from "@shoko/db/counters";
 import type { SyncJob } from "@shoko/jobs";
+import { deleteUnusedOAuthClients } from "./maintenance/oauth-clients";
 import { effectiveFrequency, isPaid } from "./sync/limits";
 
 /**
@@ -13,7 +16,11 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  *    the ones that have been stuck too long;
  * 3. write today's `usage_days` storage snapshot for every organization with libraries;
  * 4. re-ask for deletions that did not finish (the worker refused while a slice held the
- *    lease, or a direct local call was lost), so a `deleting` library never lingers.
+ *    lease, or a direct local call was lost), so a `deleting` library never lingers;
+ * 5. finish organization deletions (security review H1): an organization whose deletion
+ *    was requested is removed once none of its libraries is left;
+ * 6. delete dynamically registered OAuth clients nobody approved within a day, and
+ *    counter rows whose window is over.
  */
 export interface TickDeps {
   db: Database;
@@ -32,6 +39,9 @@ export interface TickResult {
   abandoned: number;
   usageOrganizations: number;
   deletionsRetried: number;
+  organizationsDeleted: number;
+  oauthClientsDeleted: number;
+  countersDeleted: number;
 }
 
 /** A freshly created library gets its initial sync from the dashboard; give it this long. */
@@ -55,6 +65,9 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     abandoned: 0,
     usageOrganizations: 0,
     deletionsRetried: 0,
+    organizationsDeleted: 0,
+    oauthClientsDeleted: 0,
+    countersDeleted: 0,
   };
   const paidCache = new Map<string, boolean>();
   const paid = async (org: string) => {
@@ -197,6 +210,25 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
         deps.logger.error("tick could not re-send a deletion", { libraryId: lib.id, error });
       }
     }
+  }
+
+  // 5. Organizations being deleted: every library is marked (step 4 keeps re-sending their
+  // deletions); the organization row goes when the last library has.
+  for (const organizationId of await organizationsBeingDeleted(db, deps.batch ?? 100)) {
+    await db
+      .update(L)
+      .set({ status: "deleting" })
+      .where(and(eq(L.organizationId, organizationId), sql`${L.status} <> 'deleting'`));
+    if (await finishOrganizationDeletion(db, organizationId)) result.organizationsDeleted++;
+  }
+
+  // 6. Housekeeping (security review H2): dynamically registered OAuth clients nobody
+  // approved within a day, and counter windows that are over.
+  try {
+    result.oauthClientsDeleted = await deleteUnusedOAuthClients(db, at);
+    result.countersDeleted = await deleteExpiredCounters(db, at);
+  } catch (error) {
+    deps.logger.error("tick housekeeping failed", { error });
   }
 
   return result;

@@ -88,7 +88,10 @@ export function Meter({
         aria-valuenow={Math.min(value, max)}
         className="h-2.5 border border-line"
       >
-        <div className="h-full bg-fg" style={{ width: `${pct}%` }} />
+        {/* SVG geometry, not a style attribute: the CSP allows no inline styles (L2). */}
+        <svg className="block h-full w-full" aria-hidden="true">
+          <rect x="0" y="0" height="100%" width={`${pct}%`} className="fill-fg" />
+        </svg>
       </div>
     </div>
   );

@@ -113,6 +113,7 @@ erDiagram
   LIBRARY ||--o{ DOCUMENT : indexes
   ORGANIZATION ||--o{ USAGE_DAY : accrues
   ORGANIZATION ||--o| SUBSCRIPTION : has
+  ORGANIZATION ||--o| ORGANIZATION_STATE : "creator, deletion"
   GROUP_MEMBER {
     string principal_type "user or agent"
     string principal_id

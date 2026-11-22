@@ -50,6 +50,8 @@ export interface TpufNamespace {
 
 export interface TpufClient {
   namespace(name: string): TpufNamespace;
+  /** Every namespace whose name starts with `prefix` (maintenance only). */
+  namespaces?(params: { prefix?: string }): AsyncIterable<{ id: string }>;
 }
 
 export interface TurbopufferSettings {

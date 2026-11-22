@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { fanOut } from "@shoko/search";
-import { decodeCursor, encodeCursor, plural, ref } from "../format";
+import { decodeCursor, documentBlock, encodeCursor, plural, ref } from "../format";
 import {
   isToolResult,
   NO_LIBRARIES,
@@ -98,7 +98,7 @@ export const glob = defineTool({
       lines.length === 0
         ? `No paths in ${scope} match ${JSON.stringify(args.pattern)}.`
         : `${plural(lines.length, "path")} in ${scope} matching ${JSON.stringify(args.pattern)}:`,
-      ...lines,
+      ...documentBlock(lines),
     ];
     if (next) out.push(`More paths exist. Call glob again with cursor "${next}".`);
     out.push(...syncNotes(libraries), ...notes);

@@ -90,8 +90,31 @@ const text = (r: { content?: unknown }) =>
 // People and tokens
 // ---------------------------------------------------------------------------
 
+/**
+ * Email verification (security review H2): read the link the web app sent to `email` from
+ * its log (the local console fallback prints whole messages outside production; there is
+ * no other way around verification) and open it, which verifies and signs in.
+ */
+async function verifyFromLog(email: string, jar = new CookieJar()) {
+  const log = process.env.E2E_WEB_LOG;
+  check(log, "E2E_WEB_LOG is not set (run through scripts/e2e-local.sh)");
+  let link: string | undefined;
+  for (let i = 0; i < 100 && !link; i++) {
+    for (const line of readFileSync(log, "utf8").split("\n")) {
+      if (!line.includes("email (console fallback)") || !line.includes(email)) continue;
+      const message = JSON.parse(line.slice(line.indexOf("{"))) as { to: string; text: string };
+      if (message.to === email) link = /https?:\/\/\S+\/verify-email\S+/.exec(message.text)?.[0];
+    }
+    if (!link) await sleep(100);
+  }
+  check(link, `no verification email to ${email} in ${log}`);
+  const res = await http(link, { redirect: "manual" });
+  check(res.status < 400, `verify-email ${res.status}`);
+  jar.store(res);
+  return jar;
+}
+
 async function signUp(name: string) {
-  const jar = new CookieJar();
   const email = `e2e-${name.toLowerCase()}-${randomBytes(3).toString("hex")}@example.test`;
   const res = await http(`${WEB}/api/auth/sign-up/email`, {
     method: "POST",
@@ -99,8 +122,8 @@ async function signUp(name: string) {
     body: JSON.stringify({ name, email, password: "e2e-local-password-1" }),
   });
   check(res.ok, `sign-up ${res.status}`);
-  jar.store(res);
   const { user } = (await res.json()) as { user: { id: string } };
+  const jar = await verifyFromLog(email);
   return { userId: user.id, email, jar };
 }
 
@@ -233,7 +256,9 @@ const runSummary = (r: Awaited<ReturnType<typeof waitForSync>>) =>
 
 async function namespaceExists(libraryId: string) {
   try {
-    await tpuf.namespace(namespaceForLibrary(libraryId)).metadata();
+    await tpuf
+      .namespace(namespaceForLibrary(libraryId, config.turbopuffer!.namespacePrefix))
+      .metadata();
     return true;
   } catch (error) {
     if (isNotFound(error)) return false;
@@ -258,6 +283,15 @@ let exitCode = 0;
 try {
   const owner = await step("OAuth connect flow (sign-up A, DCR, PKCE, consent, token)", () =>
     runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP }),
+  );
+  await step(
+    "Owner opens the verification link from the email (needed to add libraries, H2)",
+    async () => {
+      await verifyFromLog(owner.email);
+      const [row] = await db.select().from(schema.users).where(eq(schema.users.id, owner.userId));
+      check(row?.emailVerified, "email not verified");
+      return owner.email;
+    },
   );
   const asOwner = dashboardFor(owner.userId, owner.organizationId, owner.cookie);
 
@@ -292,7 +326,8 @@ try {
       check(r.queued, "initial sync was not queued");
       return r;
     },
-    (r) => `library ${r.id} (namespace ${namespaceForLibrary(r.id)}), queued`,
+    (r) =>
+      `library ${r.id} (namespace ${namespaceForLibrary(r.id, config.turbopuffer!.namespacePrefix)}), queued`,
   );
 
   const first = await step(
@@ -384,7 +419,7 @@ try {
         check(!r.isError && /\b1\t/.test(text(r)), text(r));
         return text(r);
       },
-      (t) => t.split("\n")[0]!,
+      (t) => t.split("\n")[1]!,
     );
     if (PASS === "voyage") {
       const cases = (
@@ -484,15 +519,25 @@ try {
     ms: 0,
   });
 
+  await step("Sync now again at once -> refused by the cooldown (H2)", async () => {
+    const error = await syncNow(asOwner, lib.id).then(
+      () => null,
+      (e: Error) => e.message,
+    );
+    check(error && /once an hour/.test(error), `expected the cooldown, got ${error}`);
+    return error;
+  });
+
   if (REF2) {
     await step(
       `Incremental re-sync after moving the library to ${REF2}`,
       async () => {
         // No dashboard control changes the branch of an existing library; this is the
-        // one direct write in the script, to the non-secret source_config.
+        // one direct write in the script, to the non-secret source_config (and it clears
+        // the manual-sync cooldown the previous step proved, instead of waiting an hour).
         await db
           .update(schema.libraries)
-          .set({ sourceConfig: { ...library.sourceConfig, ref: REF2 } })
+          .set({ sourceConfig: { ...library.sourceConfig, ref: REF2 }, manualSyncAt: null })
           .where(eq(schema.libraries.id, lib.id));
         const before = await latestRun(lib.id);
         await syncNow(asOwner, lib.id);
@@ -549,9 +594,14 @@ try {
   // Safety net: drop every namespace this script created (also on failure).
   for (const id of created) {
     try {
-      await tpuf.namespace(namespaceForLibrary(id)).deleteAll();
+      await tpuf
+        .namespace(namespaceForLibrary(id, config.turbopuffer!.namespacePrefix))
+        .deleteAll();
     } catch (error) {
-      if (!isNotFound(error)) console.log(`could not delete ${namespaceForLibrary(id)}`);
+      if (!isNotFound(error))
+        console.log(
+          `could not delete ${namespaceForLibrary(id, config.turbopuffer!.namespacePrefix)}`,
+        );
     }
   }
   console.log("\n| step | observed | ms |\n|---|---|---|");

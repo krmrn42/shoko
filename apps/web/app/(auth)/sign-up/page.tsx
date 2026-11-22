@@ -22,7 +22,7 @@ export default async function SignUpPage({
         </>
       }
     >
-      <SignUpForm next={safeNext(first(params.next))} />
+      <SignUpForm next={safeNext(first(params.next))} oauth={Boolean(first(params.client_id))} />
     </AuthFrame>
   );
 }

@@ -117,6 +117,7 @@ describe("libraries", () => {
       organizationId: t.orgId,
       libraryId: id,
       trigger: "initial",
+      plan: "free",
     });
     const [row] = await db.select().from(schema.libraries).where(eq(schema.libraries.id, id));
     expect(row).toMatchObject({
@@ -302,6 +303,7 @@ describe("libraries", () => {
       organizationId: t.orgId,
       libraryId: id,
       trigger: "manual",
+      plan: "free",
     });
   });
 
@@ -677,27 +679,32 @@ describe("organization and account", () => {
     );
   });
 
-  it("deletes an organization (owner only) after queueing every library's index deletion", async () => {
+  it("deletes an organization (owner only): hidden at once, removed after its indexes", async () => {
     const t = await team();
     const a = await createLibrary(t.asOwner, publicRepo("octo/a"));
     const b = await createLibrary(t.asOwner, publicRepo("octo/b"));
     await expect(deleteOrganization(t.asAdmin, "x")).rejects.toBeInstanceOf(ForbiddenError);
     await expect(deleteOrganization(t.asOwner, "wrong")).rejects.toBeInstanceOf(ValidationError);
 
+    // A queue failure no longer blocks the deletion: the tick re-sends it.
     jobs.enqueueLibraryDeletion.mockRejectedValueOnce(new Error("down"));
-    await expect(deleteOrganization(t.asOwner, "Owner")).rejects.toThrow(/could not be queued/);
-    expect(
-      await db.select().from(schema.organizations).where(eq(schema.organizations.id, t.orgId)),
-    ).toHaveLength(1);
-
     await deleteOrganization(t.asOwner, "Owner");
     const calls = jobs.enqueueLibraryDeletion.mock.calls.map(
       (c) => (c as unknown as [{ libraryId: string }])[0].libraryId,
     );
     expect(calls).toEqual(expect.arrayContaining([a.id, b.id]));
+    // The row stays until the worker has deleted both namespaces (organization-deletion.test).
     expect(
       await db.select().from(schema.organizations).where(eq(schema.organizations.id, t.orgId)),
+    ).toHaveLength(1);
+    expect(
+      await db.select().from(schema.members).where(eq(schema.members.organizationId, t.orgId)),
     ).toHaveLength(0);
+    const libs = await db
+      .select({ status: schema.libraries.status })
+      .from(schema.libraries)
+      .where(eq(schema.libraries.organizationId, t.orgId));
+    expect(libs.map((l) => l.status)).toEqual(["deleting", "deleting"]);
   });
 
   it("refuses to delete the account of a sole owner with teammates; deletes otherwise", async () => {

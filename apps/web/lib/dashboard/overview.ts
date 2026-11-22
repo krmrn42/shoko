@@ -2,6 +2,7 @@ import { and, eq, isNotNull, ne, sql } from "drizzle-orm";
 import { FREE_TIER, PRICE_CENTS_PER_GB_MONTH } from "@shoko/billing";
 import { schema } from "@shoko/db";
 import type { DashboardContext } from "./context";
+import { viewerLibraryScope } from "./groups";
 import { planFor, usageFor } from "./plan";
 import { requireMember } from "./roles";
 
@@ -35,19 +36,23 @@ export async function onboardingState(ctx: DashboardContext) {
   const added = (row?.libraries ?? 0) > 0;
   const synced = (row?.synced ?? 0) > 0;
   const connected = (row?.consents ?? 0) + (row?.keysUsed ?? 0) > 0;
+  // A plain member is not shown the name of a library they cannot read (L4).
+  const scope = me.isAdmin ? null : await viewerLibraryScope(ctx);
+  const first =
+    firstLibrary[0] && (!scope || scope.has(firstLibrary[0].id)) ? firstLibrary[0] : null;
   return {
     added,
     synced,
     connected,
     done: added && synced && connected,
-    firstLibrary: firstLibrary[0] ?? null,
+    firstLibrary: first,
     canManage: me.isAdmin,
   };
 }
 
 /** Billing page: read-only usage against the plan (D5, D6). Stripe comes later. */
 export async function usageSummary(ctx: DashboardContext) {
-  await requireMember(ctx);
+  const scope = await viewerLibraryScope(ctx);
   const orgId = ctx.actor.organizationId;
   const [plan, usage, libraries] = await Promise.all([
     planFor(ctx.db, orgId),
@@ -69,7 +74,8 @@ export async function usageSummary(ctx: DashboardContext) {
   return {
     plan,
     usage,
-    libraries,
+    // Plain members see only the libraries they can read by name (L4).
+    libraries: scope ? libraries.filter((l) => scope.has(l.id)) : libraries,
     limits: FREE_TIER,
     prices: PRICE_CENTS_PER_GB_MONTH,
   };

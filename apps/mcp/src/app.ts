@@ -79,6 +79,17 @@ export function createMcpApp({
     });
   });
 
+  // Security review L2: the MCP service serves JSON and markdown, never a page to render.
+  const https = config.mcp.publicUrl.startsWith("https://");
+  app.use("*", async (c, next) => {
+    await next();
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Referrer-Policy", "no-referrer");
+    c.header("X-Frame-Options", "DENY");
+    c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    if (https) c.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
+  });
+
   // Origin lock for Cloudflare in front of Cloud Run (hosting doc 4.4), when configured.
   if (config.edgeSecret) {
     app.use("*", async (c, next) => {

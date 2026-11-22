@@ -27,10 +27,11 @@ Open the library in the dashboard and read the last error. The usual causes:
 - The token does not cover the content: a fine-grained GitHub token without the repository selected, or a Notion integration that pages were never shared with.
 - Atlassian: the site address is wrong, or the email is not the account that created the token.
 - The organization requires approval for the token and it is still pending.
-- The organization has more libraries than the free plan holds. See [Sync and limits](/docs/sync-and-limits). A full free plan does not fail a sync; the library shows **Limit reached** instead.
+- There are more libraries than the free plan holds (counted across the free organizations their creator made). See [Sync and limits](/docs/sync-and-limits). A full free plan does not fail a sync; the library shows **Limit reached** instead.
+- "Free-plan indexing is paused until 00:00 UTC": the free plans' shared daily capacity is used up. The sync resumes by itself after midnight UTC.
 - The source returned no documents, so Shoko kept the existing index. Check the token's access.
 
-Fix the cause, then press **Sync now** on the library's page. Replacing a token starts a sync by itself. Until a sync succeeds, agents can still search what was indexed before.
+Fix the cause, then press **Sync now** on the library's page (once an hour per library on the free plan, every 5 minutes on a paid plan; the page shows when). Replacing a token starts a sync by itself, within the same limit. Until a sync succeeds, agents can still search what was indexed before.
 
 ## Search does not find something I know is there
 
@@ -42,7 +43,11 @@ Fix the cause, then press **Sync now** on the library's page. Replacing a token 
 
 ## A tool says it was rate limited
 
-`Rate limit reached. Retry in N s.` Each person or agent gets about 60 tool calls in a burst, then one per second. Wait and retry.
+`Rate limit reached. Retry in N s.` Each person or agent gets about 60 tool calls in a burst, then one per second. An organization as a whole gets about 300 calls in a burst, then five per second, and runs at most two `grep` calls at a time (`Too many grep calls are running for your organization`). Wait and retry.
+
+## I cannot add a library, invite people or create an agent
+
+Verify your email address first: open the link we sent when you signed up, or send it again from the banner in the dashboard.
 
 ## ChatGPT or Claude does not show the option to add a server
 

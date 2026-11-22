@@ -57,6 +57,15 @@ const envObject = z.object({
   DATABASE_POOL_MAX: z.coerce.number().int().positive().default(5),
 
   WEB_PUBLIC_URL: url.default("http://localhost:3100"),
+  /**
+   * L6: how many proxies append to X-Forwarded-For after the hop that saw the client.
+   * 0: Cloud Run reached directly (Google appends the client address last); 1 behind one
+   * load balancer. The rate limiter keys on that entry, never on client-supplied ones.
+   */
+  TRUSTED_PROXY_HOPS: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(0).max(5).default(0),
+  ),
   MCP_PUBLIC_URL: url.default("http://localhost:3101"),
 
   /** web: sessions and the JWKS private key. Required for web. */
@@ -74,6 +83,18 @@ const envObject = z.object({
 
   TURBOPUFFER_API_KEY: optionalString,
   TURBOPUFFER_REGION: z.preprocess(emptyToUndefined, z.string().default("gcp-us-central1")),
+  /**
+   * I5: prefix of every library namespace. Production uses `lib_` (D12); every other
+   * environment defaults to `dev_lib_` and may not use `lib_`, so a dev or test run can
+   * never read, overwrite or clean up production's namespaces even with the same key.
+   */
+  TURBOPUFFER_NAMESPACE_PREFIX: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .regex(/^[a-z][a-z0-9_-]{0,30}$/, "lowercase letters, digits, _ and -, at most 31")
+      .optional(),
+  ),
 
   EMBEDDING_PROVIDER: z.preprocess(emptyToUndefined, z.enum(embeddingProviders).default("fake")),
   VOYAGE_API_KEY: optionalString,
@@ -107,6 +128,20 @@ const envObject = z.object({
   GCP_PROJECT_ID: optionalString,
   TASKS_LOCATION: z.preprocess(emptyToUndefined, z.string().default("us-central1")),
   TASKS_QUEUE: optionalString,
+  /** H2: optional separate queue for free-plan syncs (falls back to TASKS_QUEUE). */
+  TASKS_QUEUE_FREE: optionalString,
+  /**
+   * H2: global daily budget of bytes embedded for free-plan libraries, all accounts
+   * together. When it is used up, free syncs pause until the next UTC day.
+   */
+  FREE_DAILY_EMBED_BYTES: z.preprocess(
+    emptyToUndefined,
+    z.coerce
+      .number()
+      .int()
+      .positive()
+      .default(200 * 1024 * 1024),
+  ),
   /** Service account whose OIDC token Cloud Tasks attaches when calling the worker. */
   TASKS_INVOKER_SA: optionalString,
   /** Expected OIDC audience on worker requests (defaults to WORKER_URL). */
@@ -182,6 +217,11 @@ function envSchemaFor(forced?: Service) {
         if (needs.has("encryptionKey") && !env.TOKEN_ENCRYPTION_KEY)
           issue("TOKEN_ENCRYPTION_KEY", "required in production");
       }
+      if (env.NODE_ENV !== "production" && env.TURBOPUFFER_NAMESPACE_PREFIX === "lib_")
+        issue(
+          "TURBOPUFFER_NAMESPACE_PREFIX",
+          "lib_ is production's prefix; use another one outside production (default dev_lib_)",
+        );
       const tasks = [env.TASKS_QUEUE, env.TASKS_INVOKER_SA];
       if (tasks.some(Boolean) && !(tasks.every(Boolean) && env.GCP_PROJECT_ID)) {
         issue(
@@ -212,7 +252,11 @@ export interface Config {
   isProduction: boolean;
   logLevel: Env["LOG_LEVEL"];
   database: { url: string; poolMax: number };
-  web: { publicUrl: string };
+  web: {
+    publicUrl: string;
+    /** Entries after the client address in X-Forwarded-For (L6). */
+    trustedProxyHops: number;
+  };
   mcp: {
     publicUrl: string;
     /** The OAuth protected resource identifier (RFC 8707 audience): `<mcp public url>/mcp`. */
@@ -225,7 +269,12 @@ export interface Config {
     issuer: string;
     apiKeyPepper: string;
   };
-  turbopuffer: { apiKey: string; region: string } | null;
+  turbopuffer: {
+    apiKey: string;
+    region: string;
+    /** Library namespaces are `<prefix><libraryId>`: `lib_` in production (I5). */
+    namespacePrefix: string;
+  } | null;
   embedding:
     | {
         provider: "voyage";
@@ -248,7 +297,16 @@ export interface Config {
   };
   /** Shoko-owned token for public GitHub repositories, or null (unauthenticated). */
   githubToken: string | null;
-  cloudTasks: { project: string; location: string; queue: string; serviceAccount: string } | null;
+  cloudTasks: {
+    project: string;
+    location: string;
+    queue: string;
+    /** Queue for free-plan syncs (TASKS_QUEUE_FREE), or null to use `queue`. */
+    freeQueue?: string | null;
+    serviceAccount: string;
+  } | null;
+  /** H2: bytes free-plan libraries may embed per UTC day, all accounts together. */
+  freeDailyEmbedBytes: number;
   email: { resendApiKey: string; from: string } | null;
   emailFrom: string;
   stripe: {
@@ -348,7 +406,7 @@ export function parseConfig(
     isProduction: e.NODE_ENV === "production",
     logLevel: e.LOG_LEVEL,
     database: { url: e.DATABASE_URL, poolMax: e.DATABASE_POOL_MAX },
-    web: { publicUrl: e.WEB_PUBLIC_URL },
+    web: { publicUrl: e.WEB_PUBLIC_URL, trustedProxyHops: e.TRUSTED_PROXY_HOPS },
     mcp: {
       publicUrl: e.MCP_PUBLIC_URL,
       resource: `${e.MCP_PUBLIC_URL}/mcp`,
@@ -374,6 +432,8 @@ export function parseConfig(
       ? {
           apiKey: e.TURBOPUFFER_API_KEY,
           region: e.TURBOPUFFER_REGION,
+          namespacePrefix:
+            e.TURBOPUFFER_NAMESPACE_PREFIX ?? (e.NODE_ENV === "production" ? "lib_" : "dev_lib_"),
         }
       : null,
     embedding,
@@ -393,6 +453,7 @@ export function parseConfig(
             project: e.GCP_PROJECT_ID,
             location: e.TASKS_LOCATION,
             queue: e.TASKS_QUEUE,
+            ...(e.TASKS_QUEUE_FREE ? { freeQueue: e.TASKS_QUEUE_FREE } : {}),
             serviceAccount: e.TASKS_INVOKER_SA,
           }
         : null,
@@ -408,6 +469,7 @@ export function parseConfig(
         }
       : null,
     edgeSecret: e.EDGE_SECRET ?? null,
+    freeDailyEmbedBytes: e.FREE_DAILY_EMBED_BYTES,
   };
 }
 

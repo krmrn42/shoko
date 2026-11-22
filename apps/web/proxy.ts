@@ -1,14 +1,58 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { CLIENT_IP_HEADER, clientIpFromForwardedFor } from "@shoko/auth/client-ip";
+import { getConfig } from "@shoko/config";
+import { createNonce, securityHeaders } from "./lib/security-headers";
 import { wwwRedirectTarget } from "./lib/www-redirect";
 
-/** Runs before every route: www -> apex (lib/www-redirect.ts). */
+/**
+ * The one proxy (Next.js 16, Node.js runtime). It runs before every request except build
+ * assets and does three jobs, in this order:
+ *
+ * 1. `www.<apex>` answers 308 to the apex (lib/www-redirect.ts, driven by WEB_PUBLIC_URL).
+ * 2. Security review L2: a fresh CSP nonce per request, passed to Next.js in the request's
+ *    Content-Security-Policy header so it can put the nonce on its scripts, and the security
+ *    headers on every response (redirects included).
+ * 3. Security review L6: the one client address Better Auth's rate limiter may use, taken
+ *    from X-Forwarded-For per TRUSTED_PROXY_HOPS and always overwritten, so a client cannot
+ *    supply it.
+ */
 export function proxy(request: NextRequest) {
-  const publicUrl = process.env.WEB_PUBLIC_URL?.trim() || "http://localhost:3100";
+  const config = getConfig();
+  const nonce = createNonce();
+  const headers = securityHeaders({
+    nonce,
+    isDev: process.env.NODE_ENV === "development",
+    https: config.web.publicUrl.startsWith("https://"),
+  });
+
   const target = wwwRedirectTarget(
     request.headers.get("x-forwarded-host") ?? request.headers.get("host"),
     request.nextUrl.pathname + request.nextUrl.search,
-    publicUrl,
+    config.web.publicUrl,
   );
-  // 308: permanent, and the method and body survive (sign-in and token POSTs).
-  return target ? NextResponse.redirect(target, 308) : NextResponse.next();
+  let response: NextResponse;
+  if (target) {
+    // 308: permanent, and the method and body survive (sign-in and token POSTs).
+    response = NextResponse.redirect(target, 308);
+  } else {
+    const requestHeaders = new Headers(request.headers);
+    requestHeaders.set("x-nonce", nonce);
+    requestHeaders.delete(CLIENT_IP_HEADER);
+    const ip = clientIpFromForwardedFor(
+      request.headers.get("x-forwarded-for"),
+      config.web.trustedProxyHops,
+    );
+    if (ip) requestHeaders.set(CLIENT_IP_HEADER, ip);
+    requestHeaders.set("Content-Security-Policy", headers["Content-Security-Policy"]!);
+    response = NextResponse.next({ request: { headers: requestHeaders } });
+  }
+  for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
+  return response;
 }
+
+export const config = {
+  matcher: [
+    // Everything but build assets, which next.config.ts gives the static headers.
+    "/((?!_next/static|_next/image|favicon.ico|icon.svg).*)",
+  ],
+};

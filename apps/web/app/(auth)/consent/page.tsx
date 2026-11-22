@@ -5,7 +5,8 @@ import { getDb } from "@shoko/db";
 import { AuthFrame, Notice } from "@shoko/ui";
 import { requireSession } from "@/lib/auth";
 import { listMyOrganizations } from "@/lib/dashboard/organization";
-import { describeScopes, first, hostOf, toQueryString } from "@/lib/oauth";
+import { describeClient, verifiedConsentQuery } from "@/lib/consent";
+import { describeScopes, toQueryString } from "@/lib/oauth";
 import { ConsentForm } from "./consent-form";
 import { OrganizationPicker } from "./organization-picker";
 
@@ -14,8 +15,10 @@ export const metadata = { title: "Allow access" };
 const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
 /**
- * OAuth consent. Names who is asking (the host of a CIMD client id, not its self-asserted
- * name), where it returns, the organization the connection is bound to, and the libraries
+ * OAuth consent. Nothing is rendered from the query until Better Auth's signature on it is
+ * verified (security review L5). Names who is asking: the verified publisher (host of a
+ * CIMD client id), or else where it returns to, with a self-asserted name only as a
+ * secondary, unverified label; where it returns, the organization the connection is bound to, and the libraries
  * it will be able to search. The connection is bound to the session's active organization
  * (consentReferenceId in @shoko/auth); switching organization here changes that before
  * Allow. Narrowing to a subset of libraries is not supported by the token format yet.
@@ -27,7 +30,18 @@ export default async function ConsentPage({
 }) {
   const params = await searchParams;
   const session = await requireSession(`/consent?${toQueryString(params)}`);
-  const clientId = first(params.client_id) ?? "";
+  // The secret Better Auth signs with (the newest of BETTER_AUTH_SECRETS, when that is used).
+  const query = await verifiedConsentQuery(params, (await getAuth().$context).secret);
+  if (!query) {
+    return (
+      <AuthFrame title="This request has expired">
+        <Notice tone="error" title="The authorization request is invalid or too old.">
+          Go back to your AI client and connect again.
+        </Notice>
+      </AuthFrame>
+    );
+  }
+  const clientId = query.get("client_id") ?? "";
 
   const client = await getAuth()
     .api.getOAuthClientPublic({ query: { client_id: clientId }, headers: await headers() })
@@ -41,11 +55,13 @@ export default async function ConsentPage({
     );
   }
 
-  const name = client.client_name ?? "An application";
-  // For CIMD clients the client id is a URL: name its host, not the self-asserted name.
-  const clientHost = hostOf(clientId);
-  const redirectHost = hostOf(first(params.redirect_uri));
-  const scopes = describeScopes(first(params.scope));
+  const who = describeClient({
+    clientId,
+    clientName: client.client_name,
+    redirectUri: query.get("redirect_uri"),
+  });
+  const redirectHost = who.returnsTo;
+  const scopes = describeScopes(query.get("scope") ?? undefined);
   const db = getDb();
   const orgs = await listMyOrganizations(db, session.user.id);
   const activeId = session.session.activeOrganizationId;
@@ -56,17 +72,22 @@ export default async function ConsentPage({
   const shown = libraries.slice(0, 8);
 
   return (
-    <AuthFrame title={`Allow ${name} to search your libraries?`}>
+    <AuthFrame title={who.headline}>
       <dl className="space-y-3 text-sm">
-        {clientHost ? (
+        {who.publisher ? (
           <div>
             <dt className="text-muted">Published by</dt>
-            <dd className="font-mono">{clientHost}</dd>
+            <dd className="font-mono">{who.publisher}</dd>
           </div>
         ) : (
           <div>
             <dt className="text-muted">Published by</dt>
-            <dd>Not verified. The application chose its own name.</dd>
+            <dd>Not verified.</dd>
+            {who.unverifiedName ? (
+              <dd className="mt-1 text-xs text-muted">
+                It calls itself “{who.unverifiedName}”. Any application can choose that name.
+              </dd>
+            ) : null}
           </div>
         )}
         {redirectHost ? (

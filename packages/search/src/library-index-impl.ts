@@ -16,7 +16,7 @@
 import type { Logger } from "@shoko/config/logger";
 import { chunkText, embeddingText, type ChunkOptions } from "./chunking";
 import type { Embedder } from "./embedder";
-import { namespaceForLibrary } from "./namespace";
+import { namespaceForLibrary, PRODUCTION_NAMESPACE_PREFIX } from "./namespace";
 import type { IndexableDocument, IndexedDocumentResult, LibraryIndex } from "./library-index";
 import { contentBytes, contentHash } from "./text";
 import {
@@ -42,6 +42,8 @@ export interface WriteReport {
 
 export interface LibraryIndexOptions {
   client: TpufClient;
+  /** Namespace prefix of this environment (I5). Default: production's `lib_`. */
+  namespacePrefix?: string;
   /** One embedder for every library, or one per library (D13: recorded per library). */
   embedder: Embedder | ((libraryId: string) => Embedder | Promise<Embedder>);
   chunking?: Partial<ChunkOptions>;
@@ -115,6 +117,7 @@ function prepare(doc: IndexableDocument, chunking?: Partial<ChunkOptions>): Prep
 
 export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
   const { client, logger } = options;
+  const prefix = options.namespacePrefix ?? PRODUCTION_NAMESPACE_PREFIX;
   const maxRequestBytes = options.maxRequestBytes ?? 8 * 1024 * 1024;
   const embedderFor = async (libraryId: string) =>
     typeof options.embedder === "function" ? options.embedder(libraryId) : options.embedder;
@@ -156,7 +159,7 @@ export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
 
   return {
     async upsertDocuments(libraryId, documents) {
-      const ns = namespaceForLibrary(libraryId);
+      const ns = namespaceForLibrary(libraryId, prefix);
       // Last version of a sourceId wins; one id twice in one write is a 400.
       const unique = new Map<string, IndexableDocument>();
       for (const d of documents) {
@@ -183,7 +186,7 @@ export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
     },
 
     async deleteDocuments(libraryId, sourceIds) {
-      const ns = client.namespace(namespaceForLibrary(libraryId));
+      const ns = client.namespace(namespaceForLibrary(libraryId, prefix));
       const ids = [...new Set(sourceIds)];
       for (let i = 0; i < ids.length; i += DELETE_IDS_PER_REQUEST) {
         try {
@@ -199,7 +202,7 @@ export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
 
     async deleteLibrary(libraryId) {
       try {
-        await client.namespace(namespaceForLibrary(libraryId)).deleteAll();
+        await client.namespace(namespaceForLibrary(libraryId, prefix)).deleteAll();
       } catch (error) {
         if (!isNotFound(error)) throw error;
       }

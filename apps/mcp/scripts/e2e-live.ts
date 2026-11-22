@@ -7,7 +7,7 @@
  * user, a library, an agent identity and an API key; prints each step.
  *
  * When TURBOPUFFER_API_KEY is set (same value for this script and the MCP server), it also
- * indexes two small documents into the library (namespace `lib_test-…`, deleted at the end)
+ * indexes two small documents into the library (namespace `dev_lib_test-…`, deleted at the end)
  * and calls glob, grep, search and read over both the OAuth token and the API key.
  *
  * E2E_CLEANUP=1 deletes what the run created afterwards (the user, its personal
@@ -44,7 +44,7 @@ try {
   const [library] = await db
     .insert(schema.libraries)
     .values({
-      // test- prefix: the turbopuffer namespace becomes lib_test-…, the throwaway prefix.
+      // test- prefix: the turbopuffer namespace becomes dev_lib_test-…, the throwaway prefix.
       id: `test-${randomBytes(8).toString("hex")}`,
       organizationId: flow.organizationId,
       name: "live-check",

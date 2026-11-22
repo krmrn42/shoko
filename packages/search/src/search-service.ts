@@ -9,7 +9,7 @@ import type { Embedder } from "./embedder";
 import type { EmbeddingSpec } from "./embedders";
 import { SearchError, SearchUnavailableError } from "./errors";
 import { matchLines } from "./line-matcher";
-import { namespaceForLibrary } from "./namespace";
+import { namespaceForLibrary, PRODUCTION_NAMESPACE_PREFIX } from "./namespace";
 import { compileGrepPattern, PatternError } from "./regex";
 import {
   isBadRequest,
@@ -49,7 +49,7 @@ export const DEFAULT_LIMITS: SearchLimits = {
   readMaxChars: 60_000,
   lineChars: 500,
   queryTimeoutMs: 15_000,
-  regexTimeoutMs: 2000,
+  regexTimeoutMs: 1500,
 };
 
 export interface GlobEntry {
@@ -120,6 +120,8 @@ export interface LibraryStats {
 
 export interface SearchServiceOptions {
   client: TpufClient;
+  /** Namespace prefix of this environment (I5). Default: production's `lib_`. */
+  namespacePrefix?: string;
   /** Embedder matching a library's recorded provider; throws SearchUnavailableError. */
   embedderFor: (spec: EmbeddingSpec) => Embedder;
   limits?: Partial<SearchLimits>;
@@ -218,7 +220,8 @@ export function createSearchService(options: SearchServiceOptions): SearchServic
   const limits = { ...DEFAULT_LIMITS, ...options.limits };
   const { client } = options;
   const reqOpts = { timeout: limits.queryTimeoutMs };
-  const ns = (libraryId: string) => client.namespace(namespaceForLibrary(libraryId));
+  const prefix = options.namespacePrefix ?? PRODUCTION_NAMESPACE_PREFIX;
+  const ns = (libraryId: string) => client.namespace(namespaceForLibrary(libraryId, prefix));
 
   /** Query, treating a missing namespace (library never indexed) as no rows. */
   async function query(libraryId: string, params: QueryParams): Promise<R[]> {
@@ -281,7 +284,7 @@ export function createSearchService(options: SearchServiceOptions): SearchServic
       } catch (error) {
         if (isBadRequest(error)) {
           throw new PatternError(
-            `The search index rejected the pattern: ${(error as Error).message.replace(/lib_[A-Za-z0-9-]+/g, "")}`,
+            `The search index rejected the pattern: ${(error as Error).message.replace(/\b[a-z][a-z0-9_-]*lib_[A-Za-z0-9-]+/g, "")}`,
           );
         }
         throw error;

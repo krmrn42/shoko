@@ -2,6 +2,8 @@ import "server-only";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getAuth } from "@shoko/auth";
+import { getConfig } from "@shoko/config";
+import { safeNext as safeNextOn } from "./safe-next";
 
 /** The current session, or null. Server components and route handlers only. */
 export async function getSession() {
@@ -17,8 +19,7 @@ export async function requireSession(returnTo = "/app") {
   return session;
 }
 
-/** Only allow same-site relative redirects. */
+/** Only allow redirects to a path on this site (see safe-next.ts). */
 export function safeNext(next: string | null | undefined, fallback = "/app"): string {
-  if (!next || !next.startsWith("/") || next.startsWith("//")) return fallback;
-  return next;
+  return safeNextOn(next, getConfig().web.publicUrl, fallback);
 }

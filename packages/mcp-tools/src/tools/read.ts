@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SearchError } from "@shoko/search";
-import { numbered, ref } from "../format";
+import { documentBlock, numbered, ref } from "../format";
 import { isToolResult, requireSearch, resolveLibraries, syncNotes } from "../libraries";
 import { defineTool, textResult, toolError } from "../types";
 
@@ -61,9 +61,10 @@ export const read = defineTool({
         : doc.lineCount === 0
           ? `${ref(library, doc.path)}${title} (empty document)`
           : `${ref(library, doc.path)}${title}: start_line ${doc.startLine} is past the end (${doc.lineCount} lines).`;
-    const out = [head];
-    if (doc.url) out.push(doc.url);
-    if (doc.lines.length > 0) out.push("", ...numbered(doc.lines, doc.startLine));
+    const text = [head];
+    if (doc.url) text.push(doc.url);
+    if (doc.lines.length > 0) text.push("", ...numbered(doc.lines, doc.startLine));
+    const out = documentBlock(text);
     if (doc.nextLine !== null) {
       out.push(
         "",

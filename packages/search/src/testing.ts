@@ -62,6 +62,8 @@ function rustRegexToJs(pattern: string): RegExp {
     p = p.slice(m[0].length);
   }
   if (/\(\?<?[=!]/.test(p)) throw new FakeTurbopufferError(400, "look-around is not supported");
+  // Rust's `\x{263a}` is JavaScript's `\u{263a}` (u-mode).
+  p = p.replace(/\\x\{([0-9A-Fa-f]{1,8})\}/g, "\\u{$1}");
   try {
     return new RegExp(p, flags);
   } catch (error) {
@@ -342,6 +344,11 @@ export function createMemoryTurbopuffer(): MemoryTurbopuffer {
     store,
     calls,
     namespace,
+    async *namespaces({ prefix }: { prefix?: string } = {}) {
+      for (const id of [...store.keys()].sort()) {
+        if (!prefix || id.startsWith(prefix)) yield { id };
+      }
+    },
     failNext(op, error) {
       const queue = failures.get(op) ?? [];
       queue.push(error);

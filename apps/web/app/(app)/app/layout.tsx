@@ -7,6 +7,7 @@ import { listMyOrganizations } from "@/lib/dashboard/organization";
 import { onboardingState } from "@/lib/dashboard/overview";
 import { SignOutButton } from "../../(auth)/sign-out/sign-out-button";
 import { SidebarNav } from "./sidebar-nav";
+import { VerifyEmailBanner } from "./_components/verify-email";
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
   const ctx = await getDashboardContext("/app");
@@ -16,7 +17,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   if (!org) redirect("/no-organization");
   const [user] = await ctx.db.query.users.findMany({
     where: (u, { eq }) => eq(u.id, ctx.actor.userId),
-    columns: { name: true, email: true },
+    columns: { name: true, email: true, emailVerified: true },
     limit: 1,
   });
   const onboarding = await onboardingState(ctx);
@@ -56,6 +57,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
           </Sidebar>
         }
       >
+        {user && !user.emailVerified ? <VerifyEmailBanner email={user.email} /> : null}
         {children}
       </AppShell>
     </ToastProvider>

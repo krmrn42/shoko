@@ -30,6 +30,21 @@ export default async function AcceptInvitationPage({
     );
   }
 
+  // Security review H2: only a verified address that matches the invitation can accept it.
+  if (!session.user.emailVerified) {
+    return (
+      <AuthFrame title="Verify your email first">
+        <p className="text-sm">
+          Open the link we sent to {session.user.email} to verify it, then open this invitation
+          again. You can send the link again from the dashboard.
+        </p>
+        <Link href="/app" className="text-sm">
+          Go to the dashboard
+        </Link>
+      </AuthFrame>
+    );
+  }
+
   const invitation = await getAuth()
     .api.getInvitation({ query: { id }, headers: await headers() })
     .catch(() => null);

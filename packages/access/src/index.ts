@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
+import { isOrganizationGone } from "./organizations";
 
 /**
  * D16: tenant isolation is enforced here and only here. Every MCP tool and every
@@ -69,6 +70,8 @@ const visibleLibrary = ne(schema.libraries.status, "deleting");
  */
 export async function readableLibraryIds(db: Database, principal: Principal): Promise<string[]> {
   const orgId = principal.organizationId;
+  // An organization being deleted is gone for everyone at once (security review H1).
+  if (await isOrganizationGone(db, orgId)) return [];
 
   if (principal.type === "user") {
     const roles = await getMemberRoles(db, principal.id, orgId);
@@ -210,3 +213,8 @@ export async function assertCanManage(
 }
 
 export { EVERYONE_GROUP, ensureEveryoneGroup, joinEveryoneGroup, type Executor } from "./everyone";
+export {
+  finishOrganizationDeletion,
+  isOrganizationGone,
+  organizationsBeingDeleted,
+} from "./organizations";

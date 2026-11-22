@@ -3,7 +3,7 @@ import { parseRoles, type OrgRole } from "@shoko/access";
 import { schema } from "@shoko/db";
 import { audit } from "./audit";
 import { ActionError, NotFoundError, ValidationError, type DashboardContext } from "./context";
-import { requireManage, requireMember } from "./roles";
+import { requireManage, requireMember, requireVerifiedEmail } from "./roles";
 
 /**
  * Members and invitations. Writes go through Better Auth's organization plugin (so its
@@ -156,6 +156,7 @@ export async function inviteMember(
   input: { email?: unknown; role?: unknown },
 ) {
   const roles = await requireManage(ctx, "member.manage");
+  await requireVerifiedEmail(ctx);
   const email = String(input.email ?? "")
     .trim()
     .toLowerCase();

@@ -1,0 +1,93 @@
+# Security review
+
+**Overall status: NOT COMPLETE.** Every finding assigned to `build/security-fixes` is fixed and tested there, but three findings (M2, I1, I3) belong to the release work on `build/release` and are not verified here, and nothing has been re-reviewed on a deployment.
+
+- **Date:** 2026-11-22
+- **Scope:** commit `3343db2` of `build/integration`, independent review of the three services (web, mcp, worker), the shared packages, the public pages and the local tooling. Proof-of-concept scripts were run against a local Postgres and in-memory search.
+- **Verdict at the time:** not ready: 2 High, 2 Medium, 6 Low, 7 Informational; no cross-tenant read found.
+- **Fixes:** branch `build/security-fixes` (pull request into `build/integration`). Schema changes are in migration `0002_security_review`.
+
+## Findings
+
+| Id | Severity | Finding | Status | Where |
+|---|---|---|---|---|
+| H1 | High | Deleting an organization or an account deleted the row at once; libraries cascaded away and every search index was orphaned. Better Auth's own delete endpoint did the same and queued nothing. | ✅ Fixed | `apps/web/lib/dashboard/organization.ts`, `packages/access/src/organizations.ts`, `apps/worker/src/delete-library.ts`, `tick.ts`, `maintenance/orphan-namespaces.ts`; test `apps/worker/test/organization-deletion.test.ts` |
+| H2 | High | Free-tier abuse: no verified email, unlimited organizations each with its own free allowance, no "Sync now" cooldown, shared sync queue, no cap on total free spend, no sign-up limit, unbounded dynamic client registrations. | ✅ Fixed | email verification (`packages/auth/src/server.ts`), `packages/billing/src/free-allowance.ts`, `apps/web/lib/dashboard/libraries.ts`, `apps/worker/src/free-budget.ts`, `packages/jobs`, `packages/auth/src/limits.ts`, `apps/worker/src/maintenance/oauth-clients.ts`; tests in `apps/web/test` and `apps/worker/test` |
+| M1 | Medium | grep re-ran the pattern with JavaScript's backtracking RegExp in a 128 MB worker thread per grep per library; a crafted pattern and line burnt the budget and a burst exhausted the instance. | ✅ Fixed | `packages/search/src/line-matcher.ts` (RE2 via re2js), `packages/mcp-tools/src/server.ts` (per-organization rate limit and grep concurrency) |
+| M2 | Medium | Deploy identity has broader permissions than deploying needs. | 🚧 In progress, owned by the release agent (`build/release`); not verified here | `infra/` |
+| L1 | Low | Open redirect after sign-in or sign-up (`/\evil.example`, `/<TAB>/evil.example`). | ✅ Fixed | `apps/web/lib/safe-next.ts` |
+| L2 | Low | No security headers on the web app or the MCP service. | ✅ Fixed | `apps/web/proxy.ts`, `apps/web/lib/security-headers.ts`, `apps/mcp/src/app.ts` |
+| L3 | Low | Sign-up revealed whether an address was registered; unverified addresses. | ✅ Fixed | sign-up no longer signs in, so Better Auth answers alike for new and existing addresses |
+| L4 | Low | Plain members saw names and statistics of libraries they cannot read on group, member and agent pages. | ✅ Fixed | `apps/web/lib/dashboard/groups.ts`, `libraries.ts`, `overview.ts` |
+| L5 | Low | The consent headline trusted a dynamically registered client's own name. | ✅ Fixed | `apps/web/lib/consent.ts`, consent page |
+| L6 | Low | Rate-limit client address on Cloud Run: Better Auth put every multi-entry `X-Forwarded-For` in one shared bucket. | ✅ Fixed | `packages/auth/src/client-ip.ts`, `apps/web/proxy.ts`, `TRUSTED_PROXY_HOPS` |
+| I1 | Info | Services share secrets; give each service only its own. | 🚧 In progress, owned by the release agent (`build/release`); not verified here | `infra/`, per-service config validation |
+| I2 | Info | No documented or automatic JWT signing-key rotation. | ✅ Fixed | Better Auth `jwks.rotationInterval` (90 days, 30-day grace); procedure in `dev-guide.md` and below |
+| I3 | Info | GitHub Actions are not pinned to commit SHAs. | 🚧 In progress, owned by the release agent (`build/release`); not verified here | `.github/workflows` |
+| I4 | Info | Document text returned by tools is attacker-influenced; the boundary with tool output was ambiguous. | ✅ Fixed | `packages/mcp-tools/src/format.ts` (`<document-text id="…">` block) |
+| I5 | Info | Development and production could share turbopuffer namespaces. | ✅ Fixed | `TURBOPUFFER_NAMESPACE_PREFIX` (`dev_lib_` outside production, `lib_` refused there) |
+| I6 | Info | AES-GCM decryption did not pin the tag length. | ✅ Fixed | `packages/connectors/src/credentials.ts` |
+| I7 | Info | Logged errors could carry SQL parameters, API response bodies, query text, emails and links. | ✅ Fixed | `packages/config/src/log-sanitizer.ts`, logger, Better Auth's logger routed through it |
+
+### How each fix was proved
+
+- **H1.** The reviewer's `delete-org.poc.ts` showed the worker answering `gone` with the namespace still holding the text, and Better Auth's endpoint answering 200 with no deletion job. Now the organization row stays until the last namespace is deleted (tests for dashboard and account deletion, a lost job finished by the tick, a crash between library and organization, a namespace deleted when its row is already missing, a live library never deleted, Better Auth's endpoint 404, API keys and membership refused at once). `pnpm --filter @shoko/worker orphans` lists orphaned namespaces with this environment's prefix and deletes them only with `--apply`; it was tested against the in-memory turbopuffer and never run against a real account.
+- **H2.** Tests: unverified accounts cannot add libraries, invite (dashboard or Better Auth endpoint) or create agents and keys; the reviewer's squatter cannot accept an invitation; a fourth organization is refused on every path; the free allowance is pooled per creator in the dashboard and in the worker; "Sync now" cooldown (free 1 hour, paid 5 minutes, race-safe); the daily free embedding budget pauses free syncs with a clear status and never touches paid ones; free syncs go to `TASKS_QUEUE_FREE`; sign-up per address and global limits; unused OAuth clients cleaned up. The local end-to-end run (offline fake pass) verifies email, adds a library and proves the cooldown.
+- **M1.** The reviewer's `redos.mts` (`^(a|aa)+$`, 300 chunks with a 41-character line): before, 1 grep took 2,001 ms wall and 2.0 s CPU and timed out; 60 concurrent greps took 2,015 ms, 44.5 s CPU and 791 MiB peak RSS, all timed out. After, 1 grep takes 4 ms; 60 take 42 ms and 0.1 s CPU at the process's baseline memory (about 82 MiB); 600 take 307 ms and 0.4 s CPU; all match. re2js was confirmed working inside the built `apps/mcp` Docker image (a grep with the pattern answered from the container, an invalid pattern got RE2's message).
+- **L1–L6, I2, I4–I7.** Each has a regression test that fails on the old code (for L1 a table of hostile values; for L2 the production build in a browser: marketing, docs, sign-up, sign-in, the dashboard with its banner, adding a library, polling, Sync now, copy buttons, agent and key creation, settings and consent, all with nonces on every script and no CSP violation in the console; the web image sends the headers).
+
+### Choices worth knowing
+
+- **CSP.** Nonce-based with `'strict-dynamic'` and no `'unsafe-inline'` for scripts or style elements in production. Next.js only puts nonces on its scripts when it renders per request, so every page is now rendered per request (the root layout reads `headers()`); prerendered marketing pages could not carry a nonce, and Next's experimental hash-based alternative does not cover the inline scripts it emits. `next dev` additionally gets `'unsafe-eval'` and inline styles, which its tooling needs.
+- **RE2.** `re2js` 2.9.1 is a maintained pure-JavaScript port of RE2 with no dependencies: nothing native or WebAssembly to install in the slim or alpine images, and esbuild bundles it. It matches in linear time, so no worker threads or kill timers are needed; the loop yields every 5 ms and stops at 1.5 s anyway.
+- **Organization deletion state** lives in a Shoko table, `organization_states`, so Better Auth's generated schema is untouched. The same table records who created each organization (for the free allowance and the 3-organization limit; existing organizations were attributed to their oldest owner).
+- **Email verification bypass.** There is none. Tests read links from an injected email sink; local scripts read them from the development console fallback, which never prints anything in production.
+
+## Signing-key rotation (I2)
+
+Better Auth's JWT plugin keeps Ed25519 keys in `jwkss` and supports rotation: with `jwks.rotationInterval` set, the first token signed after the current key's `expires_at` mints a new key; old keys stay in `/api/auth/jwks` for `gracePeriod`. Shoko rotates every 90 days with a 30-day grace (the MCP verifier's grace is the same, and access tokens live 1 hour). Clients notice nothing. To rotate at once after a suspected leak, expire the keys (`kb/dev-guide.md` has the statement): connected clients get one 401 and refresh. `BETTER_AUTH_SECRET` encrypts the private keys, so rotate that secret with Better Auth's `BETTER_AUTH_SECRETS` rather than by replacing it.
+
+## Checked and found sound
+
+Condensed from the review and confirmed in the code on this branch:
+
+- Tenant isolation: every MCP tool resolves library ids through `@shoko/access`; namespaces are derived only from those ids; child rows reference parents by `(id, organization_id)`, so cross-organization rows are impossible in Postgres. No cross-tenant read was found.
+- A library a caller may not read is indistinguishable from a missing one (same tool error).
+- OAuth: PKCE required, S256 only; the `resource` parameter is required and a foreign resource is refused; redirect URIs match exactly (loopback port excepted, as RFC 8252 allows); DCR refuses `javascript:`, `data:`, non-loopback `http:`, fragments and reserved schemes, and refuses `client_credentials` without authenticated registration; access tokens live 1 hour and carry the organization; disconnecting a client revokes its tokens at once.
+- Better Auth endpoints reached directly respect organization roles (outsiders and members cannot set-active, list, invite into or update another organization); `update-user` cannot change the email; change-email, delete-user and the JWT `/token` endpoint are disabled; sign-in answers the same for an unknown address and a wrong password.
+- API keys are stored as HMAC-SHA-256 with a server pepper; source tokens are AES-256-GCM with the library id as additional data.
+- Connectors follow no redirects except to allowed hosts, and user-supplied Atlassian sites must match `*.atlassian.net` (SSRF guard).
+- The worker accepts only OIDC tokens from the invoker service account or, locally, the shared secret; the MCP service refuses browser origins it does not know.
+
+## Not covered
+
+- Live Cloud Run behaviour (the actual `X-Forwarded-For` chain, domain mappings, IAM), which `TRUSTED_PROXY_HOPS=0` assumes from Google's documentation.
+- Real turbopuffer and Voyage (only the in-memory index and a local fake of turbopuffer's HTTP API were used).
+- Deep parsing in the Linear, Notion, Jira and Confluence connectors (only recorded HTTP).
+- Stripe (billing is being built on `build/billing`).
+- Real-browser clickjacking and CSRF testing beyond the headers and Better Auth's origin checks.
+
+## Residual risks
+
+- In-memory MCP limits (per principal, per organization, concurrent greps) are per instance: up to 3x with 3 instances.
+- Someone can register another person's address and wait for that person to open the verification email; the email says to ignore it if they did not sign up. The account cannot accept invitations or add libraries until the address is verified.
+- The free daily budget counts a batch's bytes before embedding, so a batch that then fails still counts (it errs towards spending less).
+- The Billing page still shows usage per organization, not the per-person free pool (owned by the billing work).
+
+## Public claims
+
+| Claim (security, privacy and data-processing pages) | Before the fixes | Now |
+|---|---|---|
+| Shoko never writes to your sources | True | True |
+| Access is per library, decided by one check | True | True |
+| Libraries in different organizations are separate | True (no cross-tenant read found) | True |
+| Source tokens are encrypted with AES-256-GCM | True, but the tag length was not pinned | True |
+| API keys are stored hashed | True | True |
+| We do not log tokens, keys or search queries | Mostly: errors could carry SQL parameters, emails and links | True in production (errors are sanitised) |
+| Deleting a library deletes its index | True | True, usually within minutes (pages now say so) |
+| Account and organization deletion remove your data | False: indexes were orphaned | True: access goes at once, indexes within minutes, then the rest |
+| Traffic uses HTTPS | True on Cloud Run | True, plus HSTS and a strict CSP |
+| Indexed content is treated as data | Warning only | Warning, plus an unforgeable boundary in tool output |
+| Searches are unmetered but rate-limited | Per person or agent, per instance | Also per organization and 2 concurrent greps, per instance |
+| Free plan: 100 MB and 3 libraries | Per organization, unlimited organizations | Per person, across up to 3 organizations they create |
+| No SOC 2, no SSO, no uptime guarantee | True | True |

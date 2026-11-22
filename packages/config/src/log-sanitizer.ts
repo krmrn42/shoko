@@ -1,0 +1,63 @@
+/**
+ * What an error may say in a production log (security review I7). Error messages are not
+ * written for logs: a failed Drizzle query carries its bound parameters, an HTTP client
+ * error carries the response body (which can echo the embedded text, a glob, a regex or a
+ * search query), and Better Auth and our own messages can carry email addresses and
+ * invitation or verification links. The logger passes every error, and every string
+ * `error` field, through here before writing it.
+ */
+
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+const URL_WITH_PATH = /\b(https?:\/\/[^\s/"'<>]+)(\/[^\s"'<>]*)?/g;
+/** Drizzle: `Failed query: <sql>\nparams: <values>`. */
+const QUERY_PARAMS = /(\bparams:)[\s\S]*$/i;
+const MAX_MESSAGE = 500;
+const MAX_DEPTH = 3;
+
+/** Remove bound parameters, email addresses, and the path and query of every URL. */
+export function redactText(text: string): string {
+  return text
+    .replace(QUERY_PARAMS, "$1 [redacted]")
+    .replace(EMAIL, "[email]")
+    .replace(URL_WITH_PATH, (_m, origin: string, path?: string) =>
+      path && path !== "/" ? `${origin}/[redacted]` : origin,
+    )
+    .slice(0, MAX_MESSAGE);
+}
+
+export interface SanitizedError {
+  name: string;
+  message: string;
+  stack?: string;
+  code?: string | number;
+  status?: number;
+  cause?: SanitizedError | string;
+}
+
+/**
+ * A log-safe copy of an error. Only name, code, status, a redacted message, the stack
+ * frames (never the message lines of the stack) and the cause are kept; any other
+ * property (request, response, body, config, params, detail) is dropped. An error with an
+ * HTTP status is an API response: its message is replaced by the status, because the body
+ * it quotes is attacker- or customer-controlled.
+ */
+export function sanitizeError(error: unknown, depth = 0): SanitizedError | string {
+  if (!(error instanceof Error)) {
+    return typeof error === "string" ? redactText(error) : `non-error value (${typeof error})`;
+  }
+  const e = error as Error & { code?: unknown; status?: unknown; cause?: unknown };
+  const status = typeof e.status === "number" ? e.status : undefined;
+  const message =
+    status !== undefined ? `${e.name} (HTTP ${status})` : redactText(String(e.message ?? ""));
+  const out: SanitizedError = { name: e.name, message };
+  if (typeof e.code === "string" || typeof e.code === "number") out.code = e.code;
+  if (status !== undefined) out.status = status;
+  const frames = (e.stack ?? "")
+    .split("\n")
+    .filter((line) => /^\s+at /.test(line))
+    .map((line) => redactText(line))
+    .join("\n");
+  if (frames) out.stack = `${e.name}: ${message}\n${frames}`;
+  if (e.cause !== undefined && depth < MAX_DEPTH) out.cause = sanitizeError(e.cause, depth + 1);
+  return out;
+}

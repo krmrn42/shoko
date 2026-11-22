@@ -17,7 +17,7 @@ Each library syncs on a schedule you choose:
 | Hourly          | Every hour      | ${{rateHourly}}        |
 | Every 5 minutes | Every 5 minutes | ${{rateLive}}          |
 
-The free plan syncs daily. Hourly and every 5 minutes need a paid plan; without one, a library syncs daily whatever its setting says. Owners and admins can also start a sync from the library's page with **Sync now**.
+The free plan syncs daily. Hourly and every 5 minutes need a paid plan; without one, a library syncs daily whatever its setting says. Owners and admins can also start a sync from the library's page with **Sync now**: once an hour per library on the free plan, every 5 minutes on a paid plan. The page shows when the next one is possible. Replacing a token starts a sync too, unless a manual sync ran within that time; then the next scheduled sync uses the new token.
 
 The first sync starts as soon as you add a library. The library is searchable while it runs, and agents see a note that results may be incomplete until it finishes. Large libraries sync in slices, so the first sync can take a while.
 
@@ -33,22 +33,26 @@ If the source suddenly returns nothing for a library that had documents, Shoko k
 
 ## Limits
 
-| Limit                    | Value                                                       |
-| ------------------------ | ----------------------------------------------------------- |
-| Free plan size           | {{freeMb}} MB of extracted text                             |
-| Free plan libraries      | {{freeLibraries}}                                           |
-| Free plan sync frequency | Daily                                                       |
-| Largest document indexed | 1 MB of text                                                |
-| Tool calls               | About 60 in a burst, then 1 per second, per person or agent |
-| Searches                 | Not metered                                                 |
+| Limit                       | Value                                                             |
+| --------------------------- | ----------------------------------------------------------------- |
+| Free plan size              | {{freeMb}} MB of extracted text                                   |
+| Free plan libraries         | {{freeLibraries}}                                                 |
+| Free plan sync frequency    | Daily                                                             |
+| Largest document indexed    | 1 MB of text                                                      |
+| Tool calls                  | About 60 in a burst, then 1 per second, per person or agent       |
+| Tool calls per organization | About 300 in a burst, then 5 per second; 2 `grep` calls at a time |
+| Searches                    | Not metered                                                       |
+| Organizations you create    | 3, including the one made at sign-up                              |
 
-The {{freeMb}} MB is shared by all libraries in the organization.
+The free plan's {{freeMb}} MB and {{freeLibraries}} libraries belong to the person who created the organization: they are shared by all the free organizations that person created, not given again to each one.
+
+Free-plan indexing also shares a daily capacity across all free accounts. On a busy day it can run out; then free-plan syncs pause until 00:00 UTC with a note on the library, what is already indexed stays searchable, and the sync resumes by itself. Paid plans are not affected.
 
 ## At the free limit
 
-The free plan does not let you add a library once the organization has {{freeLibraries}} libraries or its {{freeMb}} MB is full.
+The free plan does not let you add a library once the free organizations you created hold {{freeLibraries}} libraries together, or their {{freeMb}} MB is full.
 
-When a sync would take the organization over {{freeMb}} MB, Shoko keeps syncing that library with what fits:
+When a sync would take them over {{freeMb}} MB, Shoko keeps syncing that library with what fits:
 
 - Documents deleted at the source are removed from the index.
 - Changes that keep a document the same size or make it smaller are indexed.
@@ -58,7 +62,7 @@ The sync finishes normally and the library shows **Limit reached** with a messag
 
 A paid plan with a monthly spending limit behaves the same way when a sync would pass the limit, with a message pointing to Billing to raise it.
 
-If an organization has more than {{freeLibraries}} libraries on the free plan, for example after a paid plan ends, only the {{freeLibraries}} oldest sync. The others keep what they had indexed and show why they do not sync.
+If there are more than {{freeLibraries}} libraries on the free plan, for example after a paid plan ends, only the {{freeLibraries}} oldest sync. The others keep what they had indexed and show why they do not sync.
 
 ## What is skipped
 
@@ -74,4 +78,8 @@ If an answer looks out of date, check `last_synced_at` from `list_libraries`. Sh
 
 ## Deleting a library
 
-Owners and admins delete a library from its page by typing its name. Agents stop seeing it at once: it disappears from `list_libraries`, and calls that name it get `Library not found or not accessible`. Shoko then deletes its search index, its list of documents, its sync history and its stored token. See [Security](/security).
+Owners and admins delete a library from its page by typing its name. Agents stop seeing it at once: it disappears from `list_libraries`, and calls that name it get `Library not found or not accessible`. Shoko then deletes its search index, its list of documents, its sync history and its stored token, usually within minutes (a sync that is running finishes its current step first). See [Security](/security).
+
+## Deleting an organization or your account
+
+An owner deletes an organization in **Settings**; deleting your account deletes the organizations you are the only member of. The organization disappears at once for everyone: nobody can sign in to it, its people, invitations, agents, keys and connected clients lose access, and agents see none of its libraries. Shoko then deletes every library's search index, and only after the last one is gone the organization's remaining records. This usually takes minutes; if the search service is unavailable, Shoko keeps retrying every few minutes until it is done.

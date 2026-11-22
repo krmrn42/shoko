@@ -1,5 +1,5 @@
 import { and, eq, ne, sql } from "drizzle-orm";
-import { FREE_TIER, type SyncFrequency } from "@shoko/billing";
+import { FREE_TIER, freePoolUsage, type SyncFrequency } from "@shoko/billing";
 import { schema } from "@shoko/db";
 import type { Executor } from "./audit";
 
@@ -45,12 +45,16 @@ export async function addLibraryBlocker(
   organizationId: string,
 ): Promise<string | null> {
   if ((await planFor(db, organizationId)) === "paid") return null;
-  const usage = await usageFor(db, organizationId);
+  // Security review H2: the free allowance is shared by all the free organizations their
+  // creator made, not granted again to each one.
+  const usage = await freePoolUsage(db, organizationId);
+  const where =
+    usage.organizations > 1 ? " across the free organizations created by the same person" : "";
   if (usage.libraries >= FREE_TIER.maxLibraries) {
-    return `The free plan holds ${FREE_TIER.maxLibraries} libraries. Delete one to add another.`;
+    return `The free plan holds ${FREE_TIER.maxLibraries} libraries${where}. Delete one to add another.`;
   }
   if (usage.storedBytes >= FREE_TIER.maxStoredBytes) {
-    return "The free plan holds 100 MB of text, and it is full. Delete a library to add another.";
+    return `The free plan holds 100 MB of text${where}, and it is full. Delete a library to add another.`;
   }
   return null;
 }
