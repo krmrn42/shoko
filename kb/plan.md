@@ -17,7 +17,7 @@ Labels: ✅ Done, 🚧 In progress, ❌ Not started.
 | # | Phase | Status | Notes |
 |---|---|---|---|
 | 0 | Research and decisions | ✅ Done | `research/`, `decisions.md` |
-| 1 | Foundation: monorepo, config, database schema, auth with orgs, design system, local dev, CI | ✅ Done | PR #3 |
+| 1 | Foundation: monorepo, config, database schema, auth with orgs, design system, local dev, CI | ✅ Done | PR #3. CI was red on `build/launch` from `2463e21` to `c1345f5` (a test relied on local `.env` files); fixed in `bf2ac13`, green on the "Shoko MVP" pull request |
 | 2 | Cloud bootstrap: GCP project, Terraform state, registry, service accounts, deploy identity, budget alert | ✅ Done | PR #2. Project `stillshoko` |
 | 3a | Search and ingestion: turbopuffer layer, chunking, embeddings, connectors, worker | ✅ Done | Verified in production with public GitHub repositories (normal, renamed, large under the Voyage cap). Two sync defects found and fixed on 2026-11-22 (`bcc6f02`, `7ad9bb2`: a rate-limited batch stalled a run forever). Connectors other than public GitHub are verified only against recorded HTTP |
 | 3b | MCP service: token and key verification, tools, OAuth metadata, client connect test | ✅ Done | Verified in production again on 2026-11-22 after the second review: every tool, OAuth and API keys, Claude Code 2.1.330 connect, answer with citations, disconnect, logout |
