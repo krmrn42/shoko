@@ -25,3 +25,9 @@ Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) 
 ## Log
 
 - 2026-11-21 — Created private GitHub repo `krmrn42/shoko` ($0). turbopuffer research ran a few small test writes; all test namespaces deleted.
+- 2026-11-21 — Created Google Cloud project `stillshoko` (number 671821410117), billing linked, $5/month budget with alerts. Created via Terraform: state bucket, Artifact Registry repo, Cloud Tasks queue, 5 service accounts, Workload Identity Federation, 9 Secret Manager containers (3 with one generated version each), 15 enabled APIs. No Cloud Run service, load balancer, NAT, connector or database. Expected Google Cloud idle cost, with arithmetic:
+  - Secret Manager: 3 active versions now, free tier covers 6, so $0.00. With all 9 filled: 3 x $0.06 = $0.18.
+  - Artifact Registry: free to 0.5 GB; three images of about 0.2 GB each = 0.6 GB, 0.1 GB x $0.10 = $0.01.
+  - Cloud Scheduler: first 3 jobs per billing account free; if the other projects already use them, 1 job = $0.10 (not created yet).
+  - State bucket (KBs, us-central1), Cloud Tasks, budgets, WIF, service accounts, APIs: $0.00. Cloud Run at zero traffic and min 0: $0.00.
+  - Total: $0.00 now; about $0.30 once everything is filled and deployed. Matches the $0.35 line above.
