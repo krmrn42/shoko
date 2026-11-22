@@ -47,6 +47,14 @@ export function proxy(request: NextRequest) {
     response = NextResponse.next({ request: { headers: requestHeaders } });
   }
   for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
+  // A URL carrying a credential (verification and reset tokens, invitation ids) is never
+  // sent on as a referrer, whatever the page does (review 4, R5).
+  if (
+    /[?&]token=/.test(request.nextUrl.search) ||
+    request.nextUrl.pathname.startsWith("/accept-invitation/")
+  ) {
+    response.headers.set("Referrer-Policy", "no-referrer");
+  }
   return response;
 }
 

@@ -1,7 +1,10 @@
 export {
   createAuth,
   getAuth,
-  VERIFY_ELSEWHERE_REASON,
+  CHOOSE_PASSWORD_PATH,
+  CHOOSE_PASSWORD_ENDPOINT,
+  readVerificationLink,
+  type VerificationLink,
   SIGN_UP_MINIMUM_MS,
   RESET_PASSWORD_TOKEN_TTL_S,
   type Auth,

@@ -64,6 +64,18 @@ const hasSession = (res: Response) =>
 
 const HOUR = 3600_000;
 
+/** The choose-password page a link opened outside the signing-up browser leads to. */
+function choosePasswordPage(res: Response): URL {
+  expect(res.status).toBe(302);
+  const location = new URL(res.headers.get("location")!);
+  expect(location.pathname).toBe("/choose-password");
+  return location;
+}
+
+/** Submit that page's form: the link's token with a new password (R5). */
+const choosePassword = (page: URL, newPassword: string) =>
+  post("/verify-email/choose-password", { token: page.searchParams.get("token"), newPassword });
+
 const userRow = async (email: string) =>
   (await h.db.select().from(schema.users).where(eq(schema.users.email, email)))[0];
 
@@ -127,7 +139,8 @@ describe("no session before verification (N1)", () => {
     expect(resends).toEqual([200, 200, 200, 429]);
     const before = verificationLinks(victim).length;
 
-    // 2. The owner signs up: the squatter's account is replaced, and the owner is emailed.
+    // 2. The owner signs up: the account is re-claimed with the owner's password (same id,
+    //    R1), and the owner is emailed.
     const signUp = await post("/sign-up/email", {
       name: "V",
       email: victim,
@@ -135,27 +148,26 @@ describe("no session before verification (N1)", () => {
     });
     expect(signUp.status).toBe(200);
     const owner = cookieOf(signUp);
-    expect((await userRow(victim))!.id).not.toBe(squatterAccount.id);
+    expect((await userRow(victim))!.id).toBe(squatterAccount.id);
     expect(verificationLinks(victim).length).toBe(before + 1);
+    expect(await signInStatus(victim, SQUATTER_PASSWORD)).toBe(401);
 
-    // 3. Whatever the owner opens: older links are dead; the newest verifies the owner's own
-    //    password, in the owner's browser.
-    for (const link of verificationLinks(victim).slice(0, -1)) {
-      const res = await open(link, owner);
-      expect(hasSession(res)).toBe(false);
+    // 3. The squatter's browser no longer holds the proof: any link it opens asks for a
+    //    password (and the squatter never gets the links anyway).
+    for (const link of verificationLinks(victim)) {
+      const stolen = await open(link, squatter);
+      expect(hasSession(stolen)).toBe(false);
+      choosePasswordPage(stolen);
     }
     expect((await userRow(victim))!.emailVerified).toBe(false);
-    // The squatter's browser cannot use the owner's link either (and never gets it).
-    const stolen = await open(verificationLinks(victim).pop()!, squatter);
-    expect(hasSession(stolen)).toBe(false);
-    expect((await userRow(victim))!.emailVerified).toBe(false);
-    const res = await open(verificationLinks(victim).pop()!, owner);
-    expect(hasSession(res)).toBe(true);
+    // 4. Every link in the inbox still works (R1): the oldest, opened in the owner's browser,
+    //    verifies the owner's own password.
+    expect(hasSession(await open(verificationLinks(victim)[0]!, owner))).toBe(true);
     expect(await signInStatus(victim, OWNER_PASSWORD)).toBe(200);
     expect(await signInStatus(victim, SQUATTER_PASSWORD)).toBe(401);
   });
 
-  it("a sign-up over the address's email budget still replaces the account, silently", async () => {
+  it("a sign-up over the address's email budget still re-claims the account, silently", async () => {
     const victim = `budget-${Date.now()}@corp.example`;
     // The squatter spends the sign-up email budget (3 an hour) with sign-ups of their own.
     for (let i = 0; i < 4; i++) {
@@ -163,24 +175,19 @@ describe("no session before verification (N1)", () => {
     }
     expect(verificationLinks(victim)).toHaveLength(3);
     const squatterAccount = (await userRow(victim))!;
-    // The owner's sign-up: same answer, the account is replaced, no email.
+    // The owner's sign-up: same answer, the account takes the owner's password, no email.
     const signUp = await post("/sign-up/email", {
       name: "O",
       email: victim,
       password: OWNER_PASSWORD,
     });
     expect(signUp.status).toBe(200);
-    expect((await userRow(victim))!.id).not.toBe(squatterAccount.id);
+    expect((await userRow(victim))!.id).toBe(squatterAccount.id);
     expect(verificationLinks(victim)).toHaveLength(3);
-    // Every link in the inbox belonged to a replaced account.
-    for (const link of verificationLinks(victim)) {
-      const res = await open(link, cookieOf(signUp));
-      expect(hasSession(res)).toBe(false);
-      expect(res.headers.get("location")).toContain("error=INVALID_TOKEN");
-    }
-    // The resend has its own budget, so the owner gets a link, which verifies in their browser.
-    expect((await post("/send-verification-email", { email: victim })).status).toBe(200);
-    expect(hasSession(await open(verificationLinks(victim).pop()!, cookieOf(signUp)))).toBe(true);
+    expect(await signInStatus(victim, SQUATTER_PASSWORD)).toBe(401);
+    // R1: the squatter's links in the inbox still work, and in the owner's browser they
+    // verify the owner's password.
+    expect(hasSession(await open(verificationLinks(victim)[0]!, cookieOf(signUp)))).toBe(true);
     expect(await signInStatus(victim, OWNER_PASSWORD)).toBe(200);
     expect(await signInStatus(victim, SQUATTER_PASSWORD)).toBe(401);
   });
@@ -200,22 +207,19 @@ describe("no session before verification (N1)", () => {
     await post("/sign-up/email", { name: "S", email: victim, password: SQUATTER_PASSWORD });
     expect(await probe()).toEqual(beforeReplacing);
     const squatterLink = verificationLinks(victim).pop()!;
-    // The owner's link belonged to the replaced account.
-    const stale = await open(ownerLink, owner);
-    expect(stale.headers.get("location")).toContain("error=INVALID_TOKEN");
-    expect(hasSession(stale)).toBe(false);
-    // The squatter's link, opened by the owner, leads to choosing a password.
-    const res = await open(squatterLink, owner);
-    const location = new URL(res.headers.get("location")!);
-    expect(location.pathname).toBe("/reset-password");
-    expect(location.searchParams.get("reason")).toBe("verify-elsewhere");
-    expect(hasSession(res)).toBe(false);
+    // Both links now lead the owner to choosing a password: the owner's browser no longer
+    // holds the proof of the current password.
+    for (const link of [ownerLink, squatterLink]) {
+      const res = await open(link, owner);
+      choosePasswordPage(res);
+      expect(hasSession(res)).toBe(false);
+    }
     expect((await userRow(victim))!.emailVerified).toBe(false);
     // Choosing it verifies the address with the owner's password and signs the owner in.
-    const chosen = await post("/reset-password", {
-      token: location.searchParams.get("token"),
-      newPassword: "the-owners-chosen-password",
-    });
+    const chosen = await choosePassword(
+      choosePasswordPage(await open(squatterLink, owner)),
+      "the-owners-chosen-password",
+    );
     expect(chosen.status).toBe(200);
     expect(await chosen.json()).toMatchObject({ status: true, signedIn: true });
     expect(hasSession(chosen)).toBe(true);
@@ -240,7 +244,7 @@ describe("no session before verification (N1)", () => {
       vi.setSystemTime(t0 + 24 * HOUR + 10 * 60_000);
       const res = await open(fresh, owner);
       expect(hasSession(res)).toBe(false);
-      expect(new URL(res.headers.get("location")!).pathname).toBe("/reset-password");
+      choosePasswordPage(res);
       expect(await signInStatus(victim, SQUATTER_PASSWORD)).toBe(401);
       expect((await userRow(victim))!.emailVerified).toBe(false);
 
@@ -273,14 +277,10 @@ describe("no session before verification (N1)", () => {
       callbackURL: "/accept-invitation/abc",
     });
     const res = await open(verificationLinks(email).pop()!);
-    const location = new URL(res.headers.get("location")!);
-    expect(location.pathname).toBe("/reset-password");
+    const location = choosePasswordPage(res);
     expect(location.searchParams.get("next")).toBe("/accept-invitation/abc");
     expect((await userRow(email))!.emailVerified).toBe(false);
-    const chosen = await post("/reset-password", {
-      token: location.searchParams.get("token"),
-      newPassword: "chosen-on-the-phone",
-    });
+    const chosen = await choosePassword(location, "chosen-on-the-phone");
     expect(await chosen.json()).toMatchObject({ signedIn: true });
     const session = await h.auth.api.getSession({
       headers: new Headers({ cookie: cookieOf(chosen) }),
@@ -406,8 +406,7 @@ describe("email verification (H2)", () => {
     // (F1), which verifies the address and signs them in; then the invitation is theirs.
     const opened = await open(verificationLinks(victim).pop()!);
     expect(hasSession(opened)).toBe(false);
-    const token = new URL(opened.headers.get("location")!).searchParams.get("token");
-    const chosen = await post("/reset-password", { token, newPassword: OWNER_PASSWORD });
+    const chosen = await choosePassword(choosePasswordPage(opened), OWNER_PASSWORD);
     expect(await chosen.json()).toMatchObject({ signedIn: true });
     const ok = await post(
       "/organization/accept-invitation",

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
 
 /**
@@ -14,10 +14,18 @@ import { schema, type Database } from "@shoko/db";
  *
  * Opening the link in a browser that presents the secret for the account's current
  * credential verifies the address with that password and signs in. Any other browser
- * (another device, an in-app browser, a replaced account, a squatter's sign-up) does not
- * verify: it is sent to choose a password with a one-time reset token minted on the spot
- * (holding the link proves the inbox as a reset link does). Choosing it verifies the
- * address, revokes everything the account had and signs in (server.ts).
+ * (another device, an in-app browser, a later sign-up for the address, a squatter's
+ * sign-up) does not verify: it gets a page that asks for a password and posts it with the
+ * link's token (holding the link proves the inbox). Choosing it verifies the address,
+ * revokes everything the account had and signs in (server.ts). Nothing is created by
+ * opening the link, so mail scanners and link previews cannot mint anything (review 4, R5).
+ *
+ * The proof is bound to the user, the credential row AND a digest of the password hash,
+ * because a sign-up for a never-verified address keeps the user and credential ids and only
+ * swaps the password (review 4, R1: deleting the user killed every link in the owner's
+ * inbox). Swapping the password, replacing the proof, and verifying all run under one
+ * per-address advisory lock (`lockAddress`), so a verification cannot pass the check for
+ * one password and then verify another (review 4, R4).
  *
  * The squatter knows their own secret, so the cookie is safe only while nobody can set a
  * cookie in the owner's browser for this site: `__Host-` rules out sibling subdomains and
@@ -36,23 +44,58 @@ export function signUpProofCookieName(secure: boolean): string {
 
 const hash = (secret: string) => createHash("sha256").update(secret).digest("base64url");
 
+type Tx = Pick<Database, "execute" | "select" | "insert" | "delete" | "update">;
+
+/**
+ * Serialise everything that changes which password a never-verified address would get:
+ * a sign-up re-claiming it, verification by link, choosing a password, a reset. Call inside
+ * a transaction; the lock is released at commit.
+ */
+export async function lockAddress(tx: Pick<Database, "execute">, email: string): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`signup-address:${email.toLowerCase()}`}))`,
+  );
+}
+
+/** The user's password credential (id and digest of its hash), or null. */
+async function credentialOf(
+  db: Pick<Database, "select">,
+  userId: string,
+): Promise<{ id: string; digest: string } | null> {
+  const [row] = await db
+    .select({ id: schema.accounts.id, password: schema.accounts.password })
+    .from(schema.accounts)
+    .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.providerId, "credential")))
+    .limit(1);
+  if (!row?.password) return null;
+  return { id: row.id, digest: hash(row.password) };
+}
+
 export function newSignUpSecret(): string {
   return randomBytes(32).toString("base64url");
 }
 
-/** Bind `secret` to the account just created (replacing any earlier proof for it). */
+/**
+ * Bind `secret` to `userId`'s current password credential, replacing any earlier proof for
+ * that user. False when the user has no password credential.
+ */
 export async function storeSignUpProof(
-  db: Database,
-  proof: { userId: string; accountId: string; secret: string },
-): Promise<void> {
-  const secretHash = hash(proof.secret);
+  db: Tx,
+  proof: { userId: string; secret: string },
+): Promise<boolean> {
+  const credential = await credentialOf(db, proof.userId);
+  if (!credential) return false;
+  const values = {
+    accountId: credential.id,
+    secretHash: hash(proof.secret),
+    credentialDigest: credential.digest,
+    createdAt: new Date(),
+  };
   await db
     .insert(schema.signUpProofs)
-    .values({ userId: proof.userId, accountId: proof.accountId, secretHash })
-    .onConflictDoUpdate({
-      target: schema.signUpProofs.userId,
-      set: { accountId: proof.accountId, secretHash, createdAt: new Date() },
-    });
+    .values({ userId: proof.userId, ...values })
+    .onConflictDoUpdate({ target: schema.signUpProofs.userId, set: values });
+  return true;
 }
 
 /** The value of cookie `name` in a Cookie header, or null. */
@@ -67,37 +110,42 @@ export function readCookie(header: string | null | undefined, name: string): str
 }
 
 /**
- * Whether `secret` is the one stored for `userId`'s current password credential. The
- * credential is Better Auth's `credential` account row of that user; a proof bound to any
- * other row (or to none) does not count.
+ * Whether `secret` is the one stored for `userId`'s current password: the proof's credential
+ * row must be the user's password credential and its password hash unchanged since.
  */
 export async function signUpProofMatches(
-  db: Database,
+  db: Pick<Database, "select">,
   userId: string,
   secret: string | null,
 ): Promise<boolean> {
   if (!secret || secret.length > 256) return false;
-  const rows = await db
-    .select({ secretHash: schema.signUpProofs.secretHash })
+  const [proof] = await db
+    .select({
+      accountId: schema.signUpProofs.accountId,
+      secretHash: schema.signUpProofs.secretHash,
+      credentialDigest: schema.signUpProofs.credentialDigest,
+    })
     .from(schema.signUpProofs)
-    .innerJoin(
-      schema.accounts,
-      and(
-        eq(schema.accounts.id, schema.signUpProofs.accountId),
-        eq(schema.accounts.userId, schema.signUpProofs.userId),
-        eq(schema.accounts.providerId, "credential"),
-      ),
-    )
     .where(eq(schema.signUpProofs.userId, userId))
     .limit(1);
-  const stored = rows[0]?.secretHash;
-  if (!stored) return false;
-  const a = Buffer.from(stored);
-  const b = Buffer.from(hash(secret));
-  return a.length === b.length && timingSafeEqual(a, b);
+  const credential = await credentialOf(db, userId);
+  if (!proof || !credential) return false;
+  const same = (x: string, y: string) => {
+    const a = Buffer.from(x);
+    const b = Buffer.from(y);
+    return a.length === b.length && timingSafeEqual(a, b);
+  };
+  return (
+    proof.accountId === credential.id &&
+    same(proof.credentialDigest, credential.digest) &&
+    same(proof.secretHash, hash(secret))
+  );
 }
 
 /** Forget the proof (the address is verified, by link or by choosing a password). */
-export async function deleteSignUpProof(db: Database, userId: string): Promise<void> {
+export async function deleteSignUpProof(
+  db: Pick<Database, "delete">,
+  userId: string,
+): Promise<void> {
   await db.delete(schema.signUpProofs).where(eq(schema.signUpProofs.userId, userId));
 }

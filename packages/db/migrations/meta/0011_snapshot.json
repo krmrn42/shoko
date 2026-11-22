@@ -1,5 +1,5 @@
 {
-  "id": "1d7e109d-5309-4800-95e6-20dbd30b21e6",
+  "id": "1789b281-a5fa-405e-8c1a-553e1adee981",
   "prevId": "7dc195fb-33f9-4328-ad13-66f336b30a71",
   "version": "7",
   "dialect": "postgresql",
@@ -3564,6 +3564,12 @@
         },
         "secret_hash": {
           "name": "secret_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "credential_digest": {
+          "name": "credential_digest",
           "type": "text",
           "primaryKey": false,
           "notNull": true

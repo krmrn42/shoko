@@ -1,7 +1,15 @@
-import { randomBytes } from "node:crypto";
 import { BASE_ERROR_CODES, betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
+import {
+  APIError,
+  createAuthEndpoint,
+  createAuthMiddleware,
+  getSessionFromCtx,
+  sendVerificationEmailFn,
+} from "better-auth/api";
+import type { BetterAuthPlugin } from "better-auth";
+import { jwtVerify } from "jose";
+import { JWTExpired } from "jose/errors";
 import { jwt, organization } from "better-auth/plugins";
 import { nextCookies } from "better-auth/next-js";
 import { setSessionCookie } from "better-auth/cookies";
@@ -15,14 +23,20 @@ import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
 import { and, eq, isNull } from "drizzle-orm";
 import * as z from "zod";
-import { findAccountByEmail, replaceNeverVerifiedAccount, revokeEverythingFor } from "./accounts";
+import {
+  choosePasswordAndVerify,
+  findAccountByEmail,
+  forgetResetTokens,
+  reclaimNeverVerifiedAccount,
+  revokeEverythingFor,
+  verifyAfterReset,
+  verifyWithProof,
+} from "./accounts";
 import {
   SIGN_UP_PROOF_MAX_AGE_S,
-  deleteSignUpProof,
   newSignUpSecret,
   readCookie,
   signUpProofCookieName,
-  signUpProofMatches,
   storeSignUpProof,
 } from "./sign-up-proof";
 import {
@@ -63,10 +77,35 @@ import { createTokenVerifier } from "./verify";
 export const RESET_PASSWORD_TOKEN_TTL_S = 60 * 60;
 
 /**
- * F1/F2: a verification link opened by a browser that did not make the sign-up lands on the
- * password page with this `reason`, so the page can say why it asks for a password.
+ * F1/F2, R5: a verification link opened by a browser that did not make the sign-up lands on
+ * this web page with the link's token; the page asks for a password and posts both to
+ * CHOOSE_PASSWORD_ENDPOINT. Opening the link creates nothing.
  */
-export const VERIFY_ELSEWHERE_REASON = "verify-elsewhere";
+export const CHOOSE_PASSWORD_PATH = "/choose-password";
+export const CHOOSE_PASSWORD_ENDPOINT = "/verify-email/choose-password";
+
+export type VerificationLink =
+  { state: "valid"; userId: string; email: string } | { state: "expired" | "invalid" };
+
+/** Read a verification link's token (Better Auth's HS256 JWT) without acting on it. */
+export async function readVerificationLink(
+  secret: string,
+  token: string | undefined | null,
+): Promise<VerificationLink> {
+  if (!token || token.length > 4096) return { state: "invalid" };
+  try {
+    const { payload } = await jwtVerify(token, new TextEncoder().encode(secret), {
+      algorithms: ["HS256"],
+    });
+    const { email, userId, updateTo, requestType } = payload as Record<string, unknown>;
+    if (typeof email !== "string" || typeof userId !== "string" || updateTo || requestType) {
+      return { state: "invalid" };
+    }
+    return { state: "valid", userId, email: email.toLowerCase() };
+  } catch (error) {
+    return { state: error instanceof JWTExpired ? "expired" : "invalid" };
+  }
+}
 
 /**
  * Sign-up answers take at least this long in production, so a new, a never-verified and a
@@ -131,6 +170,11 @@ export interface CreateAuthOptions {
   rateLimit?: boolean;
   /** Minimum duration of a sign-up answer (default SIGN_UP_MINIMUM_MS in production, else 0). */
   signUpMinimumMs?: number;
+  /**
+   * Better Auth's Origin check. Default: Better Auth's (on, except under NODE_ENV=test).
+   * Tests pass true to check it.
+   */
+  originCheck?: boolean;
 }
 
 /**
@@ -158,18 +202,25 @@ export function createAuth(options: CreateAuthOptions = {}) {
   /**
    * N1/N6, before Better Auth handles a sign-up. Only an attempt that passes Better Auth's
    * own validation is counted or acted on; anything else is left for Better Auth to refuse.
+   * R2: there is no Origin test here. Better Auth's router refuses an untrusted Origin
+   * before any hook runs (with cookies; without them it accepts any), so every request that
+   * reaches this point is one Better Auth goes on to answer, and all of Shoko's limits apply
+   * to it. (A raw string comparison used to let `Origin: https://host/` skip them all.)
    */
-  async function beforeSignUp(ctx: { body?: unknown; headers?: Headers; request?: Request }) {
+  async function beforeSignUp(ctx: {
+    body?: unknown;
+    headers?: Headers;
+    context: { password: { hash: (password: string) => Promise<string> } };
+  }) {
     const parsed = signUpAttempt.safeParse(ctx.body);
     if (!parsed.success) return;
-    const origin = ctx.request?.headers.get("origin");
-    if (origin && origin !== new URL(webUrl).origin) return;
     const email = parsed.data.email.toLowerCase();
+    const ip = ctx.headers?.get(CLIENT_IP_HEADER) ?? null;
     const existing = await findAccountByEmail(db, email);
-    const replaces = existing !== null && !existing.emailVerified;
+    const reclaims = existing !== null && !existing.emailVerified;
     const refusal = await signUpRefusal(db, {
-      ip: ctx.headers?.get(CLIENT_IP_HEADER) ?? null,
-      createsAccount: existing === null || replaces,
+      ip,
+      createsAccount: existing === null || reclaims,
       onBrake: ({ perHour }) =>
         authLogger.error("sign-up brake on: global sign-ups over the hourly limit", {
           alert: "signup-brake",
@@ -179,16 +230,29 @@ export function createAuth(options: CreateAuthOptions = {}) {
     if (refusal) {
       throw new APIError("TOO_MANY_REQUESTS", { code: "TOO_MANY_SIGNUPS", message: refusal });
     }
-    // F1: every valid sign-up takes one from the address's sign-up email budget, whatever
-    // the address's state; over it, the sign-up goes ahead and sends nothing. Its own budget,
-    // so the public resend endpoint cannot spend it.
+    // F1: every valid sign-up takes one from the address's sign-up email budget (and the
+    // requester's share of it), whatever the address's state; over it, the sign-up goes ahead
+    // and sends nothing. Its own budget, so the public resend endpoint cannot spend it.
     const state = currentRequestState();
-    const emailAllowed = await underSignUpEmailLimit(db, email);
-    if (state) state.signUpEmailAllowed = emailAllowed;
-    // N1/F1: a never-verified account is replaced, always (never dependent on a budget an
-    // attacker can spend). Only the browser making this sign-up can then verify with its
-    // password (sign-up-proof.ts).
-    if (replaces) await replaceNeverVerifiedAccount(db, existing.id);
+    const secret = newSignUpSecret();
+    const emailAllowed = await underSignUpEmailLimit(db, email, ip);
+    if (state) {
+      state.signUpEmailAllowed = emailAllowed;
+      state.signUpSecret = secret;
+    }
+    // R1: a never-verified account is re-claimed, always: same ids, new password and name,
+    // this browser's proof. Every link already in the inbox keeps working (it asks whoever
+    // opens it elsewhere to choose a password).
+    if (reclaims) {
+      const passwordHash = await ctx.context.password.hash(parsed.data.password);
+      const userId = await reclaimNeverVerifiedAccount(db, {
+        email,
+        name: parsed.data.name,
+        passwordHash,
+        secret,
+      });
+      if (userId && state) state.reclaimedUserId = userId;
+    }
   }
 
   /** F2: see hooks.before. Throws the wrong-password answer for an unverified account. */
@@ -199,7 +263,10 @@ export function createAuth(options: CreateAuthOptions = {}) {
     const { email, password } = (ctx.body ?? {}) as { email?: unknown; password?: unknown };
     // Anything Better Auth refuses before looking the address up (a password over the
     // maximum, say) is left to it, so that answer stays the same for every address.
+    // R3: validate exactly as Better Auth does (the raw string, no trimming), so an input it
+    // refuses is refused the same way for every address.
     if (typeof email !== "string" || typeof password !== "string") return;
+    if (!z.email().safeParse(email).success) return;
     if (password.length > MAX_PASSWORD_LENGTH) return;
     const [row] = await db
       .select({ verified: schema.users.emailVerified, hash: schema.accounts.password })
@@ -211,7 +278,7 @@ export function createAuth(options: CreateAuthOptions = {}) {
           eq(schema.accounts.providerId, "credential"),
         ),
       )
-      .where(eq(schema.users.email, email.trim().toLowerCase()))
+      .where(eq(schema.users.email, email.toLowerCase()))
       .limit(1);
     if (!row || row.verified) return;
     if (row.hash) await ctx.context.password.verify({ hash: row.hash, password });
@@ -222,21 +289,62 @@ export function createAuth(options: CreateAuthOptions = {}) {
   const proofCookie = signUpProofCookieName(webUrl.startsWith("https://"));
 
   /**
-   * F1: a one-time password-reset token for `userId`, in Better Auth's own format, so the
-   * verification link of someone who did not make the sign-up leads straight to choosing a
-   * password (holding the link proves the inbox, as a reset link does), without a second
-   * email or the reset budget.
+   * R5: "choose your password" from a verification link opened outside the browser that
+   * signed up. A POST with the link's token and the new password (JSON, so cross-site forms
+   * cannot send it, and Better Auth's origin check applies): under the address lock it sets
+   * the password, verifies the address, revokes sessions, grants and keys, forgets the proof
+   * and outstanding reset links, then signs the person in.
    */
-  async function choosePasswordToken(userId: string): Promise<string> {
-    const token = randomBytes(24).toString("base64url");
-    const context = await auth.$context;
-    await context.internalAdapter.createVerificationValue({
-      value: userId,
-      identifier: `reset-password:${token}`,
-      expiresAt: new Date(Date.now() + RESET_PASSWORD_TOKEN_TTL_S * 1000),
-    });
-    return token;
-  }
+  const choosePassword = createAuthEndpoint(
+    CHOOSE_PASSWORD_ENDPOINT,
+    {
+      method: "POST",
+      body: z.object({ token: z.string(), newPassword: z.string() }),
+    },
+    async (ctx) => {
+      const { token, newPassword } = ctx.body;
+      if (newPassword.length < MIN_PASSWORD_LENGTH) {
+        throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.PASSWORD_TOO_SHORT);
+      }
+      if (newPassword.length > MAX_PASSWORD_LENGTH) {
+        throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.PASSWORD_TOO_LONG);
+      }
+      const link = await readVerificationLink(ctx.context.secret, token);
+      if (link.state !== "valid") {
+        throw APIError.from(
+          "BAD_REQUEST",
+          link.state === "expired"
+            ? BASE_ERROR_CODES.TOKEN_EXPIRED
+            : BASE_ERROR_CODES.INVALID_TOKEN,
+        );
+      }
+      const passwordHash = await ctx.context.password.hash(newPassword);
+      const outcome = await choosePasswordAndVerify(db, {
+        userId: link.userId,
+        email: link.email,
+        passwordHash,
+      });
+      if (outcome === "already-verified") {
+        throw new APIError("BAD_REQUEST", {
+          code: "ALREADY_VERIFIED",
+          message: "This address is already verified. Sign in, or reset your password.",
+        });
+      }
+      if (outcome !== "verified")
+        throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.INVALID_TOKEN);
+      const user = await ctx.context.internalAdapter.findUserById(link.userId);
+      const session = user ? await ctx.context.internalAdapter.createSession(link.userId) : null;
+      if (!user || !session) {
+        throw APIError.from("INTERNAL_SERVER_ERROR", BASE_ERROR_CODES.FAILED_TO_CREATE_SESSION);
+      }
+      await setSessionCookie(ctx, { session, user });
+      return ctx.json({ status: true, signedIn: true });
+    },
+  );
+  const shokoEndpoints = {
+    id: "shoko-verification",
+    endpoints: { choosePasswordWithLink: choosePassword },
+  } satisfies BetterAuthPlugin;
 
   const auth = betterAuth({
     appName: "Shoko",
@@ -272,7 +380,11 @@ export function createAuth(options: CreateAuthOptions = {}) {
       // below refuses every other way of creating one.
       requireEmailVerification: true,
       onExistingUserSignUp: async ({ user }) => {
-        if (currentRequestState()?.signUpEmailAllowed === false) return;
+        const state = currentRequestState();
+        if (state?.signUpEmailAllowed === false) return;
+        // R1: a re-claimed never-verified account gets a verification link (hooks.after),
+        // not the "you already have an account" notice.
+        if (state?.reclaimedUserId === user.id) return;
         await deliver("existing-account", {
           to: user.email,
           subject: "Someone tried to create a Shoko account with your email",
@@ -309,17 +421,32 @@ export function createAuth(options: CreateAuthOptions = {}) {
       onPasswordReset: async ({ user }) => {
         const state = currentRequestState();
         if (!user.emailVerified) {
-          const revoked = await revokeEverythingFor(db, user.id, { sessions: false });
-          if (state && revoked.oauth + revoked.apiKeys > 0) state.agentsDisconnected = true;
-          // F1: this reset verified the address with a password its inbox owner chose; the
-          // person is signed in (hooks.after).
-          if (state) state.resetVerified = true;
+          // R4: verify only if, under the address lock, the credential still holds the
+          // password this reset set (a sign-up re-claiming the address in between wins).
+          const check = state?.resetPasswordCheck;
+          const outcome = await verifyAfterReset(db, {
+            userId: user.id,
+            email: user.email,
+            stillOurs: (hash) => (check ? check(hash) : Promise.resolve(false)),
+          });
+          if (outcome === "changed") {
+            throw new APIError("CONFLICT", {
+              code: "SIGN_UP_CHANGED",
+              message:
+                "Someone signed up with this address while you were choosing a password. Open the newest link we emailed you and choose your password again.",
+            });
+          }
+          if (outcome === "verified") {
+            const revoked = await revokeEverythingFor(db, user.id, { sessions: false });
+            if (state && revoked.oauth + revoked.apiKeys > 0) state.agentsDisconnected = true;
+            // F1: this reset verified the address with a password its inbox owner chose;
+            // the person is signed in (hooks.after).
+            if (state) state.resetVerified = true;
+          }
+        } else {
+          // R5: the password was chosen; other reset links still out there stop working.
+          await forgetResetTokens(db, user.id);
         }
-        await db
-          .update(schema.users)
-          .set({ emailVerified: true, updatedAt: new Date() })
-          .where(eq(schema.users.id, user.id));
-        await deleteSignUpProof(db, user.id);
         if (state) state.resetUserId = user.id;
       },
     },
@@ -335,22 +462,24 @@ export function createAuth(options: CreateAuthOptions = {}) {
       // did not set. The browser that made the sign-up presents its secret (sign-up-proof.ts)
       // and verifies with its password; any other browser verifies nothing and is sent to
       // choose a password, which verifies the address, revokes everything and signs in.
+      // R4: the check and the verification are one step under the address lock
+      // (verifyWithProof), so a sign-up re-claiming the address cannot slip in between.
+      // R5: nothing is created on this GET; the password page posts the link's token.
       beforeEmailVerification: async (user, request) => {
         const secret = readCookie(request?.headers.get("cookie"), proofCookie);
-        if (await signUpProofMatches(db, user.id, secret)) return;
-        const token = await choosePasswordToken(user.id);
-        const next = request ? new URL(request.url).searchParams.get("callbackURL") : null;
-        const query = new URLSearchParams({ token, reason: VERIFY_ELSEWHERE_REASON });
+        if (await verifyWithProof(db, { userId: user.id, email: user.email, secret })) return;
+        const url = request ? new URL(request.url) : null;
+        const query = new URLSearchParams({ token: url?.searchParams.get("token") ?? "" });
+        const next = url?.searchParams.get("callbackURL");
         if (next) query.set("next", next);
         throw new APIError("FOUND", undefined, {
-          location: `${webUrl}/reset-password?${query.toString()}`,
+          location: `${webUrl}${CHOOSE_PASSWORD_PATH}?${query.toString()}`,
         });
       },
       // N1: verifying signs out every session (the person who opened the link is signed in
       // afterwards), disconnects OAuth clients and revokes the account's API keys.
       afterEmailVerification: async (user) => {
         await revokeEverythingFor(db, user.id);
-        await deleteSignUpProof(db, user.id);
       },
       sendVerificationEmail: async ({ user, url }) => {
         // F1: a sign-up over its address's email budget sends nothing (it still replaced a
@@ -369,6 +498,7 @@ export function createAuth(options: CreateAuthOptions = {}) {
       storage: "database",
     },
     advanced: {
+      ...(options.originCheck === undefined ? {} : { disableOriginCheck: !options.originCheck }),
       useSecureCookies: webUrl.startsWith("https://"),
       // L6: only the address apps/web/proxy.ts derived from Google's X-Forwarded-For entry.
       // N6: IPv6 clients count by their /64 (Better Auth's default, stated here on purpose;
@@ -405,15 +535,6 @@ export function createAuth(options: CreateAuthOptions = {}) {
                   ),
                 );
             }
-          },
-        },
-      },
-      account: {
-        create: {
-          after: async (account) => {
-            const state = currentRequestState();
-            if (state && account.providerId === "credential")
-              state.createdCredentialId = account.id;
           },
         },
       },
@@ -468,7 +589,11 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // H2/N6: sign-ups per client address (L6: the proxy-derived header, IPv6 by /64) and
         // globally, counting only attempts Better Auth will answer with an account. N1: a
         // never-verified account at the address is replaced by this sign-up.
-        if (ctx.path === "/sign-up/email") await beforeSignUp(ctx);
+        if (ctx.path === "/sign-up/email") {
+          const state = currentRequestState();
+          if (state) state.signUpAttempt = true;
+          await beforeSignUp(ctx);
+        }
         // F2: sign-in answers an unverified account exactly as a wrong password, whatever
         // password was given: nobody learns whether their password is the one on an account
         // waiting for verification (it told a squatter when the owner had signed up). The
@@ -491,7 +616,8 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // resent link is harmless: only the browser that signed up verifies with its password.
         if (ctx.path === "/send-verification-email") {
           const email = (ctx.body as { email?: unknown } | undefined)?.email;
-          if (typeof email === "string" && !(await underResendLimit(db, email))) {
+          const ip = ctx.headers?.get(CLIENT_IP_HEADER) ?? null;
+          if (typeof email === "string" && !(await underResendLimit(db, email, ip))) {
             throw new APIError("TOO_MANY_REQUESTS", {
               code: "TOO_MANY_EMAILS",
               message: "Too many emails were sent to this address. Try again in an hour.",
@@ -500,9 +626,20 @@ export function createAuth(options: CreateAuthOptions = {}) {
         }
         // Better Auth limits reset requests per client address (3 a minute, production
         // only); this limits them per address, counted whether or not it has an account.
+        // R4: a reset on a never-verified account verifies it only if the credential still
+        // holds this password when onPasswordReset runs (under the address lock).
+        if (ctx.path === "/reset-password") {
+          const state = currentRequestState();
+          const newPassword = (ctx.body as { newPassword?: unknown } | undefined)?.newPassword;
+          if (state && typeof newPassword === "string") {
+            state.resetPasswordCheck = (hash) =>
+              ctx.context.password.verify({ hash, password: newPassword });
+          }
+        }
         if (ctx.path === "/request-password-reset") {
           const email = (ctx.body as { email?: unknown } | undefined)?.email;
-          if (typeof email === "string" && !(await underResetLimit(db, email))) {
+          const ip = ctx.headers?.get(CLIENT_IP_HEADER) ?? null;
+          if (typeof email === "string" && !(await underResetLimit(db, email, ip))) {
             throw new APIError("TOO_MANY_REQUESTS", {
               code: "TOO_MANY_EMAILS",
               message: "Too many requests for this address. Try again in an hour.",
@@ -516,16 +653,19 @@ export function createAuth(options: CreateAuthOptions = {}) {
         if (EMAIL_PATHS.has(ctx.path) && currentRequestState()?.emailFailed) throw emailNotSent();
         // F1: every accepted sign-up hands the browser a secret, also for an address with a
         // verified account (stored nowhere then), so the answer is the same for every address.
-        // Only the account this sign-up created gets it bound (sign-up-proof.ts).
+        // Only the account this sign-up created or re-claimed gets it bound (sign-up-proof.ts;
+        // a re-claim bound it under the address lock already, R4).
         if (ctx.path === "/sign-up/email" && !(ctx.context.returned instanceof Error)) {
-          const secret = newSignUpSecret();
           const state = currentRequestState();
-          if (state?.createdUserId && state.createdCredentialId) {
-            await storeSignUpProof(db, {
-              userId: state.createdUserId,
-              accountId: state.createdCredentialId,
-              secret,
-            });
+          const secret = state?.signUpSecret ?? newSignUpSecret();
+          if (state?.createdUserId) {
+            await storeSignUpProof(db, { userId: state.createdUserId, secret });
+          }
+          // R1: Better Auth answered the re-claimed address as an existing one, which sends no
+          // link; send the verification link here (within the sign-up email budget).
+          if (state?.reclaimedUserId) {
+            const user = await ctx.context.internalAdapter.findUserById(state.reclaimedUserId);
+            if (user) await sendVerificationEmailFn(ctx, user);
           }
           ctx.setCookie(proofCookie, secret, {
             httpOnly: true,
@@ -695,6 +835,7 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // schemes excepted), so the publisher shown on the consent page is where the code goes.
         originBoundFields: CIMD_ORIGIN_BOUND_FIELDS,
       }),
+      shokoEndpoints,
       ...(nextjs ? [nextCookies()] : []),
     ],
   });
@@ -703,20 +844,20 @@ export function createAuth(options: CreateAuthOptions = {}) {
   // email state (email-delivery.ts). The router and auth.api reach the same endpoints by
   // different wrappers, so both are covered.
   const handler = auth.handler;
-  // F1: sign-up answers take at least `signUpMinimumMs`, whatever the address's state.
+  // F1: sign-up answers take at least `signUpMinimumMs`, whatever the address's state. Keyed
+  // on the request having reached the sign-up endpoint (hooks.before marks it), not on the
+  // URL's spelling.
   const signUpMinimumMs = options.signUpMinimumMs ?? (config.isProduction ? SIGN_UP_MINIMUM_MS : 0);
-  const signUpPath = new URL(`${webUrl}/api/auth/sign-up/email`).pathname;
-  auth.handler = async (request: Request) => {
-    const started = Date.now();
-    const response = await withEmailState(() => handler(request));
-    if (signUpMinimumMs > 0 && request.method === "POST") {
+  auth.handler = (request: Request) =>
+    withEmailState(async () => {
+      const started = Date.now();
+      const response = await handler(request);
       const wait = started + signUpMinimumMs - Date.now();
-      if (wait > 0 && new URL(request.url).pathname === signUpPath) {
+      if (currentRequestState()?.signUpAttempt && wait > 0) {
         await new Promise((resolve) => setTimeout(resolve, wait));
       }
-    }
-    return response;
-  };
+      return response;
+    });
   const api = auth.api as unknown as Record<string, (...args: unknown[]) => unknown>;
   for (const name of EMAIL_API_METHODS) {
     const endpoint = api[name];

@@ -103,9 +103,16 @@ interface RequestState {
    * notice is sent. Unset outside sign-up.
    */
   signUpEmailAllowed?: boolean;
-  /** The user and credential rows a sign-up created (Better Auth's database hooks). */
+  /** The user a sign-up created (Better Auth's database hook). */
   createdUserId?: string;
-  createdCredentialId?: string;
+  /** The never-verified user a sign-up re-claimed (R1). */
+  reclaimedUserId?: string;
+  /** The secret the sign-up hands its browser (and binds to the account). */
+  signUpSecret?: string;
+  /** The request reached the sign-up endpoint (its answer gets the timing floor). */
+  signUpAttempt?: boolean;
+  /** For a reset: whether a password hash is the one this reset sets (R4). */
+  resetPasswordCheck?: (hash: string) => Promise<boolean>;
 }
 
 const requestState = new AsyncLocalStorage<RequestState>();
