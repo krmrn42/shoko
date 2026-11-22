@@ -1,0 +1,35 @@
+{
+  "name": "@shoko/auth",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts",
+    "./verify": "./src/verify.ts",
+    "./constants": "./src/constants.ts",
+    "./api-keys": "./src/api-keys.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "auth:schema": "auth generate --config generate-schema.config.ts --output ../db/src/schema/auth.ts --yes && prettier --write ../db/src/schema/auth.ts"
+  },
+  "dependencies": {
+    "@better-auth/cimd": "1.7.27",
+    "@better-auth/drizzle-adapter": "1.7.27",
+    "@better-auth/mcp": "1.7.27",
+    "@better-auth/oauth-provider": "1.7.27",
+    "@shoko/access": "workspace:*",
+    "@shoko/config": "workspace:*",
+    "@shoko/db": "workspace:*",
+    "better-auth": "1.7.27",
+    "drizzle-orm": "0.45.4",
+    "jose": "6.2.18",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "auth": "1.7.27"
+  }
+}

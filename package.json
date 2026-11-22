@@ -1,0 +1,35 @@
+{
+  "name": "shoko",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @shoko/web --filter @shoko/mcp --filter @shoko/worker dev",
+    "build": "pnpm --filter \"./apps/*\" build",
+    "typecheck": "pnpm -r --parallel typecheck",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "db:generate": "pnpm --filter @shoko/db db:generate",
+    "db:migrate": "pnpm --filter @shoko/db db:migrate",
+    "db:seed": "pnpm --filter @shoko/db db:seed",
+    "auth:schema": "pnpm --filter @shoko/auth auth:schema"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@next/eslint-plugin-next": "16.4.6",
+    "@types/node": "24.19.2",
+    "eslint": "10.15.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "^17.14.0",
+    "prettier": "3.10.1",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.73.0",
+    "vitest": "5.1.1"
+  }
+}

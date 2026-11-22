@@ -1,0 +1,298 @@
+import { z } from "zod";
+
+/**
+ * Typed environment configuration shared by web, mcp and worker.
+ *
+ * Rules:
+ * - Required values fail fast with a readable error.
+ * - Optional integrations (Resend, Stripe, Cloud Tasks, turbopuffer) resolve to `null`
+ *   when unset, so callers branch on presence instead of on empty strings.
+ * - Public URLs come from configuration, never from request headers, so the same build
+ *   runs on localhost, on *.run.app and on stillshoko.com.
+ */
+
+const emptyToUndefined = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
+const optionalString = z.preprocess(emptyToUndefined, z.string().min(1).optional());
+const url = z.preprocess(
+  emptyToUndefined,
+  z.url({ protocol: /^https?$/ }).transform((u) => u.replace(/\/+$/, "")),
+);
+const optionalUrl = z.preprocess(emptyToUndefined, url.optional());
+
+const base64Key32 = z.preprocess(
+  emptyToUndefined,
+  z
+    .string()
+    .refine((v) => Buffer.from(v, "base64").length === 32, {
+      message: "must be 32 bytes, base64-encoded (openssl rand -base64 32)",
+    })
+    .optional(),
+);
+
+export const embeddingProviders = ["voyage", "vertex", "fake"] as const;
+export type EmbeddingProvider = (typeof embeddingProviders)[number];
+
+/** D13: every library is embedded at this many dimensions, whichever provider. */
+export const EMBEDDING_DIMENSIONS = 512;
+
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+
+    DATABASE_URL: z.preprocess(emptyToUndefined, z.string().startsWith("postgres")),
+    DATABASE_POOL_MAX: z.coerce.number().int().positive().default(5),
+
+    WEB_PUBLIC_URL: url.default("http://localhost:3100"),
+    MCP_PUBLIC_URL: url.default("http://localhost:3101"),
+
+    BETTER_AUTH_SECRET: z.preprocess(
+      emptyToUndefined,
+      z.string().min(32, "must be at least 32 characters (openssl rand -base64 32)"),
+    ),
+    /** Pepper for HMAC-hashing `shk_` API keys. Changing it invalidates every key. */
+    API_KEY_PEPPER: z.preprocess(emptyToUndefined, z.string().min(32)),
+    /** Extra origins allowed to call POST /mcp from a browser (comma-separated). */
+    MCP_ALLOWED_ORIGINS: optionalString,
+
+    TURBOPUFFER_API_KEY: optionalString,
+    TURBOPUFFER_REGION: z.preprocess(emptyToUndefined, z.string().default("gcp-us-central1")),
+    /** Namespace prefix so dev, CI and prod never share namespaces in one account. */
+    TURBOPUFFER_NAMESPACE_PREFIX: z.preprocess(emptyToUndefined, z.string().default("dev")),
+
+    EMBEDDING_PROVIDER: z.preprocess(emptyToUndefined, z.enum(embeddingProviders).default("fake")),
+    VOYAGE_API_KEY: optionalString,
+    VOYAGE_MODEL: z.preprocess(emptyToUndefined, z.string().default("voyage-4-lite")),
+    VERTEX_PROJECT: optionalString,
+    VERTEX_LOCATION: z.preprocess(emptyToUndefined, z.string().default("us-central1")),
+    VERTEX_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-embedding-001")),
+
+    /** D15: AES-256-GCM key for customer source tokens. */
+    TOKEN_ENCRYPTION_KEY: base64Key32,
+    TOKEN_ENCRYPTION_KEY_ID: z.preprocess(emptyToUndefined, z.string().default("k1")),
+
+    WORKER_URL: url.default("http://localhost:3102"),
+    /** Local dev and CI: web calls the worker with this bearer secret instead of Cloud Tasks. */
+    WORKER_SHARED_SECRET: z.preprocess(emptyToUndefined, z.string().min(16).optional()),
+
+    CLOUD_TASKS_PROJECT: optionalString,
+    CLOUD_TASKS_LOCATION: z.preprocess(emptyToUndefined, z.string().default("us-central1")),
+    CLOUD_TASKS_QUEUE: optionalString,
+    /** Service account whose OIDC token Cloud Tasks attaches when calling the worker. */
+    CLOUD_TASKS_SERVICE_ACCOUNT: optionalString,
+    /** Expected OIDC audience on worker requests (defaults to WORKER_URL). */
+    WORKER_OIDC_AUDIENCE: optionalUrl,
+
+    RESEND_API_KEY: optionalString,
+    EMAIL_FROM: z.preprocess(emptyToUndefined, z.string().default("Shoko <hello@stillshoko.com>")),
+
+    STRIPE_SECRET_KEY: optionalString,
+    STRIPE_WEBHOOK_SECRET: optionalString,
+    STRIPE_PRICE_ID: optionalString,
+    STRIPE_METER_EVENT_NAME: z.preprocess(emptyToUndefined, z.string().default("shoko_gb_days")),
+
+    /** Cloudflare origin lock (hosting doc 4.4). When set, requests without it are rejected. */
+    EDGE_SECRET: optionalString,
+  })
+  .superRefine((env, ctx) => {
+    if (env.EMBEDDING_PROVIDER === "voyage" && !env.VOYAGE_API_KEY) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["VOYAGE_API_KEY"],
+        message: "required when EMBEDDING_PROVIDER=voyage",
+      });
+    }
+    if (env.EMBEDDING_PROVIDER === "vertex" && !env.VERTEX_PROJECT) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["VERTEX_PROJECT"],
+        message: "required when EMBEDDING_PROVIDER=vertex",
+      });
+    }
+    if (env.NODE_ENV === "production") {
+      if (env.EMBEDDING_PROVIDER === "fake") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["EMBEDDING_PROVIDER"],
+          message: "fake is not allowed in production",
+        });
+      }
+      if (!env.TOKEN_ENCRYPTION_KEY) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["TOKEN_ENCRYPTION_KEY"],
+          message: "required in production",
+        });
+      }
+    }
+    const tasks = [env.CLOUD_TASKS_PROJECT, env.CLOUD_TASKS_QUEUE, env.CLOUD_TASKS_SERVICE_ACCOUNT];
+    if (tasks.some(Boolean) && !tasks.every(Boolean)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["CLOUD_TASKS_PROJECT"],
+        message:
+          "set CLOUD_TASKS_PROJECT, CLOUD_TASKS_QUEUE and CLOUD_TASKS_SERVICE_ACCOUNT together, or none",
+      });
+    }
+    if (!tasks.every(Boolean) && !env.WORKER_SHARED_SECRET) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["WORKER_SHARED_SECRET"],
+        message: "required when Cloud Tasks is not configured (web calls the worker directly)",
+      });
+    }
+  });
+
+export type Env = z.output<typeof envSchema>;
+
+export interface Config {
+  env: Env["NODE_ENV"];
+  isProduction: boolean;
+  logLevel: Env["LOG_LEVEL"];
+  database: { url: string; poolMax: number };
+  web: { publicUrl: string };
+  mcp: {
+    publicUrl: string;
+    /** The OAuth protected resource identifier (RFC 8707 audience): `<mcp public url>/mcp`. */
+    resource: string;
+    allowedOrigins: string[];
+  };
+  auth: {
+    secret: string;
+    /** Issuer of OAuth access tokens: the web public URL (root issuer, research option A). */
+    issuer: string;
+    apiKeyPepper: string;
+  };
+  turbopuffer: { apiKey: string; region: string; namespacePrefix: string } | null;
+  embedding:
+    | { provider: "voyage"; apiKey: string; model: string; dimensions: number }
+    | { provider: "vertex"; project: string; location: string; model: string; dimensions: number }
+    | { provider: "fake"; model: "fake"; dimensions: number };
+  tokenEncryption: { key: Buffer; keyId: string } | null;
+  worker: {
+    url: string;
+    sharedSecret: string | null;
+    oidcAudience: string;
+  };
+  cloudTasks: { project: string; location: string; queue: string; serviceAccount: string } | null;
+  email: { resendApiKey: string; from: string } | null;
+  emailFrom: string;
+  stripe: {
+    secretKey: string;
+    webhookSecret: string | null;
+    priceId: string | null;
+    meterEventName: string;
+  } | null;
+  edgeSecret: string | null;
+}
+
+export class ConfigError extends Error {
+  constructor(public readonly issues: string[]) {
+    super(`Invalid environment configuration:\n  - ${issues.join("\n  - ")}`);
+    this.name = "ConfigError";
+  }
+}
+
+export function parseConfig(source: Record<string, string | undefined>): Config {
+  const parsed = envSchema.safeParse(source);
+  if (!parsed.success) {
+    throw new ConfigError(
+      parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`),
+    );
+  }
+  const e = parsed.data;
+
+  const embedding: Config["embedding"] =
+    e.EMBEDDING_PROVIDER === "voyage"
+      ? {
+          provider: "voyage",
+          apiKey: e.VOYAGE_API_KEY!,
+          model: e.VOYAGE_MODEL,
+          dimensions: EMBEDDING_DIMENSIONS,
+        }
+      : e.EMBEDDING_PROVIDER === "vertex"
+        ? {
+            provider: "vertex",
+            project: e.VERTEX_PROJECT!,
+            location: e.VERTEX_LOCATION,
+            model: e.VERTEX_MODEL,
+            dimensions: EMBEDDING_DIMENSIONS,
+          }
+        : { provider: "fake", model: "fake", dimensions: EMBEDDING_DIMENSIONS };
+
+  return {
+    env: e.NODE_ENV,
+    isProduction: e.NODE_ENV === "production",
+    logLevel: e.LOG_LEVEL,
+    database: { url: e.DATABASE_URL, poolMax: e.DATABASE_POOL_MAX },
+    web: { publicUrl: e.WEB_PUBLIC_URL },
+    mcp: {
+      publicUrl: e.MCP_PUBLIC_URL,
+      resource: `${e.MCP_PUBLIC_URL}/mcp`,
+      allowedOrigins: [
+        e.WEB_PUBLIC_URL,
+        ...(e.MCP_ALLOWED_ORIGINS?.split(",")
+          .map((o) => o.trim().replace(/\/+$/, ""))
+          .filter(Boolean) ?? []),
+      ],
+    },
+    auth: {
+      secret: e.BETTER_AUTH_SECRET,
+      issuer: e.WEB_PUBLIC_URL,
+      apiKeyPepper: e.API_KEY_PEPPER,
+    },
+    turbopuffer: e.TURBOPUFFER_API_KEY
+      ? {
+          apiKey: e.TURBOPUFFER_API_KEY,
+          region: e.TURBOPUFFER_REGION,
+          namespacePrefix: e.TURBOPUFFER_NAMESPACE_PREFIX,
+        }
+      : null,
+    embedding,
+    tokenEncryption: e.TOKEN_ENCRYPTION_KEY
+      ? { key: Buffer.from(e.TOKEN_ENCRYPTION_KEY, "base64"), keyId: e.TOKEN_ENCRYPTION_KEY_ID }
+      : null,
+    worker: {
+      url: e.WORKER_URL,
+      sharedSecret: e.WORKER_SHARED_SECRET ?? null,
+      oidcAudience: e.WORKER_OIDC_AUDIENCE ?? e.WORKER_URL,
+    },
+    cloudTasks:
+      e.CLOUD_TASKS_PROJECT && e.CLOUD_TASKS_QUEUE && e.CLOUD_TASKS_SERVICE_ACCOUNT
+        ? {
+            project: e.CLOUD_TASKS_PROJECT,
+            location: e.CLOUD_TASKS_LOCATION,
+            queue: e.CLOUD_TASKS_QUEUE,
+            serviceAccount: e.CLOUD_TASKS_SERVICE_ACCOUNT,
+          }
+        : null,
+    email: e.RESEND_API_KEY ? { resendApiKey: e.RESEND_API_KEY, from: e.EMAIL_FROM } : null,
+    emailFrom: e.EMAIL_FROM,
+    stripe: e.STRIPE_SECRET_KEY
+      ? {
+          secretKey: e.STRIPE_SECRET_KEY,
+          webhookSecret: e.STRIPE_WEBHOOK_SECRET ?? null,
+          priceId: e.STRIPE_PRICE_ID ?? null,
+          meterEventName: e.STRIPE_METER_EVENT_NAME,
+        }
+      : null,
+    edgeSecret: e.EDGE_SECRET ?? null,
+  };
+}
+
+let cached: Config | undefined;
+
+/**
+ * Lazily parse `process.env` once per process. Call it inside request handlers or
+ * factories, never at module top level, so `next build` and Docker builds do not need
+ * runtime secrets.
+ */
+export function getConfig(): Config {
+  cached ??= parseConfig(process.env);
+  return cached;
+}
+
+/** Tests only: drop the memoised config so a changed `process.env` is re-read. */
+export function resetConfigForTests(): void {
+  cached = undefined;
+}

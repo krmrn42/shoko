@@ -1,0 +1,426 @@
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  check,
+  customType,
+  date,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+import { organizations, users } from "./auth";
+
+/**
+ * Shoko-owned tables. Conventions:
+ * - Every table carries `organization_id`, cascading from `organizations`.
+ * - Child rows reference parents by `(id, organization_id)` composite keys, so a row in
+ *   org A can never point at a row in org B, enforced by Postgres (research 3.5).
+ * - IDs are text UUIDs generated in the app; timestamps are timestamptz.
+ */
+
+const id = () =>
+  text("id")
+    .primaryKey()
+    .$defaultFn(() => crypto.randomUUID());
+const orgId = () =>
+  text("organization_id")
+    .notNull()
+    .references(() => organizations.id, { onDelete: "cascade" });
+const createdAt = () => timestamp("created_at", { withTimezone: true }).defaultNow().notNull();
+const updatedAt = () =>
+  timestamp("updated_at", { withTimezone: true })
+    .defaultNow()
+    .notNull()
+    .$onUpdate(() => new Date());
+const bytes = (name: string) => bigint(name, { mode: "number" }).notNull().default(0);
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType: () => "bytea",
+});
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+export const principalType = pgEnum("principal_type", ["user", "agent"]);
+export const agentStatus = pgEnum("agent_status", ["active", "disabled"]);
+/** D4 launch connectors. Add new sources here (and a migration). */
+export const sourceType = pgEnum("source_type", [
+  "github_public",
+  "github",
+  "linear",
+  "notion",
+  "jira",
+  "confluence",
+]);
+/** D5: the only pricing multiplier. "live" runs every 5 minutes until webhooks exist. */
+export const syncFrequency = pgEnum("sync_frequency", ["daily", "hourly", "live"]);
+export const libraryStatus = pgEnum("library_status", [
+  "pending", // created, never synced
+  "syncing",
+  "ready",
+  "error",
+  "paused",
+  "deleting", // namespace deletion in progress; invisible to agents
+]);
+export const embeddingProvider = pgEnum("embedding_provider", ["voyage", "vertex", "fake"]);
+export const syncRunStatus = pgEnum("sync_run_status", [
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "cancelled",
+]);
+export const syncTrigger = pgEnum("sync_trigger", ["initial", "scheduled", "manual"]);
+export const plan = pgEnum("plan", ["free", "paid"]);
+export const subscriptionState = pgEnum("subscription_state", [
+  "active",
+  "past_due",
+  "canceled",
+  "incomplete",
+]);
+export const actorType = pgEnum("actor_type", ["user", "agent", "system"]);
+
+// ---------------------------------------------------------------------------
+// Principals and access (D16, D17)
+// ---------------------------------------------------------------------------
+
+export const agentIdentities = pgTable(
+  "agent_identities",
+  {
+    id: id(),
+    organizationId: orgId(),
+    name: text("name").notNull(),
+    description: text("description"),
+    status: agentStatus("status").notNull().default("active"),
+    createdByUserId: text("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("agent_identities_id_org_uq").on(t.id, t.organizationId),
+    unique("agent_identities_org_name_uq").on(t.organizationId, t.name),
+  ],
+);
+
+/** `shk_` keys. Only an HMAC-SHA-256 (with server pepper) is stored; shown once. */
+export const agentApiKeys = pgTable(
+  "agent_api_keys",
+  {
+    id: id(),
+    organizationId: orgId(),
+    agentIdentityId: text("agent_identity_id").notNull(),
+    name: text("name"),
+    keyHash: text("key_hash").notNull(),
+    /** First characters, e.g. `shk_AbC1`, for display. */
+    start: text("start").notNull(),
+    last4: text("last4").notNull(),
+    createdByUserId: text("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("agent_api_keys_key_hash_uq").on(t.keyHash),
+    index("agent_api_keys_agent_idx").on(t.agentIdentityId),
+    foreignKey({
+      name: "agent_api_keys_agent_fk",
+      columns: [t.agentIdentityId, t.organizationId],
+      foreignColumns: [agentIdentities.id, agentIdentities.organizationId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const groups = pgTable(
+  "groups",
+  {
+    id: id(),
+    organizationId: orgId(),
+    name: text("name").notNull(),
+    description: text("description"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("groups_id_org_uq").on(t.id, t.organizationId),
+    unique("groups_org_name_uq").on(t.organizationId, t.name),
+  ],
+);
+
+/**
+ * Polymorphic membership: (principal_type, principal_id). The generated `user_id` and
+ * `agent_identity_id` columns exist only so Postgres can enforce the foreign keys and
+ * cascade deletes. Write `principal_type` + `principal_id`; never write the generated
+ * columns. Removing a user from an organization deletes their rows through the
+ * organization plugin's `afterRemoveMember` hook (see @shoko/auth).
+ */
+export const groupMembers = pgTable(
+  "group_members",
+  {
+    id: id(),
+    organizationId: orgId(),
+    groupId: text("group_id").notNull(),
+    principalType: principalType("principal_type").notNull(),
+    principalId: text("principal_id").notNull(),
+    userId: text("user_id").generatedAlwaysAs(
+      sql`CASE WHEN principal_type = 'user' THEN principal_id END`,
+    ),
+    agentIdentityId: text("agent_identity_id").generatedAlwaysAs(
+      sql`CASE WHEN principal_type = 'agent' THEN principal_id END`,
+    ),
+    addedByUserId: text("added_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("group_members_principal_uq").on(t.groupId, t.principalType, t.principalId),
+    index("group_members_lookup_idx").on(t.organizationId, t.principalType, t.principalId),
+    foreignKey({
+      name: "group_members_group_fk",
+      columns: [t.groupId, t.organizationId],
+      foreignColumns: [groups.id, groups.organizationId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "group_members_user_fk",
+      columns: [t.userId],
+      foreignColumns: [users.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "group_members_agent_fk",
+      columns: [t.agentIdentityId, t.organizationId],
+      foreignColumns: [agentIdentities.id, agentIdentities.organizationId],
+    }).onDelete("cascade"),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Libraries (D2, D12-D15)
+// ---------------------------------------------------------------------------
+
+export const libraries = pgTable(
+  "libraries",
+  {
+    id: id(),
+    organizationId: orgId(),
+    name: text("name").notNull(),
+    sourceType: sourceType("source_type").notNull(),
+    /** Non-secret source settings (repo URL, space keys, ...). Shape owned by @shoko/connectors. */
+    sourceConfig: jsonb("source_config").$type<Record<string, unknown>>().notNull().default({}),
+    /** D15: AES-256-GCM ciphertext of the customer's source token (iv | tag | data). */
+    credentialCiphertext: bytea("credential_ciphertext"),
+    /** Which encryption key produced the ciphertext, for rotation. */
+    credentialKeyId: text("credential_key_id"),
+    syncFrequency: syncFrequency("sync_frequency").notNull().default("daily"),
+    status: libraryStatus("status").notNull().default("pending"),
+    storedBytes: bytes("stored_bytes"),
+    documentCount: integer("document_count").notNull().default(0),
+    /** D13: recorded per library because switching provider means re-embedding. */
+    embeddingProvider: embeddingProvider("embedding_provider").notNull(),
+    embeddingModel: text("embedding_model").notNull(),
+    embeddingDimensions: integer("embedding_dimensions").notNull().default(512),
+    nextSyncAt: timestamp("next_sync_at", { withTimezone: true }),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    /** Lease so overlapping syncs cannot run even after queue retries (hosting doc 3.5). */
+    lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    createdByUserId: text("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("libraries_id_org_uq").on(t.id, t.organizationId),
+    unique("libraries_org_name_uq").on(t.organizationId, t.name),
+    index("libraries_next_sync_idx").on(t.nextSyncAt),
+    check(
+      "libraries_credential_key_id_ck",
+      sql`(${t.credentialCiphertext} IS NULL) = (${t.credentialKeyId} IS NULL)`,
+    ),
+  ],
+);
+
+/** Group -> library read grant (D17). */
+export const libraryGrants = pgTable(
+  "library_grants",
+  {
+    organizationId: orgId(),
+    groupId: text("group_id").notNull(),
+    libraryId: text("library_id").notNull(),
+    grantedByUserId: text("granted_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ name: "library_grants_pk", columns: [t.groupId, t.libraryId] }),
+    index("library_grants_library_idx").on(t.libraryId),
+    foreignKey({
+      name: "library_grants_group_fk",
+      columns: [t.groupId, t.organizationId],
+      foreignColumns: [groups.id, groups.organizationId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "library_grants_library_fk",
+      columns: [t.libraryId, t.organizationId],
+      foreignColumns: [libraries.id, libraries.organizationId],
+    }).onDelete("cascade"),
+  ],
+);
+
+/** Manifest only (path, hash, size) for diffing and billing. Content lives in turbopuffer. */
+export const documents = pgTable(
+  "documents",
+  {
+    id: id(),
+    organizationId: orgId(),
+    libraryId: text("library_id").notNull(),
+    /** Stable id in the source (blob path, page id, issue key). turbopuffer `doc_id`. */
+    sourceId: text("source_id").notNull(),
+    path: text("path").notNull(),
+    title: text("title"),
+    url: text("url"),
+    contentHash: text("content_hash").notNull(),
+    bytes: bytes("bytes"),
+    chunkCount: integer("chunk_count").notNull().default(0),
+    sourceUpdatedAt: timestamp("source_updated_at", { withTimezone: true }),
+    indexedAt: timestamp("indexed_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("documents_library_source_uq").on(t.libraryId, t.sourceId),
+    index("documents_library_path_idx").on(t.libraryId, t.path),
+    foreignKey({
+      name: "documents_library_fk",
+      columns: [t.libraryId, t.organizationId],
+      foreignColumns: [libraries.id, libraries.organizationId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export interface SyncCursor {
+  /** Connector-defined resume point. Opaque to everything but the connector. */
+  [key: string]: unknown;
+}
+
+export const syncRuns = pgTable(
+  "sync_runs",
+  {
+    id: id(),
+    organizationId: orgId(),
+    libraryId: text("library_id").notNull(),
+    trigger: syncTrigger("trigger").notNull(),
+    status: syncRunStatus("status").notNull().default("queued"),
+    cursor: jsonb("cursor").$type<SyncCursor>(),
+    /** Number of resumable slices run so far (D14). */
+    slices: integer("slices").notNull().default(0),
+    documentsSeen: integer("documents_seen").notNull().default(0),
+    documentsAdded: integer("documents_added").notNull().default(0),
+    documentsUpdated: integer("documents_updated").notNull().default(0),
+    documentsDeleted: integer("documents_deleted").notNull().default(0),
+    documentsSkipped: integer("documents_skipped").notNull().default(0),
+    bytesIngested: bytes("bytes_ingested"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    error: text("error"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("sync_runs_library_created_idx").on(t.libraryId, t.createdAt),
+    // At most one active run per library (hosting doc 3.1).
+    uniqueIndex("sync_runs_one_active_uq")
+      .on(t.libraryId)
+      .where(sql`status IN ('queued', 'running')`),
+    foreignKey({
+      name: "sync_runs_library_fk",
+      columns: [t.libraryId, t.organizationId],
+      foreignColumns: [libraries.id, libraries.organizationId],
+    }).onDelete("cascade"),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Billing (D5, D18)
+// ---------------------------------------------------------------------------
+
+export const usageDays = pgTable(
+  "usage_days",
+  {
+    organizationId: orgId(),
+    day: date("day", { mode: "string" }).notNull(),
+    storedBytes: bytes("stored_bytes"),
+    ingestedBytes: bytes("ingested_bytes"),
+    /** Stored GB x frequency weight (daily 1, hourly 1.6, live 2.4 relative to $5). */
+    weightedGbDays: numeric("weighted_gb_days", { precision: 14, scale: 6 }).notNull().default("0"),
+    reportedToStripeAt: timestamp("reported_to_stripe_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [primaryKey({ name: "usage_days_pk", columns: [t.organizationId, t.day] })],
+);
+
+export const subscriptions = pgTable(
+  "subscriptions",
+  {
+    id: id(),
+    organizationId: orgId(),
+    plan: plan("plan").notNull().default("free"),
+    state: subscriptionState("state").notNull().default("active"),
+    stripeCustomerId: text("stripe_customer_id"),
+    stripeSubscriptionId: text("stripe_subscription_id"),
+    /** Monthly ceiling the customer set, in US cents. Null = no ceiling. */
+    spendCeilingCents: integer("spend_ceiling_cents"),
+    currentPeriodStart: timestamp("current_period_start", { withTimezone: true }),
+    currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("subscriptions_org_uq").on(t.organizationId),
+    uniqueIndex("subscriptions_stripe_customer_uq").on(t.stripeCustomerId),
+    uniqueIndex("subscriptions_stripe_subscription_uq").on(t.stripeSubscriptionId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Audit
+// ---------------------------------------------------------------------------
+
+/** Who did what to which object. Never store tokens, keys or query text here. */
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    id: id(),
+    organizationId: orgId(),
+    actorType: actorType("actor_type").notNull(),
+    actorId: text("actor_id"),
+    /** Dotted verb, e.g. `library.create`, `grant.delete`, `api_key.revoke`, `mcp.search`. */
+    action: text("action").notNull(),
+    targetType: text("target_type"),
+    targetId: text("target_id"),
+    /** For OAuth-connected clients: the client id (CIMD URL or DCR id). */
+    oauthClientId: text("oauth_client_id"),
+    metadata: jsonb("metadata").$type<Record<string, unknown>>(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("audit_log_org_created_idx").on(t.organizationId, t.createdAt),
+    index("audit_log_target_idx").on(t.targetType, t.targetId),
+  ],
+);

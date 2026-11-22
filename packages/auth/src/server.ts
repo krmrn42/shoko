@@ -1,0 +1,193 @@
+import { betterAuth } from "better-auth";
+import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { APIError, createAuthMiddleware } from "better-auth/api";
+import { jwt, organization } from "better-auth/plugins";
+import { nextCookies } from "better-auth/next-js";
+import { mcp } from "@better-auth/mcp";
+import { cimd } from "@better-auth/cimd";
+import { fetchClientMetadataResource } from "@better-auth/cimd/node";
+import { getConfig, type Config } from "@shoko/config";
+import { authSchema, getDb, schema, type Database } from "@shoko/db";
+import { and, eq, isNull } from "drizzle-orm";
+import { sendEmail } from "./email";
+import { LIBRARIES_READ_SCOPE, OAUTH_SCOPES } from "./constants";
+import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
+
+export interface CreateAuthOptions {
+  config?: Config;
+  db?: Database;
+}
+
+/**
+ * The Better Auth instance (D10). Lives in apps/web: sign-in, organizations, and the
+ * OAuth 2.1 authorization server for MCP clients. apps/mcp does NOT construct this; it
+ * verifies tokens with `@shoko/auth/verify` straight from the database.
+ */
+export function createAuth({ config = getConfig(), db = getDb() }: CreateAuthOptions = {}) {
+  const webUrl = config.web.publicUrl;
+
+  const auth = betterAuth({
+    appName: "Shoko",
+    baseURL: webUrl,
+    basePath: "/api/auth",
+    secret: config.auth.secret,
+    trustedOrigins: [webUrl],
+    telemetry: { enabled: false },
+    database: drizzleAdapter(db, { provider: "pg", schema: authSchema, usePlural: true }),
+    // The JWT plugin's GET /token would hand out session JWTs; MCP access tokens come
+    // only from /oauth2/token.
+    disabledPaths: ["/token"],
+    emailAndPassword: {
+      enabled: true,
+      minPasswordLength: 10,
+      // D20: password reset needs email. Without Resend the endpoint is effectively off.
+      sendResetPassword: config.email
+        ? async ({ user, url }) => {
+            await sendEmail(config, {
+              to: user.email,
+              subject: "Reset your Shoko password",
+              text: `Reset your password: ${url}`,
+            });
+          }
+        : undefined,
+    },
+    rateLimit: {
+      enabled: config.isProduction,
+      // Cloud Run runs several instances; memory storage would be per instance.
+      storage: "database",
+    },
+    advanced: {
+      useSecureCookies: webUrl.startsWith("https://"),
+    },
+    databaseHooks: {
+      user: {
+        create: {
+          // After-hooks run once the sign-up transaction has committed, after the first
+          // session row exists. Create the personal organization, then make it active on
+          // the sessions created so far.
+          after: async (user) => {
+            const org = personalOrganizationFor(user);
+            const created = await auth.api.createOrganization({
+              body: {
+                name: org.name,
+                slug: org.slug,
+                userId: user.id,
+                keepCurrentActiveOrganization: true,
+              },
+            });
+            if (created?.id) {
+              await db
+                .update(schema.sessions)
+                .set({ activeOrganizationId: created.id })
+                .where(
+                  and(
+                    eq(schema.sessions.userId, user.id),
+                    isNull(schema.sessions.activeOrganizationId),
+                  ),
+                );
+            }
+          },
+        },
+      },
+      session: {
+        create: {
+          before: async (session) => {
+            const orgId = await firstOrganizationIdForUser(db, session.userId);
+            return { data: { ...session, activeOrganizationId: orgId } };
+          },
+        },
+      },
+    },
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        // Research 1.4 / risk 4: without `resource`, the provider issues an opaque token
+        // that the MCP server cannot verify. Refuse up front with RFC 8707 invalid_target.
+        if (ctx.path === "/oauth2/authorize") {
+          const resource = ctx.query?.resource;
+          if (!resource) {
+            throw new APIError("BAD_REQUEST", {
+              error: "invalid_target",
+              error_description: `The resource parameter is required. Use ${config.mcp.resource}`,
+            });
+          }
+        }
+      }),
+    },
+    plugins: [
+      organization({
+        // Roles: owner, admin, member (plugin defaults).
+        creatorRole: "owner",
+        invitationExpiresIn: 7 * 24 * 60 * 60,
+        cancelPendingInvitationsOnReInvite: true,
+        sendInvitationEmail: async ({ email, id, organization: org, inviter }) => {
+          const link = `${webUrl}/accept-invitation/${id}`;
+          await sendEmail(config, {
+            to: email,
+            subject: `Join ${org.name} on Shoko`,
+            text: `${inviter.user.name} invited you to ${org.name} on Shoko.\n\nAccept: ${link}`,
+          });
+        },
+        organizationHooks: {
+          // Group membership is polymorphic; drop a departed member's group rows here.
+          afterRemoveMember: async ({ member }) => {
+            await db
+              .delete(schema.groupMembers)
+              .where(
+                and(
+                  eq(schema.groupMembers.organizationId, member.organizationId),
+                  eq(schema.groupMembers.principalType, "user"),
+                  eq(schema.groupMembers.principalId, member.userId),
+                ),
+              );
+          },
+        },
+      }),
+      jwt({
+        disableSettingJwtHeader: true,
+        jwt: { issuer: config.auth.issuer },
+        jwks: { keyPairConfig: { alg: "EdDSA", crv: "Ed25519" } },
+      }),
+      mcp({
+        resource: config.mcp.resource,
+        loginPage: "/sign-in",
+        consentPage: "/consent",
+        scopes: [...OAUTH_SCOPES],
+        accessTokenExpiresIn: 60 * 60,
+        refreshTokenExpiresIn: 30 * 24 * 60 * 60,
+        // DCR is the fallback for clients without CIMD (Cursor). CIMD is primary.
+        allowDynamicClientRegistration: true,
+        allowUnauthenticatedClientRegistration: true,
+        clientRegistrationDefaultApplicationType: "infer",
+        clientRegistrationDefaultScopes: [...OAUTH_SCOPES],
+        // One connection maps to one organization: the user's active org at consent.
+        postLogin: {
+          page: "/consent",
+          shouldRedirect: () => false,
+          consentReferenceId: ({ session }) => {
+            const orgId = session.activeOrganizationId as string | null | undefined;
+            if (!orgId) throw new APIError("FORBIDDEN", { message: "No active organization" });
+            return orgId;
+          },
+        },
+        customAccessTokenClaims: ({ referenceId, scopes }) =>
+          referenceId && scopes.includes(LIBRARIES_READ_SCOPE) ? { org: referenceId } : {},
+      }),
+      cimd({
+        fetchClientMetadataResource,
+        metadataProfile: "mcp-2026-07-28",
+      }),
+      nextCookies(),
+    ],
+  });
+
+  return auth;
+}
+
+export type Auth = ReturnType<typeof createAuth>;
+
+let shared: Auth | undefined;
+
+export function getAuth(): Auth {
+  shared ??= createAuth();
+  return shared;
+}

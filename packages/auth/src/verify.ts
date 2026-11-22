@@ -1,0 +1,232 @@
+import { and, eq, gt, isNull, lt, or } from "drizzle-orm";
+import {
+  createLocalJWKSet,
+  createRemoteJWKSet,
+  errors as joseErrors,
+  jwtVerify,
+  type JWK,
+  type JWTPayload,
+} from "jose";
+import { schema, type Database } from "@shoko/db";
+import type { Principal } from "@shoko/access";
+import { API_KEY_PREFIX, LIBRARIES_READ_SCOPE } from "./constants";
+import { hashApiKey, isApiKeyFormat } from "./api-keys";
+
+/**
+ * Bearer verification for apps/mcp (research 3.2). No Better Auth instance and no HTTP
+ * call to the web app: JWT signing keys are read from the `jwkss` table (public halves
+ * only) and cached; API keys are HMAC-looked-up in `agent_api_keys`.
+ */
+
+export class InvalidTokenError extends Error {
+  readonly code = "invalid_token";
+  constructor(message = "The access token is invalid or expired") {
+    super(message);
+    this.name = "InvalidTokenError";
+  }
+}
+
+export class InsufficientScopeError extends Error {
+  readonly code = "insufficient_scope";
+  constructor(readonly requiredScopes: string[]) {
+    super(`Missing scope: ${requiredScopes.join(" ")}`);
+    this.name = "InsufficientScopeError";
+  }
+}
+
+export interface VerifiedCaller {
+  principal: Principal;
+  via: "oauth" | "api_key";
+  /** OAuth client id (`azp`) for OAuth tokens; API key id for keys. */
+  clientId: string;
+  scopes: string[];
+}
+
+export interface TokenVerifierOptions {
+  db: Database;
+  /** Expected `iss`: the web public URL. */
+  issuer: string;
+  /** Expected audience: `<mcp public url>/mcp`. One trailing slash variant is accepted. */
+  resource: string;
+  apiKeyPepper: string;
+  /** Optional: verify against a remote JWKS instead of the database. */
+  jwksUrl?: string;
+  /** How long database keys are cached. */
+  keyCacheMs?: number;
+  /** Better Auth's default grace period for rotated keys. */
+  keyGracePeriodMs?: number;
+}
+
+const SIGNING_ALGS = ["EdDSA", "ES256", "ES512", "RS256", "PS256"];
+
+export function createTokenVerifier(opts: TokenVerifierOptions) {
+  const { db } = opts;
+  const keyCacheMs = opts.keyCacheMs ?? 5 * 60_000;
+  const gracePeriodMs = opts.keyGracePeriodMs ?? 30 * 24 * 60 * 60_000;
+  const audiences = [opts.resource.replace(/\/$/, ""), `${opts.resource.replace(/\/$/, "")}/`];
+
+  let cached:
+    { keySet: ReturnType<typeof createLocalJWKSet>; kids: Set<string>; at: number } | undefined;
+  let lastForcedReload = 0;
+  const remote = opts.jwksUrl ? createRemoteJWKSet(new URL(opts.jwksUrl)) : undefined;
+
+  async function loadKeys() {
+    const now = Date.now();
+    const rows = await db.select().from(schema.jwkss);
+    const keys: JWK[] = rows
+      .filter((r) => !r.expiresAt || r.expiresAt.getTime() + gracePeriodMs > now)
+      .map((r) => ({
+        ...(JSON.parse(r.publicKey) as JWK),
+        kid: r.id,
+        alg: r.alg ?? "EdDSA",
+        ...(r.crv ? { crv: r.crv } : {}),
+      }));
+    cached = {
+      keySet: createLocalJWKSet({ keys }),
+      kids: new Set(keys.map((k) => k.kid!)),
+      at: now,
+    };
+    return cached;
+  }
+
+  async function keySetFor(kid: string | undefined) {
+    let current = cached && Date.now() - cached.at < keyCacheMs ? cached : await loadKeys();
+    // Unknown kid: the web app may have just minted or rotated a key. Reload at most
+    // every 10 seconds so garbage tokens cannot hammer the database.
+    if (kid && !current.kids.has(kid) && Date.now() - lastForcedReload > 10_000) {
+      lastForcedReload = Date.now();
+      current = await loadKeys();
+    }
+    return current.keySet;
+  }
+
+  async function verifyAccessToken(token: string): Promise<VerifiedCaller> {
+    let payload: JWTPayload;
+    try {
+      const header = JSON.parse(
+        Buffer.from(token.split(".")[0] ?? "", "base64url").toString("utf8"),
+      ) as {
+        kid?: string;
+      };
+      const key = remote ?? (await keySetFor(header.kid));
+      ({ payload } = await jwtVerify(token, key, {
+        issuer: opts.issuer,
+        audience: audiences,
+        algorithms: SIGNING_ALGS,
+        requiredClaims: ["sub", "exp", "azp"],
+      }));
+    } catch (error) {
+      if (error instanceof joseErrors.JOSEError || error instanceof SyntaxError) {
+        throw new InvalidTokenError();
+      }
+      throw error;
+    }
+
+    const scopes =
+      typeof payload.scope === "string" ? payload.scope.split(" ").filter(Boolean) : [];
+    if (!scopes.includes(LIBRARIES_READ_SCOPE))
+      throw new InsufficientScopeError([LIBRARIES_READ_SCOPE]);
+
+    const organizationId = typeof payload.org === "string" ? payload.org : undefined;
+    if (!organizationId)
+      throw new InvalidTokenError("The access token is not bound to an organization");
+
+    // The approving user must still belong to the organization (D17).
+    const membership = await db
+      .select({ id: schema.members.id })
+      .from(schema.members)
+      .where(
+        and(
+          eq(schema.members.userId, payload.sub!),
+          eq(schema.members.organizationId, organizationId),
+        ),
+      )
+      .limit(1);
+    if (membership.length === 0)
+      throw new InvalidTokenError("The user is no longer a member of the organization");
+
+    return {
+      principal: { type: "user", id: payload.sub!, organizationId },
+      via: "oauth",
+      clientId: String(payload.azp),
+      scopes,
+    };
+  }
+
+  async function verifyApiKey(key: string): Promise<VerifiedCaller> {
+    if (!isApiKeyFormat(key)) throw new InvalidTokenError();
+    const now = new Date();
+    const rows = await db
+      .select({
+        keyId: schema.agentApiKeys.id,
+        agentId: schema.agentIdentities.id,
+        organizationId: schema.agentIdentities.organizationId,
+        lastUsedAt: schema.agentApiKeys.lastUsedAt,
+      })
+      .from(schema.agentApiKeys)
+      .innerJoin(
+        schema.agentIdentities,
+        and(
+          eq(schema.agentIdentities.id, schema.agentApiKeys.agentIdentityId),
+          eq(schema.agentIdentities.organizationId, schema.agentApiKeys.organizationId),
+        ),
+      )
+      .where(
+        and(
+          eq(schema.agentApiKeys.keyHash, hashApiKey(key, opts.apiKeyPepper)),
+          isNull(schema.agentApiKeys.revokedAt),
+          or(isNull(schema.agentApiKeys.expiresAt), gt(schema.agentApiKeys.expiresAt, now)),
+          eq(schema.agentIdentities.status, "active"),
+        ),
+      )
+      .limit(1);
+    const row = rows[0];
+    if (!row) throw new InvalidTokenError("The API key is invalid, revoked or expired");
+
+    // Record use at most once a minute per key; never block the request on it.
+    const staleBefore = new Date(now.getTime() - 60_000);
+    if (!row.lastUsedAt || row.lastUsedAt < staleBefore) {
+      void Promise.all([
+        db
+          .update(schema.agentApiKeys)
+          .set({ lastUsedAt: now })
+          .where(
+            and(
+              eq(schema.agentApiKeys.id, row.keyId),
+              or(
+                isNull(schema.agentApiKeys.lastUsedAt),
+                lt(schema.agentApiKeys.lastUsedAt, staleBefore),
+              ),
+            ),
+          ),
+        db
+          .update(schema.agentIdentities)
+          .set({ lastUsedAt: now })
+          .where(eq(schema.agentIdentities.id, row.agentId)),
+      ]).catch(() => undefined);
+    }
+
+    return {
+      principal: { type: "agent", id: row.agentId, organizationId: row.organizationId },
+      via: "api_key",
+      clientId: row.keyId,
+      scopes: [LIBRARIES_READ_SCOPE],
+    };
+  }
+
+  /** Dispatch on the token shape: `shk_` keys or JWT access tokens. */
+  async function verifyBearer(token: string): Promise<VerifiedCaller> {
+    return token.startsWith(API_KEY_PREFIX) ? verifyApiKey(token) : verifyAccessToken(token);
+  }
+
+  return { verifyAccessToken, verifyApiKey, verifyBearer };
+}
+
+export type TokenVerifier = ReturnType<typeof createTokenVerifier>;
+
+/** Extract the bearer token from an Authorization header, or null. */
+export function bearerFromHeader(header: string | null | undefined): string | null {
+  if (!header) return null;
+  const match = /^Bearer\s+(\S+)\s*$/i.exec(header);
+  return match?.[1] ?? null;
+}

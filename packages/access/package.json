@@ -1,0 +1,16 @@
+{
+  "name": "@shoko/access",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@shoko/db": "workspace:*",
+    "drizzle-orm": "0.45.4"
+  }
+}
