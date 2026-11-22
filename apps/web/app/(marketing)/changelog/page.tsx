@@ -1,0 +1,36 @@
+import { pageMetadata } from "../_lib/metadata";
+import { changelog } from "../_lib/changelog";
+
+export const metadata = pageMetadata({
+  title: "Changelog",
+  description: "What changed in Shoko, newest first.",
+  path: "/changelog",
+});
+
+export default function ChangelogPage() {
+  return (
+    <div className="mx-auto max-w-6xl px-6 py-14 md:py-20">
+      <h1 className="mb-12 text-4xl font-semibold tracking-tight">Changelog</h1>
+      <div className="max-w-3xl">
+        {changelog.map((e) => (
+          <article
+            key={e.date}
+            className="border-t border-line py-8 md:grid md:grid-cols-[9rem_1fr]"
+          >
+            <time dateTime={e.date} className="mb-3 block font-mono text-sm text-muted md:mb-0">
+              {e.date}
+            </time>
+            <div>
+              <h2 className="mb-3 text-xl font-semibold">{e.title}</h2>
+              <div className="space-y-3">
+                {e.body.map((p) => (
+                  <p key={p}>{p}</p>
+                ))}
+              </div>
+            </div>
+          </article>
+        ))}
+      </div>
+    </div>
+  );
+}

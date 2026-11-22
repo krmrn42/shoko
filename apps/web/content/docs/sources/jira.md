@@ -1,0 +1,33 @@
+---
+title: Jira
+description: Index Jira Cloud issues and comments with an Atlassian API token.
+---
+
+# Jira
+
+Shoko supports Jira Cloud. You give it your site address, your account email and an API token. The same kind of token also works for [Confluence](/docs/sources/confluence).
+
+## Get an API token
+
+1. Sign in at `id.atlassian.com` and open **Security**, then **API tokens**: `https://id.atlassian.com/manage-profile/security/api-tokens`.
+2. Choose **Create API token**, name it for Shoko, and pick an expiration of 1 to 365 days. When it expires, Shoko can no longer sync until you replace it.
+3. Choose **Create**, then **Copy to clipboard**. Atlassian shows it once.
+4. In Shoko, enter your site (for example `https://your-team.atlassian.net`), the email of the account that created the token, and the token.
+
+Use the plain token, not a token with scopes. Shoko calls your site address directly, which scoped tokens do not support.
+
+The token has the same access as the account that created it, so it stops working if that account is removed. A dedicated account that can read the projects you want is a good choice.
+
+In Shoko you can list project keys such as `ENG, OPS` to index only those projects. Leave it empty for every project the account can see.
+
+## What gets indexed
+
+Issues, with their descriptions and comments.
+
+## What is skipped
+
+Attachments, and anything the account cannot read.
+
+## Permissions
+
+Anyone you grant this library to can search every issue Shoko indexed, including issues in projects they cannot open in Jira. See [Teams and access](/docs/teams-and-access).

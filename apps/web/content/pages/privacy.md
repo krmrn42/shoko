@@ -1,0 +1,63 @@
+---
+title: Privacy policy
+description: What Shoko collects, why, who processes it, and your rights.
+---
+
+# Privacy policy
+
+{{draftNote}}
+
+Last updated {{lastUpdated}}.
+
+{{entityName}} ({{entityType}}), {{address}}, is the controller of the personal data described here, except for your source content, where we act as your processor (see [data processing](/data-processing)). Privacy contact: {{privacyContact}}.
+
+## What we collect
+
+- **Account data.** Your email address, name, password hash, organization and role, and sign-in sessions.
+- **Source credentials.** The tokens and keys you give us to read your sources. They are stored encrypted and used only to sync.
+- **Source content.** The text we extract from your sources, kept in the search index so your agents can search it.
+- **Library and usage records.** Library names and settings, a manifest of documents (path, hash and size), sync history, stored size per day, and the count of requests.
+- **Agent access records.** Which agent identity or person connected, and API key metadata. We store keys only in hashed form.
+- **Billing data.** If you pay, Stripe handles your card details and we store the customer and subscription identifiers.
+- **Email.** Messages we send you, such as invitations and sign-in help, and the messages you send us.
+- **Technical logs.** Request metadata, such as time, path and status, and errors. We do not log tokens, API keys, authorization headers or search queries.
+
+## What we do not collect
+
+No advertising, and no analytics scripts. The public pages of this site make no requests to third parties and set no cookies.
+
+## Cookies
+
+Shoko sets one cookie to keep you signed in, when you sign in. There are no advertising or analytics cookies and so no cookie banner. Stripe may set its own cookies on its hosted payment pages.
+
+## Why we use it
+
+To provide the service (contract), to keep it secure and prevent abuse (legitimate interest), to bill you (contract and legal obligation), and to answer you (legitimate interest). We do not sell personal data and we do not use your content to train models.
+
+## Who processes it
+
+We use the subprocessors listed on the [subprocessors page](/subprocessors) for hosting, search, embeddings, the database, email and payments. We give {{noticeDays}} days' notice before adding one.
+
+## Where it is processed
+
+Hosting is on Google Cloud in us-central1, in the United States. Other subprocessors are listed with their regions. If you are outside the United States, your data is transferred there.
+
+## How long we keep it
+
+Source content and tokens are deleted when you disconnect the source or delete the library. Account data is kept while your account is open and deleted when you ask us to close it, except records we must keep by law, such as invoices. Database backups kept by our provider expire on their own schedule.
+
+## Your rights
+
+Depending on where you live, you may ask for access to, correction of, deletion of, or a copy of your personal data, object to some processing, or complain to your data protection authority. Email {{privacyContact}}. We will answer within a month.
+
+## Security
+
+See the [security page](/security). To report a vulnerability, email {{security}}.
+
+## Children
+
+Shoko is not for people under 16.
+
+## Changes
+
+We will post changes here with a new date and tell account owners by email for material changes.

@@ -1,0 +1,64 @@
+---
+title: Terms of service
+description: The terms that apply when you use Shoko.
+---
+
+# Terms of service
+
+{{draftNote}}
+
+Last updated {{lastUpdated}}.
+
+These terms are between you and {{entityName}} ({{entityType}}), {{address}} ("Shoko", "we"). By creating an account or using the service, you agree to them. If you use Shoko for an organization, you confirm you may bind it.
+
+## The service
+
+Shoko copies text from data sources you connect, indexes it, and lets AI agents search it read-only through an MCP server. It is described in the [documentation](/docs/quickstart). The service is provided as it is described there, and may change.
+
+## Your account
+
+You must give accurate information and keep your credentials and API keys secret. You are responsible for what is done with them. Tell us at {{security}} if one is exposed.
+
+## Your content
+
+You keep all rights in your content. You give us permission to copy, store, process and index it only to provide the service to you, including sending it to the subprocessors listed on the [subprocessors page](/subprocessors). We do not use your content to train models.
+
+You confirm that you may connect each source and share its content with everyone you grant a library to. Shoko does not copy per-page permissions from your sources: anyone granted a library can search all of it. Choosing what to index and whom to grant is your responsibility.
+
+## Acceptable use
+
+Do not use Shoko to index content you have no right to share, to break the law, to attack or overload the service or other people, to evade rate limits, or to resell access without our agreement. We may suspend access that breaks these rules.
+
+## Plans and fees
+
+The free plan includes {{freeMb}} MB of extracted text and {{freeLibraries}} libraries with daily sync. Paid plans are charged per GB of extracted text per month by sync frequency, with a ${{minimum}} monthly minimum, at the prices on the [pricing page](/pricing). Searches are not metered, and fair-use rate limits apply. Prices exclude taxes where taxes apply. {{billingNote}}
+
+We will give notice before changing prices, and a change applies to you from your next billing period.
+
+## Cancelling and deleting
+
+You may stop using Shoko at any time. Disconnecting a source or deleting a library deletes its index and stored token. To close your account and delete its data, email {{support}}. Fees already paid for a period are not refunded, except where we made a mistake.
+
+## Availability and warranty
+
+We aim to run Shoko reliably but do not promise uninterrupted service or a given uptime. Search results come from a copy of your sources that can lag them, and may be incomplete or wrong. Check important answers against the source. The service is provided "as is", without warranties of any kind, to the extent the law allows.
+
+## Liability
+
+To the extent the law allows, we are not liable for indirect or consequential loss, or for loss of profit or data, and our total liability for any claim is limited to the fees you paid in the 12 months before it arose. Nothing here limits liability that cannot be limited by law.
+
+## Ending the service
+
+We may suspend or end your access for breach of these terms, with notice where we can give it. If we stop offering the service, we will give notice and time to disconnect.
+
+## Changes
+
+We may update these terms. We will post the new version here with a new date, and tell account owners by email for material changes.
+
+## Governing law
+
+{{governingLaw}}
+
+## Contact
+
+{{hello}} for general matters, {{support}} for support. Postal address: {{address}}.
