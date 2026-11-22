@@ -15,18 +15,34 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "attribute.repository"       = "assertion.repository"
     "attribute.repository_owner" = "assertion.repository_owner"
     "attribute.ref"              = "assertion.ref"
+    "attribute.environment"      = "assertion.environment"
+    "attribute.job_workflow_ref" = "assertion.job_workflow_ref"
   }
 
-  # Without this any GitHub repository could attempt to impersonate.
-  attribute_condition = "assertion.repository == \"${var.github_repository}\""
+  # Only the deploy workflow, from main, in the `production` environment. The deployer
+  # can roll out any image as a runtime account (which reads that account's secrets),
+  # so no other branch, workflow or repository may get a token at all.
+  attribute_condition = join(" && ", [
+    "assertion.repository == \"${var.github_repository}\"",
+    "assertion.ref == \"refs/heads/main\"",
+    "assertion.environment == \"production\"",
+    "assertion.job_workflow_ref == \"${local.deploy_workflow_ref}\"",
+  ])
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
   }
 }
 
+locals {
+  deploy_workflow_ref = "${var.github_repository}/.github/workflows/deploy.yml@refs/heads/main"
+  # GitHub's `sub` for a job that uses an environment.
+  deploy_subject = "repo:${var.github_repository}:environment:production"
+}
+
+# Only that one subject (the condition above already pins workflow and branch).
 resource "google_service_account_iam_member" "github_impersonates_deployer" {
   service_account_id = google_service_account.sa["deployer"].name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
+  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${local.deploy_subject}"
 }

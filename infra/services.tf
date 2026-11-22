@@ -49,6 +49,7 @@ locals {
     WORKER_URL       = local.run_url["worker"]
     GCP_PROJECT_ID   = var.project_id
     TASKS_QUEUE      = google_cloud_tasks_queue.sync.name
+    TASKS_QUEUE_FREE = google_cloud_tasks_queue.sync_free.name
     TASKS_LOCATION   = var.region
     TASKS_INVOKER_SA = local.sa_email["tasks-invoker"]
   }
@@ -90,7 +91,6 @@ locals {
       TURBOPUFFER_API_KEY  = "turbopuffer-api-key"
       VOYAGE_API_KEY       = "voyage-api-key"
       GITHUB_TOKEN         = "github-token"
-      STRIPE_SECRET_KEY    = "stripe-secret-key"
     }
   }
 
@@ -105,6 +105,15 @@ locals {
     "stripe-secret-key",
     "stripe-webhook-secret",
   ]
+
+  # What each service really mounts: optional secrets only once they have a version.
+  # secrets.tf grants secretAccessor from this map, so readers match mounts exactly.
+  mounted_secret_env = {
+    for svc, env in local.secret_env : svc => {
+      for name, secret in env : name => secret
+      if !contains(local.optional_secret_ids, secret) || contains(var.optional_secrets_ready, secret)
+    }
+  }
 
   services = var.deploy_services ? {
     web    = { tag = var.web_image_tag, memory = "512Mi", timeout = "60s", concurrency = 80 }
@@ -154,10 +163,7 @@ resource "google_cloud_run_v2_service" "svc" {
       }
 
       dynamic "env" {
-        for_each = {
-          for name, secret in local.secret_env[each.key] : name => secret
-          if !contains(local.optional_secret_ids, secret) || contains(var.optional_secrets_ready, secret)
-        }
+        for_each = local.mounted_secret_env[each.key]
         content {
           name = env.key
           value_source {

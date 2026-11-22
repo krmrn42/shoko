@@ -11,13 +11,25 @@ resource "google_service_account" "sa" {
   depends_on = [google_project_service.api]
 }
 
-# Cloud Tasks enqueuers: web ("sync now") and worker (continuation slices).
+# Cloud Tasks enqueuers on both queues: web ("sync now", deletions) and worker
+# (continuation slices, the tick's scheduled syncs and re-sent deletions).
+locals {
+  enqueuers = {
+    for pair in setproduct(["sync-jobs", "sync-jobs-free"], ["web", "worker"]) :
+    "${pair[0]}/${pair[1]}" => { queue = pair[0], account = pair[1] }
+  }
+  queue_names = {
+    "sync-jobs"      = google_cloud_tasks_queue.sync.name
+    "sync-jobs-free" = google_cloud_tasks_queue.sync_free.name
+  }
+}
+
 resource "google_cloud_tasks_queue_iam_member" "enqueuer" {
-  for_each = toset(["web", "worker"])
-  name     = google_cloud_tasks_queue.sync.name
+  for_each = local.enqueuers
+  name     = local.queue_names[each.value.queue]
   location = var.region
   role     = "roles/cloudtasks.enqueuer"
-  member   = "serviceAccount:${local.sa_email[each.value]}"
+  member   = "serviceAccount:${local.sa_email[each.value.account]}"
 }
 
 # Enqueuers attach OIDC tokens for tasks-invoker, so they must act as it.
@@ -74,4 +86,15 @@ resource "google_storage_bucket_iam_member" "deployer_state" {
   bucket = "stillshoko-tfstate"
   role   = "roles/storage.objectAdmin"
   member = "serviceAccount:${local.sa_email["deployer"]}"
+}
+
+# The enqueuer bindings were keyed by account before the free queue existed.
+moved {
+  from = google_cloud_tasks_queue_iam_member.enqueuer["web"]
+  to   = google_cloud_tasks_queue_iam_member.enqueuer["sync-jobs/web"]
+}
+
+moved {
+  from = google_cloud_tasks_queue_iam_member.enqueuer["worker"]
+  to   = google_cloud_tasks_queue_iam_member.enqueuer["sync-jobs/worker"]
 }

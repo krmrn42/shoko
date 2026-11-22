@@ -1,8 +1,9 @@
 # Containers only. Values never pass through Terraform or its state; add them
 # with `gcloud secrets versions add` (see kb/infra.md).
 #
-# Readers are derived from local.secret_env in services.tf: a runtime account may
-# read a secret exactly when its service mounts it.
+# Readers are derived from local.mounted_secret_env in services.tf: a runtime
+# account may read a secret exactly when its service mounts it (an optional secret
+# without a version has no reader until it is mounted).
 locals {
   secret_ids = [
     "database-url",
@@ -20,7 +21,7 @@ locals {
 
   secrets = {
     for id in local.secret_ids : id => sort([
-      for svc, env in local.secret_env : svc if contains(values(env), id)
+      for svc, env in local.mounted_secret_env : svc if contains(values(env), id)
     ])
   }
 

@@ -3,9 +3,13 @@ name: Deploy
 # Manual only. The same steps as infra/deploy.sh, run as the `deployer` service
 # account through Workload Identity Federation (no keys, no secrets in GitHub).
 # The deployer can push images, update and run Cloud Run services and jobs, and
-# read/write the Terraform state. It cannot read secrets or change IAM, so
-# first-time creation, IAM, Scheduler and domain changes go through
-# infra/deploy.sh run by the owner (see kb/infra.md).
+# read/write the Terraform state. It has no Secret Manager role of its own, but it
+# deploys images that run as the runtime accounts, and those read their mounted
+# secrets: whoever can run this workflow can in effect read production secrets.
+# So only this file, on main, in the `production` environment (required reviewers
+# set by the owner) may impersonate the deployer (infra/wif.tf). It cannot change
+# IAM, so first-time creation, IAM, Scheduler and domain changes go through
+# infra/deploy.sh run by the owner (see kb/infra.md), which stays the working path.
 #
 # workflow_dispatch only works once this file is on the default branch.
 on:
@@ -25,20 +29,22 @@ env:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    environment: production
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: google-github-actions/auth@v2
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOYER_SA }}
 
-      - uses: google-github-actions/setup-gcloud@v2
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
 
       - run: gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_version: 1.15.9
           terraform_wrapper: false
