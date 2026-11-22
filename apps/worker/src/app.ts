@@ -25,6 +25,8 @@ export const syncRequestSchema = z.object({
   slice: z.number().int().positive().optional(),
   trigger: z.enum(["initial", "scheduled", "manual"]).default("manual"),
   notBefore: z.string().datetime().optional(),
+  /** D14a: a full re-sync (complete listing, deletions caught) instead of a delta. */
+  full: z.boolean().optional(),
 });
 export type SyncRequest = z.infer<typeof syncRequestSchema>;
 

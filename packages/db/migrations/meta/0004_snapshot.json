@@ -1,6 +1,6 @@
 {
-  "id": "41648dc2-8863-49f2-9f56-cd0871b8f1ac",
-  "prevId": "6b7f0c4d-2da9-477a-8f0c-aced1cb2c401",
+  "id": "d4ffa229-25f6-428b-b011-bf5644ff530f",
+  "prevId": "b29af17b-926b-47c9-aeee-9db3f7aec6a5",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2910,6 +2910,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "last_full_sync_at": {
+          "name": "last_full_sync_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "delta_state": {
+          "name": "delta_state",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "last_error": {
           "name": "last_error",
           "type": "text",
@@ -3147,122 +3159,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.library_usage_days": {
-      "name": "library_usage_days",
-      "schema": "",
-      "columns": {
-        "organization_id": {
-          "name": "organization_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "library_id": {
-          "name": "library_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "day": {
-          "name": "day",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "library_name": {
-          "name": "library_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "sync_frequency": {
-          "name": "sync_frequency",
-          "type": "sync_frequency",
-          "typeSchema": "public",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "stored_bytes": {
-          "name": "stored_bytes",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "weighted_gb_days": {
-          "name": "weighted_gb_days",
-          "type": "numeric(14, 6)",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'0'"
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "library_usage_days_org_day_idx": {
-          "name": "library_usage_days_org_day_idx",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "day",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "library_usage_days_organization_id_organizations_id_fk": {
-          "name": "library_usage_days_organization_id_organizations_id_fk",
-          "tableFrom": "library_usage_days",
-          "tableTo": "organizations",
-          "columnsFrom": [
-            "organization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "library_usage_days_pk": {
-          "name": "library_usage_days_pk",
-          "columns": [
-            "library_id",
-            "day"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.oauth_revoked_access_tokens": {
       "name": "oauth_revoked_access_tokens",
       "schema": "",
@@ -3414,70 +3310,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.stripe_events": {
-      "name": "stripe_events",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "type": {
-          "name": "type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "organization_id": {
-          "name": "organization_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "event_created_at": {
-          "name": "event_created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "outcome": {
-          "name": "outcome",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "processed_at": {
-          "name": "processed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "stripe_events_organization_id_organizations_id_fk": {
-          "name": "stripe_events_organization_id_organizations_id_fk",
-          "tableFrom": "stripe_events",
-          "tableTo": "organizations",
-          "columnsFrom": [
-            "organization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.subscriptions": {
       "name": "subscriptions",
       "schema": "",
@@ -3522,12 +3354,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "stripe_status": {
-          "name": "stripe_status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "spend_ceiling_cents": {
           "name": "spend_ceiling_cents",
           "type": "integer",
@@ -3542,31 +3368,6 @@
         },
         "current_period_end": {
           "name": "current_period_end",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "paid_since": {
-          "name": "paid_since",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "cancel_at_period_end": {
-          "name": "cancel_at_period_end",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "cancel_at": {
-          "name": "cancel_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "past_due_since": {
-          "name": "past_due_since",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
@@ -3682,6 +3483,14 @@
           "typeSchema": "public",
           "primaryKey": false,
           "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "sync_kind",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'full'"
         },
         "status": {
           "name": "status",
@@ -3897,12 +3706,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "reported_units": {
-          "name": "reported_units",
-          "type": "numeric(14, 6)",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -4034,6 +3837,14 @@
         "daily",
         "hourly",
         "live"
+      ]
+    },
+    "public.sync_kind": {
+      "name": "sync_kind",
+      "schema": "public",
+      "values": [
+        "full",
+        "delta"
       ]
     },
     "public.sync_run_status": {

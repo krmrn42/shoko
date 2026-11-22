@@ -122,6 +122,7 @@ export async function getLibrary(ctx: DashboardContext, libraryId: string) {
     .select({
       id: schema.syncRuns.id,
       trigger: schema.syncRuns.trigger,
+      kind: schema.syncRuns.kind,
       status: schema.syncRuns.status,
       documentsSeen: schema.syncRuns.documentsSeen,
       documentsAdded: schema.syncRuns.documentsAdded,

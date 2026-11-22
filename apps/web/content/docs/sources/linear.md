@@ -31,6 +31,10 @@ With team keys set, projects and documents are limited to those teams too.
 
 Archived issues, projects and documents. Comments after the first 500 on an issue. Attachments and files. Anything the key cannot read.
 
+## How syncing works
+
+Once a day Shoko reads every issue, project and document. Hourly and every-5-minutes libraries also ask Linear in between for what was updated since the last sync. That picks up new and edited items, archived and deleted issues (deleted issues sit in Linear's trash, which counts as archived), and issues moved to a team you did not select. Archived projects and documents are usually picked up too. Items deleted for good, items moved out of the selected teams other than issues, and anything the key can no longer read leave search at the next daily full sync, within a day. See [Sync and limits](/docs/sync-and-limits).
+
 ## Permissions
 
 Anyone you grant this library to can search all of it, including issues from teams they cannot see in Linear. See [Teams and access](/docs/teams-and-access).

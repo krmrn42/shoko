@@ -6,8 +6,10 @@ import { ConnectorError } from "./errors";
 import { HttpClient, parseRetryAfter, readJson, unexpectedStatus, type HttpDeps } from "./http";
 import { decodeText, IGNORED_DIRECTORIES, skipByPath } from "./ignore";
 import type {
+  ChangesPage,
   Connector,
   ConnectorContext,
+  DeltaUnavailable,
   FetchResult,
   ListPage,
   SourceDocument,
@@ -25,15 +27,29 @@ import { stringSetting } from "./util";
  * sha, so unchanged files are skipped without downloading. Content comes from the
  * tarball, streamed and filtered in memory, when many files changed; from the blob API
  * for a handful.
+ *
+ * Delta (D14a): the stored commit against the branch head, one request (a conditional one
+ * with the stored ETag, which GitHub does not count against the rate limit when it answers
+ * 304). When the head moved, the old and new recursive trees are diffed by blob sha: exact
+ * for any number of files, renames (delete + add), removals, force pushes, and the same
+ * ignore, symlink and submodule rules as the full listing. When a tree is truncated
+ * (over 100,000 entries) or the old tree is gone, the compare API is used instead, but only
+ * when the head is strictly ahead (compare lists a merge-base diff, which misses changes on
+ * the old side of a rewritten history) and it returned fewer than 300 files (its cap, with
+ * no truncation flag). Otherwise the delta is unavailable and the daily full sync catches up.
  */
 
 const API = "https://api.github.com";
 /** Above this many changed files, one tarball download beats one blob request each. */
 const TARBALL_THRESHOLD = 25;
+/** The compare API lists at most this many files, without saying it truncated. */
+const COMPARE_FILE_CAP = 300;
 
 export interface GithubOptions extends HttpDeps {
   /** Shoko-owned token for `github_public` (GITHUB_TOKEN). */
   publicToken?: string | null;
+  /** Fetch through one tarball from this many changed files (default 25). */
+  tarballThreshold?: number;
 }
 
 interface Repo {
@@ -44,8 +60,27 @@ interface Repo {
 interface GithubCursor extends Record<string, unknown> {
   branch: string;
   commit: string;
+  /** Root tree of `commit` (absent in cursors saved before deltas existed). */
+  tree?: string;
+  etag?: string | null;
   /** Trees still to list, when GitHub truncated the recursive listing. */
   queue: Array<{ sha: string; prefix: string }>;
+}
+
+/** Where a delta starts: the snapshot the last successful sync read. */
+interface GithubDelta extends Record<string, unknown> {
+  branch: string;
+  commit: string;
+  tree: string | null;
+  /** ETag of the `commits/{branch}` response for `commit`. */
+  etag: string | null;
+}
+
+interface CompareFile {
+  filename: string;
+  status: string;
+  sha?: string | null;
+  previous_filename?: string;
 }
 
 interface TreeEntry {
@@ -209,14 +244,109 @@ export function createGithubConnector(
       );
       branch = info.default_branch;
     }
-    const commit = await getJson<{ sha: string; commit: { tree: { sha: string } } }>(
-      http,
-      ctx,
-      `${base}/commits/${encodeURIComponent(branch)}`,
-      repo,
-      `The branch "${branch}" in ${slug(repo)}`,
+    const head = await headCommit(http, ctx, repo, branch, null);
+    if (head === "not_modified") throw new Error("unreachable: no ETag was sent");
+    return { repo, branch, ...head };
+  }
+
+  /** The branch head; "not_modified" when it still matches `etag`. */
+  async function headCommit(
+    http: HttpClient,
+    ctx: ConnectorContext,
+    repo: Repo,
+    branch: string,
+    etag: string | null,
+  ): Promise<"not_modified" | { commit: string; tree: string; etag: string | null }> {
+    const res = await http.request(
+      `${API}/repos/${repo.owner}/${repo.name}/commits/${encodeURIComponent(branch)}`,
+      { signal: ctx.signal, ...(etag ? { headers: { "if-none-match": etag } } : {}) },
     );
-    return { repo, branch, commit: commit.sha, tree: commit.commit.tree.sha };
+    if (res.status === 304) {
+      await res.body?.cancel();
+      return "not_modified";
+    }
+    if (!res.ok) throw await errorFor(res, repo, `The branch "${branch}" in ${slug(repo)}`);
+    const body = (await res.json()) as { sha: string; commit: { tree: { sha: string } } };
+    return { commit: body.sha, tree: body.commit.tree.sha, etag: res.headers.get("etag") };
+  }
+
+  /** A whole recursive tree, or null when GitHub truncated it or it no longer exists. */
+  async function recursiveTree(
+    http: HttpClient,
+    ctx: ConnectorContext,
+    repo: Repo,
+    sha: string,
+  ): Promise<TreeEntry[] | null> {
+    const res = await http.request(
+      `${API}/repos/${repo.owner}/${repo.name}/git/trees/${sha}?recursive=1`,
+      { signal: ctx.signal },
+    );
+    if (res.status === 404 || res.status === 422) {
+      await res.body?.cancel();
+      return null;
+    }
+    if (!res.ok) throw await errorFor(res, repo, `The repository ${slug(repo)}`);
+    const body = (await res.json()) as { tree: TreeEntry[]; truncated: boolean };
+    return body.truncated ? null : body.tree;
+  }
+
+  /** Indexable files of a tree by path, with the same rules as the full listing. */
+  function refsOf(repo: Repo, branch: string, tree: TreeEntry[]) {
+    const out = new Map<string, SourceDocumentRef>();
+    for (const e of tree) {
+      const ref = toRef(repo, branch, e);
+      if (ref) out.set(ref.path, ref);
+    }
+    return out;
+  }
+
+  /**
+   * Changes between two commits from the compare API, or null when it cannot be trusted:
+   * the base is gone, history was rewritten (not strictly ahead), or the file list may be
+   * cut at its cap. `head` gives exact file modes and sizes when its tree is known.
+   */
+  async function compareChanges(
+    http: HttpClient,
+    ctx: ConnectorContext,
+    repo: Repo,
+    branch: string,
+    from: string,
+    to: string,
+    head: Map<string, SourceDocumentRef> | null,
+  ): Promise<{ upserts: SourceDocumentRef[]; deletes: string[] } | null> {
+    const res = await http.request(
+      `${API}/repos/${repo.owner}/${repo.name}/compare/${from}...${to}?per_page=1`,
+      { signal: ctx.signal },
+    );
+    if (res.status === 404 || res.status === 422) {
+      await res.body?.cancel();
+      return null;
+    }
+    if (!res.ok) throw await errorFor(res, repo, `The repository ${slug(repo)}`);
+    const body = (await res.json()) as { status: string; files?: CompareFile[] };
+    const files = body.files ?? [];
+    if (body.status !== "ahead" && body.status !== "identical") return null;
+    if (files.length >= COMPARE_FILE_CAP) return null;
+    const upserts: SourceDocumentRef[] = [];
+    const deletes: string[] = [];
+    for (const f of files) {
+      if (f.status === "unchanged") continue;
+      if (f.status === "removed") {
+        deletes.push(f.filename);
+        continue;
+      }
+      if (f.status === "renamed" && f.previous_filename) deletes.push(f.previous_filename);
+      const ref = head
+        ? head.get(f.filename)
+        : f.sha
+          ? toRef(repo, branch, { path: f.filename, mode: "100644", type: "blob", sha: f.sha })
+          : null;
+      // Not an indexable file at the head (symlink, submodule, ignored path): make sure an
+      // earlier version is gone, as the full listing would leave it out.
+      if (ref) upserts.push(ref);
+      else deletes.push(f.filename);
+    }
+    return { upserts, deletes };
   }
 
   function toRef(repo: Repo, branch: string, e: TreeEntry): SourceDocumentRef | null {
@@ -375,24 +505,88 @@ export function createGithubConnector(
       const http = client(ctx);
       const repo = repoOf(ctx);
       const state = cursor as GithubCursor | null;
+      const deltaCursor = (c: Pick<GithubCursor, "branch" | "commit" | "tree" | "etag">) =>
+        ({
+          branch: c.branch,
+          commit: c.commit,
+          tree: c.tree ?? null,
+          etag: c.etag ?? null,
+        }) satisfies GithubDelta;
       if (!state) {
         const head = await resolveHead(http, ctx);
         const { docs, queue } = await listTree(http, ctx, repo, head.branch, head.tree, "");
+        const at = { branch: head.branch, commit: head.commit, tree: head.tree, etag: head.etag };
         return {
           documents: docs,
-          cursor: queue.length
-            ? ({ branch: head.branch, commit: head.commit, queue } satisfies GithubCursor)
-            : null,
+          cursor: queue.length ? ({ ...at, queue } satisfies GithubCursor) : null,
+          deltaCursor: deltaCursor(at),
         };
       }
       const [next, ...rest] = state.queue;
-      if (!next) return { documents: [], cursor: null };
+      if (!next) return { documents: [], cursor: null, deltaCursor: deltaCursor(state) };
       const { docs, queue } = await listTree(http, ctx, repo, state.branch, next.sha, next.prefix);
       const remaining = [...queue, ...rest];
       return {
         documents: docs,
         cursor: remaining.length ? { ...state, queue: remaining } : null,
+        deltaCursor: deltaCursor(state),
       };
+    },
+
+    async listChanges(ctx, since): Promise<ChangesPage | DeltaUnavailable> {
+      const http = client(ctx);
+      const repo = repoOf(ctx);
+      const base = since.cursor as Partial<GithubDelta> | null;
+      if (!base?.commit || !base.branch) return { unavailable: "no base commit recorded" };
+      const configured = stringSetting(ctx.config, "ref") ?? repo.refHint;
+      const branch = configured ?? base.branch;
+      let head: Awaited<ReturnType<typeof headCommit>>;
+      try {
+        head = await headCommit(http, ctx, repo, branch, base.etag ?? null);
+      } catch (error) {
+        // The default branch was renamed or deleted: the full sync resolves the new one.
+        if (!configured && error instanceof ConnectorError && error.kind === "not_found") {
+          return { unavailable: `branch ${branch} not found` };
+        }
+        throw error;
+      }
+      const at: GithubDelta =
+        head === "not_modified"
+          ? { branch, commit: base.commit, tree: base.tree ?? null, etag: base.etag ?? null }
+          : { branch, commit: head.commit, tree: head.tree, etag: head.etag };
+      const done = (upserts: SourceDocumentRef[], deletes: string[]): ChangesPage => ({
+        upserts,
+        deletes,
+        cursor: null,
+        deltaCursor: at,
+        complete: true,
+      });
+      if (at.commit === base.commit) return done([], []);
+
+      const after = at.tree ? await recursiveTree(http, ctx, repo, at.tree) : null;
+      const before = after && base.tree ? await recursiveTree(http, ctx, repo, base.tree) : null;
+      const headRefs = after ? refsOf(repo, branch, after) : null;
+      if (headRefs && before) {
+        const old = refsOf(repo, branch, before);
+        const upserts = [...headRefs.values()].filter(
+          (r) => old.get(r.path)?.version !== r.version,
+        );
+        const deletes = [...old.keys()].filter((p) => !headRefs.has(p));
+        return done(upserts, deletes);
+      }
+      const compared = await compareChanges(
+        http,
+        ctx,
+        repo,
+        branch,
+        base.commit,
+        at.commit,
+        headRefs,
+      );
+      if (!compared) {
+        return { unavailable: `cannot diff ${base.commit.slice(0, 7)}..${at.commit.slice(0, 7)}` };
+      }
+      return done(compared.upserts, compared.deletes);
     },
 
     async fetch(ctx, ref) {
@@ -401,7 +595,7 @@ export function createGithubConnector(
 
     async *fetchMany(ctx, refs) {
       const http = client(ctx);
-      if (refs.length >= TARBALL_THRESHOLD) {
+      if (refs.length >= (options.tarballThreshold ?? TARBALL_THRESHOLD)) {
         yield* fetchTarball(http, ctx, refs);
         return;
       }

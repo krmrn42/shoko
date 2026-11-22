@@ -28,6 +28,10 @@ Issues, with their description, up to 500 comments, and a header with type, stat
 
 Attachments and images. Comments after the first 500 on an issue. Anything the account cannot read.
 
+## How syncing works
+
+Once a day Shoko reads every issue in the selected projects. Hourly and every-5-minutes libraries also ask Jira in between for issues updated since the last sync, in the time zone of the account's Jira profile. That picks up new and edited issues, new comments, and issues moved between projects or out of the selected ones. Jira does not report deleted issues, so a deleted issue, or one the account can no longer see, stays searchable until the next daily full sync, within a day. See [Sync and limits](/docs/sync-and-limits).
+
 ## Permissions
 
 Anyone you grant this library to can search every issue Shoko indexed, including issues in projects they cannot open in Jira. See [Teams and access](/docs/teams-and-access).

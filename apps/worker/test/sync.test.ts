@@ -253,7 +253,7 @@ describe("sync engine", () => {
     });
 
     // A second run, also in slices: nothing changed, so it only sees and skips.
-    const again = await syncToEnd(deps, req(lib));
+    const again = await syncToEnd(deps, req(lib, { full: true }));
     expect(again.length).toBeGreaterThan(1);
     const second = (await runs(lib.id)).find((r) => r.id !== run!.id)!;
     expect(second).toMatchObject({
@@ -353,7 +353,7 @@ describe("sync engine", () => {
     source.put("b", "B".repeat(5), "v2");
     source.put("c", "c".repeat(12));
     source.put("e", "E".repeat(12), "v2");
-    const outcome = await runSyncSlice(deps, req(lib));
+    const outcome = await runSyncSlice(deps, req(lib, { full: true }));
     expect(outcome.outcome).toBe("succeeded");
 
     // The deletion and the shrinking update are applied; e keeps its indexed version.
@@ -551,7 +551,7 @@ describe("sync engine", () => {
     const deps = engineDeps(db, source);
     await runSyncSlice(deps, req(lib));
     source.docs.clear();
-    expect(await runSyncSlice(deps, req(lib))).toMatchObject({
+    expect(await runSyncSlice(deps, req(lib, { full: true }))).toMatchObject({
       outcome: "failed",
       error: expect.stringMatching(/returned no documents/),
     });

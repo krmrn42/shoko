@@ -26,15 +26,22 @@
     {
       "idx": 3,
       "version": "7",
-      "when": 1795347123162,
-      "tag": "0003_security_review",
+      "when": 1795345646587,
+      "tag": "0003_incremental_sync",
       "breakpoints": true
     },
     {
       "idx": 4,
       "version": "7",
-      "when": 1795347438016,
-      "tag": "0004_billing",
+      "when": 1795347784704,
+      "tag": "0004_security_review",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795347785236,
+      "tag": "0005_billing",
       "breakpoints": true
     }
   ]

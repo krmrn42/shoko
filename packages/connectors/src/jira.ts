@@ -3,13 +3,14 @@ import { atlassianSession, siteNotFound } from "./atlassian";
 import { ConnectorError } from "./errors";
 import type { HttpDeps } from "./http";
 import type {
+  ChangesPage,
   Connector,
   ConnectorContext,
   FetchResult,
   SourceDocument,
   SourceDocumentRef,
 } from "./index";
-import { chunks, keyList, metadataHeader, pathSegment } from "./util";
+import { chunks, DELTA_OVERLAP_MS, keyList, metadataHeader, pathSegment } from "./util";
 
 /**
  * Jira Cloud (D4): issues from `POST /rest/api/3/search/jql` (token pagination; the old
@@ -19,6 +20,11 @@ import { chunks, keyList, metadataHeader, pathSegment } from "./util";
  *
  * `sourceId` is the issue id (stable when an issue moves and its key changes), path
  * `PROJ/PROJ-123.md`, `version` the `updated` timestamp.
+ *
+ * Delta (D14a): `updated >= "<date>" ORDER BY updated ASC` across all projects (two calls
+ * when empty: `myself` for the time zone JQL dates are read in, then the search). Issues
+ * now outside `projectKeys` come back as removals. Deleted issues and lost access are not
+ * visible to a search, so only the daily full sync removes them.
  */
 const LIST_PAGE = 100;
 const FETCH_BATCH = 50;
@@ -73,6 +79,49 @@ export function buildJql(projectKeys: string[], ids?: string[]): string {
   return `${clauses.join(" AND ")} ORDER BY created ASC`;
 }
 
+/**
+ * A JQL date for `instant` in `timeZone`: "yyyy/MM/dd HH:mm". JQL compares dates in the
+ * searching user's profile time zone at minute precision, so the instant is rounded down
+ * to its minute, and one hour earlier is used when a daylight-saving change is near (a
+ * local time repeated by "fall back" could otherwise be read as the later instant).
+ * Throws RangeError for a time zone the runtime does not know.
+ */
+export function jqlTime(instant: Date, timeZone: string): string {
+  const fmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const local = (d: Date) => {
+    const p = Object.fromEntries(fmt.formatToParts(d).map((x) => [x.type, x.value]));
+    return { text: `${p.year}/${p.month}/${p.day} ${p.hour}:${p.minute}`, p };
+  };
+  const offset = (d: Date) => {
+    const { p } = local(d);
+    const asUtc = Date.UTC(+p.year!, +p.month! - 1, +p.day!, +p.hour!, +p.minute!);
+    return Math.round((asUtc - Math.floor(d.getTime() / 60_000) * 60_000) / 60_000);
+  };
+  const hour = 60 * 60_000;
+  const nearChange =
+    offset(new Date(instant.getTime() - hour)) !== offset(new Date(instant.getTime() + hour));
+  return local(nearChange ? new Date(instant.getTime() - hour) : instant).text;
+}
+
+/** Relative JQL time ("-15m"): minutes before the server's now, rounded up. */
+export function jqlMinutesAgo(instant: Date, now: number): string {
+  return `-${Math.max(1, Math.ceil((now - instant.getTime()) / 60_000))}m`;
+}
+
+interface JiraDeltaCursor extends Record<string, unknown> {
+  /** Fixed for the whole delta so `nextPageToken` stays valid. */
+  jql: string;
+  next: string | null;
+}
+
 const name = (v: unknown) =>
   (v as { name?: string; displayName?: string } | null)?.displayName ??
   (v as { name?: string } | null)?.name ??
@@ -81,6 +130,7 @@ const name = (v: unknown) =>
 export function createJiraConnector(options: HttpDeps = {}): Connector {
   const session = (ctx: ConnectorContext) => atlassianSession(ctx, "Jira", options);
   const projectKeys = (ctx: ConnectorContext) => keyList(ctx.config, "projectKeys", "project");
+  const now = options.now ?? Date.now;
 
   function toRef(site: string, issue: Issue): SourceDocumentRef {
     const project = issue.fields.project?.key ?? issue.key.split("-")[0]!;
@@ -219,6 +269,52 @@ export function createJiraConnector(options: HttpDeps = {}): Connector {
           result.nextPageToken && result.isLast !== true
             ? ({ next: result.nextPageToken } satisfies JiraCursor)
             : null,
+      };
+    },
+
+    async listChanges(ctx, since, cursor): Promise<ChangesPage> {
+      const s = session(ctx);
+      const keys = projectKeys(ctx);
+      let state = cursor as JiraDeltaCursor | null;
+      if (!state) {
+        // JQL dates are read in the searching user's time zone (their Jira profile, else the
+        // site's), so ask for it every time rather than trust a stored one.
+        const me = await s.get<{ timeZone?: string }>("/rest/api/3/myself", ctx);
+        if (!me) throw siteNotFound(s.site, "Jira");
+        const from = new Date(since.lastSyncStartedAt.getTime() - DELTA_OVERLAP_MS);
+        let when: string;
+        try {
+          when = me.timeZone ? `"${jqlTime(from, me.timeZone)}"` : jqlMinutesAgo(from, now());
+        } catch {
+          when = jqlMinutesAgo(from, now()); // a zone this runtime does not know
+        }
+        // All projects, so an issue moved out of the library's projects can be removed.
+        // The date clause bounds the query, as the search endpoint requires.
+        state = { jql: `updated >= ${when} ORDER BY updated ASC`, next: null };
+      }
+      const body: Record<string, unknown> = {
+        jql: state.jql,
+        fields: ["summary", "updated", "project"],
+        maxResults: LIST_PAGE,
+      };
+      if (state.next) body.nextPageToken = state.next;
+      const result = await search(ctx, s, body);
+      const upserts: SourceDocumentRef[] = [];
+      const deletes: string[] = [];
+      for (const issue of result.issues) {
+        const project = (issue.fields.project?.key ?? issue.key.split("-")[0] ?? "").toUpperCase();
+        if (keys.length && !keys.includes(project)) deletes.push(issue.id);
+        else upserts.push(toRef(s.site, issue));
+      }
+      return {
+        upserts,
+        deletes,
+        cursor:
+          result.nextPageToken && result.isLast !== true
+            ? ({ jql: state.jql, next: result.nextPageToken } satisfies JiraDeltaCursor)
+            : null,
+        // Jira has no feed of deleted issues for API tokens; only the full sync sees them.
+        complete: false,
       };
     },
 

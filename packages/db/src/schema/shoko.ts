@@ -85,6 +85,11 @@ export const syncRunStatus = pgEnum("sync_run_status", [
   "cancelled",
 ]);
 export const syncTrigger = pgEnum("sync_trigger", ["initial", "scheduled", "manual"]);
+/**
+ * D14a: a full sync lists the whole source and deletes what it did not see; a delta asks
+ * the source only for what changed since the last successful sync.
+ */
+export const syncKind = pgEnum("sync_kind", ["full", "delta"]);
 export const plan = pgEnum("plan", ["free", "paid"]);
 export const subscriptionState = pgEnum("subscription_state", [
   "active",
@@ -238,6 +243,16 @@ export const libraries = pgTable(
     embeddingDimensions: integer("embedding_dimensions").notNull().default(512),
     nextSyncAt: timestamp("next_sync_at", { withTimezone: true }),
     lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    /**
+     * D14a: when the last successful full sync started. Null forces the next sync to be
+     * full (never fully synced, or a full re-sync was requested).
+     */
+    lastFullSyncAt: timestamp("last_full_sync_at", { withTimezone: true }),
+    /**
+     * D14a: where the next delta starts, written by the worker after each successful sync.
+     * Shape owned by apps/worker (sync engine); null means the next sync must be full.
+     */
+    deltaState: jsonb("delta_state").$type<Record<string, unknown>>(),
     lastError: text("last_error"),
     /** Lease so overlapping syncs cannot run even after queue retries (hosting doc 3.5). */
     lockedUntil: timestamp("locked_until", { withTimezone: true }),
@@ -342,6 +357,8 @@ export const syncRuns = pgTable(
     organizationId: orgId(),
     libraryId: text("library_id").notNull(),
     trigger: syncTrigger("trigger").notNull(),
+    /** D14a: full listing with deletions, or changes only. Decided by the first slice. */
+    kind: syncKind("kind").notNull().default("full"),
     status: syncRunStatus("status").notNull().default("queued"),
     cursor: jsonb("cursor").$type<SyncCursor>(),
     /** Number of resumable slices run so far (D14). */

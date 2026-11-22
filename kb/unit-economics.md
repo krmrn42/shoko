@@ -105,3 +105,54 @@ The $16 turbopuffer minimum [P 4] plus about $2 of other idle cost (`spend.md`) 
 - Incremental listing for paginated sources (list by `updated since` between daily full listings) cuts the hourly cost to roughly the GitHub column and makes live feasible: then live is about 31-45% margin, and $12 is defensible.
 - Voyage Batch API for first indexing (-33% on embedding) and keeping write batches near 3.2 MB (50% write discount) bring the one-time cost to about $9.
 - A first real turbopuffer invoice replaces assumption 11 (storage) and the "up to" prices with actual ones.
+
+## 2026-11-22: with deltas (D14a)
+
+Added after the incremental build (`build/incremental`). The analysis above is unchanged; this section replaces only its "no-change syncs" line for hourly and live libraries. Each library now gets one full sync a day (the old cost, 30 a month) and a delta at every other sync: 690 a month hourly, 8,610 live.
+
+### Inputs for a delta
+
+| # | Input | Value | Tag and source |
+|---|---|---|---|
+| D1 | Source requests for an empty delta | GitHub 1 (a conditional `commits/{branch}`; a 304 with Shoko's token does not count against GitHub's limit), Linear 1, Confluence 1, Jira 2 (`myself` for the time zone, then the search), Notion 2 (live pages, then the trash) | [M] connector tests with recorded HTTP (`packages/connectors/test/*-delta.test.ts`) assert the request count; GitHub also live, see D4 |
+| D2 | Worker time of the engine around an empty delta (lease, run row, limits, decision, checkpoint, release) | 15-17 ms (four runs) | [M] `apps/worker/test/delta.test.ts`, local Postgres, fake connector, in-memory index |
+| D3 | Engine time for a delta of 50 changed documents out of 1,000 (diff, manifest, index writes in memory) | 31-33 ms (four runs), one change-list request, 50 fetches | [M] same test; excludes source fetch latency and embedding |
+| D4 | GitHub live: `chalk/chalk` delta v5.6.2 → v6.0.0 (17 modified, 2 added, 1 deleted) | 5 requests (head, two trees, one tarball for the changed files; 13 changed, 2 added, 1 removed after ignore rules); an empty delta after it 1 request; manifest and index equal to a full sync of v6.0.0; 14 requests for the whole test | [M] `apps/worker/test/live-github-delta.test.ts` |
+| D5 | Wall time per source request, billed because Cloud Run bills CPU for the whole request | 0.3 s; Notion 0.35 s more for the connector's spacing | [A] typical API latency from us-central1; not measured against the real Linear, Jira, Confluence or Notion |
+| D6 | Engine time against Neon instead of local Postgres | 0.1 s (about 15 queries at a few ms each) | [A] D2 scaled for network round trips |
+| D7 | Worker seconds per empty delta (D5 × D1 + D6) | GitHub, Linear, Confluence 0.4 s; Jira 0.7 s; Notion 0.9 s | [A] from D1 [M], D5, D6 |
+| D8 | Cost per worker second (1 vCPU, 0.5 GiB) | $0.0000253 | [P] input 7 |
+
+A delta costs the same for a 10 MB library as for a 10 GB one; a full sync scales with size. Changed documents cost what they did before (fetch, embed, write: the churn line), because a full sync also fetched only changed documents.
+
+### Sync overhead per library-month
+
+| | Full syncs (30) per GB | Deltas, hourly (690) | Deltas, live (8,610) |
+|---|---|---|---|
+| GitHub | $0.01 | $0.01 | $0.09 |
+| Linear, Confluence | $0.75 | $0.01 | $0.09 |
+| Jira | $0.75 | $0.01 | $0.15 |
+| Notion | $0.75 | $0.02 | $0.20 |
+
+(Old model for comparison: hourly no-change syncs of a paginated source cost $18.20 per GB, and live could not finish.)
+
+### Cost per GB-month, central case, 1 GB library
+
+Other lines as in "Cost per GB-month" above: storage $1.00, churn hourly $1.40 / live $2.34, searches $0.03, Stripe hourly $0.59 / live $0.73.
+
+| | Hourly cost | Hourly margin at $8 | Live cost | Live margin at $12 |
+|---|---|---|---|---|
+| GitHub | $3.04 | 62% | $4.20 | 65% |
+| Linear, Confluence | $3.78 | 53% | $4.94 | 59% |
+| Jira | $3.78 | 53% | $5.00 | 58% |
+| Notion | $3.79 | 53% | $5.05 | 58% |
+
+Pessimistic case (storage $1.98, one-time $20.80 so churn hourly $2.50 / live $4.16, full syncs twice as slow, deltas three times as slow): Notion, the worst, costs $6.65 hourly (17% margin) and $9.00 live (25% margin); GitHub $5.14 hourly (36%) and $7.18 live (40%).
+
+### Verdict with deltas
+
+1. **Hourly $8 holds** for every source: about 53-62% central, 17% or better pessimistic.
+2. **Live (every 5 minutes) $12 holds** for every source: about 58-65% central, 25% or better pessimistic. A delta finishes in about a second, so live is also feasible, not just affordable.
+3. **Remaining risk: very small live libraries.** A delta costs $0.09-0.20 a month per library whatever its size, so a live library under about 10-20 MB earns less than its deltas cost. The $5 monthly minimum covers about 25-50 such libraries per organization. If many tiny live libraries appear, bill live libraries for at least 50 MB, or cap their number. Not built.
+
+Also note: GitHub's unauthenticated limit (60 requests an hour per IP) allows about five live public-repository libraries without `GITHUB_TOKEN`; with it, 304 answers are free.

@@ -1,7 +1,7 @@
 import { ConnectorError } from "./errors";
 import { HttpClient, readJson, unexpectedStatus, type HttpDeps } from "./http";
-import type { Connector, ConnectorContext, SourceDocumentRef } from "./index";
-import { metadataHeader, pathSegment, requireCredential } from "./util";
+import type { ChangesPage, Connector, ConnectorContext, SourceDocumentRef } from "./index";
+import { DELTA_OVERLAP_MS, metadataHeader, pathSegment, requireCredential } from "./util";
 
 /**
  * Notion (D4) with an internal integration secret. Every page the integration can reach
@@ -11,6 +11,11 @@ import { metadataHeader, pathSegment, requireCredential } from "./util";
  *
  * Paths follow the page hierarchy: `Parent/Child/Title 1a2b3c4d5e6f.md`, the leaf carrying
  * the last 12 hex digits of the page id so two pages with the same title never collide.
+ *
+ * Delta (D14a): two searches, newest `last_edited_time` first, each read until a page older
+ * than the last sync start minus DELTA_OVERLAP_MS (which also covers the minute-rounded
+ * timestamps and the search index lagging behind edits): live pages (changes), then
+ * `in_trash` pages (removals). Empty: two requests.
  */
 const API = "https://api.notion.com/v1";
 export const NOTION_VERSION = "2026-03-11";
@@ -18,6 +23,12 @@ const MAX_DEPTH = 12;
 
 interface NotionCursor extends Record<string, unknown> {
   next: string;
+}
+
+/** Delta: live pages edited since the cutoff, then pages moved to the trash since then. */
+interface NotionDeltaCursor extends Record<string, unknown> {
+  phase: "live" | "trash";
+  next: string | null;
 }
 
 type Parent =
@@ -269,6 +280,71 @@ export function createNotionConnector(
           data.has_more && data.next_cursor
             ? ({ next: data.next_cursor } satisfies NotionCursor)
             : null,
+      };
+    },
+
+    async listChanges(ctx, since, cursor): Promise<ChangesPage> {
+      const state: NotionDeltaCursor = (cursor as NotionDeltaCursor | null) ?? {
+        phase: "live",
+        next: null,
+      };
+      const cutoff = since.lastSyncStartedAt.getTime() - DELTA_OVERLAP_MS;
+      const body: Record<string, unknown> = {
+        filter: {
+          property: "object",
+          value: "page",
+          ...(state.phase === "trash" ? { in_trash: true } : {}),
+        },
+        sort: { timestamp: "last_edited_time", direction: "descending" },
+        page_size: 100,
+      };
+      if (state.next) body.start_cursor = state.next;
+      const { data } = await call<{
+        results: Page[];
+        has_more: boolean;
+        next_cursor: string | null;
+      }>(ctx, "/search", { method: "POST", body });
+      if (!data)
+        throw new ConnectorError("unavailable", "Notion search failed. Shoko will try again.");
+
+      const upserts: SourceDocumentRef[] = [];
+      const deletes: string[] = [];
+      let reachedCutoff = false;
+      for (const p of data.results) {
+        if (p.object !== "page") continue;
+        // Newest first: the rest is older than the last sync (minus the overlap).
+        if (Date.parse(p.last_edited_time) < cutoff) {
+          reachedCutoff = true;
+          break;
+        }
+        if (state.phase === "trash" || p.in_trash || p.is_archived || p.archived) {
+          deletes.push(p.id);
+          continue;
+        }
+        pages.set(p.id, p);
+        nodes.set(`page:${p.id}`, { title: pageTitle(p), parent: p.parent });
+        upserts.push({
+          sourceId: p.id,
+          path: await pathFor(ctx, p),
+          title: pageTitle(p),
+          url: p.url,
+          version: p.last_edited_time,
+          updatedAt: new Date(p.last_edited_time),
+        });
+      }
+      let next: NotionDeltaCursor | null = null;
+      if (!reachedCutoff && data.has_more && data.next_cursor) {
+        next = { phase: state.phase, next: data.next_cursor };
+      } else if (state.phase === "live") {
+        next = { phase: "trash", next: null };
+      }
+      return {
+        upserts,
+        deletes,
+        cursor: next,
+        // Trash is listed; pages unshared from the integration, deleted permanently, or
+        // whose edit did not move `last_edited_time` are left to the daily full sync.
+        complete: false,
       };
     },
 

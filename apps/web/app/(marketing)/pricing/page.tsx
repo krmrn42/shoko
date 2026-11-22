@@ -33,6 +33,10 @@ const faqs: { q: string; a: string }[] = [
     a: "Yes. Set a monthly spending limit in Billing ($50 to start). When the projected bill reaches it, new content stops being indexed and what is indexed stays searchable.",
   },
   {
+    q: "What does a faster sync pick up?",
+    a: "Every library gets one full sync a day. Hourly and every-5-minutes libraries also ask the source for what changed since the last sync, which brings in new and edited documents quickly. From GitHub, deleted files go at the next sync too. Other sources do not always report deletions, so a deleted page or issue can stay searchable for up to a day, until the daily full sync.",
+  },
+  {
     q: "What happens at the free limit?",
     a: `The free plan holds ${pricing.freeMegabytes} MB in ${pricing.freeLibraries} libraries with daily sync. When it is full, Shoko indexes what fits and stops; new and changed content is not indexed until there is room. What is already indexed stays searchable.`,
   },

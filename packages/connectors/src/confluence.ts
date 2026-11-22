@@ -3,6 +3,7 @@ import { atlassianSession, siteNotFound, type AtlassianSession } from "./atlassi
 import { ConnectorError } from "./errors";
 import type { HttpDeps } from "./http";
 import type {
+  ChangesPage,
   Connector,
   ConnectorContext,
   FetchResult,
@@ -10,7 +11,7 @@ import type {
   SourceDocumentRef,
 } from "./index";
 import { storageToMarkdown } from "./storage-html";
-import { chunks, keyList, metadataHeader, pathSegment } from "./util";
+import { chunks, DELTA_OVERLAP_MS, keyList, metadataHeader, pathSegment } from "./util";
 
 /**
  * Confluence Cloud (D4) through the v2 REST API. One listing page is one space: all its
@@ -22,6 +23,15 @@ import { chunks, keyList, metadataHeader, pathSegment } from "./util";
  * `sourceId` is the page id, `version` the page version number. Page titles are unique per
  * space in Confluence; if two still map to one path (folders, sanitised characters), the
  * later page id gets its id appended.
+ *
+ * Delta (D14a): `GET /wiki/api/v2/pages?space-id=...&status=current,archived,trashed
+ * &sort=-modified-date`, newest first, read until a page older than the last sync start
+ * minus DELTA_OVERLAP_MS (one request when nothing changed; the space ids come from the
+ * last full sync). Timestamps are absolute (`version.createdAt`), so no time-zone trap, as
+ * CQL `lastmodified` would have. Archived or trashed pages are removals. A changed page's
+ * path is rebuilt from its ancestors (one request per ancestor not in the page); pages
+ * whose parent was renamed or moved, and the rare title collision that the full listing
+ * disambiguates with the page id, keep their old path until the daily full sync.
  */
 const PAGE_LIMIT = 250;
 const FETCH_BATCH = 50;
@@ -35,6 +45,17 @@ interface Space {
 interface ConfluenceCursor extends Record<string, unknown> {
   spaces: Space[];
   index: number;
+}
+
+/** v2 `GET /pages` takes at most this many `space-id` values. */
+const SPACE_IDS_PER_REQUEST = 100;
+
+interface ConfluenceDeltaCursor extends Record<string, unknown> {
+  spaces: Space[];
+  /** Index of the group of SPACE_IDS_PER_REQUEST spaces being read. */
+  group: number;
+  /** The `_links.next` of the page being read, or null for the group's first page. */
+  next: string | null;
 }
 
 interface PageMeta {
@@ -113,6 +134,54 @@ export function createConfluenceConnector(options: HttpDeps = {}): Connector {
     return cache.get(id)!;
   }
 
+  /** Path segments of a page's ancestors (pages and folders). */
+  function ancestry(
+    s: AtlassianSession,
+    ctx: ConnectorContext,
+    pageById: (id: string) => Promise<PageMeta | undefined>,
+    folders: Map<string, { title: string; parentId: string | null } | null>,
+  ) {
+    return async (page: PageMeta): Promise<string[]> => {
+      const out: string[] = [];
+      let parentId = page.parentId ?? null;
+      let parentType = page.parentType ?? "page";
+      for (let depth = 0; parentId && depth < 30; depth++) {
+        if (parentType === "folder") {
+          const folder = await folderTitle(s, ctx, parentId, folders);
+          if (!folder) break;
+          out.unshift(pathSegment(folder.title));
+          const parentPage = folder.parentId ? await pageById(folder.parentId) : undefined;
+          parentId = folder.parentId;
+          parentType = parentPage ? "page" : "folder";
+          continue;
+        }
+        const parent = await pageById(parentId);
+        if (!parent) break;
+        out.unshift(pathSegment(parent.title));
+        parentId = parent.parentId ?? null;
+        parentType = parent.parentType ?? "page";
+      }
+      return out;
+    };
+  }
+
+  function toRef(s: AtlassianSession, page: PageMeta, path: string): SourceDocumentRef {
+    return {
+      sourceId: page.id,
+      path,
+      title: page.title,
+      url: page._links?.webui
+        ? `${s.site}/wiki${page._links.webui}`
+        : `${s.site}/wiki/pages/viewpage.action?pageId=${page.id}`,
+      ...(page.version
+        ? {
+            version: String(page.version.number),
+            ...(page.version.createdAt ? { updatedAt: new Date(page.version.createdAt) } : {}),
+          }
+        : {}),
+    };
+  }
+
   async function listSpace(s: AtlassianSession, ctx: ConnectorContext, space: Space) {
     const pages = await all<PageMeta>(
       s,
@@ -122,28 +191,7 @@ export function createConfluenceConnector(options: HttpDeps = {}): Connector {
     spaceKeyById.set(space.id, space.key);
     const byId = new Map(pages.map((p) => [p.id, p]));
     const folders = new Map<string, { title: string; parentId: string | null } | null>();
-    const ancestorsOf = async (page: PageMeta): Promise<string[]> => {
-      const out: string[] = [];
-      let parentId = page.parentId ?? null;
-      let parentType = page.parentType ?? "page";
-      for (let depth = 0; parentId && depth < 30; depth++) {
-        if (parentType === "folder") {
-          const folder = await folderTitle(s, ctx, parentId, folders);
-          if (!folder) break;
-          out.unshift(pathSegment(folder.title));
-          const parentPage = folder.parentId ? byId.get(folder.parentId) : undefined;
-          parentId = folder.parentId;
-          parentType = parentPage ? "page" : "folder";
-          continue;
-        }
-        const parent = byId.get(parentId);
-        if (!parent) break;
-        out.unshift(pathSegment(parent.title));
-        parentId = parent.parentId ?? null;
-        parentType = parent.parentType ?? "page";
-      }
-      return out;
-    };
+    const ancestorsOf = ancestry(s, ctx, async (id) => byId.get(id), folders);
 
     const refs: SourceDocumentRef[] = [];
     const used = new Set<string>();
@@ -154,20 +202,7 @@ export function createConfluenceConnector(options: HttpDeps = {}): Connector {
       let path = `${dir}/${pathSegment(page.title)}.md`;
       if (used.has(path.toLowerCase())) path = `${dir}/${pathSegment(page.title)} ${page.id}.md`;
       used.add(path.toLowerCase());
-      refs.push({
-        sourceId: page.id,
-        path,
-        title: page.title,
-        url: page._links?.webui
-          ? `${s.site}/wiki${page._links.webui}`
-          : `${s.site}/wiki/pages/viewpage.action?pageId=${page.id}`,
-        ...(page.version
-          ? {
-              version: String(page.version.number),
-              ...(page.version.createdAt ? { updatedAt: new Date(page.version.createdAt) } : {}),
-            }
-          : {}),
-      });
+      refs.push(toRef(s, page, path));
     }
     return refs;
   }
@@ -240,12 +275,79 @@ export function createConfluenceConnector(options: HttpDeps = {}): Connector {
         spaces: await resolveSpaces(s, ctx),
         index: 0,
       };
+      const deltaCursor = { spaces: state.spaces };
       const space = state.spaces[state.index];
-      if (!space) return { documents: [], cursor: null };
+      if (!space) return { documents: [], cursor: null, deltaCursor };
       const documents = await listSpace(s, ctx, space);
       const next =
         state.index + 1 < state.spaces.length ? { ...state, index: state.index + 1 } : null;
-      return { documents, cursor: next };
+      return { documents, cursor: next, deltaCursor };
+    },
+
+    async listChanges(ctx, since, cursor): Promise<ChangesPage> {
+      const s = session(ctx);
+      const stored = (since.cursor as { spaces?: Space[] } | null)?.spaces;
+      const state: ConfluenceDeltaCursor = (cursor as ConfluenceDeltaCursor | null) ?? {
+        spaces: stored?.length ? stored : await resolveSpaces(s, ctx),
+        group: 0,
+        next: null,
+      };
+      for (const sp of state.spaces) spaceKeyById.set(sp.id, sp.key);
+      const groups = chunks(state.spaces, SPACE_IDS_PER_REQUEST);
+      const group = groups[state.group] ?? [];
+      const cutoff = since.lastSyncStartedAt.getTime() - DELTA_OVERLAP_MS;
+      const path =
+        state.next ??
+        `/wiki/api/v2/pages?space-id=${group.map((g) => g.id).join(",")}&status=current,archived,trashed&sort=-modified-date&limit=${PAGE_LIMIT}`;
+      const page = await s.get<Paged<PageMeta>>(path, ctx);
+      if (!page) throw siteNotFound(s.site, "Confluence");
+
+      const cache = new Map<string, PageMeta | null>(page.results.map((p) => [p.id, p]));
+      const pageById = async (id: string) => {
+        if (!cache.has(id)) {
+          cache.set(id, await s.get<PageMeta>(`/wiki/api/v2/pages/${encodeURIComponent(id)}`, ctx));
+        }
+        const p = cache.get(id);
+        return p && p.status !== "trashed" && p.status !== "deleted" ? p : undefined;
+      };
+      const ancestorsOf = ancestry(s, ctx, pageById, new Map());
+      const upserts: SourceDocumentRef[] = [];
+      const deletes: string[] = [];
+      let reachedCutoff = false;
+      for (const p of page.results) {
+        const modified = Date.parse(p.version?.createdAt ?? "");
+        // Newest first: everything after the first page older than the cutoff is older.
+        if (Number.isFinite(modified) && modified < cutoff) {
+          reachedCutoff = true;
+          break;
+        }
+        if (p.status && p.status !== "current") {
+          deletes.push(p.id);
+          continue;
+        }
+        const key = (p.spaceId && spaceKeyById.get(p.spaceId)) || group[0]?.key || "";
+        const dir = [pathSegment(key), ...(await ancestorsOf(p))].join("/");
+        upserts.push(toRef(s, p, `${dir}/${pathSegment(p.title)}.md`));
+      }
+      const nextLink = page._links?.next;
+      let next: ConfluenceDeltaCursor | null = null;
+      if (!reachedCutoff && nextLink) {
+        next = {
+          ...state,
+          next: nextLink.startsWith("/wiki/") ? nextLink : `/wiki${nextLink}`,
+        };
+      } else if (state.group + 1 < groups.length) {
+        next = { ...state, group: state.group + 1, next: null };
+      }
+      return {
+        upserts,
+        deletes,
+        cursor: next,
+        deltaCursor: { spaces: state.spaces },
+        // Trash and archive show up only when they count as a modification; permanent
+        // deletion, moves to an unselected space and lost access never do.
+        complete: false,
+      };
     },
 
     async fetch(ctx, ref) {

@@ -1,6 +1,13 @@
 import { ConnectorError } from "./errors";
 
 /**
+ * How far before `DeltaSince.lastSyncStartedAt` a time-based delta starts: covers clock skew
+ * between the worker and the source, minute-granular filters (JQL, CQL) and search indexes
+ * that lag a few minutes behind edits (Notion, Confluence, Jira).
+ */
+export const DELTA_OVERLAP_MS = 10 * 60_000;
+
+/**
  * A title as one path segment: no slashes or control characters, whitespace collapsed,
  * at most 100 characters. Glob metacharacters are kept out so agents can glob on paths.
  */

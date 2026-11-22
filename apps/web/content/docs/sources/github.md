@@ -46,6 +46,10 @@ Issues, pull requests, discussions and wikis are not indexed.
 
 The library page shows how many files each sync skipped for size or content. Files skipped by their path are not counted.
 
+## How syncing works
+
+Each sync first asks GitHub whether the branch has a new commit. If not, nothing else happens. If it has, Shoko compares the files of the two commits and updates only what changed: new, edited, deleted, moved and renamed files, also after a force push. So at hourly and every-5-minutes syncs, deleted files leave search at the next sync. Once a day Shoko also reads the whole repository. See [Sync and limits](/docs/sync-and-limits).
+
 ## Permissions
 
 Anyone you grant this library to can search all of it. See [Teams and access](/docs/teams-and-access).
