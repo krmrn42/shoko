@@ -51,13 +51,27 @@ export interface TokenVerifierOptions {
   apiKeyPepper: string;
   /** Optional: verify against a remote JWKS instead of the database. */
   jwksUrl?: string;
-  /** How long database keys are cached. */
+  /** Database keys are re-read when older than this (default 1 minute). */
   keyCacheMs?: number;
+  /** Keys are re-read for an unknown `kid` when older than this (default 10 seconds). */
+  unknownKidReloadMs?: number;
   /** Better Auth's default grace period for rotated keys. */
   keyGracePeriodMs?: number;
 }
 
 const SIGNING_ALGS = ["EdDSA", "ES256", "ES512", "RS256", "PS256"];
+
+/** Default `keyCacheMs`: database signing keys are re-read at least this often. */
+export const KEY_CACHE_MS = 60_000;
+/** Default `unknownKidReloadMs`: the longest a newly minted signing key goes unrecognised. */
+export const UNKNOWN_KID_RELOAD_MS = 10_000;
+
+interface KeyCache {
+  keySet: ReturnType<typeof createLocalJWKSet>;
+  kids: Set<string>;
+  /** When the read that produced this set started. */
+  readAt: number;
+}
 
 /**
  * Consent and token can be stamped by different web instances; tolerate this much clock
@@ -68,42 +82,66 @@ const CONSENT_CLOCK_SKEW_S = 5;
 
 export function createTokenVerifier(opts: TokenVerifierOptions) {
   const { db } = opts;
-  const keyCacheMs = opts.keyCacheMs ?? 5 * 60_000;
+  const keyCacheMs = opts.keyCacheMs ?? KEY_CACHE_MS;
   const gracePeriodMs = opts.keyGracePeriodMs ?? 30 * 24 * 60 * 60_000;
   const audiences = [opts.resource.replace(/\/$/, ""), `${opts.resource.replace(/\/$/, "")}/`];
 
-  let cached:
-    { keySet: ReturnType<typeof createLocalJWKSet>; kids: Set<string>; at: number } | undefined;
-  let lastForcedReload = 0;
+  const unknownKidReloadMs = opts.unknownKidReloadMs ?? UNKNOWN_KID_RELOAD_MS;
   const remote = opts.jwksUrl ? createRemoteJWKSet(new URL(opts.jwksUrl)) : undefined;
 
-  async function loadKeys() {
-    const now = Date.now();
+  /**
+   * Database keys (second security review I-9). `readAt` is when the read that produced
+   * them started, so the set holds every key committed before that instant. Freshness is
+   * judged by `readAt` alone, never by who asked for a reload or when:
+   *
+   * - Schedule: a verification that finds the keys older than `keyCacheMs` (1 minute)
+   *   re-reads them, so expired or deleted keys stop verifying within a minute.
+   * - Unknown `kid` (a key minted or rotated by the web app since the last read): re-read
+   *   when the keys are older than `unknownKidReloadMs` (10 s). Garbage tokens therefore
+   *   cost at most one read per 10 s, and no amount of them can postpone a read: a key
+   *   committed at T verifies for every token presented from T + 10 s on.
+   * - Concurrent verifications share one read when it is recent enough for them, and a
+   *   slow read that finishes after a newer one never replaces it, so a key once seen is
+   *   not forgotten until a later read no longer returns it.
+   */
+  let cached: KeyCache | undefined;
+  let inflight: { startedAt: number; keys: Promise<KeyCache> } | undefined;
+
+  async function readKeys(startedAt: number): Promise<KeyCache> {
     const rows = await db.select().from(schema.jwkss);
     const keys: JWK[] = rows
-      .filter((r) => !r.expiresAt || r.expiresAt.getTime() + gracePeriodMs > now)
+      .filter((r) => !r.expiresAt || r.expiresAt.getTime() + gracePeriodMs > startedAt)
       .map((r) => ({
         ...(JSON.parse(r.publicKey) as JWK),
         kid: r.id,
         alg: r.alg ?? "EdDSA",
         ...(r.crv ? { crv: r.crv } : {}),
       }));
-    cached = {
+    const read: KeyCache = {
       keySet: createLocalJWKSet({ keys }),
       kids: new Set(keys.map((k) => k.kid!)),
-      at: now,
+      readAt: startedAt,
     };
+    if (!cached || cached.readAt <= read.readAt) cached = read;
     return cached;
   }
 
+  /** Keys read after `since`: the cache, a read in flight that started after it, or a new read. */
+  function keysReadAfter(since: number): Promise<KeyCache> {
+    if (cached && cached.readAt > since) return Promise.resolve(cached);
+    if (inflight && inflight.startedAt > since) return inflight.keys;
+    const startedAt = Date.now();
+    const keys = readKeys(startedAt).finally(() => {
+      if (inflight?.keys === keys) inflight = undefined;
+    });
+    inflight = { startedAt, keys };
+    return keys;
+  }
+
   async function keySetFor(kid: string | undefined) {
-    let current = cached && Date.now() - cached.at < keyCacheMs ? cached : await loadKeys();
-    // Unknown kid: the web app may have just minted or rotated a key. Reload at most
-    // every 10 seconds so garbage tokens cannot hammer the database.
-    if (kid && !current.kids.has(kid) && Date.now() - lastForcedReload > 10_000) {
-      lastForcedReload = Date.now();
-      current = await loadKeys();
-    }
+    const now = Date.now();
+    let current = await keysReadAfter(now - keyCacheMs);
+    if (kid && !current.kids.has(kid)) current = await keysReadAfter(now - unknownKidReloadMs);
     return current.keySet;
   }
 
