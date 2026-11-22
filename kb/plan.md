@@ -1,0 +1,26 @@
+# Plan
+
+Overall status: **NOT COMPLETE** — research finished, build starting.
+
+Labels: ✅ Done, 🚧 In progress, ❌ Not started.
+
+| # | Phase | Status | Notes |
+|---|---|---|---|
+| 0 | Research and decisions | ✅ Done | `research/`, `decisions.md` |
+| 1 | Foundation: monorepo, config, database schema, auth with orgs, design system, local dev, CI | ❌ Not started | Everything else builds on this |
+| 2 | Cloud bootstrap: GCP project, Terraform state, registry, service accounts, deploy identity, budget alert | ❌ Not started | Independent of phase 1 |
+| 3a | Search and ingestion: turbopuffer layer, chunking, embeddings, connectors, worker | ❌ Not started | After 1 |
+| 3b | MCP service: token and key verification, tools, OAuth metadata, client connect test | ❌ Not started | After 1; tools wired after 3a |
+| 3c | Dashboard: libraries, members, groups, agent identities, connect page | ❌ Not started | After 1 |
+| 3d | Marketing site, docs for humans and agents, legal pages | ❌ Not started | After 1 |
+| 4 | Billing: plans, limits, usage metering, Stripe | ❌ Not started | Runs without Stripe keys |
+| 5 | Deploy: images, Cloud Run services, tasks, scheduler, secrets | ❌ Not started | Needs a production database |
+| 6 | Verification: end-to-end test, security review, real MCP client connect | ❌ Not started | |
+| 7 | Domain, email, launch listings | ❌ Not started | Needs owner actions |
+
+Definition of ready to launch:
+
+1. A new person can sign up, add a public GitHub repo, connect Claude with one URL, and get a correct search result.
+2. A second person in the same organization without a grant cannot read that library; a person in another organization cannot either. Both are covered by automated tests.
+3. Idle monthly cost is under $20, measured.
+4. Docs, pricing, terms and privacy pages exist and match what the product does.

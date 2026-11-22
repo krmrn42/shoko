@@ -1,0 +1,57 @@
+# Decisions
+
+Each entry: the decision, then why. Research is in `research/`. Dated 2026-11-21 unless noted.
+
+## Product
+
+**D1. One promise: "Let your agent search your docs."** Register, add a library, give the agent one link. Everything else is secondary.
+
+**D2. A library is one connected data source.** Access is granted per library, read-only, nothing finer. Shoko does not mirror per-page permissions from the source; the docs must say so plainly.
+
+**D3. Agent tools:** `list_libraries`, `glob`, `grep` (regex, with line numbers), `search` (keyword, semantic or hybrid), `read` (a document by path, with a line range). All annotated read-only. Why: these mirror the tools coding agents already know how to use.
+
+**D4. Launch connectors, in order:** public GitHub repo by URL (no customer auth), private GitHub by pasted token, Linear by API key, Notion by pasted integration token, Jira and Confluence by Atlassian API token. OAuth apps and a GitHub App come after launch. Why: none of these needs an app registered with a vendor, so they can ship now; Atlassian OAuth apps also share one global rate-limit pool.
+
+**D5. Pricing:** per GB of extracted source text per month, multiplied only by sync frequency: daily $5, hourly $8, live $12. 100 MB free. $5 monthly minimum on paid. No seat pricing. Searches unmetered but rate-limited. Why: see `research/market-and-pricing.md`. "Live" ships as "every 5 minutes" until webhooks exist.
+
+**D6. Free-tier limits:** 100 MB total, daily sync only, 3 libraries. Per-file cap 1 MB of text; binary and vendored files skipped.
+
+## Architecture
+
+**D7. Monorepo, pnpm workspaces, TypeScript everywhere.** Three deployables: `web` (Next.js: marketing, docs, dashboard, OAuth authorization server), `mcp` (small Hono server), `worker` (ingestion). Shared packages for db, auth, search, connectors and tools. Why: the MCP endpoint must cold-start fast and must not wake the Next.js app.
+
+**D8. Hosting: Google Cloud Run, region us-central1, scale to zero, max 3 instances per service.** Infrastructure in Terraform, state in a GCS bucket, deploys by GitHub Actions through Workload Identity Federation.
+
+**D9. Database: Postgres through Drizzle ORM.** Neon free tier in production, Docker Postgres locally and in CI. Why: $0 idle; plain Postgres keeps the door open to Cloud SQL.
+
+**D10. Auth: Better Auth, self-hosted,** with its organization plugin (owner, admin, member, invitations), its OAuth provider for MCP clients (both dynamic client registration and Client ID Metadata Documents), and API keys (`shk_` prefix) for headless agents. Fallback if the OAuth provider fails against real clients: WorkOS AuthKit. Human sign-in at launch: email and password. Google and GitHub sign-in when the owner creates those OAuth apps.
+
+**D11. MCP endpoint: `POST https://mcp.stillshoko.com/mcp`, stateless Streamable HTTP, JSON responses.** The authorization server is `https://stillshoko.com`. Unauthenticated calls get 401 with `WWW-Authenticate` pointing at the protected-resource metadata. A library the caller may not read is a tool error, never a 403. Hostnames come from configuration so the same build runs on `*.run.app` URLs before the domain exists.
+
+**D12. Search backend: turbopuffer, one namespace per library,** named `lib_<libraryId>`. Documents are chunked; each chunk row carries path (glob-enabled and filterable), content (regex and BM25 enabled), a 512-dimension vector, title, url, chunk index, start and end line, document id, content hash, updated-at. Hybrid search is a multi-query fused with reciprocal rank. Grep re-runs the regex in the app over returned chunks to produce line numbers. Deleting a library deletes its namespace. Region: `gcp-us-central1`.
+
+**D13. Embeddings behind one interface, 512 dimensions.** Providers: Voyage `voyage-4-lite` (preferred, about $5.50 per GB), Vertex `gemini-embedding-001` (works with existing GCP credentials, about 7x the price), and a deterministic fake for tests. The provider is chosen by configuration and recorded per library, because switching means re-embedding.
+
+**D14. Ingestion: Cloud Tasks pushes to the private `worker` service.** Work is cut into resumable slices under 20 minutes with a cursor saved in Postgres. One Cloud Scheduler tick every 5 minutes enqueues libraries that are due. Locally, the web app calls the worker directly over HTTP. Every sync does a full id-diff so deletions are caught.
+
+**D15. Customer source tokens are encrypted with AES-256-GCM** using a key from Secret Manager, stored as ciphertext in Postgres, decrypted only in the worker. Why: near-zero cost; can move to KMS envelope encryption later without a schema change (the key id is stored with each ciphertext).
+
+**D16. Tenant isolation is enforced in one place:** a function that resolves "which library ids may this principal read" from groups and grants. Every MCP tool calls it; the turbopuffer namespace name is derived from a library id that passed that check, never from client input.
+
+**D17. Access model.** Principals are users and agent identities, both inside one organization. Groups hold principals. Grants link a group to a library. Owners and admins can read every library in the organization and manage everything; members read only what their groups grant. An OAuth-connected client acts as the user who approved it. An API key acts as its agent identity.
+
+**D18. Billing: Stripe, one usage meter (GB-days weighted by sync frequency), Checkout and the customer portal.** Built behind configuration so the product runs without Stripe keys (everyone is on the free tier until keys exist).
+
+**D19. Domain and TLS: open.** Options are Cloudflare free proxy in front of Cloud Run, or Cloud Run domain mappings. Decided when the domain is bought. Until then the product runs on `*.run.app` URLs.
+
+**D20. Email: Resend,** behind an interface with a console-logging fallback. Without a key, invitations work by copyable link and password reset is unavailable.
+
+## Brand
+
+**D21. Black and white only, no accent colour. IBM Plex Sans (and IBM Plex Mono for code).** Very few words. No hype words. Light and dark both supported, each strictly monochrome.
+
+**D22. Comparison point in messaging is AWS Bedrock Knowledge Bases,** not Kendra (closed to new customers in July 2026).
+
+## Budget
+
+**D23. Caps: $30 to launch, $20 a month while there are no visitors.** Expected idle run rate about $17.60: turbopuffer minimum $16, domain $1.25, GCP about $0.35. A GCP budget alert is set at $5. No paid analytics, status page or monitoring.
