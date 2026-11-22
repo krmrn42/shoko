@@ -327,6 +327,9 @@ importers:
       '@hono/node-server':
         specifier: 2.1.11
         version: 2.1.11(hono@4.13.20)
+      '@shoko/access':
+        specifier: workspace:*
+        version: link:../../packages/access
       '@shoko/billing':
         specifier: workspace:*
         version: link:../../packages/billing

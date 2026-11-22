@@ -1,5 +1,5 @@
-import { and, eq, ne, sql } from "drizzle-orm";
-import { parseRoles } from "@shoko/access";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { finishOrganizationDeletion, parseRoles } from "@shoko/access";
 import { schema } from "@shoko/db";
 import { audit } from "./audit";
 import { ActionError, ValidationError, type Actor, type DashboardContext } from "./context";
@@ -105,23 +105,78 @@ export async function switchOrganization(ctx: DashboardContext, organizationId: 
 }
 
 /**
- * Drop every library's index through the jobs API, then the organization (cascading its
- * rows). If any deletion cannot be queued, nothing is deleted and the error says so.
+ * Request an organization's deletion (security review H1). In one transaction the
+ * organization disappears for everyone: its libraries become `deleting` (invisible to
+ * agents), its members, invitations, OAuth connections and tokens go, and its agents are
+ * disabled with their keys revoked. The organization row stays until the worker has deleted
+ * every library's search namespace; then the worker (or the tick, which retries) removes it
+ * with `finishOrganizationDeletion`. An organization without libraries goes at once.
+ *
+ * A deletion job that cannot be queued is not an error here: the tick re-sends deletions
+ * that have not finished.
  */
-async function deleteOrganizationData(ctx: DashboardContext, organizationId: string) {
-  const libs = await ctx.db
-    .update(schema.libraries)
-    .set({ status: "deleting" })
-    .where(eq(schema.libraries.organizationId, organizationId))
-    .returning({ id: schema.libraries.id });
-  try {
-    for (const lib of libs) {
+async function requestOrganizationDeletion(ctx: DashboardContext, organizationId: string) {
+  const now = new Date();
+  const libs = await ctx.db.transaction(async (tx) => {
+    await tx
+      .insert(schema.organizationStates)
+      .values({
+        organizationId,
+        deletionRequestedAt: now,
+        deletionRequestedByUserId: ctx.actor.userId,
+      })
+      .onConflictDoUpdate({
+        target: schema.organizationStates.organizationId,
+        set: {
+          deletionRequestedAt: sql`coalesce(${schema.organizationStates.deletionRequestedAt}, excluded.deletion_requested_at)`,
+          deletionRequestedByUserId: ctx.actor.userId,
+        },
+      });
+    const marked = await tx
+      .update(schema.libraries)
+      .set({ status: "deleting" })
+      .where(eq(schema.libraries.organizationId, organizationId))
+      .returning({ id: schema.libraries.id });
+    await tx
+      .delete(schema.invitations)
+      .where(eq(schema.invitations.organizationId, organizationId));
+    await tx
+      .update(schema.agentApiKeys)
+      .set({ revokedAt: now })
+      .where(
+        and(
+          eq(schema.agentApiKeys.organizationId, organizationId),
+          isNull(schema.agentApiKeys.revokedAt),
+        ),
+      );
+    await tx
+      .update(schema.agentIdentities)
+      .set({ status: "disabled" })
+      .where(eq(schema.agentIdentities.organizationId, organizationId));
+    // OAuth connections are bound to the organization through Better Auth's referenceId.
+    await tx
+      .delete(schema.oauthAccessTokens)
+      .where(eq(schema.oauthAccessTokens.referenceId, organizationId));
+    await tx
+      .delete(schema.oauthRefreshTokens)
+      .where(eq(schema.oauthRefreshTokens.referenceId, organizationId));
+    await tx
+      .delete(schema.oauthConsents)
+      .where(eq(schema.oauthConsents.referenceId, organizationId));
+    await tx.delete(schema.members).where(eq(schema.members.organizationId, organizationId));
+    return marked;
+  });
+  await moveSessionsOff(ctx, organizationId);
+  if (libs.length === 0) {
+    await finishOrganizationDeletion(ctx.db, organizationId);
+    return 0;
+  }
+  for (const lib of libs) {
+    try {
       await ctx.jobs.enqueueLibraryDeletion({ organizationId, libraryId: lib.id });
+    } catch {
+      // The tick re-sends deletions that did not finish (apps/worker/src/tick.ts).
     }
-  } catch {
-    throw new ActionError(
-      "The libraries are hidden from agents, but their indexes could not be queued for deletion. Nothing else was deleted. Try again in a minute.",
-    );
   }
   return libs.length;
 }
@@ -137,7 +192,10 @@ export async function deleteOrganization(ctx: DashboardContext, confirmation: un
   if (String(confirmation ?? "").trim() !== org.name) {
     throw new ValidationError({ confirmation: "Type the organization name exactly." });
   }
-  const libraries = await deleteOrganizationData(ctx, orgId);
+  const [{ libraries } = { libraries: 0 }] = await ctx.db
+    .select({ libraries: sql<number>`count(*)::int` })
+    .from(schema.libraries)
+    .where(eq(schema.libraries.organizationId, orgId));
   // audit_log cascades from organizations, so this row disappears with the organization.
   // Kept for symmetry; a durable record needs a table outside the cascade (reported).
   await audit(
@@ -145,13 +203,9 @@ export async function deleteOrganization(ctx: DashboardContext, confirmation: un
     ctx.actor,
     "organization.delete",
     { type: "organization", id: orgId },
-    {
-      name: org.name,
-      libraries,
-    },
+    { name: org.name, libraries },
   );
-  await ctx.db.delete(schema.organizations).where(eq(schema.organizations.id, orgId));
-  await moveSessionsOff(ctx, orgId);
+  await requestOrganizationDeletion(ctx, orgId);
 }
 
 /** Point sessions that had `organizationId` active at the user's next organization. */
@@ -226,11 +280,10 @@ export async function deleteAccount(
     );
   }
   for (const org of plan.deletes) {
-    await deleteOrganizationData(
+    await requestOrganizationDeletion(
       { ...ctx, actor: { ...ctx.actor, organizationId: org.id } },
       org.id,
     );
-    await ctx.db.delete(schema.organizations).where(eq(schema.organizations.id, org.id));
   }
   for (const org of plan.leaves) {
     await audit(

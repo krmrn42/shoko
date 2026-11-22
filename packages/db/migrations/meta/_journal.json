@@ -15,6 +15,13 @@
       "when": 1795336546790,
       "tag": "0001_ingestion_manifest",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795342943074,
+      "tag": "0002_security_review",
+      "breakpoints": true
     }
   ]
 }

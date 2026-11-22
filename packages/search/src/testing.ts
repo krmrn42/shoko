@@ -342,6 +342,11 @@ export function createMemoryTurbopuffer(): MemoryTurbopuffer {
     store,
     calls,
     namespace,
+    async *namespaces({ prefix }: { prefix?: string } = {}) {
+      for (const id of [...store.keys()].sort()) {
+        if (!prefix || id.startsWith(prefix)) yield { id };
+      }
+    },
     failNext(op, error) {
       const queue = failures.get(op) ?? [];
       queue.push(error);

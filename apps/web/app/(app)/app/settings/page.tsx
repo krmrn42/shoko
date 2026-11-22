@@ -121,7 +121,7 @@ export default async function SettingsPage() {
           <Section
             id="delete-organization"
             title="Delete this organization"
-            description={`Deletes ${org.name} and everything in it: ${plural(summary.libraries, "library", "libraries")} with their indexes, ${plural(summary.agents, "agent", "agents")} and their keys, and access for ${plural(summary.members, "person", "people")}. Your sources are not touched. This cannot be undone.`}
+            description={`Deletes ${org.name} and everything in it: ${plural(summary.libraries, "library", "libraries")} with their indexes, ${plural(summary.agents, "agent", "agents")} and their keys, and access for ${plural(summary.members, "person", "people")}. It disappears for everyone at once; its search indexes are deleted within minutes. Your sources are not touched. This cannot be undone.`}
             className="border-t border-line pt-10"
           >
             <TypedConfirmForm
@@ -150,7 +150,8 @@ export default async function SettingsPage() {
               <ul className="list-disc space-y-1 pl-5 text-sm">
                 {deletion.deletes.map((o) => (
                   <li key={o.id}>
-                    {o.name} is deleted, with its libraries, because you are its only member.
+                    {o.name} is deleted, with its libraries and their search indexes (within
+                    minutes), because you are its only member.
                   </li>
                 ))}
                 {deletion.leaves.map((o) => (

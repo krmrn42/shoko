@@ -237,6 +237,8 @@ export const libraries = pgTable(
     lastError: text("last_error"),
     /** Lease so overlapping syncs cannot run even after queue retries (hosting doc 3.5). */
     lockedUntil: timestamp("locked_until", { withTimezone: true }),
+    /** When the last manual sync ("Sync now") was accepted; the cooldown counts from it. */
+    manualSyncAt: timestamp("manual_sync_at", { withTimezone: true }),
     createdByUserId: text("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -407,6 +409,60 @@ export const subscriptions = pgTable(
     uniqueIndex("subscriptions_stripe_customer_uq").on(t.stripeCustomerId),
     uniqueIndex("subscriptions_stripe_subscription_uq").on(t.stripeSubscriptionId),
   ],
+);
+
+// ---------------------------------------------------------------------------
+// Organization lifecycle and counters (security review H1, H2)
+// ---------------------------------------------------------------------------
+
+/**
+ * Shoko's own facts about an organization, beside Better Auth's `organizations` row.
+ *
+ * - `created_by_user_id`: who created it. The free allowance (D6) is pooled across the free
+ *   organizations one person created, and a person may create only a few. No foreign key on
+ *   purpose: the attribution must survive the user's deletion.
+ * - `deletion_requested_at`: the organization is being deleted. Its members, invitations,
+ *   keys and connections are already gone and its libraries are `deleting`; the row itself
+ *   is removed by the worker once every library's index is deleted (see apps/worker).
+ *
+ * An organization without a row (created before this table, or by a test fixture) is a
+ * live organization with no known creator.
+ */
+export const organizationStates = pgTable(
+  "organization_states",
+  {
+    organizationId: text("organization_id")
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    createdByUserId: text("created_by_user_id"),
+    deletionRequestedAt: timestamp("deletion_requested_at", { withTimezone: true }),
+    deletionRequestedByUserId: text("deletion_requested_by_user_id"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("organization_states_created_by_idx").on(t.createdByUserId),
+    index("organization_states_deleting_idx")
+      .on(t.deletionRequestedAt)
+      .where(sql`deletion_requested_at IS NOT NULL`),
+  ],
+);
+
+/**
+ * Fixed-window counters shared by every instance: sign-up and email rate limits, and the
+ * global daily budget of free-plan embedding bytes. Global, so no `organization_id`.
+ * `consumeCounter` in @shoko/db/counters is the only writer.
+ */
+export const counters = pgTable(
+  "counters",
+  {
+    key: text("key").primaryKey(),
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    count: bigint("count", { mode: "number" }).notNull().default(0),
+    /** After this the row is stale and the tick deletes it. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("counters_expires_idx").on(t.expiresAt)],
 );
 
 // ---------------------------------------------------------------------------

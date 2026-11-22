@@ -153,6 +153,11 @@ export function createAuth({
       organization({
         // Roles: owner, admin, member (plugin defaults).
         creatorRole: "owner",
+        // POST /organization/delete would drop the organization (and its libraries by
+        // cascade) without deleting their search indexes. Deletion goes through the
+        // dashboard, which keeps the row until the worker has removed every index
+        // (security review H1).
+        disableOrganizationDeletion: true,
         invitationExpiresIn: 7 * 24 * 60 * 60,
         cancelPendingInvitationsOnReInvite: true,
         sendInvitationEmail: async ({ email, id, organization: org, inviter }) => {
