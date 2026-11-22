@@ -116,6 +116,24 @@ C4Component
 - **Errors.** Throw `SearchError` (or a subclass) for anything the agent should read; the tool layer returns its message. Any other error is logged through `onToolError` and the agent sees a generic tool error.
 - **Rate limit.** `createTokenBucket` (60 burst, 1/s per principal) plus a per-organization bucket (300 burst, 5/s across all its people and agents) and at most 2 concurrent greps per organization (`createConcurrencyLimiter`; a third gets a tool error asking to retry). All in memory: each instance has its own, so the effective limits are up to 3x with 3 instances.
 
+## What a sync may do
+
+One rule set for full syncs and deltas (`loadOrgLimits` in `@shoko/billing`, enforced by the engine; tested row by row in `apps/worker/test/plan-rules.test.ts`). The free allowance (100 MB, 3 libraries, decimal units) belongs to the person who created the organization and is shared by every free organization they created; paid organizations have none.
+
+| Plan state | Syncs? | New and grown documents | Deletions, same-size and shrinking changes | Library ends | Queue, frequency, Sync now |
+|---|---|---|---|---|---|
+| Free, within the allowance | yes | indexed; each batch first takes bytes from the global daily free budget | applied | `ready` | `sync-jobs-free`, daily, Sync now once an hour |
+| Free, allowance full (also after a cancel left more than 100 MB) | yes | only what fits | applied (a delta applies reported deletions first, so their room is usable at once) | `limit_reached` | same |
+| Free, 4th or later library of the allowance (oldest first) | no | none | none | `error`, "includes 3 libraries" | same |
+| Free, daily free budget used up (`FREE_DAILY_EMBED_BYTES`, all free accounts) | pauses before embedding | none until 00:00 UTC | a delta's already-applied deletions stay; a full sync applies none | `error`, "paused until 00:00 UTC", next sync after midnight | same |
+| Cancelled (period over) | as free | as free | as free | as free | as free |
+| Paid | yes | indexed | applied | `ready` | `sync-jobs`, its frequency (deltas between one full sync a day), Sync now every 5 minutes |
+| Paid, spending limit reached (projected period bill) | yes | only what fits | applied | `limit_reached`, points to Billing | same |
+| Paid, payment failed, within 7 days | yes | indexed | applied | `ready` | same |
+| Paid, payment failed for more than 7 days | no | none | none | `error`, "Payment failed" | same |
+
+Billing: hourly libraries count at least 10 MB and every-5-minutes libraries at least 20 MB (`MIN_BILLABLE_BYTES`); daily ones count their size. Sync now on a `limit_reached` library is a full sync (it offers the left-out documents again).
+
 ## Adding a connector
 
 1. Add the source type to the `source_type` enum (migration) and to `SourceType` in `@shoko/connectors`.
@@ -181,7 +199,7 @@ sequenceDiagram
 - The slice budget is `SYNC_SLICE_SECONDS` (default 900), under the worker's 20-minute request timeout. The lease lasts the budget plus 5 minutes.
 - A resumed slice re-lists the page it stopped in; documents already handled by the run compare equal and are skipped. The run's counters stay exact: a document counts as seen when its manifest row first gets this run's `last_seen_run_id`, and one skipped without a manifest update (too big, blank, gone, invalid, over the storage cap) is remembered in the cursor's `pageSkipped` until its page completes, so it is neither fetched nor counted again.
 - Outcomes: `succeeded`, `continued`, `failed` (with a user-facing `libraries.last_error`), `duplicate` (that slice or run already finished), `locked` (another slice holds the lease: 409 for a continuation so Cloud Tasks retries, 200 for a fresh request), `gone`. Unexpected errors (database, index) return 500, keep the run, and fail it after 5 in a row.
-- Caps: the free plan holds 100 MB across the organization and syncs only its 3 oldest libraries; a paid plan with `spend_ceiling_cents` allows bytes up to where the projected monthly cost would pass the ceiling. At the cap a sync does not stop: new documents and growing updates that do not fit are skipped (no manifest row, or the old row with its old `source_version`, so a later sync fetches them again), shrinking and same-size updates and deletions are applied, the run succeeds and the library ends `limit_reached` with the count in `last_error`. `limit_reached` libraries are searchable and scheduled like `ready` ones.
+- Caps: see "What a sync may do" below. At a cap a sync does not stop: new documents and growing updates that do not fit are skipped (no manifest row, or the old row with its old `source_version`, so a later sync fetches them again), shrinking and same-size updates and deletions are applied, the run succeeds and the library ends `limit_reached` with the count in `last_error`. `limit_reached` libraries are searchable and scheduled like `ready` ones.
 - If a complete listing returns nothing while the index has documents, the run fails instead of deleting everything.
 - `POST /internal/tick` (Cloud Scheduler, every 5 minutes) enqueues due libraries (free plans at daily frequency), resumes runs whose task was lost, fails runs stuck for 6 hours, and writes today's `usage_days` row per organization (peak stored bytes and weighted GB-days; ingested bytes are added during sync).
 - `POST /internal/delete-library` deletes the namespace, then the library row (documents, runs and grants cascade), then the organization if its deletion was requested and this was its last library. It only acts on a library already marked `deleting`; a library id with no row anywhere still gets its namespace (`<prefix><libraryId>`) deleted (outcome `gone`).
