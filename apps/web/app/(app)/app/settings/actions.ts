@@ -1,0 +1,73 @@
+"use server";
+
+import { redirect } from "next/navigation";
+import { changePassword, updateProfile } from "@/lib/dashboard/account";
+import {
+  createOrganization,
+  deleteAccount,
+  deleteOrganization,
+  renameOrganization,
+  switchOrganization,
+} from "@/lib/dashboard/organization";
+import { runAction, str, type ActionResult } from "@/lib/dashboard/server";
+
+export async function renameOrgAction(_prev: ActionResult | null, form: FormData) {
+  return runAction("organization.update", (ctx) => renameOrganization(ctx, str(form, "name")), {
+    message: "Saved",
+  });
+}
+
+export async function switchOrgAction(organizationId: string) {
+  const result = await runAction("organization.switch", (ctx) =>
+    switchOrganization(ctx, organizationId),
+  );
+  if (result.ok) redirect("/app");
+  return result;
+}
+
+export async function createOrgAction(_prev: ActionResult<string> | null, form: FormData) {
+  const result = await runAction("organization.create", (ctx) =>
+    createOrganization(ctx, str(form, "name")),
+  );
+  if (result.ok) redirect("/app");
+  return result;
+}
+
+export async function updateProfileAction(_prev: ActionResult | null, form: FormData) {
+  return runAction("user.update", (ctx) => updateProfile(ctx, str(form, "name")), {
+    message: "Saved",
+  });
+}
+
+export async function changePasswordAction(_prev: ActionResult | null, form: FormData) {
+  return runAction(
+    "user.password",
+    (ctx) =>
+      changePassword(ctx, {
+        current: str(form, "current"),
+        next: str(form, "next"),
+        signOutOthers: form.get("signOutOthers") === "on",
+      }),
+    { message: "Password changed" },
+  );
+}
+
+export async function deleteOrgAction(_prev: ActionResult | null, form: FormData) {
+  const result = await runAction(
+    "organization.delete",
+    (ctx) => deleteOrganization(ctx, str(form, "confirmation")),
+    { refresh: false },
+  );
+  if (result.ok) redirect("/app");
+  return result;
+}
+
+export async function deleteAccountAction(_prev: ActionResult | null, form: FormData) {
+  const result = await runAction(
+    "user.delete",
+    (ctx) => deleteAccount(ctx, str(form, "confirmation")),
+    { refresh: false },
+  );
+  if (result.ok) redirect("/sign-in?deleted=1");
+  return result;
+}

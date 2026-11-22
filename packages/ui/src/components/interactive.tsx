@@ -146,7 +146,7 @@ export function Tabs({
         role="tablist"
         aria-label={label}
         onKeyDown={onKeyDown}
-        className="flex gap-6 border-b border-line"
+        className="-mx-1 flex gap-5 overflow-x-auto border-b border-line px-1 sm:gap-6"
       >
         {items.map((item, i) => {
           const selected = item.id === active;
@@ -164,7 +164,7 @@ export function Tabs({
               tabIndex={selected ? 0 : -1}
               onClick={() => setActive(item.id)}
               className={cn(
-                "-mb-px border-b-2 pb-2 text-sm",
+                "-mb-px shrink-0 border-b-2 pt-1 pb-2 text-sm whitespace-nowrap",
                 selected
                   ? "border-fg font-semibold"
                   : "border-transparent text-muted hover:text-fg",
@@ -246,10 +246,171 @@ export function useToast() {
 }
 
 // ---------------------------------------------------------------------------
+// Copying
+// ---------------------------------------------------------------------------
+
+/** Copy text to the clipboard; returns whether it worked. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Older browsers or an insecure context: select-and-copy fallback.
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  }
+}
+
+function useCopy(text: string) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    const ok = await copyText(text);
+    setCopied(ok);
+    if (ok) setTimeout(() => setCopied(false), 1500);
+  };
+  return { copied, copy };
+}
+
+export function CopyButton({
+  text,
+  label = "Copy",
+  variant = "secondary",
+  size = "sm",
+  className,
+}: {
+  text: string;
+  label?: string;
+  variant?: "primary" | "secondary" | "ghost";
+  size?: "sm" | "md";
+  className?: string;
+}) {
+  const { copied, copy } = useCopy(text);
+  return (
+    <Button variant={variant} size={size} onClick={copy} className={className}>
+      <span aria-live="polite">{copied ? "Copied" : label}</span>
+    </Button>
+  );
+}
+
+/**
+ * A value to copy, shown in full: the MCP URL, an invitation link, a new API key.
+ * `size="lg"` makes the value the focal point of a page.
+ */
+export function CopyField({
+  value,
+  label,
+  size = "md",
+  copyLabel = "Copy",
+}: {
+  value: string;
+  /** Accessible name, e.g. "MCP server URL". */
+  label: string;
+  size?: "md" | "lg";
+  copyLabel?: string;
+}) {
+  const { copied, copy } = useCopy(value);
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-stretch border border-line",
+        size === "lg" ? "border-2 border-fg" : undefined,
+      )}
+    >
+      <output
+        aria-label={label}
+        className={cn(
+          "min-w-0 flex-1 self-center font-mono break-all",
+          size === "lg" ? "px-4 py-3 text-base sm:text-lg" : "px-3 py-2 text-sm",
+        )}
+      >
+        {value}
+      </output>
+      <button
+        type="button"
+        onClick={copy}
+        aria-label={copied ? `${label} copied` : `${copyLabel} ${label}`}
+        className={cn(
+          "shrink-0 border-l border-line bg-fg font-medium text-bg hover:bg-bg hover:text-fg",
+          size === "lg" ? "border-l-2 border-fg px-5 text-sm" : "px-3 text-sm",
+        )}
+      >
+        <span aria-live="polite">{copied ? "Copied" : copyLabel}</span>
+      </button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Responsive sidebar: always open from md up; a menu button below that.
+// ---------------------------------------------------------------------------
+
+export function ResponsiveSidebar({
+  header,
+  children,
+  footer,
+}: {
+  header: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const navId = useId();
+  return (
+    <div className="flex h-full flex-col md:gap-8 md:px-5 md:py-6">
+      <div className="flex items-start justify-between gap-4 px-4 py-3 md:p-0">
+        <div className="min-w-0">{header}</div>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="md:hidden"
+          aria-expanded={open}
+          aria-controls={navId}
+          onClick={() => setOpen((o) => !o)}
+        >
+          {open ? "Close" : "Menu"}
+        </Button>
+      </div>
+      <div
+        id={navId}
+        className={cn(
+          "flex-1 flex-col gap-8 border-t border-line px-4 py-4 md:flex md:border-t-0 md:p-0",
+          open ? "flex" : "hidden",
+        )}
+        onClick={(e) => {
+          if ((e.target as HTMLElement).closest("a")) setOpen(false);
+        }}
+      >
+        <nav aria-label="Main" className="flex-1">
+          <ul className="space-y-0.5">{children}</ul>
+        </nav>
+        {footer ? <div className="border-t border-line pt-4">{footer}</div> : null}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Code block with copy
 // ---------------------------------------------------------------------------
 
-export function CodeBlock({ code, label }: { code: string; label?: string }) {
+export function CodeBlock({
+  code,
+  label,
+  wrap = false,
+}: {
+  code: string;
+  label?: string;
+  /** Wrap long lines (prose such as a prompt) instead of scrolling sideways. */
+  wrap?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -285,7 +446,12 @@ export function CodeBlock({ code, label }: { code: string; label?: string }) {
           <span aria-live="polite">{copied ? "Copied" : "Copy"}</span>
         </button>
       </figcaption>
-      <pre className="overflow-x-auto p-4 font-mono text-sm leading-relaxed">
+      <pre
+        className={cn(
+          "p-4 font-mono text-sm leading-relaxed",
+          wrap ? "break-words whitespace-pre-wrap" : "overflow-x-auto",
+        )}
+      >
         <code>{code}</code>
       </pre>
     </figure>

@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { authClient } from "@shoko/auth/client";
 import { Button, Notice } from "@shoko/ui";
+import { joinEveryoneAction } from "./actions";
 
 export function InvitationActions({
   invitationId,
@@ -25,6 +26,7 @@ export function InvitationActions({
       return;
     }
     await authClient.organization.setActive({ organizationId });
+    await joinEveryoneAction(organizationId).catch(() => undefined);
     router.push("/app");
     router.refresh();
   }

@@ -1,20 +1,32 @@
 import type { ComponentType, ReactNode } from "react";
 import { cn } from "./primitives";
+import { ResponsiveSidebar } from "./interactive";
 
 /** Two-column app frame: fixed sidebar, generous main column. Stacks on small screens. */
 export function AppShell({ sidebar, children }: { sidebar: ReactNode; children: ReactNode }) {
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[15rem_1fr]">
-      <aside className="border-b border-line md:sticky md:top-0 md:h-dvh md:border-r md:border-b-0">
-        {sidebar}
+      <a
+        href="#main"
+        className="sr-only z-50 bg-fg px-3 py-2 text-bg focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+      >
+        Skip to content
+      </a>
+      <aside className="border-b border-line md:border-r md:border-b-0">
+        <div className="md:sticky md:top-0 md:h-dvh md:overflow-y-auto">{sidebar}</div>
       </aside>
-      <main className="min-w-0 px-6 py-10 md:px-12 md:py-14">
+      <main
+        id="main"
+        tabIndex={-1}
+        className="min-w-0 px-4 py-8 outline-none sm:px-6 md:px-12 md:py-14"
+      >
         <div className="mx-auto max-w-5xl">{children}</div>
       </main>
     </div>
   );
 }
 
+/** Sidebar: header, nav and footer; collapses behind a menu button on phones. */
 export function Sidebar({
   header,
   children,
@@ -25,13 +37,9 @@ export function Sidebar({
   footer?: ReactNode;
 }) {
   return (
-    <div className="flex h-full flex-col gap-8 px-5 py-6">
-      <div>{header}</div>
-      <nav aria-label="Main" className="flex-1">
-        <ul className="space-y-0.5">{children}</ul>
-      </nav>
-      {footer ? <div className="border-t border-line pt-4">{footer}</div> : null}
-    </div>
+    <ResponsiveSidebar header={header} footer={footer}>
+      {children}
+    </ResponsiveSidebar>
   );
 }
 

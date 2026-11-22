@@ -1,7 +1,173 @@
-import { Placeholder } from "../placeholder";
+import { Badge, List, ListItem, Notice, PageHeader, Section } from "@shoko/ui";
+import { getDashboardContext } from "@/lib/dashboard/server";
+import {
+  accountDeletionPlan,
+  listMyOrganizations,
+  organizationSummary,
+} from "@/lib/dashboard/organization";
+import { requireMember } from "@/lib/dashboard/roles";
+import { roleLabel } from "@/lib/format";
+import { ActionButton } from "../_components/action";
+import { InlineTextForm, TypedConfirmForm } from "../_components/forms";
+import {
+  changePasswordAction,
+  createOrgAction,
+  deleteAccountAction,
+  deleteOrgAction,
+  renameOrgAction,
+  switchOrgAction,
+  updateProfileAction,
+} from "./actions";
+import { PasswordForm } from "./settings-forms";
 
 export const metadata = { title: "Settings" };
 
-export default function Page() {
-  return <Placeholder title="Settings" description="Organization name and danger zone." />;
+function plural(n: number, one: string, many: string) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+export default async function SettingsPage() {
+  const ctx = await getDashboardContext("/app/settings");
+  const me = await requireMember(ctx);
+  const [orgs, summary, deletion, [user]] = await Promise.all([
+    listMyOrganizations(ctx.db, ctx.actor.userId),
+    organizationSummary(ctx),
+    accountDeletionPlan(ctx.db, ctx.actor.userId),
+    ctx.db.query.users.findMany({
+      where: (u, { eq }) => eq(u.id, ctx.actor.userId),
+      columns: { name: true, email: true },
+      limit: 1,
+    }),
+  ]);
+  const org = orgs.find((o) => o.id === ctx.actor.organizationId)!;
+
+  return (
+    <>
+      <PageHeader title="Settings" />
+      <div className="space-y-14">
+        <Section id="organization" title="Organization">
+          <div className="max-w-xl">
+            {me.can("member.manage") ? (
+              <InlineTextForm
+                action={renameOrgAction}
+                name="name"
+                label="Name"
+                defaultValue={org.name}
+                submitLabel="Save"
+                maxLength={60}
+              />
+            ) : (
+              <p className="text-sm">
+                {org.name}{" "}
+                <span className="text-muted">(only owners and admins can rename it)</span>
+              </p>
+            )}
+          </div>
+        </Section>
+
+        <Section
+          id="organizations"
+          title="Your organizations"
+          description="Libraries, people and agents belong to one organization. The dashboard and your new AI connections use the one marked Current."
+        >
+          <List className="max-w-2xl">
+            {orgs.map((o) => (
+              <ListItem
+                key={o.id}
+                aside={
+                  o.id === ctx.actor.organizationId ? (
+                    <Badge variant="solid">Current</Badge>
+                  ) : (
+                    <ActionButton action={switchOrgAction.bind(null, o.id)} size="sm">
+                      Switch
+                    </ActionButton>
+                  )
+                }
+              >
+                <span className="block text-sm font-medium">{o.name}</span>
+                <span className="block text-xs text-muted">{roleLabel(o.roles)}</span>
+              </ListItem>
+            ))}
+          </List>
+          <div className="max-w-xl pt-2">
+            <InlineTextForm
+              action={createOrgAction}
+              name="name"
+              label="New organization"
+              placeholder="Acme"
+              submitLabel="Create"
+              maxLength={60}
+            />
+          </div>
+        </Section>
+
+        <Section id="profile" title="Profile">
+          <div className="max-w-xl space-y-8">
+            <InlineTextForm
+              action={updateProfileAction}
+              name="name"
+              label="Your name"
+              defaultValue={user?.name}
+              submitLabel="Save"
+            />
+            <p className="text-sm">
+              <span className="text-muted">Email:</span> {user?.email}
+            </p>
+            <PasswordForm action={changePasswordAction} />
+          </div>
+        </Section>
+
+        {me.can("organization.delete") ? (
+          <Section
+            id="delete-organization"
+            title="Delete this organization"
+            description={`Deletes ${org.name} and everything in it: ${plural(summary.libraries, "library", "libraries")} with their indexes, ${plural(summary.agents, "agent", "agents")} and their keys, and access for ${plural(summary.members, "person", "people")}. Your sources are not touched. This cannot be undone.`}
+            className="border-t border-line pt-10"
+          >
+            <TypedConfirmForm
+              action={deleteOrgAction}
+              expected={org.name}
+              submitLabel="Delete organization"
+            />
+          </Section>
+        ) : null}
+
+        <Section
+          id="delete-account"
+          title="Delete your account"
+          description="Signs you out everywhere and disconnects every AI client you allowed. This cannot be undone."
+          className="border-t border-line pt-10"
+        >
+          {deletion.blocks.length > 0 ? (
+            <Notice
+              tone="error"
+              title={`You are the only owner of ${deletion.blocks.map((o) => o.name).join(", ")}.`}
+            >
+              Make someone else an owner there, or delete it, before deleting your account.
+            </Notice>
+          ) : (
+            <>
+              <ul className="list-disc space-y-1 pl-5 text-sm">
+                {deletion.deletes.map((o) => (
+                  <li key={o.id}>
+                    {o.name} is deleted, with its libraries, because you are its only member.
+                  </li>
+                ))}
+                {deletion.leaves.map((o) => (
+                  <li key={o.id}>You leave {o.name}. It keeps its libraries and people.</li>
+                ))}
+              </ul>
+              {user ? (
+                <TypedConfirmForm
+                  action={deleteAccountAction}
+                  expected={user.email}
+                  submitLabel="Delete account"
+                />
+              ) : null}
+            </>
+          )}
+        </Section>
+      </div>
+    </>
+  );
 }

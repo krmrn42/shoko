@@ -5,9 +5,19 @@ const nextConfig: NextConfig = {
   output: "standalone",
   // Trace files from the monorepo root so the standalone bundle includes workspace packages.
   outputFileTracingRoot: path.join(import.meta.dirname, "../.."),
-  transpilePackages: ["@shoko/ui", "@shoko/auth", "@shoko/access", "@shoko/db", "@shoko/config"],
+  transpilePackages: [
+    "@shoko/ui",
+    "@shoko/auth",
+    "@shoko/access",
+    "@shoko/db",
+    "@shoko/config",
+    "@shoko/billing",
+    "@shoko/connectors",
+    "@shoko/jobs",
+  ],
   serverExternalPackages: ["pg"],
   poweredByHeader: false,
+  devIndicators: false,
   typedRoutes: false,
   // Markdown content is read from disk by the raw-markdown route at request time.
   outputFileTracingIncludes: { "/**": ["./content/**/*"] },
