@@ -26,7 +26,14 @@ import { createMcpApp } from "../src/app";
 // The dashboard's disconnect, exactly as the Connect page runs it.
 import { listConnections, revokeConnection } from "../../web/lib/dashboard/connections";
 import type { DashboardContext } from "../../web/lib/dashboard/context";
-import { callTool, legacyCallTool, parseChallenge, runOAuthFlow, type Http } from "./flow";
+import {
+  callTool,
+  legacyCallTool,
+  parseChallenge,
+  emailSink,
+  runOAuthFlow,
+  type Http,
+} from "./flow";
 
 const WEB = "http://web.test";
 const MCP = "http://localhost:3999";
@@ -41,7 +48,8 @@ const config = parseConfig({
   WEB_PUBLIC_URL: WEB,
   MCP_PUBLIC_URL: MCP,
 });
-const auth = createAuth({ config, db: t.db, nextjs: false });
+const email = emailSink();
+const auth = createAuth({ config, db: t.db, nextjs: false, sendEmail: email.sendEmail });
 // The web app's discovery routes (apps/web/app/.well-known/*).
 const asMetadata = authServerMetadata(auth);
 const oidcMetadata = openIdConfigMetadata(auth);
@@ -102,7 +110,7 @@ let flow: Awaited<ReturnType<typeof runOAuthFlow>>;
 let libraryId: string;
 
 beforeAll(async () => {
-  flow = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+  flow = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP, verifyEmail: email.verifier(http) });
   libraryId = (await f.library(flow.organizationId, "handbook")).id;
   await createLibraryIndex({ client: tpuf, embedder: createFakeEmbedder() }).upsertDocuments(
     libraryId,
@@ -305,7 +313,12 @@ describe("OAuth connect flow", () => {
 
   it("stops a connection's access tokens as soon as the dashboard disconnects it", async () => {
     // A connection of its own (new user, client and consent), so the shared flow stays.
-    const own = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const own = await runOAuthFlow({
+      http,
+      webUrl: WEB,
+      mcpUrl: MCP,
+      verifyEmail: email.verifier(http),
+    });
     const status = async (bearer: string) =>
       (
         await http(`${MCP}/mcp`, {
@@ -498,7 +511,12 @@ describe("token revocation from a public client", () => {
   });
 
   it("revoking the replaced tokens after a refresh keeps the new ones working", async () => {
-    const c = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const c = await runOAuthFlow({
+      http,
+      webUrl: WEB,
+      mcpUrl: MCP,
+      verifyEmail: email.verifier(http),
+    });
     const old = await revoke(c.revocationEndpoint!, {
       token: c.rotatedRefreshToken,
       token_type_hint: "refresh_token",
@@ -520,7 +538,12 @@ describe("token revocation from a public client", () => {
   });
 
   it("logout ends the grant: 200 for both tokens, refresh token gone, access refused", async () => {
-    const c = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const c = await runOAuthFlow({
+      http,
+      webUrl: WEB,
+      mcpUrl: MCP,
+      verifyEmail: email.verifier(http),
+    });
     expect(await mcpStatus(c.refreshedAccessToken)).toBe(200);
     const r1 = await revoke(c.revocationEndpoint!, {
       token: c.refreshToken,
@@ -546,7 +569,12 @@ describe("token revocation from a public client", () => {
   });
 
   it("answers 200 for unknown or foreign tokens, and 401 without a client id", async () => {
-    const c = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const c = await runOAuthFlow({
+      http,
+      webUrl: WEB,
+      mcpUrl: MCP,
+      verifyEmail: email.verifier(http),
+    });
     for (const hint of ["refresh_token", "access_token", undefined]) {
       const res = await revoke(c.revocationEndpoint!, {
         token: "not-a-token-this-server-issued",
@@ -556,7 +584,12 @@ describe("token revocation from a public client", () => {
       expect(res.status, `hint ${hint}`).toBe(200);
     }
     // Another client cannot revoke this client's tokens (and learns nothing).
-    const other = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const other = await runOAuthFlow({
+      http,
+      webUrl: WEB,
+      mcpUrl: MCP,
+      verifyEmail: email.verifier(http),
+    });
     const foreign = await revoke(c.revocationEndpoint!, {
       token: c.refreshToken,
       token_type_hint: "refresh_token",

@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { authClient } from "@shoko/auth/client";
 import { Button, Field, Input, Notice } from "@shoko/ui";
+import { CheckEmail } from "../check-email";
 
 /** Navigate after auth: OAuth flows return a redirect URL to continue authorization. */
 export function continueAfterAuth(data: unknown, fallback: string) {
@@ -15,6 +16,7 @@ export function continueAfterAuth(data: unknown, fallback: string) {
 export function SignInForm({ next }: { next: string }) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [unverified, setUnverified] = useState<string | null>(null);
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -22,16 +24,24 @@ export function SignInForm({ next }: { next: string }) {
     setPending(true);
     setError(null);
     // The OAuth provider client plugin attaches the signed authorization query, if any.
+    const email = String(form.get("email"));
     const { data, error } = await authClient.signIn.email({
-      email: String(form.get("email")),
+      email,
       password: String(form.get("password")),
     });
     if (error) {
       setPending(false);
-      setError(error.message ?? "Sign-in failed");
+      // N1: an unverified account has no session; only someone who knows its password
+      // learns that it exists.
+      if (error.code === "EMAIL_NOT_VERIFIED") setUnverified(email);
+      else setError(error.message ?? "Sign-in failed");
       return;
     }
     continueAfterAuth(data, next);
+  }
+
+  if (unverified) {
+    return <CheckEmail email={unverified} next={next} title="Verify your email first" />;
   }
 
   return (

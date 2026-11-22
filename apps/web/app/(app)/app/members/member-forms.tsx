@@ -15,10 +15,10 @@ export function InviteForm({
   action,
   canInviteOwner,
 }: {
-  action: FormAction<{ email: string; link: string }>;
+  action: FormAction<{ email: string; link: string; emailed: boolean }>;
   canInviteOwner: boolean;
 }) {
-  const [sent, setSent] = useState<{ email: string; link: string } | null>(null);
+  const [sent, setSent] = useState<{ email: string; link: string; emailed: boolean } | null>(null);
   const [role, setRole] = useState("member");
   return (
     <div className="space-y-5">
@@ -66,7 +66,10 @@ export function InviteForm({
         <div className="max-w-2xl space-y-2 border-2 border-fg p-4" role="status">
           <p className="text-sm font-semibold">Invitation ready for {sent.email}</p>
           <p className="text-sm text-muted">
-            Send them this link. It works for 7 days, and only for that email address.
+            {sent.emailed
+              ? "We emailed them this link. You can also send it yourself."
+              : "We did not email it: too many invitations went out recently, or the email failed. Send them this link yourself."}{" "}
+            It works for 7 days, and only for that email address.
           </p>
           <CopyField value={sent.link} label={`Invitation link for ${sent.email}`} />
         </div>

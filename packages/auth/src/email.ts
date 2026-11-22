@@ -8,19 +8,32 @@ export interface EmailMessage {
 
 /**
  * An email that did not go out. The message never names the recipient.
- * `outage` is true when no email can go out right now (Resend unreachable, failing, rate
- * limiting or refusing the key, or no key at all), false when Resend refused only this
- * message (400/422: e.g. an address it will not deliver to).
+ * `outage` is true when the failure may concern every email and may pass (Resend
+ * unreachable, failing, rate limiting or refusing the key, or no key at all): such sends are
+ * retried, and repeated ones declare an outage (email-delivery.ts). It is false when Resend
+ * refused only this message (400/422: e.g. an address it will not deliver to).
  */
 export class EmailSendError extends Error {
   readonly status: number | undefined;
   readonly outage: boolean;
-  constructor(message: string, options: { status?: number; outage: boolean }) {
+  /** The provider's Retry-After, when it sent one. */
+  readonly retryAfterMs: number | undefined;
+  constructor(
+    message: string,
+    options: { status?: number; outage: boolean; retryAfterMs?: number },
+  ) {
     super(message);
     this.name = "EmailSendError";
     this.status = options.status;
     this.outage = options.outage;
+    this.retryAfterMs = options.retryAfterMs;
   }
+}
+
+/** Retry-After in seconds (Resend's form) as milliseconds, or undefined. */
+function retryAfterMs(header: string | null): number | undefined {
+  const seconds = header === null ? NaN : Number(header);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
 }
 
 /** How long one call to Resend may take before it counts as failed. */
@@ -80,6 +93,7 @@ export async function sendEmail(config: Config, message: EmailMessage): Promise<
     throw new EmailSendError(`Resend rejected the email (${res.status})`, {
       status: res.status,
       outage: res.status !== 400 && res.status !== 422,
+      retryAfterMs: retryAfterMs(res.headers.get("retry-after")),
     });
   }
 }

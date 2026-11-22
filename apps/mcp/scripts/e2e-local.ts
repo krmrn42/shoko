@@ -114,6 +114,11 @@ async function verifyFromLog(email: string, jar = new CookieJar()) {
   return jar;
 }
 
+/** For runOAuthFlow: open the verification link the web app logged for `email`. */
+const verifyOwner = async (email: string) => {
+  await verifyFromLog(email);
+};
+
 async function signUp(name: string) {
   const email = `e2e-${name.toLowerCase()}-${randomBytes(3).toString("hex")}@example.test`;
   const res = await http(`${WEB}/api/auth/sign-up/email`, {
@@ -281,18 +286,15 @@ async function githubRemaining() {
 const created: string[] = [];
 let exitCode = 0;
 try {
-  const owner = await step("OAuth connect flow (sign-up A, DCR, PKCE, consent, token)", () =>
-    runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP }),
+  const owner = await step(
+    "OAuth connect flow (sign-up A, verification link from the email, DCR, PKCE, consent, token)",
+    () => runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP, verifyEmail: verifyOwner }),
   );
-  await step(
-    "Owner opens the verification link from the email (needed to add libraries, H2)",
-    async () => {
-      await verifyFromLog(owner.email);
-      const [row] = await db.select().from(schema.users).where(eq(schema.users.id, owner.userId));
-      check(row?.emailVerified, "email not verified");
-      return owner.email;
-    },
-  );
+  await step("Owner's address is verified (no session before that, N1)", async () => {
+    const [row] = await db.select().from(schema.users).where(eq(schema.users.id, owner.userId));
+    check(row?.emailVerified, "email not verified");
+    return owner.email;
+  });
   const asOwner = dashboardFor(owner.userId, owner.organizationId, owner.cookie);
 
   const { group, agent, apiKey } = await step(
@@ -449,7 +451,7 @@ try {
   await tools(apiKey, "API key (agent in granted group)");
 
   await step("Other organization's token: read -> not found or not accessible", async () => {
-    const other = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
+    const other = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP, verifyEmail: verifyOwner });
     const { result } = await callTool(http, MCP, other.accessToken, "read", {
       library: lib.id,
       path: "readme.md",

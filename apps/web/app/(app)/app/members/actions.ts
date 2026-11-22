@@ -11,12 +11,12 @@ import {
 import { runAction, str, type ActionResult } from "@/lib/dashboard/server";
 
 export async function inviteAction(
-  _prev: ActionResult<{ email: string; link: string }> | null,
+  _prev: ActionResult<{ email: string; link: string; emailed: boolean }> | null,
   form: FormData,
 ) {
   return runAction("member.invite", async (ctx) => {
     const invite = await inviteMember(ctx, { email: str(form, "email"), role: str(form, "role") });
-    return { email: invite.email, link: invite.link };
+    return { email: invite.email, link: invite.link, emailed: invite.emailed };
   });
 }
 

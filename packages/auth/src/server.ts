@@ -11,24 +11,37 @@ import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
 import { and, eq, isNull } from "drizzle-orm";
+import * as z from "zod";
+import {
+  findAccountByEmail,
+  isSignUpContended,
+  markSignUpContended,
+  replaceNeverVerifiedAccount,
+  revokeEverythingFor,
+} from "./accounts";
 import {
   EMAIL_API_METHODS,
   EMAIL_PATHS,
   createDelivery,
+  createInvitationDelivery,
   currentRequestState,
   emailNotSent,
   inEmailOutage,
   withEmailState,
 } from "./email-delivery";
 import { CLIENT_IP_HEADER } from "./client-ip";
+import { invitationEmail } from "./invitation-email";
 import {
   MAX_ORGANIZATIONS_PER_USER,
+  claimOrganizationSlot,
+  invitationEmailRefusal,
   organizationsCreatedBy,
   signUpRefusal,
   underEmailLimit,
   underResetLimit,
 } from "./limits";
 import { canSendEmail, sendEmail, type EmailMessage } from "./email";
+import { createDisconnectToken } from "./reset-disconnect";
 import {
   JWT_KEY_GRACE_S,
   JWT_KEY_ROTATION_S,
@@ -41,6 +54,26 @@ import { createTokenVerifier } from "./verify";
 
 /** A password-reset link works this long, and once (Better Auth consumes the token). */
 export const RESET_PASSWORD_TOKEN_TTL_S = 60 * 60;
+
+/** Where opening the verification link of a contended address sends the person (N1). */
+export const CONTENDED_SIGN_UP_PATH = "/forgot-password?reason=repeated-sign-up";
+
+const MIN_PASSWORD_LENGTH = 10;
+const MAX_PASSWORD_LENGTH = 128;
+
+/**
+ * Better Auth's sign-up body, with the password policy: an attempt that passes this is one
+ * Better Auth goes on to answer with a created (or "already exists") account, so it may be
+ * counted (N6) and may replace a never-verified account (N1). Same zod as Better Auth.
+ */
+const signUpAttempt = z.object({
+  name: z.string(),
+  email: z.email(),
+  password: z.string().min(MIN_PASSWORD_LENGTH).max(MAX_PASSWORD_LENGTH),
+  image: z.string().optional(),
+  callbackURL: z.string().optional(),
+  rememberMe: z.boolean().optional(),
+});
 
 /** Drop a person's group memberships in an organization they no longer belong to. */
 async function removeFromAllGroups(
@@ -71,6 +104,13 @@ export interface CreateAuthOptions {
    * verification, in any environment.
    */
   sendEmail?: (message: EmailMessage) => Promise<void>;
+  /** Waits between email retries (tests pass a fake clock). */
+  sleep?: (ms: number) => Promise<void>;
+  /**
+   * Better Auth's own per-address rate limits (sign-in, reset, resend, client registration).
+   * Default: on in production only. Tests turn them on to check how addresses are counted.
+   */
+  rateLimit?: boolean;
 }
 
 /**
@@ -91,7 +131,40 @@ export function createAuth(options: CreateAuthOptions = {}) {
   const authLogger = logger ?? createLogger("auth", config.logLevel);
   const send = options.sendEmail ?? ((message: EmailMessage) => sendEmail(config, message));
   // Gap C: a failed send is logged without the address and answered with a retry message.
-  const deliver = createDelivery({ db, logger: authLogger, send });
+  // N5: account emails retry and alone can declare an outage; invitations never block them.
+  const deliver = createDelivery({ db, logger: authLogger, send, sleep: options.sleep });
+  const deliverInvitation = createInvitationDelivery({ db, logger: authLogger, send });
+
+  /**
+   * N1/N6, before Better Auth handles a sign-up. Only an attempt that passes Better Auth's
+   * own validation is counted or acted on; anything else is left for Better Auth to refuse.
+   */
+  async function beforeSignUp(ctx: { body?: unknown; headers?: Headers; request?: Request }) {
+    const parsed = signUpAttempt.safeParse(ctx.body);
+    if (!parsed.success) return;
+    const origin = ctx.request?.headers.get("origin");
+    if (origin && origin !== new URL(webUrl).origin) return;
+    const email = parsed.data.email.toLowerCase();
+    const existing = await findAccountByEmail(db, email);
+    const replaces = existing !== null && !existing.emailVerified;
+    const refusal = await signUpRefusal(db, {
+      ip: ctx.headers?.get(CLIENT_IP_HEADER) ?? null,
+      createsAccount: existing === null || replaces,
+      onBrake: ({ perHour }) =>
+        authLogger.error("sign-up brake on: global sign-ups over the hourly limit", {
+          alert: "signup-brake",
+          perHour,
+        }),
+    });
+    if (refusal) {
+      throw new APIError("TOO_MANY_REQUESTS", { code: "TOO_MANY_SIGNUPS", message: refusal });
+    }
+    // The replacement sends a verification email to the address, so it takes from the
+    // address's email budget; over it, the sign-up is answered as for an existing account.
+    if (replaces && (await underEmailLimit(db, email))) {
+      if (await replaceNeverVerifiedAccount(db, existing.id)) await markSignUpContended(db, email);
+    }
+  }
 
   const auth = betterAuth({
     appName: "Shoko",
@@ -115,12 +188,17 @@ export function createAuth(options: CreateAuthOptions = {}) {
     disabledPaths: ["/token"],
     emailAndPassword: {
       enabled: true,
-      minPasswordLength: 10,
+      minPasswordLength: MIN_PASSWORD_LENGTH,
+      maxPasswordLength: MAX_PASSWORD_LENGTH,
       // Security review H2/L3: sign-up does not sign in. The new account signs in by
       // opening the verification link, so the response to sign-up is the same whether or
       // not the address already has an account (Better Auth then returns a generic
       // success and calls onExistingUserSignUp instead of creating anything).
       autoSignIn: false,
+      // N1: no session before the address is verified. Sign-in refuses an unverified account
+      // (403 EMAIL_NOT_VERIFIED, only to someone who knows its password); the session hook
+      // below refuses every other way of creating one.
+      requireEmailVerification: true,
       onExistingUserSignUp: async ({ user }) => {
         if (!(await underEmailLimit(db, user.email))) return;
         await deliver("existing-account", {
@@ -150,26 +228,47 @@ export function createAuth(options: CreateAuthOptions = {}) {
             }
           : undefined,
       // Opening the reset link proves control of the inbox, as the verification link does,
-      // so the address counts as verified. An account that was not verified may have been
-      // registered by someone else (a squatter); whatever OAuth clients it approved before
-      // the address was proven are disconnected, so the new owner inherits none of them.
+      // and the password is now one the inbox owner chose, so the address counts as verified
+      // (also for an address whose sign-up was contended, N1: that is how it gets verified).
+      // Verifying revokes what the account set up before, as at link verification: an
+      // account nobody had verified cannot have any of it today (no session before
+      // verification), but one from before that rule may.
       onPasswordReset: async ({ user }) => {
+        const state = currentRequestState();
         if (!user.emailVerified) {
-          const disconnected = await disconnectOAuthClients(db, user.id);
-          const state = currentRequestState();
-          if (state && disconnected) state.agentsDisconnected = true;
+          const revoked = await revokeEverythingFor(db, user.id, { sessions: false });
+          if (state && revoked.oauth + revoked.apiKeys > 0) state.agentsDisconnected = true;
         }
         await db
           .update(schema.users)
           .set({ emailVerified: true, updatedAt: new Date() })
           .where(eq(schema.users.id, user.id));
+        if (state) state.resetUserId = user.id;
       },
     },
     emailVerification: {
       sendOnSignUp: true,
+      // A sign-in attempt on an unverified account does not send a link; the sign-in page
+      // offers to send it again (limited per address and per client address).
+      sendOnSignIn: false,
       // Opening the link verifies the address and signs the person in.
       autoSignInAfterVerification: true,
       expiresIn: 24 * 60 * 60,
+      // N1: the address was signed up more than once before it was verified, so the password
+      // this link would confirm may be someone else's. Verify nothing; send the person to
+      // choose a password with a reset link (accounts.ts).
+      beforeEmailVerification: async (user) => {
+        if (await isSignUpContended(db, user.email)) {
+          throw new APIError("FOUND", undefined, {
+            location: `${webUrl}${CONTENDED_SIGN_UP_PATH}`,
+          });
+        }
+      },
+      // N1: verifying signs out every session (the person who opened the link is signed in
+      // afterwards), disconnects OAuth clients and revokes the account's API keys.
+      afterEmailVerification: async (user) => {
+        await revokeEverythingFor(db, user.id);
+      },
       sendVerificationEmail: async ({ user, url }) => {
         await deliver("verification", {
           to: user.email,
@@ -179,14 +278,16 @@ export function createAuth(options: CreateAuthOptions = {}) {
       },
     },
     rateLimit: {
-      enabled: config.isProduction,
+      enabled: options.rateLimit ?? config.isProduction,
       // Cloud Run runs several instances; memory storage would be per instance.
       storage: "database",
     },
     advanced: {
       useSecureCookies: webUrl.startsWith("https://"),
       // L6: only the address apps/web/proxy.ts derived from Google's X-Forwarded-For entry.
-      ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
+      // N6: IPv6 clients count by their /64 (Better Auth's default, stated here on purpose;
+      // Shoko's own limits do the same with rateLimitKeyForIp).
+      ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER], ipv6Subnet: 64 },
     },
     databaseHooks: {
       user: {
@@ -221,6 +322,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
       session: {
         create: {
           before: async (session) => {
+            // N1: no session for an address nobody has verified, whatever path asks for one.
+            const [user] = await db
+              .select({ verified: schema.users.emailVerified })
+              .from(schema.users)
+              .where(eq(schema.users.id, session.userId))
+              .limit(1);
+            if (!user?.verified) return false;
             const orgId = await firstOrganizationIdForUser(db, session.userId);
             return { data: { ...session, activeOrganizationId: orgId } };
           },
@@ -259,14 +367,10 @@ export function createAuth(options: CreateAuthOptions = {}) {
             });
           }
         }
-        // H2: sign-ups per client address (L6: the proxy-derived header) and globally.
-        if (ctx.path === "/sign-up/email") {
-          const ip = ctx.headers?.get(CLIENT_IP_HEADER) ?? null;
-          const refusal = await signUpRefusal(db, ip);
-          if (refusal) {
-            throw new APIError("TOO_MANY_REQUESTS", { code: "TOO_MANY_SIGNUPS", message: refusal });
-          }
-        }
+        // H2/N6: sign-ups per client address (L6: the proxy-derived header, IPv6 by /64) and
+        // globally, counting only attempts Better Auth will answer with an account. N1: a
+        // never-verified account at the address is replaced by this sign-up.
+        if (ctx.path === "/sign-up/email") await beforeSignUp(ctx);
         // H2: inviting people needs a verified email, also through Better Auth's own
         // endpoint (the dashboard checks it too).
         if (ctx.path === "/organization/invite-member") {
@@ -305,8 +409,14 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // Gap C: Better Auth swallows most send failures and answers 200; answer the retry
         // message instead. The same answer for every address (see email-delivery.ts).
         if (EMAIL_PATHS.has(ctx.path) && currentRequestState()?.emailFailed) throw emailNotSent();
-        if (ctx.path === "/reset-password" && currentRequestState()?.agentsDisconnected) {
-          return ctx.json({ status: true, agentsDisconnected: true });
+        // I-8: after a reset, its page may disconnect everything without a session.
+        const reset = ctx.path === "/reset-password" ? currentRequestState() : undefined;
+        if (reset?.resetUserId) {
+          return ctx.json({
+            status: true,
+            ...(reset.agentsDisconnected ? { agentsDisconnected: true } : {}),
+            disconnectToken: await createDisconnectToken(db, reset.resetUserId),
+          });
         }
         // Better Auth's leave endpoint runs no organization hook, so a member who left
         // would keep their group rows and get them back if invited again.
@@ -338,25 +448,51 @@ export function createAuth(options: CreateAuthOptions = {}) {
           (await organizationsCreatedBy(db, user.id)) >= MAX_ORGANIZATIONS_PER_USER,
         invitationExpiresIn: 7 * 24 * 60 * 60,
         cancelPendingInvitationsOnReInvite: true,
+        // N5: invitation emails are budgeted per recipient, sender and organization (and
+        // globally), carry the names only as quoted untrusted text under a fixed subject, and
+        // never fail the invitation: the dashboard always shows its link, and says when the
+        // email was not sent (RequestState.invitationEmail).
         sendInvitationEmail: async ({ email, id, organization: org, inviter }) => {
-          const link = `${webUrl}/accept-invitation/${id}`;
-          await deliver("invitation", {
+          const state = currentRequestState();
+          const refusal = await invitationEmailRefusal(db, {
             to: email,
-            subject: `Join ${org.name} on Shoko`,
-            text: `${inviter.user.name} invited you to ${org.name} on Shoko.\n\nAccept: ${link}`,
+            senderId: inviter.user.id,
+            senderCreatedAt: new Date(inviter.user.createdAt),
+            organizationId: org.id,
           });
+          if (refusal) {
+            authLogger.info("invitation email not sent: over a limit", { limit: refusal });
+            if (state) state.invitationEmail = "limited";
+            return;
+          }
+          const outcome = await deliverInvitation(
+            invitationEmail({
+              to: email,
+              organizationName: org.name,
+              inviterName: inviter.user.name,
+              link: `${webUrl}/accept-invitation/${id}`,
+            }),
+            org.id,
+          );
+          if (state) state.invitationEmail = outcome;
         },
         organizationHooks: {
           // Every organization starts with an Everyone group holding its creator. This
           // covers the personal organization made at sign-up (it goes through
           // createOrganization too).
           afterCreateOrganization: async ({ organization: org, user }) => {
-            await ensureEveryoneGroup(db, org.id, null);
             // H2: who created it; the free allowance and the organization limit count this.
-            await db
-              .insert(schema.organizationStates)
-              .values({ organizationId: org.id, createdByUserId: user.id })
-              .onConflictDoNothing();
+            // The limit is checked again here under a per-person lock (organizationLimit runs
+            // before the organization exists, so concurrent creations could all pass it); a
+            // creation over the limit is undone.
+            if (!(await claimOrganizationSlot(db, org.id, user.id))) {
+              await db.delete(schema.organizations).where(eq(schema.organizations.id, org.id));
+              throw new APIError("FORBIDDEN", {
+                code: "YOU_HAVE_REACHED_THE_MAXIMUM_NUMBER_OF_ORGANIZATIONS",
+                message: `You can create up to ${MAX_ORGANIZATIONS_PER_USER} organizations.`,
+              });
+            }
+            await ensureEveryoneGroup(db, org.id, null);
           },
           // Joining an organization puts the person in Everyone. Only these two paths
           // add members: accepting an invitation, and the server-only addMember API
@@ -436,31 +572,6 @@ export function createAuth(options: CreateAuthOptions = {}) {
   }
 
   return auth;
-}
-
-/**
- * Disconnect every OAuth client a user approved, as the Connect page does one at a time:
- * the consent goes (the MCP verifier then refuses its access tokens) and its refresh tokens
- * are revoked. Returns whether there was anything to disconnect.
- */
-async function disconnectOAuthClients(db: Database, userId: string): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    const consents = await tx
-      .delete(schema.oauthConsents)
-      .where(eq(schema.oauthConsents.userId, userId))
-      .returning({ id: schema.oauthConsents.id });
-    const tokens = await tx
-      .update(schema.oauthRefreshTokens)
-      .set({ revoked: new Date() })
-      .where(
-        and(
-          eq(schema.oauthRefreshTokens.userId, userId),
-          isNull(schema.oauthRefreshTokens.revoked),
-        ),
-      )
-      .returning({ id: schema.oauthRefreshTokens.id });
-    return consents.length + tokens.length > 0;
-  });
 }
 
 export type Auth = ReturnType<typeof createAuth>;

@@ -23,7 +23,11 @@ export async function getDashboardContext(returnTo = "/app"): Promise<DashboardC
   const requestHeaders = new Headers(await headers());
   const auth = getAuth();
   const session = await auth.api.getSession({ headers: requestHeaders });
-  if (!session) redirect(`/sign-in?next=${encodeURIComponent(returnTo)}`);
+  // N1: no session exists before verification; should one (from before that rule) remain,
+  // it is treated as signed out.
+  if (!session || !session.user.emailVerified) {
+    redirect(`/sign-in?next=${encodeURIComponent(returnTo)}`);
+  }
   const organizationId = session.session.activeOrganizationId;
   if (!organizationId) redirect("/no-organization");
   const config = getConfig();

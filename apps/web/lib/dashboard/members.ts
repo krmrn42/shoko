@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { parseRoles, type OrgRole } from "@shoko/access";
+import { currentRequestState, withEmailState, type InvitationEmailOutcome } from "@shoko/auth";
 import { schema } from "@shoko/db";
 import { audit } from "./audit";
 import { ActionError, NotFoundError, ValidationError, type DashboardContext } from "./context";
@@ -178,12 +179,17 @@ export async function inviteMember(
     .limit(1);
   if (existing.length > 0) throw new ValidationError({ email: "That person is already a member." });
 
+  // N5: the email may be held back (limits) or fail; the invitation and its link stand.
   let invitation: { id: string } | null;
+  let emailed: InvitationEmailOutcome | undefined;
   try {
-    invitation = (await ctx.auth.api.createInvitation({
-      headers: ctx.headers,
-      body: { email, role, organizationId: ctx.actor.organizationId, resend: true },
-    })) as { id: string } | null;
+    [invitation, emailed] = await withEmailState(async () => {
+      const created = (await ctx.auth.api.createInvitation({
+        headers: ctx.headers,
+        body: { email, role, organizationId: ctx.actor.organizationId, resend: true },
+      })) as { id: string } | null;
+      return [created, currentRequestState()?.invitationEmail] as const;
+    });
   } catch (error) {
     throw new ActionError(authErrorMessage(error, "Could not create the invitation."));
   }
@@ -196,9 +202,16 @@ export async function inviteMember(
     {
       email,
       role,
+      emailed: emailed ?? "sent",
     },
   );
-  return { id: invitation.id, email, role, link: invitationLink(ctx, invitation.id) };
+  return {
+    id: invitation.id,
+    email,
+    role,
+    link: invitationLink(ctx, invitation.id),
+    emailed: (emailed ?? "sent") === "sent",
+  };
 }
 
 export async function cancelInvitation(ctx: DashboardContext, invitationId: string) {
