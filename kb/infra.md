@@ -4,7 +4,7 @@ Google Cloud project **`stillshoko`** (display name "Shoko"), project number **6
 
 ## What is live (since 2026-11-22)
 
-The full product (search, ingestion, dashboard, site) runs since the release deploy of 2026-11-22 10:28 UTC: images `web:9d6bd64b0ebb-d28833`, `mcp:9d6bd64b0ebb`, `worker:9d6bd64b0ebb` from `build/release` (PR #10). The foundation deploy `f51fed2f0f39` before it served sign-up, OAuth and `list_libraries` only.
+The full product (search, ingestion, dashboard, site) runs since the release deploy of 2026-11-22 10:28 UTC: images `web:9d6bd64b0ebb-d28833`, `mcp:9d6bd64b0ebb`, `worker:9d6bd64b0ebb` from `build/release` (PR #11). The foundation deploy `f51fed2f0f39` before it served sign-up, OAuth and `list_libraries` only.
 
 | Service | URL | Access |
 |---|---|---|
