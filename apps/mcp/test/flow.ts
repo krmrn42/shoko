@@ -227,8 +227,16 @@ export async function runOAuthFlow(opts: FlowOptions) {
     body: JSON.stringify({ name: "Flow Test", email, password: "flow-test-password-1" }),
   });
   assert(signUp.ok, `sign-up ${signUp.status}: ${await signUp.clone().text()}`);
-  jar.store(signUp);
   const user = (await json<{ user: { id: string } }>(signUp, "sign-up")).user;
+  // Sign-up does not sign in (security review H2/L3); an unverified account may sign in and
+  // approve a client (it just cannot add libraries).
+  const signIn = await http(`${webUrl}/api/auth/sign-in/email`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: webUrl },
+    body: JSON.stringify({ email, password: "flow-test-password-1" }),
+  });
+  assert(signIn.ok, `sign-in ${signIn.status}: ${await signIn.clone().text()}`);
+  jar.store(signIn);
   const session = await json<{ session: { activeOrganizationId: string | null } }>(
     await http(`${webUrl}/api/auth/get-session`, { headers: { Cookie: jar.header() } }),
     "session",

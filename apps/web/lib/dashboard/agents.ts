@@ -4,7 +4,7 @@ import { schema } from "@shoko/db";
 import { audit } from "./audit";
 import { ActionError, NotFoundError, ValidationError, type DashboardContext } from "./context";
 import { assertGroupsInOrg, ensureEveryoneGroup } from "./groups";
-import { requireManage, requireMember } from "./roles";
+import { requireManage, requireMember, requireVerifiedEmail } from "./roles";
 
 /**
  * Agent identities (D17): a named principal for headless agents, holding `shk_` API keys.
@@ -91,6 +91,7 @@ export async function createAgent(
   input: { name?: unknown; description?: unknown; groupIds?: string[]; everyone?: boolean },
 ) {
   await requireManage(ctx, "agent.manage");
+  await requireVerifiedEmail(ctx);
   const { name, description } = validateAgentInput(input);
   const groupIds = await assertGroupsInOrg(ctx, input.groupIds ?? []);
   try {
@@ -205,6 +206,7 @@ export async function deleteAgent(ctx: DashboardContext, agentId: string) {
 /** Creates a key and returns the plaintext once. Only its hash is stored. */
 export async function createApiKey(ctx: DashboardContext, agentId: string, rawName?: unknown) {
   await requireManage(ctx, "agent.manage");
+  await requireVerifiedEmail(ctx);
   const rows = await ctx.db
     .select({ id: A.id, status: A.status })
     .from(A)

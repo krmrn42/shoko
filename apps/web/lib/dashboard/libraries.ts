@@ -7,7 +7,7 @@ import { audit } from "./audit";
 import { ActionError, NotFoundError, ValidationError, type DashboardContext } from "./context";
 import { assertGroupsInOrg, ensureEveryoneGroup } from "./groups";
 import { addLibraryBlocker, allowedFrequencies, planFor } from "./plan";
-import { requireManage, requireMember } from "./roles";
+import { requireManage, requireMember, requireVerifiedEmail } from "./roles";
 import { parseSourceForm } from "./sources";
 
 /**
@@ -281,6 +281,7 @@ export interface CreateLibraryInput {
 
 export async function createLibrary(ctx: DashboardContext, input: CreateLibraryInput) {
   await requireManage(ctx, "library.manage");
+  await requireVerifiedEmail(ctx);
   const orgId = ctx.actor.organizationId;
   const parsed = parseSourceForm(input.sourceType, input.values, input.credential);
   const name = validateLibraryName(input.name?.trim() || parsed.suggestedName);

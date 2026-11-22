@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./migrate": "./src/migrate.ts",
+    "./counters": "./src/counters.ts",
     "./testing": "./src/testing.ts"
   },
   "scripts": {

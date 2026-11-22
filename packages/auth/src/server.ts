@@ -1,6 +1,6 @@
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { APIError, createAuthMiddleware } from "better-auth/api";
+import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { jwt, organization } from "better-auth/plugins";
 import { nextCookies } from "better-auth/next-js";
 import { mcp } from "@better-auth/mcp";
@@ -12,7 +12,8 @@ import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
 import { and, eq, isNull } from "drizzle-orm";
 import { CLIENT_IP_HEADER } from "./client-ip";
-import { sendEmail } from "./email";
+import { underEmailLimit } from "./limits";
+import { sendEmail, type EmailMessage } from "./email";
 import { LIBRARIES_READ_SCOPE, OAUTH_SCOPES } from "./constants";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
 
@@ -39,6 +40,12 @@ export interface CreateAuthOptions {
   nextjs?: boolean;
   /** Where Better Auth's own log lines go (default: a JSON logger for "auth"). */
   logger?: Logger;
+  /**
+   * Deliver an email (default: Resend, or the console outside production). Tests pass a
+   * sink to read verification and invitation links; there is no other way around email
+   * verification, in any environment.
+   */
+  sendEmail?: (message: EmailMessage) => Promise<void>;
 }
 
 /**
@@ -46,14 +53,11 @@ export interface CreateAuthOptions {
  * OAuth 2.1 authorization server for MCP clients. apps/mcp does NOT construct this; it
  * verifies tokens with `@shoko/auth/verify` straight from the database.
  */
-export function createAuth({
-  config = getConfig(),
-  db = getDb(),
-  nextjs = true,
-  logger,
-}: CreateAuthOptions = {}) {
+export function createAuth(options: CreateAuthOptions = {}) {
+  const { config = getConfig(), db = getDb(), nextjs = true, logger } = options;
   const webUrl = config.web.publicUrl;
   const authLogger = logger ?? createLogger("auth", config.logLevel);
+  const send = options.sendEmail ?? ((message: EmailMessage) => sendEmail(config, message));
 
   const auth = betterAuth({
     appName: "Shoko",
@@ -78,16 +82,43 @@ export function createAuth({
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 10,
+      // Security review H2/L3: sign-up does not sign in. The new account signs in by
+      // opening the verification link, so the response to sign-up is the same whether or
+      // not the address already has an account (Better Auth then returns a generic
+      // success and calls onExistingUserSignUp instead of creating anything).
+      autoSignIn: false,
+      onExistingUserSignUp: async ({ user }) => {
+        if (!(await underEmailLimit(db, user.email))) return;
+        await send({
+          to: user.email,
+          subject: "Someone tried to create a Shoko account with your email",
+          text: `Someone tried to create a Shoko account with this email address, which already has one.\n\nIf it was you, sign in at ${webUrl}/sign-in. If you forgot your password, reset it from there.\nIf it was not you, you can ignore this email.`,
+        });
+      },
       // D20: password reset needs email. Without Resend the endpoint is effectively off.
-      sendResetPassword: config.email
-        ? async ({ user, url }) => {
-            await sendEmail(config, {
-              to: user.email,
-              subject: "Reset your Shoko password",
-              text: `Reset your password: ${url}`,
-            });
-          }
-        : undefined,
+      sendResetPassword:
+        config.email || options.sendEmail
+          ? async ({ user, url }) => {
+              await send({
+                to: user.email,
+                subject: "Reset your Shoko password",
+                text: `Reset your password: ${url}`,
+              });
+            }
+          : undefined,
+    },
+    emailVerification: {
+      sendOnSignUp: true,
+      // Opening the link verifies the address and signs the person in.
+      autoSignInAfterVerification: true,
+      expiresIn: 24 * 60 * 60,
+      sendVerificationEmail: async ({ user, url }) => {
+        await send({
+          to: user.email,
+          subject: "Verify your email for Shoko",
+          text: `Open this link to verify your email address and sign in to Shoko:\n\n${url}\n\nThe link works for 24 hours. If you did not create a Shoko account, ignore this email.`,
+        });
+      },
     },
     rateLimit: {
       enabled: config.isProduction,
@@ -151,6 +182,28 @@ export function createAuth({
             });
           }
         }
+        // H2: inviting people needs a verified email, also through Better Auth's own
+        // endpoint (the dashboard checks it too).
+        if (ctx.path === "/organization/invite-member") {
+          const session = await getSessionFromCtx(ctx);
+          if (session && !session.user.emailVerified) {
+            throw new APIError("FORBIDDEN", {
+              code: "EMAIL_NOT_VERIFIED",
+              message: "Verify your email address before inviting people.",
+            });
+          }
+        }
+        // H2: the verification email can be asked for by anyone for any address; limit
+        // how often one address receives it.
+        if (ctx.path === "/send-verification-email") {
+          const email = (ctx.body as { email?: unknown } | undefined)?.email;
+          if (typeof email === "string" && !(await underEmailLimit(db, email))) {
+            throw new APIError("TOO_MANY_REQUESTS", {
+              code: "TOO_MANY_EMAILS",
+              message: "Too many emails were sent to this address. Try again in an hour.",
+            });
+          }
+        }
       }),
       after: createAuthMiddleware(async (ctx) => {
         // Better Auth's leave endpoint runs no organization hook, so a member who left
@@ -175,11 +228,13 @@ export function createAuth({
         // dashboard, which keeps the row until the worker has removed every index
         // (security review H1).
         disableOrganizationDeletion: true,
+        // H2: only an account whose email is verified (and matches) can accept or reject.
+        requireEmailVerificationOnInvitation: true,
         invitationExpiresIn: 7 * 24 * 60 * 60,
         cancelPendingInvitationsOnReInvite: true,
         sendInvitationEmail: async ({ email, id, organization: org, inviter }) => {
           const link = `${webUrl}/accept-invitation/${id}`;
-          await sendEmail(config, {
+          await send({
             to: email,
             subject: `Join ${org.name} on Shoko`,
             text: `${inviter.user.name} invited you to ${org.name} on Shoko.\n\nAccept: ${link}`,

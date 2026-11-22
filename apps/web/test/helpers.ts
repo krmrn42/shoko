@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { vi } from "vitest";
 import { createAuth, type Auth } from "@shoko/auth";
+import type { EmailMessage } from "@shoko/auth/email";
 import { parseConfig, type Config } from "@shoko/config";
 import { setupTestDatabase } from "@shoko/db/testing";
 import type { DashboardContext } from "../lib/dashboard/context";
@@ -20,7 +21,16 @@ export async function setupDashboardTest() {
     MCP_PUBLIC_URL: "http://localhost:3998",
     TOKEN_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
   });
-  const auth: Auth = createAuth({ config, db: t.db, nextjs: false });
+  // Every email Better Auth sends lands here; tests read links from it (no bypass exists).
+  const outbox: EmailMessage[] = [];
+  const auth: Auth = createAuth({
+    config,
+    db: t.db,
+    nextjs: false,
+    sendEmail: async (message) => {
+      outbox.push(message);
+    },
+  });
   const jobs = {
     enqueueSync: vi.fn(async () => undefined),
     enqueueLibraryDeletion: vi.fn(async () => undefined),
@@ -34,7 +44,46 @@ export async function setupDashboardTest() {
     headers: Headers;
   }
 
-  async function signUp(name: string): Promise<Person> {
+  /** The last link in the last email to `email` whose link contains `marker`. */
+  function linkFor(email: string, marker: string): string {
+    const message = outbox.filter((m) => m.to === email && m.text.includes(marker)).pop();
+    const link = message?.text.match(/https?:\/\/\S+/g)?.find((u) => u.includes(marker));
+    if (!link) throw new Error(`no email to ${email} with a ${marker} link`);
+    return link;
+  }
+
+  const cookieOf = (res: Response) =>
+    res.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .join("; ");
+
+  /** Open the verification link from the outbox, as the person would; returns the cookie. */
+  async function verifyEmail(email: string): Promise<string> {
+    const res = await auth.handler(
+      new Request(linkFor(email, "/verify-email"), { redirect: "manual" }),
+    );
+    if (res.status >= 400) throw new Error(`verify-email failed: ${res.status}`);
+    return cookieOf(res);
+  }
+
+  async function signIn(email: string): Promise<string> {
+    const res = await auth.handler(
+      new Request(`${WEB}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: WEB },
+        body: JSON.stringify({ email, password: "a-long-test-password" }),
+      }),
+    );
+    if (!res.ok) throw new Error(`sign-in failed: ${res.status} ${await res.text()}`);
+    return cookieOf(res);
+  }
+
+  /**
+   * Sign up through Better Auth and, by default, verify the email by opening the link it
+   * sent (that also signs in). `verified: false` signs in without verifying instead.
+   */
+  async function signUp(name: string, options: { verified?: boolean } = {}): Promise<Person> {
     const email = `${name.toLowerCase()}-${randomBytes(3).toString("hex")}@example.test`;
     const res = await auth.handler(
       new Request(`${WEB}/api/auth/sign-up/email`, {
@@ -44,10 +93,7 @@ export async function setupDashboardTest() {
       }),
     );
     if (!res.ok) throw new Error(`sign-up failed: ${res.status} ${await res.text()}`);
-    const cookie = res.headers
-      .getSetCookie()
-      .map((c) => c.split(";")[0])
-      .join("; ");
+    const cookie = options.verified === false ? await signIn(email) : await verifyEmail(email);
     const headers = new Headers({ cookie, origin: WEB });
     const session = await auth.api.getSession({ headers });
     return {
@@ -83,5 +129,19 @@ export async function setupDashboardTest() {
     };
   }
 
-  return { t, db: t.db, config, auth, jobs, signUp, join, acceptInvitation, ctxFor };
+  return {
+    t,
+    db: t.db,
+    config,
+    auth,
+    jobs,
+    outbox,
+    linkFor,
+    verifyEmail,
+    signIn,
+    signUp,
+    join,
+    acceptInvitation,
+    ctxFor,
+  };
 }
