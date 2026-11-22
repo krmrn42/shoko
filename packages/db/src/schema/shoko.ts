@@ -506,6 +506,13 @@ export const subscriptions = pgTable(
     endedForNonpaymentAt: timestamp("ended_for_nonpayment_at", { withTimezone: true }),
     /** N7: the owners were emailed about that ending (once). */
     nonpaymentNoticeSentAt: timestamp("nonpayment_notice_sent_at", { withTimezone: true }),
+    /**
+     * Security review F5: the last ending for non-payment. Only invoices paid after it count
+     * toward the spending limit's tier, so a defaulted organization starts again from the
+     * first tier. Never cleared (unlike `ended_for_nonpayment_at`, which a new subscription
+     * clears).
+     */
+    creditHistorySince: timestamp("credit_history_since", { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -640,7 +647,11 @@ export const signUpProofs = pgTable("sign_up_proofs", {
 // Audit
 // ---------------------------------------------------------------------------
 
-/** Who did what to which object. Never store tokens, keys or query text here. */
+/**
+ * Who did what to which object: management actions taken in the dashboard (`library.create`,
+ * `grant.delete`, `api_key.revoke`, ...). MCP tool calls are NOT recorded here; they are
+ * counted in `mcp_tool_days`. Never store tokens, keys or query text here.
+ */
 export const auditLog = pgTable(
   "audit_log",
   {
@@ -648,7 +659,7 @@ export const auditLog = pgTable(
     organizationId: orgId(),
     actorType: actorType("actor_type").notNull(),
     actorId: text("actor_id"),
-    /** Dotted verb, e.g. `library.create`, `grant.delete`, `api_key.revoke`, `mcp.search`. */
+    /** Dotted verb, e.g. `library.create`, `grant.delete`, `api_key.revoke`. */
     action: text("action").notNull(),
     targetType: text("target_type"),
     targetId: text("target_id"),
@@ -660,6 +671,39 @@ export const auditLog = pgTable(
   (t) => [
     index("audit_log_org_created_idx").on(t.organizationId, t.createdAt),
     index("audit_log_target_idx").on(t.targetType, t.targetId),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Activation
+// ---------------------------------------------------------------------------
+
+/**
+ * Successful MCP tool calls, counted per organization, UTC day, tool and principal type
+ * (`user` = signed in with OAuth, `agent` = API key). One row per combination, upserted
+ * with an increment, so the table grows with the number of days an organization is active,
+ * not with the number of calls. It answers "which organizations have had an agent call,
+ * when was the first, how many a day" and nothing else: no principal id, no client id, and
+ * never query text, patterns, paths or results (the privacy and security pages promise it).
+ * `first_call_at` is when the row was created, so min() over an organization is its first
+ * call. Written by `recordToolCall` in @shoko/db/tool-calls.
+ */
+export const mcpToolDays = pgTable(
+  "mcp_tool_days",
+  {
+    organizationId: orgId(),
+    day: date("day", { mode: "string" }).notNull(),
+    tool: text("tool").notNull(),
+    principalType: principalType("principal_type").notNull(),
+    calls: bigint("calls", { mode: "number" }).notNull().default(0),
+    firstCallAt: timestamp("first_call_at", { withTimezone: true }).notNull(),
+    lastCallAt: timestamp("last_call_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({
+      name: "mcp_tool_days_pk",
+      columns: [t.organizationId, t.day, t.tool, t.principalType],
+    }),
   ],
 );
 

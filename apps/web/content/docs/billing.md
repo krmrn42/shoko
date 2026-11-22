@@ -37,7 +37,7 @@ You pay by card. The ${{minimum}} minimum is charged when you upgrade and at the
 
 ## Spending limit
 
-A paid organization has a monthly spending limit, $50 to start. The owner changes it in **Billing**. A new paid organization can raise it to at most $50 until its first monthly invoice is paid, then to at most $500 until three are paid, then to any amount up to $100,000. The first payment at upgrade does not count. Once a month's usage reaches $500 ($50 before the first monthly invoice is paid), Stripe invoices it straight away instead of waiting for the end of the month. When the projected bill for the month would pass the limit, syncs add only what fits, the same way as at the free plan's {{freeMb}} MB: deletions and changes that do not grow a document are still applied, new and growing content waits, and the library shows **Limit reached**. Everything indexed stays searchable. Billing says so. Raise the limit to index the rest.
+A paid organization has a monthly spending limit, $50 to start. The owner changes it in **Billing**. A new paid organization can raise it to at most $50 until its first monthly invoice is paid, then to at most $500 until three are paid, then to any amount up to $100,000. Only invoices that charged for usage above what the minimum includes, paid in full, count: the payment at upgrade and a month that cost only the minimum do not. While a payment is failing the limit is at most $50, and after a paid plan ends because it was not paid, the count starts again. Once a month's usage reaches $500 ($50 before the first monthly invoice is paid), Stripe invoices it straight away instead of waiting for the end of the month. When the projected bill for the month would pass the limit, syncs add only what fits, the same way as at the free plan's {{freeMb}} MB: deletions and changes that do not grow a document are still applied, new and growing content waits, and the library shows **Limit reached**. Everything indexed stays searchable. Billing says so. Raise the limit to index the rest.
 
 ## Upgrade, manage, cancel
 
@@ -56,7 +56,7 @@ If Stripe stops retrying and the paid plan ends because it was not paid, the own
 - stop being searchable 14 days after the failed payment;
 - are deleted 30 days after the failed payment.
 
-Neither happens before the plan has ended, and nothing is deleted sooner than 7 days after the email. **Billing** shows both dates as soon as a payment fails. To keep everything, upgrade again before then; or delete libraries until the rest fits in the free plan, and the others become searchable again. A cancellation you make yourself is different: nothing is withheld or deleted (see [Upgrade, manage, cancel](#upgrade-manage-cancel)).
+Neither happens before the plan has ended, and nothing is deleted sooner than 7 days after the email. **Billing** shows both dates as soon as a payment fails. To keep everything, pay the unpaid invoice in **Manage billing** and upgrade again before then (upgrading is refused while an invoice from the last paid plan is unpaid); or delete libraries until the rest fits in the free plan, and the others become searchable again. A cancellation you make yourself is different: nothing is withheld or deleted (see [Upgrade, manage, cancel](#upgrade-manage-cancel)).
 
 ## Taxes
 

@@ -67,6 +67,43 @@ Internal packages are TypeScript source (`exports` point at `src/*.ts`); Next tr
 - **Rotate the key now** (suspected leak): `UPDATE jwkss SET expires_at = now() - interval '30 days 1 minute';` in production. The next token mints a new key; tokens signed with the old one stop verifying within a minute (the verifier re-reads keys at least once a minute), so connected clients see one 401 and refresh (refresh tokens are opaque rows, not signed by the key). To keep old tokens working instead, set `expires_at = now()`: they then verify until their 1-hour expiry.
 - **Private keys are encrypted with `BETTER_AUTH_SECRET`.** Changing that secret makes existing private keys unreadable ("Failed to decrypt private key") and invalidates sessions. Rotate it with Better Auth's versioned `BETTER_AUTH_SECRETS` (`"2:<new>,1:<old>"`, newest first) rather than replacing the value, or expire every `jwkss` row in the same change so a new key is minted. `API_KEY_PEPPER` must be set separately so that `shk_` keys survive.
 
+## Activation and sign-up source (SQL)
+
+Read-only queries for production (`psql "$DATABASE_URL"`). Source tables: `mcp_tool_days` (successful MCP tool calls per organization, UTC day, tool and principal type; `principal_type` is `user` for OAuth, `agent` for API keys; errors, rate-limited and denied calls are not counted) and `users.signup_source`. Exclude your own and test accounts as needed.
+
+Which organizations have had a successful tool call, and when was the first:
+
+```sql
+select organization_id, min(first_call_at) as first_call, sum(calls) as calls
+from mcp_tool_days
+group by 1 order by 2;
+```
+
+Calls per day per tool (add `and principal_type = 'agent'` for API-key agents only):
+
+```sql
+select day, tool, sum(calls) as calls, count(distinct organization_id) as organizations
+from mcp_tool_days
+group by 1, 2 order by 1 desc, 2;
+```
+
+Sign-ups, verified sign-ups and activated sign-ups (the person created an organization that has had a call) by source:
+
+```sql
+select coalesce(u.signup_source, '(none)') as source,
+       count(*) as signups,
+       count(*) filter (where u.email_verified) as verified,
+       count(*) filter (where exists (
+         select 1 from organization_states s
+         join mcp_tool_days d on d.organization_id = s.organization_id
+         where s.created_by_user_id = u.id)) as activated
+from users u
+where u.email not like '%@resend.dev'
+group by 1 order by 2 desc;
+```
+
+Links to share carry `?ref=<tag>` (lower case, `[a-z0-9_-]`, at most 64 characters; `utm_source` is the fallback), for example `https://stillshoko.com/?ref=show-hn`. Anything else is dropped. First touch wins: the tag is stored when the account is created and cannot be changed (`update-user` drops it), except that a sign-up which re-claims a never-verified account (third security review R1) replaces it with its own tag, or with none, because nothing of the replaced sign-up is kept. Writes are best effort: an activity-write failure logs `activity counter write failed` and the tool call is unaffected.
+
 ## Tests
 
 - `pnpm test` runs every `apps/*/test` and `packages/*/test` file against the `shoko_test` database. Files run one at a time and truncate tables between tests.
@@ -75,6 +112,7 @@ Internal packages are TypeScript source (`exports` point at `src/*.ts`); Next tr
 - `fixtures().member` inserts a membership directly and skips the organization hooks (no Everyone membership). Use `join()` from `apps/web/test/helpers.ts` when the test needs production behaviour.
 - `SHOKO_LIVE_GITHUB=1 pnpm vitest run apps/worker/test/live-github.test.ts` syncs a real public repository (default `chalk/chalk`, or `SHOKO_LIVE_GITHUB_REPO`) through the real connector into the in-memory index. It is skipped otherwise. `apps/worker/test/live-github-delta.test.ts` (same flag) syncs `chalk/chalk` at `v5.6.2`, then a delta to `v6.0.0`, and asserts the manifest and index equal a full sync of `v6.0.0` (about 10 requests; `SHOKO_LIVE_GITHUB_FROM` / `_TO` change the tags).
 - Tests export `TEST_DATABASE_URL` themselves when a worktree uses its own test database: vitest does not read `.env.local`.
+- Drizzle applies a migration only if its journal `when` is later than the last one the database applied, and says nothing about the ones it skips. A local database that ran a branch's migration before the merge reordered the chain (for example `shoko` after `build/security-fixes-3`'s end-to-end run applied `0011_signup_proofs` before `0010_activation` existed in its journal) silently skips the earlier one: drop and re-create it (`DROP DATABASE shoko WITH (FORCE); CREATE DATABASE shoko;` in the local Postgres, then `pnpm db:migrate`), or point `DATABASE_URL` at a fresh database. Production applies them in order.
 
 ## Search and tools
 

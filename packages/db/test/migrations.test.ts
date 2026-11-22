@@ -31,6 +31,11 @@ const APPLIED_IN_PRODUCTION: Record<string, string> = {
   "0005_billing": "df54ebd3a6d8e459446a51a0e90c48d3644d2cc53442f3dd481cd5c32f95334e",
   // Applied in production with the launch deploy that followed (launch head 560557c).
   "0006_jwks_expiry": "5e4aaa50277d9a8caeabf7ae273a20739ab758ddf39ac9a458843c6fb352ab65",
+  // Applied in production with the second security review's deploy (0863cc6; still the
+  // files of the running commit cb96f5d).
+  "0007_sec2_sync_engine": "f2165ce50e73bd452c7f436169a32d9126731c70169d896f5d5864f1a925b14f",
+  "0008_billing_credit_control": "aa1d8aa1310008f431721fbeb053dc4722e088e0843e8eeb30394b3d0ed6f0d1",
+  "0009_no_unverified_sessions": "d77dc6d355aeee832fc0115367380fa1beb90006c334407372e593917fc125da",
 };
 
 interface Journal {
@@ -153,9 +158,9 @@ describe("migration chain", () => {
       "0007_sec2_sync_engine",
       "0008_billing_credit_control",
       "0009_no_unverified_sessions",
-      // 0010 is taken by another branch (build/activation); whichever merges second puts
-      // 0010 before 0011 here and in the journal, and renumbers idx.
+      "0010_activation",
       "0011_signup_proofs",
+      "0012_billing_credit_reset",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);

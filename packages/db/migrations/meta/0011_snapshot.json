@@ -1,6 +1,6 @@
 {
   "id": "1789b281-a5fa-405e-8c1a-553e1adee981",
-  "prevId": "7dc195fb-33f9-4328-ad13-66f336b30a71",
+  "prevId": "d1aaff8a-1136-4666-a41c-d28d8714b832",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1773,6 +1773,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "signup_source": {
+          "name": "signup_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp",
@@ -1801,7 +1807,12 @@
         }
       },
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "users_signup_source_format": {
+          "name": "users_signup_source_format",
+          "value": "\"users\".\"signup_source\" ~ '^[a-z0-9_-]{1,64}$'"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.verifications": {
@@ -3387,6 +3398,87 @@
           "columns": [
             "library_id",
             "day"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.mcp_tool_days": {
+      "name": "mcp_tool_days",
+      "schema": "",
+      "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "day": {
+          "name": "day",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tool": {
+          "name": "tool",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "principal_type": {
+          "name": "principal_type",
+          "type": "principal_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "calls": {
+          "name": "calls",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "first_call_at": {
+          "name": "first_call_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "last_call_at": {
+          "name": "last_call_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "mcp_tool_days_organization_id_organizations_id_fk": {
+          "name": "mcp_tool_days_organization_id_organizations_id_fk",
+          "tableFrom": "mcp_tool_days",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "mcp_tool_days_pk": {
+          "name": "mcp_tool_days_pk",
+          "columns": [
+            "organization_id",
+            "day",
+            "tool",
+            "principal_type"
           ]
         }
       },

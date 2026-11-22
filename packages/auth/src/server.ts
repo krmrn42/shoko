@@ -81,6 +81,7 @@ import {
 } from "./constants";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
 import { revokeToken } from "./revocation";
+import { parseSignupSource } from "./signup-source";
 import { createTokenVerifier } from "./verify";
 
 /** A password-reset link works this long, and once (Better Auth consumes the token). */
@@ -278,13 +279,20 @@ export function createAuth(options: CreateAuthOptions = {}) {
       state.signUpEmailAllowed = emailAllowed;
       state.signUpSecret = newSignUpSecret();
       state.signUpEmail = email;
-      // R1: a never-verified account is re-claimed, always, but only once Better Auth has
-      // accepted the request (hooks.after; review 5, A: nothing changes for a refused one).
+      // R1: a never-verified account is re-claimed, always: same ids, new password, name and
+      // sign-up source (checked the same way as a new account's; a sign-up without one clears
+      // the earlier one, since nothing of the replaced sign-up is kept), this browser's proof.
+      // Better Auth answers it as an existing address, so the create hook never sees this
+      // sign-up's source: the re-claim writes it, once Better Auth has accepted the request
+      // (hooks.after; review 5, A: nothing changes for a refused one).
       if (reclaims) {
         state.pendingReclaim = {
           userId: existing.id,
           name: parsed.data.name,
           password: parsed.data.password,
+          signupSource: parseSignupSource(
+            (ctx.body as { signupSource?: unknown } | undefined)?.signupSource,
+          ),
         };
       }
     }
@@ -572,9 +580,31 @@ export function createAuth(options: CreateAuthOptions = {}) {
       // Shoko's own limits do the same with rateLimitKeyForIp).
       ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER], ipv6Subnet: 64 },
     },
+    // Sign-up source (first touch): the sign-up form sends it as `signupSource`, which
+    // Better Auth maps onto users.signup_source. It is only ever set at creation (below).
+    user: {
+      additionalFields: {
+        signupSource: { type: "string", required: false, input: true, returned: false },
+      },
+    },
     databaseHooks: {
       user: {
+        update: {
+          // First touch wins: the field is writable by the sign-up body, never by update-user.
+          before: async (data) => {
+            if (!("signupSource" in data)) return;
+            // undefined, not removed: Better Auth merges what the hook returns over `data`.
+            return { data: { ...data, signupSource: undefined } };
+          },
+        },
         create: {
+          // Whatever the browser sent is checked here; an invalid value is dropped, not stored.
+          before: async (user) => ({
+            data: {
+              ...user,
+              signupSource: parseSignupSource((user as { signupSource?: unknown }).signupSource),
+            },
+          }),
           // After-hooks run once the sign-up transaction has committed, after the first
           // session row exists. Create the personal organization, then make it active on
           // the sessions created so far.
@@ -772,6 +802,7 @@ export function createAuth(options: CreateAuthOptions = {}) {
               email: state.signUpEmail,
               name: reclaim.name,
               passwordHash: await ctx.context.password.hash(reclaim.password),
+              signupSource: reclaim.signupSource,
               secret,
             });
             const user = userId ? await ctx.context.internalAdapter.findUserById(userId) : null;

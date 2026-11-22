@@ -590,6 +590,159 @@ describe("credit control: spending-limit tiers and billing thresholds (N7)", () 
     expect((await subscriptionOf(t.db, org.id))!.plan).toBe("paid");
   });
 
+  // Security review F5, confirmed in Stripe test mode on 2026-11-22 (kb/infra.md, "Verified
+  // in Stripe test mode"): renewals that carried only the next $5 counted as usage invoices.
+  it("counts only invoices paid in full whose usage line collected money (F5)", async () => {
+    const { org, api } = await paidOrg();
+    const invoices = {
+      // A renewal with usage under the 30 included GB-days: only the next $5 in advance.
+      in_five_only: { usageCents: 0 },
+      // Partly paid (Stripe reports `paid` only when nothing remains, but be strict).
+      in_partial: { amountRemaining: 100 },
+      // Paid from the customer's credit balance: no money collected.
+      in_credit: { amountPaid: 0 },
+    } as const;
+    for (const [id, extra] of Object.entries(invoices)) {
+      api.invoices.set(id, fakeInvoice({ id, subscription: "sub_1", customer: "cus_1", ...extra }));
+      await handleStripeEvent(t.db, paidEvent(id), api.deps);
+    }
+    expect(await countPaidUsageInvoices(t.db, org.id)).toBe(0);
+    // Usage billed in arrears and paid: counts.
+    api.invoices.set(
+      "in_usage",
+      fakeInvoice({ id: "in_usage", subscription: "sub_1", customer: "cus_1", usageCents: 264 }),
+    );
+    await handleStripeEvent(t.db, paidEvent("in_usage"), api.deps);
+    expect(await countPaidUsageInvoices(t.db, org.id)).toBe(1);
+  });
+
+  it("starts the payment history again after an ending for non-payment (F5)", async () => {
+    const { org, api } = await paidOrg();
+    const lib = await fixtures(t.db).library(org.id);
+    await t.db
+      .update(schema.subscriptions)
+      .set({ spendCeilingCents: 100_000 })
+      .where(eq(schema.subscriptions.organizationId, org.id));
+    const longAgo = new Date(Date.now() - 120 * DAY);
+    for (const n of [1, 2, 3]) {
+      const id = `in_old_${n}`;
+      api.invoices.set(
+        id,
+        fakeInvoice({
+          id,
+          subscription: "sub_1",
+          customer: "cus_1",
+          paidAt: new Date(longAgo.getTime() + n * 30 * DAY),
+        }),
+      );
+      await handleStripeEvent(t.db, paidEvent(id), api.deps);
+    }
+    expect(await countPaidUsageInvoices(t.db, org.id)).toBe(3);
+    // The next renewal fails and Stripe gives up: cancelled for non-payment.
+    // Stripe times are whole seconds.
+    const endedAt = new Date(Math.floor((Date.now() - DAY) / 1000) * 1000);
+    api.subscriptions.set(
+      "sub_1",
+      fakeSubscription({
+        id: "sub_1",
+        customer: "cus_1",
+        status: "canceled",
+        cancellationReason: "payment_failed",
+        endedAt,
+      }),
+    );
+    await handleStripeEvent(
+      t.db,
+      fakeEvent("customer.subscription.deleted", { id: "sub_1" }),
+      api.deps,
+    );
+    expect((await subscriptionOf(t.db, org.id))!.creditHistorySince).toEqual(endedAt);
+    expect(await countPaidUsageInvoices(t.db, org.id)).toBe(0);
+
+    // A new Checkout with a new card: the history does not come back with it.
+    api.subscriptions.set(
+      "sub_2",
+      fakeSubscription({
+        id: "sub_2",
+        customer: "cus_1",
+        status: "active",
+        organizationId: org.id,
+      }),
+    );
+    await handleStripeEvent(
+      t.db,
+      fakeEvent(
+        "checkout.session.completed",
+        checkoutCompleted({ organizationId: org.id, customer: "cus_1", subscription: "sub_2" }),
+      ),
+      api.deps,
+    );
+    const row = (await subscriptionOf(t.db, org.id))!;
+    expect(row).toMatchObject({
+      plan: "paid",
+      endedForNonpaymentAt: null,
+      creditHistorySince: endedAt,
+    });
+    expect(await countPaidUsageInvoices(t.db, org.id)).toBe(0);
+    expect((await loadOrgLimits(t.db, org.id, lib.id)).capMessage(1)).toMatch(
+      /spending limit of \$50\.00/,
+    );
+    expect(api.calls.thresholds.at(-1)).toEqual({ subscription: "sub_2", amountCents: 5_000 });
+    // An old invoice paid late (after the ending) counts again: it collected the money.
+    api.invoices.set(
+      "in_late",
+      fakeInvoice({ id: "in_late", subscription: "sub_1", customer: "cus_1" }),
+    );
+    await handleStripeEvent(t.db, paidEvent("in_late", "sub_2"), api.deps);
+    expect(await countPaidUsageInvoices(t.db, org.id)).toBe(1);
+  });
+
+  it("applies the first tier and leaves the threshold alone while past due (F5)", async () => {
+    const { org, api } = await paidOrg();
+    const lib = await fixtures(t.db).library(org.id);
+    await t.db
+      .update(schema.subscriptions)
+      .set({ spendCeilingCents: 100_000 })
+      .where(eq(schema.subscriptions.organizationId, org.id));
+    for (const id of ["in_a", "in_b", "in_c"]) {
+      api.invoices.set(id, fakeInvoice({ id, subscription: "sub_1", customer: "cus_1" }));
+      await handleStripeEvent(t.db, paidEvent(id), api.deps);
+    }
+    const ceiling = async () =>
+      (await loadOrgLimits(t.db, org.id, lib.id))
+        .capMessage(1)
+        .match(/spending limit of \$([\d.]+)/)![1];
+    expect(await ceiling()).toBe("1000.00");
+    const thresholds = api.calls.thresholds.length;
+
+    api.subscriptions.set(
+      "sub_1",
+      fakeSubscription({ id: "sub_1", customer: "cus_1", status: "past_due" }),
+    );
+    await handleStripeEvent(
+      t.db,
+      fakeEvent("invoice.payment_failed", invoiceFor("sub_1")),
+      api.deps,
+    );
+    expect(await ceiling()).toBe("50.00");
+    expect((await loadOrgLimits(t.db, org.id, lib.id)).capMessage(1)).toMatch(
+      /while a payment is failing/,
+    );
+    expect(api.calls.thresholds).toHaveLength(thresholds);
+
+    // Paid again: the earned tier is back.
+    api.subscriptions.set(
+      "sub_1",
+      fakeSubscription({ id: "sub_1", customer: "cus_1", status: "active" }),
+    );
+    await handleStripeEvent(
+      t.db,
+      fakeEvent("customer.subscription.updated", { id: "sub_1" }),
+      api.deps,
+    );
+    expect(await ceiling()).toBe("1000.00");
+  });
+
   it("defines the tiers as $50, then $500 after one paid invoice, then the maximum after three", () => {
     expect(ceilingTier(0)).toMatchObject({ maxCents: 5_000, next: { paidInvoices: 1 } });
     expect(ceilingTier(1)).toMatchObject({ maxCents: 50_000, next: { paidInvoices: 3 } });

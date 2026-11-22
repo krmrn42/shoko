@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { authClient } from "@shoko/auth/client";
 import { Button, Field, Input, Notice } from "@shoko/ui";
+import { rememberedSignupSource } from "@/lib/signup-source";
 import { CheckEmail } from "../check-email";
 
 /**
@@ -12,7 +13,16 @@ import { CheckEmail } from "../check-email";
  * an account; an existing owner gets an email saying someone tried, instead of a new
  * account, and an account nobody verified is replaced by the new sign-up.
  */
-export function SignUpForm({ next, oauth = false }: { next: string; oauth?: boolean }) {
+export function SignUpForm({
+  next,
+  oauth = false,
+  source = null,
+}: {
+  next: string;
+  oauth?: boolean;
+  /** The sign-up URL's validated `ref`/`utm_source`; else this tab's remembered one. */
+  source?: string | null;
+}) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [sentTo, setSentTo] = useState<string | null>(null);
@@ -23,11 +33,15 @@ export function SignUpForm({ next, oauth = false }: { next: string; oauth?: bool
     const email = String(form.get("email"));
     setPending(true);
     setError(null);
+    const signupSource = source ?? rememberedSignupSource();
     const { error } = await authClient.signUp.email({
       name: String(form.get("name")),
       email,
       password: String(form.get("password")),
       callbackURL: next,
+      // Optional first-touch source; the server checks it again (signupSource is an
+      // additional user field the client types do not know about).
+      ...((signupSource ? { signupSource } : {}) as object),
     });
     setPending(false);
     if (error) {

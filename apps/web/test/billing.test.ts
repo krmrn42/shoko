@@ -2,7 +2,12 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { ForbiddenError } from "@shoko/access";
 import type { MeterEventInput, WebhookDeps } from "@shoko/billing";
-import { Stripe, createBillingGateway, type BillingGateway } from "@shoko/billing/stripe";
+import {
+  Stripe,
+  createBillingGateway,
+  type BillingGateway,
+  type UnpaidInvoice,
+} from "@shoko/billing/stripe";
 import { billingAvailable, parseConfig, type Config } from "@shoko/config";
 import { createLogger } from "@shoko/config/logger";
 import { schema } from "@shoko/db";
@@ -72,6 +77,7 @@ function fakeGateway() {
       },
     }),
     cancelSubscriptionNow: vi.fn(async (_id: string) => {}),
+    unpaidInvoices: vi.fn(async (_customerId: string): Promise<UnpaidInvoice[]> => []),
   } satisfies BillingGateway;
   return { gateway, subscriptions, sessions, deps, meterEvents };
 }
@@ -224,6 +230,23 @@ describe("authorization", () => {
     // Already paid: no second Checkout.
     await expect(startCheckout(t.asOwner)).rejects.toThrow(/already on the paid plan/);
   });
+
+  it("refuses a new Checkout while the last plan left invoices unpaid (F5)", async () => {
+    const t = await team();
+    await startCheckout(t.asOwner);
+    const customer = (await row(t.orgId))!.stripeCustomerId!;
+    t.stripe.gateway.unpaidInvoices.mockResolvedValueOnce([
+      { id: "in_open", status: "open", amountDueCents: 1234, payUrl: null },
+      { id: "in_bad", status: "uncollectible", amountDueCents: 500, payUrl: null },
+    ]);
+    await expect(startCheckout(t.asOwner)).rejects.toThrow(
+      "This organization has 2 unpaid invoices of $17.34 from its last paid plan. Pay them in Manage billing first, then upgrade.",
+    );
+    expect(t.stripe.gateway.unpaidInvoices).toHaveBeenLastCalledWith(customer);
+    expect(t.stripe.gateway.createCheckoutSession).toHaveBeenCalledTimes(1);
+    // Paid off: Checkout opens again.
+    expect(await startCheckout(t.asOwner)).toMatch(/^https:\/\/checkout\.stripe\.test\//);
+  });
 });
 
 describe("spending limit", () => {
@@ -262,6 +285,20 @@ describe("spending limit", () => {
     });
     await db.insert(schema.billingPaidInvoices).values([paidInvoice(2), paidInvoice(3)]);
     expect(await setSpendCeiling(t.asOwner, "100000")).toBe(10_000_000);
+
+    // F5: while a payment is failing, the first tier applies whatever the history.
+    await db
+      .update(schema.subscriptions)
+      .set({ plan: "paid", state: "past_due", pastDueSince: new Date() })
+      .where(eq(schema.subscriptions.organizationId, t.orgId));
+    await expect(setSpendCeiling(t.asOwner, "60")).rejects.toMatchObject({
+      fieldErrors: {
+        ceiling:
+          "The limit can be at most $50 while a payment is failing. Update the card in Manage billing first.",
+      },
+    });
+    const summary = await billingSummary(t.asOwner);
+    expect(summary.ceilingCents).toBe(5000);
   });
 
   it("shows the projection, costs by library and the limit notice", async () => {

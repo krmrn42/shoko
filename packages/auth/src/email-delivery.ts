@@ -107,7 +107,12 @@ interface RequestState {
   /** The user a sign-up created (Better Auth's database hook). */
   createdUserId?: string;
   /** A sign-up for a never-verified address: re-claimed once Better Auth accepts it (R1). */
-  pendingReclaim?: { userId: string; name: string; password: string };
+  pendingReclaim?: {
+    userId: string;
+    name: string;
+    password: string;
+    signupSource: string | null;
+  };
   /** The sign-up's address, as `addressKey` gives it. */
   signUpEmail?: string;
   /** Counters this request took (limits.ts); given back if the request is refused. */

@@ -234,6 +234,10 @@ export async function syncSubscription(
   const same = row?.stripeSubscriptionId === sub.id;
   // N7: an ending for non-payment starts the 14/30-day steps (limits.ts).
   const nonPayment = endedForNonPayment(sub);
+  const endedForNonpaymentAt = nonPayment
+    ? ((same ? row?.endedForNonpaymentAt : null) ??
+      (sub.ended_at ? new Date(sub.ended_at * 1000) : now))
+    : null;
   const item = sub.items?.data?.[0];
   const periodStart = item?.current_period_start
     ? new Date(item.current_period_start * 1000)
@@ -267,11 +271,15 @@ export async function syncSubscription(
         : nonPayment && same
           ? (row?.paymentFailedAt ?? row?.pastDueSince ?? null)
           : null,
-    endedForNonpaymentAt: nonPayment
-      ? ((same ? row?.endedForNonpaymentAt : null) ??
-        (sub.ended_at ? new Date(sub.ended_at * 1000) : now))
-      : null,
+    endedForNonpaymentAt,
     nonpaymentNoticeSentAt: nonPayment && same ? (row?.nonpaymentNoticeSentAt ?? null) : null,
+    // F5: the payment history that sets the tier restarts at an ending for non-payment, and
+    // a later subscription does not bring the old history back.
+    creditHistorySince:
+      endedForNonpaymentAt &&
+      (!row?.creditHistorySince || endedForNonpaymentAt > row.creditHistorySince)
+        ? endedForNonpaymentAt
+        : (row?.creditHistorySince ?? null),
     spendCeilingCents: row
       ? (row.spendCeilingCents ?? (paid ? DEFAULT_SPEND_CEILING_CENTS : null))
       : paid
@@ -289,7 +297,9 @@ export async function syncSubscription(
   // (the update's own `customer.subscription.updated` then finds it equal: no loop). A
   // failure is logged, not thrown: the spending limit already enforces the tier, and the
   // plan must not stay unapplied because of it. The next event for the subscription retries.
-  if (paid && deps.setBillingThreshold) {
+  // F5: not while past due. The tier is frozen at the first one then (limits.ts,
+  // creditTier), and lowering the threshold mid-period would only add failing invoices.
+  if (paid && mapped.state === "active" && deps.setBillingThreshold) {
     const desired = billingThresholdCents(await countPaidUsageInvoices(tx, organizationId));
     if ((sub.billing_thresholds?.amount_gte ?? null) !== desired) {
       try {
@@ -333,11 +343,30 @@ export async function syncSubscription(
   return { outcome: "applied", organizationId };
 }
 
+/** The usage product's fixed id (setup.ts creates it; `STRIPE_IDS.productId`). */
+export const USAGE_PRODUCT_ID = "shoko_index";
+
 /**
- * Count a paid invoice toward the spending limit's tier (N7), once per invoice id. Only an
- * invoice that is paid, belongs to this customer, collected money and is not the Checkout
- * invoice (`subscription_create`, which carries only the $5 paid in advance) counts: it
- * shows the card pays for usage after the fact.
+ * What an invoice charged for usage (the metered price on the usage product), in cents. The
+ * $5 minimum is on its own product and is not usage.
+ */
+export function usageChargedCents(invoice: Stripe.Invoice): number {
+  let cents = 0;
+  for (const line of invoice.lines?.data ?? []) {
+    const product = line.pricing?.price_details?.product;
+    const id = typeof product === "string" ? product : (product as { id?: string } | undefined)?.id;
+    if (id === USAGE_PRODUCT_ID) cents += line.amount;
+  }
+  return cents;
+}
+
+/**
+ * Count a paid invoice toward the spending limit's tier (N7), once per invoice id. The tier
+ * exists to show that the card pays for usage after the fact, so only an invoice that
+ * proves it counts (security review F5): paid in full (`paid`, nothing remaining, money
+ * collected), for this customer, not the Checkout invoice, and with a usage line above $0.
+ * A renewal that only carries the next $5 in advance proves nothing about usage billed in
+ * arrears, so it does not count; neither does one paid from credit alone.
  */
 async function recordPaidInvoice(
   tx: Tx,
@@ -347,8 +376,9 @@ async function recordPaidInvoice(
 ): Promise<void> {
   if (invoice.status !== "paid") return;
   if (invoice.billing_reason === "subscription_create") return;
-  if (!(invoice.amount_paid > 0)) return;
+  if (!(invoice.amount_paid > 0) || invoice.amount_remaining !== 0) return;
   if (idOf(invoice.customer) !== customerId) return;
+  if (!(usageChargedCents(invoice) > 0)) return;
   const paidAt = invoice.status_transitions?.paid_at;
   await tx
     .insert(schema.billingPaidInvoices)

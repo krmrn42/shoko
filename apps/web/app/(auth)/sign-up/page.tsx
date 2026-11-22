@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { AuthFrame } from "@shoko/ui";
+import { pickSignupSource } from "@shoko/auth/signup-source";
 import { safeNext } from "@/lib/auth";
 import { first, toQueryString } from "@/lib/oauth";
 import { SignUpForm } from "./sign-up-form";
@@ -22,7 +23,11 @@ export default async function SignUpPage({
         </>
       }
     >
-      <SignUpForm next={safeNext(first(params.next))} oauth={Boolean(first(params.client_id))} />
+      <SignUpForm
+        next={safeNext(first(params.next))}
+        oauth={Boolean(first(params.client_id))}
+        source={pickSignupSource(first(params.ref), first(params.utm_source))}
+      />
     </AuthFrame>
   );
 }
