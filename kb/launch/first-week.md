@@ -14,7 +14,7 @@ One person runs this. Keep the time boxes: about two hours a day, plus two short
 | 4 | Decide on one Reddit post (row 12), only after reading the target subreddit's rules, and only if rows 1 and 2 are live. Post once, then stay in the thread. Answer questions in the communities in row 13 where Shoko actually fits. | One post, or a written decision not to post |
 | 5 | Midweek review: run every query below, compare to Day 1, check spend in the three consoles. Reply to every open message. | The numbers are in the sheet; no message is older than one business day |
 | 6 | Decide on Show HN (row 11). Go only if a no-signup way to try Shoko exists, and write the post yourself. Otherwise skip it and use the day for ChatGPT prep (row 10: the `/.well-known/openai-apps-challenge` route is missing today) or for the setup stall that hurt most. | A recorded yes or no with the reason |
-| 7 | Weekly review. Compute activation (below). Apply `kb/research/go-to-market.md` 5.2: under 20% activation with 100 or more sign-ups means fix onboarding and stop promoting; fewer sign-ups than that means you have no signal yet, so say so and keep going. Write the changelog entry (`apps/web/app/(marketing)/_lib/changelog.ts`, needs a deploy). Plan week 2 from the three most common themes in the feedback log. | The review is in the sheet; week 2 has three items |
+| 7 | Weekly review. Compute activation (query 5). Apply `kb/research/go-to-market.md` 5.2: under 20% activation with 100 or more sign-ups means fix onboarding and stop promoting; fewer sign-ups than that means you have no signal yet, so say so and keep going. Write the changelog entry (`apps/web/app/(marketing)/_lib/changelog.ts`, needs a deploy). Plan week 2 from the three most common themes in the feedback log. | The review is in the sheet; week 2 has three items |
 
 If a listing is rejected, record the reason and fix the cause before resubmitting. Do not resubmit unchanged.
 
@@ -31,7 +31,7 @@ These queries are read-only. Never paste results that contain emails or library 
 
 ### 1. Sign-ups
 
-Table `users`. A never-verified account is replaced by the next sign-up for its address, so unverified counts are a lower bound.
+Table `users`. A never-verified account is re-claimed in place by the next sign-up for its address (same row, same `created_at`; third security review R1), so unverified counts are a lower bound.
 
 ```sql
 select date_trunc('day', created_at) as day,
@@ -42,7 +42,20 @@ where email not like '%@resend.dev'
 group by 1 order by 1;
 ```
 
-No source attribution exists: the site has no analytics and sets no cookies (the privacy page says so), and no `ref=` capture was built. The only sources you can name are the ones people tell you. Ask in the first reply ("how did you find Shoko?").
+Sign-ups by source. Links you share carry `?ref=<tag>` (lower case, `[a-z0-9_-]`, at most 64 characters; `utm_source` is the fallback), for example `https://stillshoko.com/?ref=show-hn`. Use one tag per listing or post (`smithery`, `mcp-so`, `reddit-mcp`, ...) and record it in the tracking sheet. The marketing pages remember the tag in the browser tab (session storage, no cookie, nothing sent), and the sign-up form stores it on `users.signup_source` (`kb/dev-guide.md`, "Activation and sign-up source"). First touch wins; a re-claiming sign-up replaces it. Listings that link straight to the MCP URL (the registry, the directories) never pass the website, so their sign-ups show as `(none)`; ask those people in the first reply ("how did you find Shoko?"). Needs the deploy that carries migration `0010_activation` (merged into `build/launch`, not deployed yet; before it, `signup_source` does not exist and every sign-up is unattributed).
+
+```sql
+select coalesce(u.signup_source, '(none)') as source,
+       count(*) as signups,
+       count(*) filter (where u.email_verified) as verified,
+       count(*) filter (where exists (
+         select 1 from organization_states s
+         join mcp_tool_days d on d.organization_id = s.organization_id
+         where s.created_by_user_id = u.id)) as activated
+from users u
+where u.email not like '%@resend.dev'
+group by 1 order by 2 desc;
+```
 
 ### 2. Libraries added
 
@@ -87,26 +100,30 @@ from agent_api_keys where revoked_at is null;
 
 Access tokens live an hour, so a connected agent produces new rows over time; a user appearing here means an agent completed sign-in, not that it searched.
 
-### 5. First successful agent search: not recorded today
+### 5. First successful agent search
 
-This is the activation metric in `kb/research/go-to-market.md` 3.1 and it cannot be read from the database. MCP tool calls are not audited: the `audit_log` schema mentions an `mcp.search` action, but nothing writes it (checked in `apps/` and `packages/`). The MCP service logs one line per request, without tool names or arguments (no query text, by design).
+Table `mcp_tool_days` (migration `0010_activation`; same deploy caveat as query 1): one row per organization, UTC day, tool and principal type (`user` for OAuth clients, `agent` for API keys), with the count of tool calls that did not return an error. Errors, rate-limited and denied calls are not counted. It holds no query text, pattern, path, result or principal id (the privacy and security pages promise this). Tools: `list_libraries`, `search`, `grep`, `glob`, `read`; a first `list_libraries` alone means connected, not searched.
 
-The closest signals, in order of strength:
+Which organizations have searched, and when first:
 
-1. Request lines in Cloud Logging from the `mcp` service. Clients on the 2026-07-28 protocol send an `mcp-method` header that the service logs as `mcpMethod`, so `tools/call` is visible for them. Check one real log line first to confirm the field names, then:
-
-```sh
-gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="mcp"
-  AND httpRequest.requestMethod="POST" AND httpRequest.requestUrl="/mcp" AND httpRequest.status=200' \
-  --project stillshoko --freshness 1d --limit 200 --format 'value(timestamp,httpRequest.userAgent)'
+```sql
+select organization_id, min(first_call_at) as first_search, sum(calls) as calls
+from mcp_tool_days
+where tool <> 'list_libraries'
+group by 1 order by 2;
 ```
 
-2. A user in query 4 plus a ready library in query 3 in the same organization: connected and able to search.
-3. Ask. In the first reply, ask what the agent found.
+Calls per day per tool (add `and principal_type = 'agent'` for API-key agents only):
 
-Follow-up worth doing after launch (code, not done here): write an `mcp.tool` audit row per call with the tool name and no arguments, so activation and per-client use can be read with SQL. It must never store query text.
+```sql
+select day, tool, sum(calls) as calls, count(distinct organization_id) as organizations
+from mcp_tool_days
+group by 1, 2 order by 1 desc, 2;
+```
 
-Activation for the weekly review, by hand: sign-ups who have a ready library (query 3) and a connected agent (query 4), divided by verified sign-ups, within 7 days. Target 35%, floor 20%.
+The count is written fire-and-forget after the call: a failed write logs `activity counter write failed` in the `mcp` service and the call is unaffected, so search for that line in Cloud Logging if the numbers look low. `audit_log` still records dashboard actions only.
+
+Activation for the weekly review: the `activated` column of query 1 (the person created an organization that has had a successful tool call) divided by `verified`, for sign-ups in the last 7 days (add `and u.created_at > now() - interval '7 days'`). Target 35%, floor 20%. Before the deploy that carries migration 0010, fall back to sign-ups with a ready library (query 3) and a connected agent (query 4), by hand.
 
 ### 6. Voyage spend
 
@@ -150,10 +167,11 @@ Triage routine, twice a day (start and end of the day), 20 minutes:
 
 1. Open unlabelled mail. Label it. Security first, then setup, then bugs.
 2. Reply to everything within one business day. State your time zone once on the contact line if you have not.
-3. For a setup problem, ask for: which client and version, what the agent printed, and the library's name. Look up the library's `status` and `last_error` yourself (query 2); never ask for tokens or keys, and tell them to revoke one if pasted.
-4. For a bug, reproduce it or say you could not. If it is a docs error, fix the docs the same day.
-5. Add one line per message to a plain sheet: date, label, source (how they found Shoko), client, one-line theme, state. This is the only feedback log.
-6. On Day 5 and Day 7, count themes. The top three drive the next week. Two mails about the same thing is a bug until proven otherwise.
+3. For "I signed up but cannot sign in": sign-in answers an account waiting for verification exactly as a wrong password, and the sign-in page then offers "Send it again", which emails a new verification link. A verification link signs in only in the browser that signed up; opened on another device or browser (a phone, a mail app's browser) it asks the person to choose a password, which verifies the address and signs in. Signing up again with the same address before verifying is also fine: it replaces the earlier sign-up, and links already in the inbox keep working.
+4. For a setup problem, ask for: which client and version, what the agent printed, and the library's name. Look up the library's `status` and `last_error` yourself (query 2); never ask for tokens or keys, and tell them to revoke one if pasted.
+5. For a bug, reproduce it or say you could not. If it is a docs error, fix the docs the same day.
+6. Add one line per message to a plain sheet: date, label, source (how they found Shoko, or their `signup_source`), client, one-line theme, state. This is the only feedback log.
+7. On Day 5 and Day 7, count themes. The top three drive the next week. Two mails about the same thing is a bug until proven otherwise.
 
 Reply tone: short, plain, first person, no apology paragraphs, no exclamation marks. Say plainly what Shoko cannot do (per-page permissions, writes, SSO). Do not promise dates.
 
