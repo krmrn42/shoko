@@ -1,7 +1,8 @@
 import { Hono, type Context } from "hono";
 import type { JWTVerifyGetKey } from "jose";
 import { z } from "zod";
-import { MAX_FILE_BYTES } from "@shoko/billing";
+import { MAX_FILE_BYTES, reportUsage, type MeterSink, type ReportResult } from "@shoko/billing";
+import { createStripeClient, stripeMeterSink } from "@shoko/billing/stripe";
 import type { Config } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
 import { createConnector, type Connector, type SourceType } from "@shoko/connectors";
@@ -43,6 +44,8 @@ export interface WorkerAppDeps {
   embedding?: EmbeddingPolicy;
   /** OIDC signing keys (tests). */
   oidcKeys?: JWTVerifyGetKey;
+  /** Where daily usage goes (D18). Defaults to the Stripe meter when Stripe is configured. */
+  meterSink?: MeterSink | null;
   now?: () => number;
 }
 
@@ -80,6 +83,12 @@ export function createWorkerApp(deps: WorkerAppDeps) {
   const enqueueDeletion = deps.enqueueDeletion ?? jobs.enqueueLibraryDeletion;
   const embedding = deps.embedding ?? embeddingPolicy(config);
   const batchBytes = syncBatchBytes(config);
+  const meterSink =
+    deps.meterSink !== undefined
+      ? deps.meterSink
+      : config.stripe
+        ? stripeMeterSink(createStripeClient(config.stripe.secretKey), config.stripe.meterEventName)
+        : null;
 
   app.use("*", async (c, next) => {
     const started = performance.now();
@@ -173,8 +182,23 @@ export function createWorkerApp(deps: WorkerAppDeps) {
       sliceBudgetMs: config.worker.sliceBudgetMs,
       ...(deps.now ? { now: deps.now } : {}),
     });
-    logger.info("tick", { ...result });
-    return c.json(result);
+    // D18: report closed days to the Stripe meter. Only with Stripe configured; a failure
+    // never fails the tick, the next tick retries.
+    let usageReport: ReportResult | null = null;
+    if (meterSink) {
+      try {
+        usageReport = await reportUsage(db, meterSink, {
+          logger,
+          ...(deps.now ? { now: new Date(deps.now()) } : {}),
+        });
+      } catch (error) {
+        logger.error("usage report failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    logger.info("tick", { ...result, usageReport });
+    return c.json({ ...result, usageReport });
   });
 
   app.post("/internal/delete-library", async (c) => {

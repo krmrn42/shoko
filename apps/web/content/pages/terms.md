@@ -31,7 +31,7 @@ Do not use Shoko to index content you have no right to share, to break the law, 
 
 ## Plans and fees
 
-The free plan includes {{freeMb}} MB of extracted text and {{freeLibraries}} libraries with daily sync. Paid plans are charged per GB of extracted text per month by sync frequency, with a ${{minimum}} monthly minimum, at the prices on the [pricing page](/pricing). Searches are not metered, and fair-use rate limits apply. Prices exclude taxes where taxes apply. {{billingNote}}
+The free plan includes {{freeMb}} MB of extracted text and {{freeLibraries}} libraries with daily sync. Paid plans are charged per GB of extracted text per month by sync frequency, with a ${{minimum}} monthly minimum, at the prices on the [pricing page](/pricing). Searches are not metered, and fair-use rate limits apply. Prices exclude taxes where taxes apply. Paid plans are bought from the Billing page of the dashboard, by the organization's owner.
 
 We will give notice before changing prices, and a change applies to you from your next billing period.
 

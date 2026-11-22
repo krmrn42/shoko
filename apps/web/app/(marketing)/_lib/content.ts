@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { Marked, type Tokens } from "marked";
 import { frequencies, pricing } from "./pricing";
-import { legalIsDraft, mcpEndpoint, mcpOrigin, siteConfig, webUrl } from "./site";
+import { billingAvailable, legalIsDraft, mcpEndpoint, mcpOrigin, siteConfig, webUrl } from "./site";
 
 export interface Doc {
   slug: string;
@@ -47,8 +47,9 @@ export function fill(text: string): string {
     privacyContact: siteConfig.legal.privacyContact,
     lastUpdated: siteConfig.legal.lastUpdated,
     noticeDays: String(siteConfig.legal.subprocessorNoticeDays),
-    billingNote: siteConfig.billingAvailable
-      ? "Paid plans can be started from the billing page in the dashboard."
+    // Request-time configuration: use only in content served per request (pricing.md).
+    billingNote: billingAvailable()
+      ? "Start the paid plan from Billing in the dashboard."
       : "Paid plans cannot be purchased yet. Everyone is on the free plan for now.",
     draftNote: legalIsDraft() ? "Draft. Not reviewed by a lawyer." : "",
   };

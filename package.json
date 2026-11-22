@@ -17,7 +17,8 @@
     "db:generate": "pnpm --filter @shoko/db db:generate",
     "db:migrate": "pnpm --filter @shoko/db db:migrate",
     "db:seed": "pnpm --filter @shoko/db db:seed",
-    "auth:schema": "pnpm --filter @shoko/auth auth:schema"
+    "auth:schema": "pnpm --filter @shoko/auth auth:schema",
+    "stripe:setup": "pnpm --filter @shoko/billing stripe:setup"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

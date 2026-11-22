@@ -1,4 +1,5 @@
 import type { Auth } from "@shoko/auth";
+import type { BillingGateway } from "@shoko/billing/stripe";
 import type { Config } from "@shoko/config";
 import type { SourceType } from "@shoko/connectors";
 import type { Database } from "@shoko/db";
@@ -33,6 +34,11 @@ export interface DashboardContext {
    * `validate`), throwing a `ConnectorError` whose message is written for the person. The
    * server always sets it; tests that do not exercise it may leave it out (no check).
    */
+  /**
+   * Stripe (D18), or null when billing is not configured. Tests pass a fake; the server
+   * builds it from configuration.
+   */
+  billing?: BillingGateway | null;
   validateSource?: (
     type: SourceType,
     source: { config: Record<string, unknown>; credential: string | null },

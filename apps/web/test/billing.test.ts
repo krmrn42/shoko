@@ -1,0 +1,392 @@
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { ForbiddenError } from "@shoko/access";
+import type { WebhookDeps } from "@shoko/billing";
+import { Stripe, createBillingGateway, type BillingGateway } from "@shoko/billing/stripe";
+import { billingAvailable, parseConfig, type Config } from "@shoko/config";
+import { createLogger } from "@shoko/config/logger";
+import { schema } from "@shoko/db";
+import {
+  billingSummary,
+  confirmCheckout,
+  openPortal,
+  setSpendCeiling,
+  startCheckout,
+} from "../lib/dashboard/billing";
+import { ActionError, ValidationError, type DashboardContext } from "../lib/dashboard/context";
+import { handleWebhookRequest } from "../lib/stripe-webhook";
+import { setupDashboardTest } from "./helpers";
+
+const h = await setupDashboardTest();
+const { db, signUp, join, ctxFor } = h;
+afterAll(() => h.t.close());
+
+const WEBHOOK_SECRET = "whsec_test_billing_fixture_secret";
+const stripeConfig: Config = parseConfig({
+  DATABASE_URL: "postgres://unused/unused",
+  BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret-0001",
+  WORKER_SHARED_SECRET: "test-worker-secret-0001",
+  WEB_PUBLIC_URL: "http://web.test",
+  STRIPE_SECRET_KEY: "sk_test_fixture",
+  STRIPE_PRICE_ID: "price_fixture",
+  STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
+});
+const silent = createLogger("test", "error", {}, () => {});
+
+const DAY = 86_400_000;
+
+/** A Stripe stand-in: records calls, and holds the "current" subscriptions. */
+function fakeGateway() {
+  const subscriptions = new Map<string, Stripe.Subscription>();
+  const sessions = new Map<
+    string,
+    { organizationId: string; customerId: string; subscriptionId: string; complete: boolean }
+  >();
+  const prefix = Math.random().toString(36).slice(2, 8);
+  let customers = 0;
+  const deps: WebhookDeps = {
+    retrieveSubscription: async (id) => {
+      const s = subscriptions.get(id);
+      if (!s) throw new Error(`no such subscription ${id}`);
+      return s;
+    },
+    cancelSubscription: async () => {},
+  };
+  const gateway = {
+    createCustomer: vi.fn(async () => `cus_fake_${prefix}_${++customers}`),
+    createCheckoutSession: vi.fn(async () => "https://checkout.stripe.test/c/pay/cs_test_x"),
+    createPortalSession: vi.fn(async () => "https://billing.stripe.test/p/session/x"),
+    retrieveCheckoutSession: vi.fn(async (id: string) => {
+      const s = sessions.get(id);
+      if (!s) throw new Error("no such session");
+      return s;
+    }),
+    verifyWebhook: vi.fn(),
+    webhookDeps: () => deps,
+  } satisfies BillingGateway;
+  return { gateway, subscriptions, sessions, deps };
+}
+
+function subscription(
+  id: string,
+  customer: string,
+  status: Stripe.Subscription.Status,
+  extra: Partial<Record<string, unknown>> = {},
+) {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    id,
+    object: "subscription",
+    customer,
+    status,
+    start_date: now - 3600,
+    cancel_at: null,
+    cancel_at_period_end: false,
+    metadata: {},
+    items: { data: [{ current_period_start: now - 3600, current_period_end: now + 30 * 86_400 }] },
+    ...extra,
+  } as unknown as Stripe.Subscription;
+}
+
+async function team() {
+  const owner = await signUp("Owner");
+  const admin = await signUp("Admin");
+  const member = await signUp("Member");
+  const outsider = await signUp("Outsider");
+  const orgId = owner.organizationId;
+  await join(admin, orgId, "admin");
+  await join(member, orgId, "member");
+  const stripe = fakeGateway();
+  const withStripe = (ctx: DashboardContext): DashboardContext => ({
+    ...ctx,
+    config: stripeConfig,
+    billing: stripe.gateway,
+  });
+  return {
+    orgId,
+    stripe,
+    owner,
+    asOwner: withStripe(ctxFor(owner)),
+    asAdmin: withStripe(ctxFor(admin, orgId)),
+    asMember: withStripe(ctxFor(member, orgId)),
+    asOutsider: withStripe(ctxFor(outsider)),
+    /** The same people with no Stripe configuration at all. */
+    plain: { owner: ctxFor(owner), member: ctxFor(member, orgId) },
+  };
+}
+
+async function row(orgId: string) {
+  const [r] = await db
+    .select()
+    .from(schema.subscriptions)
+    .where(eq(schema.subscriptions.organizationId, orgId));
+  return r;
+}
+
+describe("billing without Stripe configured", () => {
+  it("keeps everyone on the free plan, shows usage, and refuses to start checkout", async () => {
+    const t = await team();
+    expect(billingAvailable(h.config)).toBe(false);
+    const summary = await billingSummary(t.plain.member);
+    expect(summary).toMatchObject({ available: false, plan: "free", canManage: false });
+    expect(summary.limits.maxStoredBytes).toBe(100_000_000);
+    await expect(startCheckout(t.plain.owner)).rejects.toThrow("Paid plans are not available yet.");
+    await expect(openPortal(t.plain.owner)).rejects.toBeInstanceOf(ActionError);
+    expect(await row(t.orgId)).toBeUndefined();
+  });
+
+  it("needs the key, the price and the webhook secret together", () => {
+    const base = {
+      DATABASE_URL: "postgres://x/y",
+      BETTER_AUTH_SECRET: "x".repeat(40),
+      WORKER_SHARED_SECRET: "y".repeat(20),
+    };
+    expect(billingAvailable(parseConfig({ ...base, STRIPE_SECRET_KEY: "sk_test_1" }))).toBe(false);
+    expect(
+      billingAvailable(
+        parseConfig({ ...base, STRIPE_SECRET_KEY: "sk_test_1", STRIPE_PRICE_ID: "price_1" }),
+      ),
+    ).toBe(false);
+    expect(billingAvailable(stripeConfig)).toBe(true);
+  });
+});
+
+describe("authorization", () => {
+  it("lets only the owner upgrade, open the portal or change the limit", async () => {
+    const t = await team();
+    for (const ctx of [t.asAdmin, t.asMember]) {
+      await expect(startCheckout(ctx)).rejects.toBeInstanceOf(ForbiddenError);
+      await expect(openPortal(ctx)).rejects.toBeInstanceOf(ForbiddenError);
+      await expect(setSpendCeiling(ctx, "80")).rejects.toBeInstanceOf(ForbiddenError);
+    }
+    expect(t.stripe.gateway.createCustomer).not.toHaveBeenCalled();
+    // Members and admins can read Billing.
+    expect((await billingSummary(t.asMember)).canManage).toBe(false);
+    expect((await billingSummary(t.asAdmin)).canManage).toBe(false);
+    expect((await billingSummary(t.asOwner)).canManage).toBe(true);
+  });
+
+  it("creates one customer per organization and a Checkout session for it", async () => {
+    const t = await team();
+    const url = await startCheckout(t.asOwner);
+    expect(url).toMatch(/^https:\/\/checkout\.stripe\.test\//);
+    expect(t.stripe.gateway.createCustomer).toHaveBeenCalledWith({
+      organizationId: t.orgId,
+      name: expect.any(String),
+      email: t.owner.email,
+    });
+    expect(t.stripe.gateway.createCheckoutSession).toHaveBeenCalledWith({
+      customerId: expect.stringMatching(/^cus_fake_\w+_1$/),
+      organizationId: t.orgId,
+      successUrl: "http://web.test/app/billing?checkout=success&session_id={CHECKOUT_SESSION_ID}",
+      cancelUrl: "http://web.test/app/billing?checkout=cancelled",
+    });
+    await startCheckout(t.asOwner);
+    expect(t.stripe.gateway.createCustomer).toHaveBeenCalledTimes(1);
+    expect((await row(t.orgId))!.stripeCustomerId).toMatch(/^cus_fake_\w+_1$/);
+    // The portal opens for that customer only.
+    expect(await openPortal(t.asOwner)).toMatch(/billing\.stripe\.test/);
+    expect(t.stripe.gateway.createPortalSession).toHaveBeenCalledWith({
+      customerId: expect.stringMatching(/^cus_fake_\w+_1$/),
+      returnUrl: "http://web.test/app/billing",
+    });
+  });
+
+  it("applies a completed Checkout only for the organization it was made for", async () => {
+    const t = await team();
+    const other = await team();
+    await startCheckout(t.asOwner);
+    const customer = (await row(t.orgId))!.stripeCustomerId!;
+    t.stripe.subscriptions.set("sub_a", subscription("sub_a", customer, "active"));
+    t.stripe.sessions.set("cs_test_a", {
+      organizationId: t.orgId,
+      customerId: customer,
+      subscriptionId: "sub_a",
+      complete: true,
+    });
+    // Another organization's owner replaying the session id gets nothing.
+    expect(
+      await confirmCheckout({ ...other.asOwner, billing: t.stripe.gateway }, "cs_test_a"),
+    ).toBe(false);
+    expect(await row(other.orgId)).toBeUndefined();
+    expect(await confirmCheckout(t.asOwner, "not-a-session")).toBe(false);
+    expect(await confirmCheckout(t.asOwner, "cs_test_a")).toBe(true);
+    expect(await row(t.orgId)).toMatchObject({ plan: "paid", spendCeilingCents: 5000 });
+    // Already paid: no second Checkout.
+    await expect(startCheckout(t.asOwner)).rejects.toThrow(/already on the paid plan/);
+  });
+});
+
+describe("spending limit", () => {
+  it("accepts whole dollars from $5, and nudges libraries stopped by the old limit", async () => {
+    const t = await team();
+    await expect(setSpendCeiling(t.asOwner, "4")).rejects.toBeInstanceOf(ValidationError);
+    await expect(setSpendCeiling(t.asOwner, "12.5")).rejects.toBeInstanceOf(ValidationError);
+    await expect(setSpendCeiling(t.asOwner, "abc")).rejects.toBeInstanceOf(ValidationError);
+    expect(await setSpendCeiling(t.asOwner, "$80")).toBe(8000);
+    expect((await row(t.orgId))!.spendCeilingCents).toBe(8000);
+  });
+
+  it("shows the projection, costs by library and the limit notice", async () => {
+    const t = await team();
+    const now = new Date();
+    await db.insert(schema.subscriptions).values({
+      organizationId: t.orgId,
+      plan: "paid",
+      stripeCustomerId: `cus_${t.orgId.slice(0, 6)}`,
+      stripeSubscriptionId: `sub_${t.orgId.slice(0, 6)}`,
+      spendCeilingCents: 500,
+      paidSince: new Date(now.getTime() - 3 * DAY),
+      currentPeriodStart: new Date(now.getTime() - 3 * DAY),
+      currentPeriodEnd: new Date(now.getTime() + 27 * DAY),
+    });
+    const [lib] = await db
+      .insert(schema.libraries)
+      .values({
+        organizationId: t.orgId,
+        name: "docs",
+        sourceType: "github_public",
+        sourceConfig: { repo: "a/b" },
+        embeddingProvider: "fake",
+        embeddingModel: "fake",
+        storedBytes: 3_000_000_000,
+        syncFrequency: "hourly",
+      })
+      .returning();
+    const yesterday = new Date(now.getTime() - DAY).toISOString().slice(0, 10);
+    await db.insert(schema.libraryUsageDays).values([
+      {
+        organizationId: t.orgId,
+        libraryId: lib!.id,
+        day: yesterday,
+        libraryName: "docs",
+        syncFrequency: "hourly",
+        storedBytes: 3_000_000_000,
+        weightedGbDays: "4.8",
+      },
+      {
+        organizationId: t.orgId,
+        libraryId: "gone-library",
+        day: yesterday,
+        libraryName: "old wiki",
+        syncFrequency: "daily",
+        storedBytes: 600_000_000,
+        weightedGbDays: "0.6",
+      },
+    ]);
+    await db
+      .insert(schema.usageDays)
+      .values({ organizationId: t.orgId, day: yesterday, weightedGbDays: "5.4" });
+
+    const s = await billingSummary(t.asMember, now);
+    expect(s.plan).toBe("paid");
+    const docs = s.libraries.find((l) => l.name === "docs")!;
+    expect(docs).toMatchObject({ frequency: "hourly", deleted: false });
+    expect(docs.costSoFarCents).toBeCloseTo(80, 4); // 4.8 GB-days x $5/30
+    expect(docs.monthlyCents).toBeCloseTo(2400, 6); // 3 GB x $8
+    expect(s.libraries.find((l) => l.name === "old wiki")).toMatchObject({ deleted: true });
+    expect(s.accruedCents).toBeCloseTo(90, 4);
+    expect(s.projection.cents).toBeGreaterThan(500);
+    expect(s.notices.map((n) => n.title)).toContain("The monthly spending limit is reached.");
+  });
+});
+
+describe("webhook endpoint", () => {
+  async function signed(payload: string, secret = WEBHOOK_SECRET) {
+    return Stripe.webhooks.generateTestHeaderStringAsync({ payload, secret });
+  }
+
+  function endpoint(deps: WebhookDeps) {
+    const gw = createBillingGateway({
+      secretKey: "sk_test_fixture",
+      priceId: "price_fixture",
+      webhookSecret: WEBHOOK_SECRET,
+      meterEventName: "shoko_gb_days",
+      portalConfigurationId: null,
+      automaticTax: false,
+    });
+    return (body: string, headers: Record<string, string>) =>
+      handleWebhookRequest(
+        new Request("http://web.test/api/stripe/webhook", { method: "POST", body, headers }),
+        { db, verify: (b, s) => gw.verifyWebhook(b, s), deps, logger: silent },
+      );
+  }
+
+  it("verifies the signature, applies the event once, and ignores duplicates", async () => {
+    const t = await team();
+    await db
+      .insert(schema.subscriptions)
+      .values({ organizationId: t.orgId, stripeCustomerId: "cus_hook" });
+    const { deps, subscriptions } = fakeGateway();
+    subscriptions.set("sub_hook", subscription("sub_hook", "cus_hook", "active"));
+    const post = endpoint(deps);
+    const event = JSON.stringify({
+      id: `evt_hook_${t.orgId.slice(0, 8)}`,
+      object: "event",
+      type: "checkout.session.completed",
+      created: Math.floor(Date.now() / 1000),
+      api_version: "2026-10-28.endive",
+      livemode: false,
+      data: {
+        object: {
+          object: "checkout.session",
+          mode: "subscription",
+          client_reference_id: t.orgId,
+          metadata: { organization_id: t.orgId },
+          customer: "cus_hook",
+          subscription: "sub_hook",
+        },
+      },
+    });
+
+    expect((await post(event, {})).status).toBe(400);
+    expect((await post(event, { "stripe-signature": "t=1,v1=deadbeef" })).status).toBe(400);
+    expect(
+      (await post(event, { "stripe-signature": await signed(event, "whsec_someone_else") })).status,
+    ).toBe(400);
+    // A body changed after signing is refused.
+    const header = await signed(event);
+    expect(
+      (await post(event.replace("cus_hook", "cus_evil"), { "stripe-signature": header })).status,
+    ).toBe(400);
+    expect(await row(t.orgId)).toMatchObject({ plan: "free" });
+
+    const ok = await post(event, { "stripe-signature": header });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ received: true, outcome: "applied" });
+    expect(await row(t.orgId)).toMatchObject({ plan: "paid", stripeSubscriptionId: "sub_hook" });
+
+    const again = await post(event, { "stripe-signature": await signed(event) });
+    expect(await again.json()).toEqual({ received: true, outcome: "duplicate_event" });
+  });
+
+  it("answers 500 when handling fails, so Stripe retries", async () => {
+    const t = await team();
+    await db
+      .insert(schema.subscriptions)
+      .values({ organizationId: t.orgId, stripeCustomerId: "cus_fail" });
+    const { deps } = fakeGateway();
+    const event = JSON.stringify({
+      id: `evt_fail_${t.orgId.slice(0, 8)}`,
+      object: "event",
+      type: "customer.subscription.updated",
+      created: Math.floor(Date.now() / 1000),
+      data: { object: { id: "sub_unknown" } },
+    });
+    const res = await endpoint(deps)(event, { "stripe-signature": await signed(event) });
+    expect(res.status).toBe(500);
+  });
+
+  it("ignores events it does not use", async () => {
+    const { deps } = fakeGateway();
+    const event = JSON.stringify({
+      id: `evt_ignored_${Date.now()}`,
+      object: "event",
+      type: "charge.succeeded",
+      created: Math.floor(Date.now() / 1000),
+      data: { object: { id: "ch_1" } },
+    });
+    const res = await endpoint(deps)(event, { "stripe-signature": await signed(event) });
+    expect(await res.json()).toEqual({ received: true, outcome: "ignored" });
+  });
+});

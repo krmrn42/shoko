@@ -2,8 +2,11 @@ import Link from "next/link";
 import { LabeledSection, Notice, buttonClass } from "@shoko/ui";
 import { pageMetadata } from "../_lib/metadata";
 import { frequencies, pricing } from "../_lib/pricing";
-import { siteConfig } from "../_lib/site";
+import { billingAvailable } from "../_lib/site";
 import { Calculator } from "./calculator";
+
+// Whether paid plans can be bought follows the running deployment's Stripe configuration.
+export const dynamic = "force-dynamic";
 
 export const metadata = pageMetadata({
   title: "Pricing",
@@ -19,7 +22,15 @@ const faqs: { q: string; a: string }[] = [
   },
   {
     q: "How is a month billed?",
-    a: "Size is measured through the day and each day counts its highest value, so you pay for what was stored on each day. Add and remove libraries whenever you like.",
+    a: `Monthly, after the month. Size is measured through the day and each day counts each library's highest value, so you pay for what was stored on each day. A month in the price is ${pricing.daysPerMonth} days: 1 GB with daily sync is $${frequencies[0].rate} for 30 days, a little more in a 31-day month. Add and remove libraries whenever you like.`,
+  },
+  {
+    q: "Is any of it free on the paid plan?",
+    a: `No. The free ${pricing.freeMegabytes} MB is the free plan. On the paid plan the $${pricing.minimumMonthly} monthly minimum includes what 1 GB at daily sync uses in 30 days, and usage above that is billed at the rates above.`,
+  },
+  {
+    q: "Can I cap my bill?",
+    a: "Yes. Set a monthly spending limit in Billing ($50 to start). When the projected bill reaches it, new content stops being indexed and what is indexed stays searchable.",
   },
   {
     q: "What happens at the free limit?",
@@ -31,7 +42,7 @@ const faqs: { q: string; a: string }[] = [
   },
   {
     q: "Can I cancel or delete my data?",
-    a: "Yes. Deleting a library removes its index and the stored token. To delete everything, email support.",
+    a: `Yes. Cancelling keeps the paid plan to the end of the period, then the free plan applies; nothing is deleted, and libraries over its limits stay searchable but stop syncing. Deleting a library removes its index and the stored token. To delete everything, email support.`,
   },
 ];
 
@@ -67,7 +78,7 @@ export default function PricingPage() {
         <p className="mt-4 text-sm text-muted">
           Paid plans have a ${pricing.minimumMonthly} monthly minimum.
         </p>
-        {siteConfig.billingAvailable ? null : (
+        {billingAvailable() ? null : (
           <Notice className="mt-6 max-w-2xl" title="Paid plans cannot be purchased yet.">
             Checkout is not available. Everyone is on the free plan for now. These are the prices
             that will apply when it opens.

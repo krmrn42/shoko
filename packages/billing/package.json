@@ -4,13 +4,18 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./stripe": "./src/stripe.ts",
+    "./units": "./src/units.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "stripe:setup": "tsx src/setup-cli.ts"
   },
   "dependencies": {
+    "@shoko/config": "workspace:*",
     "@shoko/db": "workspace:*",
-    "drizzle-orm": "0.45.4"
+    "drizzle-orm": "0.45.4",
+    "stripe": "23.1.0"
   }
 }

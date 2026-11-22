@@ -1,5 +1,5 @@
 import { and, eq, ne, sql } from "drizzle-orm";
-import { FREE_TIER, type SyncFrequency } from "@shoko/billing";
+import { FREE_TIER, formatBytes, isPaidRow, type SyncFrequency } from "@shoko/billing";
 import { schema } from "@shoko/db";
 import type { Executor } from "./audit";
 
@@ -12,10 +12,7 @@ export async function planFor(db: Executor, organizationId: string): Promise<Pla
     .from(schema.subscriptions)
     .where(eq(schema.subscriptions.organizationId, organizationId))
     .limit(1);
-  const sub = rows[0];
-  return sub?.plan === "paid" && (sub.state === "active" || sub.state === "past_due")
-    ? "paid"
-    : "free";
+  return isPaidRow(rows[0]) ? "paid" : "free";
 }
 
 export function allowedFrequencies(plan: PlanName): readonly SyncFrequency[] {
@@ -50,7 +47,7 @@ export async function addLibraryBlocker(
     return `The free plan holds ${FREE_TIER.maxLibraries} libraries. Delete one to add another.`;
   }
   if (usage.storedBytes >= FREE_TIER.maxStoredBytes) {
-    return "The free plan holds 100 MB of text, and it is full. Delete a library to add another.";
+    return `The free plan holds ${formatBytes(FREE_TIER.maxStoredBytes)} of text, and it is full. Delete a library to add another.`;
   }
   return null;
 }

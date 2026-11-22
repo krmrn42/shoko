@@ -35,14 +35,14 @@ If the source suddenly returns nothing for a library that had documents, Shoko k
 
 | Limit                    | Value                                                       |
 | ------------------------ | ----------------------------------------------------------- |
-| Free plan size           | {{freeMb}} MB of extracted text                             |
+| Free plan size           | {{freeMb}} MB (100,000,000 bytes) of extracted text         |
 | Free plan libraries      | {{freeLibraries}}                                           |
 | Free plan sync frequency | Daily                                                       |
-| Largest document indexed | 1 MB of text                                                |
+| Largest document indexed | 1 MB (1,000,000 bytes) of text                              |
 | Tool calls               | About 60 in a burst, then 1 per second, per person or agent |
 | Searches                 | Not metered                                                 |
 
-The {{freeMb}} MB is shared by all libraries in the organization.
+The {{freeMb}} MB is shared by all libraries in the organization. Sizes are decimal: 1 MB is 1,000,000 bytes and 1 GB is 1,000,000,000 bytes.
 
 ## At the free limit
 
@@ -52,9 +52,17 @@ When a sync would take the organization over {{freeMb}} MB, Shoko indexes the do
 
 If an organization has more than {{freeLibraries}} libraries on the free plan, for example after a paid plan ends, only the {{freeLibraries}} oldest sync. The others keep what they had indexed and show why they do not sync.
 
+If an organization holds more than {{freeMb}} MB on the free plan, which can only happen after a paid plan ends, none of its libraries sync until the total is under {{freeMb}} MB. Everything stays searchable and nothing is deleted. Delete libraries, or upgrade, to sync again.
+
+## On the paid plan
+
+There is no size limit, only the monthly spending limit the owner sets in Billing ($50 to start). When the projected bill for the month would pass it, a sync indexes what fits and stops, the same way the free plan stops at {{freeMb}} MB, and the dashboard says so. Raise the limit to index the rest.
+
+If a payment fails, libraries keep syncing for 7 days, then stop until the payment goes through. Search keeps working. See [Billing](/docs/billing).
+
 ## What is skipped
 
-- Documents over 1 MB of text, empty documents, and documents whose path is longer than 4,000 bytes.
+- Documents over 1 MB (1,000,000 bytes) of text, empty documents, and documents whose path is longer than 4,000 bytes.
 - From GitHub: binary files, lockfiles, generated and minified files, dependency, vendored and build directories, symbolic links, submodules and Git LFS files. [GitHub](/docs/sources/github) lists them.
 - Attachments, images and files in every source.
 
