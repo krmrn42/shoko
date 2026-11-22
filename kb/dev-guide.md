@@ -112,6 +112,7 @@ Links to share carry `?ref=<tag>` (lower case, `[a-z0-9_-]`, at most 64 characte
 - `fixtures().member` inserts a membership directly and skips the organization hooks (no Everyone membership). Use `join()` from `apps/web/test/helpers.ts` when the test needs production behaviour.
 - `SHOKO_LIVE_GITHUB=1 pnpm vitest run apps/worker/test/live-github.test.ts` syncs a real public repository (default `chalk/chalk`, or `SHOKO_LIVE_GITHUB_REPO`) through the real connector into the in-memory index. It is skipped otherwise. `apps/worker/test/live-github-delta.test.ts` (same flag) syncs `chalk/chalk` at `v5.6.2`, then a delta to `v6.0.0`, and asserts the manifest and index equal a full sync of `v6.0.0` (about 10 requests; `SHOKO_LIVE_GITHUB_FROM` / `_TO` change the tags).
 - Tests export `TEST_DATABASE_URL` themselves when a worktree uses its own test database: vitest does not read `.env.local`.
+- Drizzle applies a migration only if its journal `when` is later than the last one the database applied, and says nothing about the ones it skips. A local database that ran a branch's migration before the merge reordered the chain (for example `shoko` after `build/security-fixes-3`'s end-to-end run applied `0011_signup_proofs` before `0010_activation` existed in its journal) silently skips the earlier one: drop and re-create it (`DROP DATABASE shoko WITH (FORCE); CREATE DATABASE shoko;` in the local Postgres, then `pnpm db:migrate`), or point `DATABASE_URL` at a fresh database. Production applies them in order.
 
 ## Search and tools
 
