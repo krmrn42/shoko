@@ -6,6 +6,7 @@ import { nextCookies } from "better-auth/next-js";
 import { mcp } from "@better-auth/mcp";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
+import { CIMD_ORIGIN_BOUND_FIELDS } from "./cimd";
 import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
@@ -551,6 +552,9 @@ export function createAuth(options: CreateAuthOptions = {}) {
       cimd({
         fetchClientMetadataResource,
         metadataProfile: "mcp-2026-07-28",
+        // N11: redirects go back to the client_id's origin (loopback and private-use
+        // schemes excepted), so the publisher shown on the consent page is where the code goes.
+        originBoundFields: CIMD_ORIGIN_BOUND_FIELDS,
       }),
       ...(nextjs ? [nextCookies()] : []),
     ],

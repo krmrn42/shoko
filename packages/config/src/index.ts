@@ -47,6 +47,15 @@ export type EmbeddingProvider = (typeof embeddingProviders)[number];
 /** D13: every library is embedded at this many dimensions, whichever provider. */
 export const EMBEDDING_DIMENSIONS = 512;
 
+/** Default OAUTH_KNOWN_PUBLISHERS: hosts of the metadata documents of well-known MCP clients. */
+export const DEFAULT_KNOWN_PUBLISHERS = [
+  "claude.ai",
+  "chatgpt.com",
+  "openai.com",
+  "vscode.dev",
+  "cursor.com",
+] as const;
+
 const envObject = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   /** Which deployable this process is; decides what is required (see above). */
@@ -80,6 +89,33 @@ const envObject = z.object({
   API_KEY_PEPPER: z.preprocess(emptyToUndefined, z.string().min(32).optional()),
   /** Extra origins allowed to call POST /mcp from a browser (comma-separated). */
   MCP_ALLOWED_ORIGINS: optionalString,
+  /**
+   * Second security review N11: hosts whose Client ID Metadata Documents may name the
+   * application on the consent page ("Allow Claude Code from claude.ai"); any other host
+   * is shown as "an application from <host>". Comma-separated host names, exact match.
+   */
+  OAUTH_KNOWN_PUBLISHERS: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .default(DEFAULT_KNOWN_PUBLISHERS.join(","))
+      .transform((v) =>
+        v
+          .split(",")
+          .map((h) => h.trim().toLowerCase())
+          .filter(Boolean),
+      )
+      .pipe(
+        z.array(
+          z
+            .string()
+            .regex(
+              /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/,
+              "must be host names without scheme, port or path (claude.ai,chatgpt.com)",
+            ),
+        ),
+      ),
+  ),
 
   TURBOPUFFER_API_KEY: optionalString,
   TURBOPUFFER_REGION: z.preprocess(emptyToUndefined, z.string().default("gcp-us-central1")),
@@ -203,6 +239,7 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "WEB_PUBLIC_URL",
     "MCP_PUBLIC_URL",
     "TRUSTED_PROXY_HOPS",
+    "OAUTH_KNOWN_PUBLISHERS",
     "BETTER_AUTH_SECRET",
     "API_KEY_PEPPER",
     // Recorded on each new library (D13); web never calls the provider.
@@ -396,6 +433,8 @@ export interface Config {
     /** Issuer of OAuth access tokens: the web public URL (root issuer, research option A). */
     issuer: string;
     apiKeyPepper: string;
+    /** OAUTH_KNOWN_PUBLISHERS: CIMD hosts whose client names the consent page trusts (N11). */
+    knownPublishers: string[];
   };
   turbopuffer: {
     apiKey: string;
@@ -602,6 +641,7 @@ export function parseConfig(
         if (e.BETTER_AUTH_SECRET) return derivePepper(e.BETTER_AUTH_SECRET);
         return notConfigured("API_KEY_PEPPER", service);
       },
+      knownPublishers: e.OAUTH_KNOWN_PUBLISHERS,
     },
     turbopuffer: e.TURBOPUFFER_API_KEY
       ? {
