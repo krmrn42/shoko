@@ -165,6 +165,22 @@ async function removeFromAllGroups(
     );
 }
 
+/**
+ * Better Auth logs a request it refuses for its Origin or a callback/redirect URL at error
+ * level ("Invalid origin: https://evil.example", origin-check middleware). Anyone can send such
+ * a request, so it is a refusal, not a fault: it goes out as a warning, keeping the error level
+ * for things that are broken (production check, 2026-11-22).
+ */
+const REFUSED_REQUEST_MESSAGE =
+  /^(Invalid (origin|callbackURL|redirectURL|errorCallbackURL|newUserCallbackURL): |Blocked cross-site navigation login attempt)/;
+
+export function betterAuthLogLevel<L extends "debug" | "info" | "warn" | "error">(
+  level: L,
+  message: string,
+): L | "warn" {
+  return level === "error" && REFUSED_REQUEST_MESSAGE.test(message) ? "warn" : level;
+}
+
 export interface CreateAuthOptions {
   config?: Config;
   db?: Database;
@@ -440,7 +456,7 @@ export function createAuth(options: CreateAuthOptions = {}) {
       level: config.logLevel,
       log: (level, message, ...args) => {
         const error = args.find((a): a is Error => a instanceof Error);
-        authLogger[level](message, error ? { error } : {});
+        authLogger[betterAuthLogLevel(level, message)](message, error ? { error } : {});
       },
     },
     database: drizzleAdapter(db, { provider: "pg", schema: authSchema, usePlural: true }),

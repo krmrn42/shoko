@@ -93,4 +93,44 @@ describe("production log redaction (I7)", () => {
     expect(out).toContain("existing email");
     expect(out).not.toContain(person.email);
   });
+
+  // Production check 2026-11-22: a sign-up with a foreign Origin made Better Auth log
+  // "Invalid origin: https://evil.example" at ERROR. Anyone can send that request, so it
+  // is a refused request, not a fault, and must not reach the error level.
+  it("requests Better Auth refuses for their Origin or callback URL log as warnings", async () => {
+    const h = await setupDashboardTest();
+    const lines: string[] = [];
+    const logger = createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: true });
+    const auth = createAuth({
+      config: h.config,
+      db: h.db,
+      nextjs: false,
+      logger,
+      originCheck: true,
+    });
+    const post = (path: string, body: unknown, origin: string) =>
+      auth.handler(
+        new Request(`${WEB}/api/auth${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: origin },
+          body: JSON.stringify(body),
+        }),
+      );
+    const origin = await post(
+      "/sign-up/email",
+      { name: "x", email: "origin-probe@corp.example", password: "a-long-enough-pass" },
+      "https://evil.example",
+    );
+    const callback = await post(
+      "/send-verification-email",
+      { email: "callback-probe@corp.example", callbackURL: "https://evil.example/landing" },
+      WEB,
+    );
+    expect(origin.status).toBe(403);
+    expect(callback.status).toBe(403);
+    const entries = lines.map((l) => JSON.parse(l) as { severity: string; message: string });
+    const refusals = entries.filter((e) => /^Invalid (origin|callbackURL)/.test(e.message));
+    expect(refusals.map((e) => e.severity)).toEqual(["WARN", "WARN"]);
+    expect(entries.filter((e) => e.severity === "ERROR")).toEqual([]);
+  });
 });
