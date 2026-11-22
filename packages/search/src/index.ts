@@ -4,7 +4,7 @@
  */
 import type { Config } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
-import { createEmbedder, embedderResolver } from "./embedders";
+import { embedderResolver, type EmbeddingSpec, type RateLimitOptions } from "./embedders";
 import { createLibraryIndex, type LibraryIndexOptions } from "./library-index-impl";
 import type { LibraryIndex } from "./library-index";
 import { createSearchService, type SearchService } from "./search-service";
@@ -20,7 +20,10 @@ export {
   batchByTokens,
   estimateTokens,
   EmbeddingError,
+  EmbeddingRateLimitedError,
+  RateWindow,
   type EmbeddingSpec,
+  type RateLimitOptions,
   type VertexOptions,
   type VoyageOptions,
 } from "./embedders";
@@ -73,15 +76,47 @@ export function createSearchServiceFromConfig(config: Config): SearchService | n
   });
 }
 
-/** The index writer for the ingestion worker, using the configured embedder. */
+/** The embedding model this deployment uses for new libraries (D13). */
+export function embeddingSpecFromConfig(config: Config): EmbeddingSpec {
+  const { provider, model, dimensions } = config.embedding;
+  return { provider, model, dimensions };
+}
+
+export function sameEmbeddingSpec(a: EmbeddingSpec, b: EmbeddingSpec): boolean {
+  return a.provider === b.provider && a.model === b.model && a.dimensions === b.dimensions;
+}
+
+/** The configured Voyage account limit as worker-side rate-limit options, or undefined. */
+export function documentRateLimit(config: Config): RateLimitOptions | undefined {
+  const e = config.embedding;
+  if (e.provider !== "voyage" || (!e.requestsPerMinute && !e.tokensPerMinute)) return undefined;
+  return { requestsPerMinute: e.requestsPerMinute, tokensPerMinute: e.tokensPerMinute };
+}
+
+/**
+ * The index writer for the ingestion worker, or `null` when turbopuffer is not configured.
+ *
+ * D13: documents must be embedded with the model recorded on their library, never with
+ * whatever this deployment is configured for today, or one namespace would mix vector
+ * spaces. Pass `specFor` (the library's recorded spec, read from Postgres) to get that; the
+ * embedder for a spec this deployment has no credentials for throws `SearchUnavailableError`.
+ * Without `specFor`, every library is embedded with the configured model.
+ */
 export function createLibraryIndexFromConfig(
   config: Config,
-  extra: Omit<LibraryIndexOptions, "client" | "embedder"> & { logger?: Logger } = {},
+  extra: Omit<LibraryIndexOptions, "client" | "embedder"> & {
+    logger?: Logger;
+    specFor?: (libraryId: string) => Promise<EmbeddingSpec>;
+    rateLimit?: RateLimitOptions;
+  } = {},
 ): LibraryIndex | null {
   if (!config.turbopuffer) return null;
+  const { specFor, rateLimit, ...rest } = extra;
+  const resolve = embedderResolver(config.embedding, rateLimit ? { rateLimit } : {});
+  const configured = embeddingSpecFromConfig(config);
   return createLibraryIndex({
     client: createTurbopufferClient(config.turbopuffer),
-    embedder: createEmbedder(config.embedding),
-    ...extra,
+    embedder: async (libraryId) => resolve(specFor ? await specFor(libraryId) : configured),
+    ...rest,
   });
 }

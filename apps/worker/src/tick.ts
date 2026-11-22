@@ -11,12 +11,15 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  *    overlapping ticks never enqueue the same library twice;
  * 2. resume runs that stopped without a successor (lost task, crashed instance), and fail
  *    the ones that have been stuck too long;
- * 3. write today's `usage_days` storage snapshot for every organization with libraries.
+ * 3. write today's `usage_days` storage snapshot for every organization with libraries;
+ * 4. re-ask for deletions that did not finish (the worker refused while a slice held the
+ *    lease, or a direct local call was lost), so a `deleting` library never lingers.
  */
 export interface TickDeps {
   db: Database;
   logger: Logger;
   enqueue: (job: SyncJob) => Promise<void>;
+  enqueueDeletion?: (job: { organizationId: string; libraryId: string }) => Promise<void>;
   sliceBudgetMs: number;
   now?: () => number;
   /** Max libraries enqueued per tick. */
@@ -28,6 +31,7 @@ export interface TickResult {
   resumed: number;
   abandoned: number;
   usageOrganizations: number;
+  deletionsRetried: number;
 }
 
 /** A freshly created library gets its initial sync from the dashboard; give it this long. */
@@ -36,6 +40,8 @@ const NEW_LIBRARY_GRACE_MS = 2 * 60_000;
 const STALL_EXTRA_MS = 10 * 60_000;
 /** Give up on a run that has made no progress for this long. */
 const ABANDON_AFTER_MS = 6 * 60 * 60_000;
+/** A library still `deleting` this long after its last change gets its deletion re-sent. */
+const DELETION_RETRY_MS = 10 * 60_000;
 
 export async function runTick(deps: TickDeps): Promise<TickResult> {
   const now = deps.now ?? Date.now;
@@ -43,7 +49,13 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
   const { db } = deps;
   const L = schema.libraries;
   const R = schema.syncRuns;
-  const result: TickResult = { enqueued: 0, resumed: 0, abandoned: 0, usageOrganizations: 0 };
+  const result: TickResult = {
+    enqueued: 0,
+    resumed: 0,
+    abandoned: 0,
+    usageOrganizations: 0,
+    deletionsRetried: 0,
+  };
   const paidCache = new Map<string, boolean>();
   const paid = async (org: string) => {
     if (!paidCache.has(org)) paidCache.set(org, await isPaid(db, org));
@@ -162,6 +174,29 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
       effectiveFrequency: (f) => effectiveFrequency(isPaidOrg, f),
     });
     result.usageOrganizations++;
+  }
+
+  // 4. Deletions that did not finish.
+  if (deps.enqueueDeletion) {
+    const stuck = await db
+      .select({ id: L.id, organizationId: L.organizationId })
+      .from(L)
+      .where(
+        and(
+          eq(L.status, "deleting"),
+          or(isNull(L.lockedUntil), lt(L.lockedUntil, at)),
+          lt(L.updatedAt, new Date(now() - DELETION_RETRY_MS)),
+        ),
+      )
+      .limit(deps.batch ?? 100);
+    for (const lib of stuck) {
+      try {
+        await deps.enqueueDeletion({ organizationId: lib.organizationId, libraryId: lib.id });
+        result.deletionsRetried++;
+      } catch (error) {
+        deps.logger.error("tick could not re-send a deletion", { libraryId: lib.id, error });
+      }
+    }
   }
 
   return result;

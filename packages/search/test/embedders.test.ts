@@ -6,6 +6,8 @@ import {
   createVoyageEmbedder,
   embedderResolver,
   EmbeddingError,
+  EmbeddingRateLimitedError,
+  RateWindow,
   SearchUnavailableError,
 } from "../src/index";
 
@@ -129,14 +131,128 @@ describe("Vertex embedder", () => {
   });
 });
 
+const voyageConfig = {
+  provider: "voyage" as const,
+  apiKey: "k",
+  model: "voyage-4-lite",
+  dimensions: 512,
+  requestsPerMinute: null,
+  tokensPerMinute: null,
+};
+
+describe("Voyage under an account rate limit", () => {
+  /** A fake clock that sleep() advances. */
+  function clock() {
+    let t = 1_000_000;
+    const sleeps: number[] = [];
+    return {
+      now: () => t,
+      sleep: async (ms: number) => {
+        sleeps.push(ms);
+        t += ms;
+      },
+      sleeps,
+    };
+  }
+  const ok = (call: { body: Record<string, unknown> }) =>
+    Response.json({
+      data: (call.body.input as string[]).map((_, index) => ({ embedding: vec(512), index })),
+    });
+
+  it("spaces requests to fit 3 per minute and caps a request at the token budget", async () => {
+    const c = clock();
+    const { fetch, calls } = mockFetch((call) => ok(call));
+    const e = createVoyageEmbedder({
+      apiKey: "k",
+      fetch,
+      retry: { sleep: c.sleep },
+      rateLimit: { requestsPerMinute: 3, tokensPerMinute: 10_000, now: c.now, maxWaitMs: 300_000 },
+    });
+    // 4 texts of ~4K estimated tokens: two fit one 10K-token request, so 2 requests, and
+    // the second must wait for the window (8K + 8K > 10K).
+    const text = "x".repeat(12_000);
+    await e.embed([text, text, text, text], "document");
+    expect(calls).toHaveLength(2);
+    expect((calls[0]!.body.input as string[]).length).toBe(2);
+    expect(c.sleeps.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(60_000);
+    // Three small requests then a fourth: the fourth waits for the oldest to leave.
+    const c2 = clock();
+    const f2 = mockFetch((call) => ok(call));
+    const e2 = createVoyageEmbedder({
+      apiKey: "k",
+      fetch: f2.fetch,
+      maxBatchItems: 1,
+      retry: { sleep: c2.sleep },
+      rateLimit: { requestsPerMinute: 3, now: c2.now },
+    });
+    await e2.embed(["a", "b", "c"], "document");
+    expect(c2.sleeps).toEqual([]);
+    await e2.embed(["d"], "document");
+    expect(c2.sleeps.length).toBe(1);
+    expect(c2.sleeps[0]).toBeGreaterThanOrEqual(60_000);
+  });
+
+  it("waits a 429's full Retry-After, then throws EmbeddingRateLimitedError past the budget", async () => {
+    const c = clock();
+    let n = 0;
+    const { fetch, calls } = mockFetch((call) =>
+      ++n === 1
+        ? new Response("rate limited", { status: 429, headers: { "retry-after": "45" } })
+        : ok(call),
+    );
+    const e = createVoyageEmbedder({
+      apiKey: "k",
+      fetch,
+      retry: { sleep: c.sleep },
+      rateLimit: { requestsPerMinute: 3, now: c.now, maxWaitMs: 120_000 },
+    });
+    await e.embed(["a"], "document");
+    expect(calls).toHaveLength(2);
+    expect(c.sleeps[0]).toBeGreaterThanOrEqual(45_000);
+
+    const c2 = clock();
+    const f2 = mockFetch(
+      () => new Response("rate limited", { status: 429, headers: { "retry-after": "50" } }),
+    );
+    const e2 = createVoyageEmbedder({
+      apiKey: "k",
+      fetch: f2.fetch,
+      retry: { sleep: c2.sleep },
+      rateLimit: { requestsPerMinute: 3, now: c2.now, maxWaitMs: 120_000 },
+    });
+    const err = await e2.embed(["a"], "document").catch((x: unknown) => x);
+    expect(err).toBeInstanceOf(EmbeddingRateLimitedError);
+    expect((err as EmbeddingRateLimitedError).retryAfterMs).toBeGreaterThan(0);
+    // Bounded: it never waited past the budget.
+    expect(c2.sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(120_000);
+  });
+
+  it("RateWindow counts requests and tokens over a sliding minute", () => {
+    let t = 0;
+    const w = new RateWindow(2, 1000, () => t);
+    expect(w.tryAcquire(400)).toBe(0);
+    expect(w.tryAcquire(400)).toBe(0);
+    expect(w.tryAcquire(1)).toBeGreaterThan(59_000); // third request in the minute
+    t = 61_000;
+    expect(w.tryAcquire(900)).toBe(0);
+    t = 62_000;
+    expect(w.tryAcquire(200)).toBeGreaterThan(58_000); // 900 + 200 > 1000
+    w.block(120_000);
+    t = 130_000;
+    expect(w.tryAcquire(1)).toBeGreaterThan(50_000);
+  });
+});
+
 describe("factory", () => {
   it("picks the configured provider", () => {
     expect(createEmbedder({ provider: "fake", model: "fake", dimensions: 512 }).provider).toBe(
       "fake",
     );
-    expect(
-      createEmbedder({ provider: "voyage", apiKey: "k", model: "voyage-4-lite", dimensions: 512 }),
-    ).toMatchObject({ provider: "voyage", model: "voyage-4-lite", dimensions: 512 });
+    expect(createEmbedder({ ...voyageConfig, apiKey: "k" })).toMatchObject({
+      provider: "voyage",
+      model: "voyage-4-lite",
+      dimensions: 512,
+    });
     expect(
       createEmbedder({
         provider: "vertex",
@@ -155,7 +271,7 @@ describe("factory", () => {
       SearchUnavailableError,
     );
     const withVoyage = embedderResolver({
-      provider: "voyage",
+      ...voyageConfig,
       apiKey: "k",
       model: "voyage-4-lite",
       dimensions: 512,

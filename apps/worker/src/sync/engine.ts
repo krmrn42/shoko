@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { and, count, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { MAX_FILE_BYTES, recordIngestedBytes, SYNC_INTERVAL_MS } from "@shoko/billing";
 import type { Logger } from "@shoko/config/logger";
@@ -14,7 +13,15 @@ import {
 } from "@shoko/connectors";
 import { schema, type Database } from "@shoko/db";
 import type { SyncJob } from "@shoko/jobs";
-import type { IndexableDocument, LibraryIndex } from "@shoko/search";
+import {
+  contentBytes,
+  contentHash,
+  EmbeddingRateLimitedError,
+  sameEmbeddingSpec,
+  type EmbeddingSpec,
+  type IndexableDocument,
+  type LibraryIndex,
+} from "@shoko/search";
 import { fetchAll } from "./fetch-all";
 import { effectiveFrequency, loadLimits, type OrgLimits } from "./limits";
 
@@ -42,6 +49,16 @@ export interface SyncRequest {
   slice?: number | undefined;
 }
 
+/**
+ * D13: which embedding model new libraries get, and whether this deployment can embed with
+ * a library's recorded one. Absent (unit tests): no stamping or checking.
+ */
+export interface EmbeddingPolicy {
+  /** The model this deployment embeds with; stamped on a library at its first index. */
+  current: EmbeddingSpec;
+  canEmbed(spec: EmbeddingSpec): boolean;
+}
+
 export interface SyncDeps {
   db: Database;
   logger: Logger;
@@ -49,6 +66,7 @@ export interface SyncDeps {
   connectorFor: (type: SourceType) => Connector;
   enqueue: (job: SyncJob) => Promise<void>;
   encryptionKeys: EncryptionKey[];
+  embedding?: EmbeddingPolicy;
   /** Soft budget: no new work starts after it. */
   sliceBudgetMs: number;
   maxFileBytes?: number;
@@ -61,7 +79,7 @@ export interface SyncDeps {
 
 export type SliceOutcome =
   | { outcome: "succeeded"; runId: string }
-  | { outcome: "continued"; runId: string; nextSlice: number }
+  | { outcome: "continued"; runId: string; nextSlice: number; notBefore?: string }
   | { outcome: "failed"; runId: string; error: string }
   /** Another slice holds the lease. */
   | { outcome: "locked" }
@@ -77,7 +95,18 @@ interface EngineCursor {
   listDone: boolean;
   /** Consecutive unexpected failures; the run fails for good after MAX_FAILURES. */
   failures: number;
+  /**
+   * Documents this run could not embed within a slice because of the embedding provider's
+   * rate limit (one document alone needed more than the wait budget). Not retried in this
+   * run; the run then ends failed, so the library is never `ready` with them missing.
+   */
+  deferred?: string[];
 }
+
+/** Keep the cursor small: remember at most this many deferred ids. */
+const MAX_DEFERRED_IDS = 1000;
+/** turbopuffer caps filterable strings (path, doc_id) at 4 KiB; @shoko/search rejects more. */
+const MAX_KEY_BYTES = 4000;
 
 const MAX_FAILURES = 5;
 const MAX_SLICES = 500;
@@ -108,12 +137,13 @@ interface Counters {
 }
 
 class StopSlice extends Error {
-  constructor(readonly reason: "budget" | "cap" | "gone" | "lease_lost") {
+  constructor(
+    readonly reason: "budget" | "cap" | "gone" | "lease_lost" | "rate_limited",
+    readonly retryAfterMs = 0,
+  ) {
     super(reason);
   }
 }
-
-const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 
 export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<SliceOutcome> {
   const now = deps.now ?? Date.now;
@@ -209,11 +239,13 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
   }
 
   /** Persist counters and cursor; mark the slice as completed. */
+  const deferred = new Set(state.deferred ?? []);
   const checkpoint = async (
     extra: Partial<typeof schema.syncRuns.$inferInsert> = {},
     sliceDone = true,
   ) => {
     const r = schema.syncRuns;
+    state.deferred = [...deferred].slice(0, MAX_DEFERRED_IDS);
     await db
       .update(r)
       .set({
@@ -268,6 +300,40 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       );
     }
 
+    // D13: a library is stamped with the model that actually embeds its first documents,
+    // and is never embedded with another one afterwards.
+    if (deps.embedding) {
+      const recorded: EmbeddingSpec = {
+        provider: library.embeddingProvider,
+        model: library.embeddingModel,
+        dimensions: library.embeddingDimensions,
+      };
+      const { current } = deps.embedding;
+      if (!sameEmbeddingSpec(recorded, current)) {
+        const indexed = (await totals(db, library.id)).documentCount;
+        if (indexed === 0) {
+          // Nothing recorded as indexed: drop any rows a crashed attempt left behind, so
+          // the namespace holds only the new model's vectors, then stamp the library.
+          await deps.index.deleteLibrary(library.id);
+          await db
+            .update(L)
+            .set({
+              embeddingProvider: current.provider,
+              embeddingModel: current.model,
+              embeddingDimensions: current.dimensions,
+            })
+            .where(eq(L.id, library.id));
+          log.info("library stamped with embedding model", { ...current, was: recorded });
+        } else if (!deps.embedding.canEmbed(recorded)) {
+          return await fail(
+            `This library was indexed with ${recorded.provider} embeddings (${recorded.model}), which this Shoko server is not configured for, so it cannot be updated. Keyword search and grep still work. Delete and re-add the library to re-index it.`,
+          );
+        }
+        // Otherwise keep embedding with the recorded model (the index resolves it per
+        // library), so old and new chunks share one vector space.
+      }
+    }
+
     let credential: string | null = null;
     if (library.credentialCiphertext && library.credentialKeyId) {
       try {
@@ -299,6 +365,8 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       deps,
       library,
       runId,
+      deferred,
+      log,
       counters,
       limits,
       ctx,
@@ -372,7 +440,13 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       clearTimeout(hardTimer);
     }
 
-    // 6. Done.
+    // 6. Done, unless some documents are still waiting for embeddings.
+    if (deferred.size > 0) {
+      return await fail(
+        `${deferred.size} document${deferred.size === 1 ? " was" : "s were"} not indexed because the embedding service's rate limit was reached. Everything else is indexed and searchable; the next sync retries the rest.`,
+        {},
+      );
+    }
     await checkpoint({ status: "succeeded", finishedAt: new Date(now()), cursor: null });
     await release({
       status: "ready",
@@ -388,13 +462,19 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       if (error.reason === "cap") return await fail(limits!.capMessage);
       if (error.reason === "gone" || error.reason === "lease_lost") {
         await checkpoint({}, false);
+        // Being deleted: let go of the lease at once so the deletion can proceed.
+        if (error.reason === "gone") await release();
         log.info("slice stopped", { reason: error.reason });
         return error.reason === "gone" ? { outcome: "gone" } : { outcome: "locked" };
       }
-      // Budget used: save, release, hand off.
+      // Budget used, or the embedding provider asked us to wait: save, release, hand off.
       await checkpoint();
       await release(await totals(db, library.id));
       const nextSlice = run.slices + 2;
+      const notBefore =
+        error.reason === "rate_limited"
+          ? new Date(now() + error.retryAfterMs).toISOString()
+          : undefined;
       try {
         await deps.enqueue({
           organizationId: library.organizationId,
@@ -402,13 +482,14 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
           trigger: run.trigger,
           syncRunId: runId,
           slice: nextSlice,
+          ...(notBefore ? { notBefore } : {}),
         });
       } catch (enqueueError) {
         // The tick's reaper resumes runs that stopped without a successor.
         log.error("could not enqueue the next slice", { error: enqueueError });
       }
-      log.info("slice handed off", { nextSlice });
-      return { outcome: "continued", runId, nextSlice };
+      log.info("slice handed off", { nextSlice, reason: error.reason, notBefore });
+      return { outcome: "continued", runId, nextSlice, ...(notBefore ? { notBefore } : {}) };
     }
     if (error instanceof ConnectorError) {
       if (error.retryable) {
@@ -487,6 +568,9 @@ interface PageContext {
   deps: SyncDeps;
   library: Library;
   runId: string;
+  /** Ids this run gave up on because of the embedding rate limit (see EngineCursor). */
+  deferred: Set<string>;
+  log: Logger;
   counters: Counters;
   limits: OrgLimits;
   ctx: ConnectorContext;
@@ -552,6 +636,8 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
     if (m && m.lastSeenRunId === p.runId && (!ref.version || m.sourceVersion === ref.version)) {
       continue;
     }
+    // Deferred earlier in this run (embedding rate limit): not retried until the next run.
+    if (p.deferred.has(ref.sourceId)) continue;
     p.counters.seen++;
     if (ref.bytes !== undefined && ref.bytes > maxFileBytes) {
       p.counters.skipped++;
@@ -595,13 +681,30 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
     if (!document) {
       p.counters.skipped++;
     } else {
-      const bytes = Buffer.byteLength(document.content, "utf8");
-      const m = manifest.get(ref.sourceId);
-      if (bytes > maxFileBytes || document.content.trim() === "") {
+      // Same definitions as the index's IndexedDocumentResult, so manifest and index agree.
+      const bytes = contentBytes(document.content);
+      const m = manifest.get(document.sourceId);
+      const invalid = invalidDocument(document);
+      if (invalid) {
+        // Skip and record one bad document rather than failing the whole run.
         p.counters.skipped++;
-      } else if (m && m.contentHash === sha256(document.content) && sameMeta(m, document)) {
-        hashOnly.push({ sourceId: ref.sourceId, version: document.version ?? null });
+        p.log.warn("document skipped", {
+          reason: invalid,
+          sourceId: document.sourceId.slice(0, 200),
+          path: document.path.slice(0, 200),
+        });
+      } else if (bytes > maxFileBytes || document.content.trim() === "") {
+        p.counters.skipped++;
+      } else if (m && m.contentHash === contentHash(document.content) && sameMeta(m, document)) {
+        hashOnly.push({ sourceId: document.sourceId, version: document.version ?? null });
       } else {
+        // A connector should yield each id once; if not, the last version wins (as in the
+        // index), so one upsert never carries an id twice.
+        const dup = batch.findIndex((b) => b.doc.sourceId === document.sourceId);
+        if (dup !== -1) {
+          batchBytes -= batch[dup]!.bytes;
+          batch.splice(dup, 1);
+        }
         batch.push({ doc: document, bytes, previous: m });
         batchBytes += bytes;
       }
@@ -609,6 +712,15 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
     if (batch.length >= maxDocs || batchBytes >= maxBytes || hashOnly.length >= 500) await flush();
   }
   await flush();
+}
+
+/** Why @shoko/search would refuse this document, or null. */
+function invalidDocument(doc: SourceDocument): string | null {
+  if (!doc.sourceId) return "empty source id";
+  if (!doc.path) return "empty path";
+  if (Buffer.byteLength(doc.sourceId, "utf8") > MAX_KEY_BYTES) return "source id over 4000 bytes";
+  if (Buffer.byteLength(doc.path, "utf8") > MAX_KEY_BYTES) return "path over 4000 bytes";
+  return null;
 }
 
 async function markSeen(db: Database, libraryId: string, runId: string, sourceIds: string[]) {
@@ -662,12 +774,34 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
       ...(doc.url === undefined ? {} : { url: doc.url }),
       ...(doc.updatedAt === undefined ? {} : { updatedAt: doc.updatedAt }),
     }));
-    const results = new Map(
-      (await p.deps.index.upsertDocuments(p.library.id, docs)).map((r) => [r.sourceId, r]),
-    );
+    let indexed;
+    try {
+      indexed = await p.deps.index.upsertDocuments(p.library.id, docs);
+    } catch (error) {
+      if (!(error instanceof EmbeddingRateLimitedError)) throw error;
+      if (accepted.length > 1) {
+        // Nothing of this batch was written. Hand off; the next slice re-lists the page and
+        // retries these documents once the provider's window has room again.
+        throw new StopSlice("rate_limited", error.retryAfterMs);
+      }
+      // One document needs more embedding requests than one wait budget allows under the
+      // current limit. Defer it so the rest of the library makes progress; the run ends
+      // failed rather than `ready` (see EngineCursor.deferred). An earlier version stays.
+      const item = accepted[0]!;
+      p.deferred.add(item.doc.sourceId);
+      p.log.warn("document deferred by embedding rate limit", {
+        path: item.doc.path.slice(0, 200),
+        bytes: item.bytes,
+      });
+      if (item.previous) await markSeen(p.deps.db, p.library.id, p.runId, [item.doc.sourceId]);
+      if (capped) throw new StopSlice("cap");
+      return;
+    }
+    const results = new Map(indexed.map((r) => [r.sourceId, r]));
     const indexedAt = new Date(p.now());
-    const rows = accepted.map(({ doc, bytes }) => {
+    const rows = accepted.map(({ doc }) => {
       const r = results.get(doc.sourceId);
+      if (!r) throw new Error("the index returned no result for a document it was given");
       return {
         organizationId: p.library.organizationId,
         libraryId: p.library.id,
@@ -675,11 +809,11 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
         path: doc.path,
         title: doc.title ?? null,
         url: doc.url ?? null,
-        contentHash: r?.contentHash ?? sha256(doc.content),
+        contentHash: r.contentHash,
         sourceVersion: doc.version ?? null,
         lastSeenRunId: p.runId,
-        bytes: r?.bytes ?? bytes,
-        chunkCount: r?.chunkCount ?? 0,
+        bytes: r.bytes,
+        chunkCount: r.chunkCount,
         sourceUpdatedAt: doc.updatedAt ?? null,
         indexedAt,
       };

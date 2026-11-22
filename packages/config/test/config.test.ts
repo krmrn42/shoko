@@ -66,7 +66,29 @@ describe("parseConfig", () => {
     });
     expect(c.stripe?.secretKey).toBe("sk_alias");
     expect(c.stripe?.publishableKey).toBe("pk_alias");
-    expect(c.embedding).toMatchObject({ provider: "voyage", apiKey: "va" });
+    expect(c.embedding).toMatchObject({
+      provider: "voyage",
+      apiKey: "va",
+      requestsPerMinute: null,
+      tokensPerMinute: null,
+    });
+    expect(
+      parseConfig({
+        ...base,
+        VOYAGE_API_KEY: "va",
+        EMBEDDING_PROVIDER: "voyage",
+        VOYAGE_REQUESTS_PER_MINUTE: "3",
+        VOYAGE_TOKENS_PER_MINUTE: "10000",
+      }).embedding,
+    ).toMatchObject({ requestsPerMinute: 3, tokensPerMinute: 10_000 });
+    expect(() =>
+      parseConfig({
+        ...base,
+        VOYAGE_API_KEY: "va",
+        EMBEDDING_PROVIDER: "voyage",
+        VOYAGE_TOKENS_PER_MINUTE: "10",
+      }),
+    ).toThrow(/VOYAGE_TOKENS_PER_MINUTE/);
     expect(
       parseConfig({ ...base, STRIPE_SECRET_KEY: "sk_canonical", STRIPE_SK: "sk_alias" }).stripe
         ?.secretKey,

@@ -68,6 +68,19 @@ const envSchema = z
     EMBEDDING_PROVIDER: z.preprocess(emptyToUndefined, z.enum(embeddingProviders).default("fake")),
     VOYAGE_API_KEY: optionalString,
     VOYAGE_MODEL: z.preprocess(emptyToUndefined, z.string().default("voyage-4-lite")),
+    /**
+     * The Voyage account's rate limit, enforced client-side by the worker when set (an
+     * account without a payment method gets 3 requests and 10,000 tokens per minute).
+     * Unset: no client-side limit; 429s are still retried.
+     */
+    VOYAGE_REQUESTS_PER_MINUTE: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().positive().optional(),
+    ),
+    VOYAGE_TOKENS_PER_MINUTE: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(1000).optional(),
+    ),
     VERTEX_PROJECT: optionalString,
     VERTEX_LOCATION: z.preprocess(emptyToUndefined, z.string().default("us-central1")),
     VERTEX_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-embedding-001")),
@@ -182,7 +195,15 @@ export interface Config {
   };
   turbopuffer: { apiKey: string; region: string } | null;
   embedding:
-    | { provider: "voyage"; apiKey: string; model: string; dimensions: number }
+    | {
+        provider: "voyage";
+        apiKey: string;
+        model: string;
+        dimensions: number;
+        /** Client-side rate limit of the Voyage account (null = none). */
+        requestsPerMinute: number | null;
+        tokensPerMinute: number | null;
+      }
     | { provider: "vertex"; project: string; location: string; model: string; dimensions: number }
     | { provider: "fake"; model: "fake"; dimensions: number };
   tokenEncryption: { key: Buffer; keyId: string } | null;
@@ -261,6 +282,8 @@ export function parseConfig(source: Record<string, string | undefined>): Config 
           apiKey: e.VOYAGE_API_KEY!,
           model: e.VOYAGE_MODEL,
           dimensions: EMBEDDING_DIMENSIONS,
+          requestsPerMinute: e.VOYAGE_REQUESTS_PER_MINUTE ?? null,
+          tokensPerMinute: e.VOYAGE_TOKENS_PER_MINUTE ?? null,
         }
       : e.EMBEDDING_PROVIDER === "vertex"
         ? {

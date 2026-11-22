@@ -7,11 +7,12 @@ import { resolveLibraryIndex } from "./library-index";
 
 const config = getConfig();
 const logger = createLogger("worker", config.logLevel);
+const db = getDb();
 const app = createWorkerApp({
   config,
-  db: getDb(),
+  db,
   logger,
-  index: resolveLibraryIndex(config, logger),
+  index: resolveLibraryIndex(config, db, logger),
 });
 const port = Number(process.env.PORT ?? 3102);
 

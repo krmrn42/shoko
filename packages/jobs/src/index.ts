@@ -23,6 +23,12 @@ export interface SyncJob {
    * delivery whose slice already completed, so duplicate deliveries are harmless.
    */
   slice?: number;
+  /**
+   * ISO time before which the job should not run (the embedding provider asked the sync
+   * to wait). Cloud Tasks schedules the task for then; a direct local call passes it to the
+   * worker, which waits before starting.
+   */
+  notBefore?: string;
 }
 
 export interface LibraryDeletionJob {
@@ -83,7 +89,12 @@ export function createJobs(deps: JobsDeps) {
   const now = deps.now ?? Date.now;
   const { worker, cloudTasks } = deps.config;
 
-  async function push(path: string, payload: object, id: string): Promise<void> {
+  async function push(
+    path: string,
+    payload: object,
+    id: string,
+    scheduleTime?: string,
+  ): Promise<void> {
     const url = `${worker.url}${path}`;
     if (cloudTasks) {
       const parent = `projects/${cloudTasks.project}/locations/${cloudTasks.location}/queues/${cloudTasks.queue}`;
@@ -94,6 +105,7 @@ export function createJobs(deps: JobsDeps) {
         body: JSON.stringify({
           task: {
             name: `${parent}/tasks/${id}`,
+            ...(scheduleTime ? { scheduleTime } : {}),
             // Cloud Tasks' maximum; the worker's own request timeout cuts in first.
             dispatchDeadline: "1800s",
             httpRequest: {
@@ -143,7 +155,7 @@ export function createJobs(deps: JobsDeps) {
   return {
     /** Ask the worker to sync a library. Resolves once the job is accepted, not finished. */
     async enqueueSync(job: SyncJob): Promise<void> {
-      await push("/sync", job, syncTaskId(job, now()));
+      await push("/sync", job, syncTaskId(job, now()), job.notBefore);
     },
     /**
      * Ask the worker to delete a library's index and then its rows. The caller has already

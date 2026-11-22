@@ -23,6 +23,89 @@ export class EmbeddingError extends Error {
   }
 }
 
+/**
+ * The provider kept answering 429 (or the client-side rate window was full) for longer than
+ * the caller's wait budget. Nothing was embedded for the texts of this call; retry after
+ * `retryAfterMs`. The sync engine treats this as "continue in a later slice", not a failure.
+ */
+export class EmbeddingRateLimitedError extends EmbeddingError {
+  constructor(
+    message: string,
+    readonly retryAfterMs: number,
+  ) {
+    super(message, 429);
+    this.name = "EmbeddingRateLimitedError";
+  }
+}
+
+/**
+ * Client-side rate limit for an embedding account (Voyage without a payment method, for
+ * example, allows 3 requests and 10K tokens per minute). Requests are spaced to fit a
+ * sliding 60-second window, and a 429 blocks the window for its Retry-After.
+ */
+export interface RateLimitOptions {
+  requestsPerMinute?: number | null;
+  tokensPerMinute?: number | null;
+  /**
+   * Longest total time one `embed()` call may spend waiting (window plus Retry-After)
+   * before it throws `EmbeddingRateLimitedError`. Keeps a sync slice inside its lease.
+   */
+  maxWaitMs?: number;
+  now?: () => number;
+}
+
+const WINDOW_MS = 60_000;
+/** Slack so our window and the provider's do not disagree by a few milliseconds. */
+const WINDOW_SLACK_MS = 500;
+
+/** Sliding one-minute window of requests and estimated tokens. Exported for tests. */
+export class RateWindow {
+  private entries: Array<{ at: number; tokens: number }> = [];
+  private blockedUntil = 0;
+  constructor(
+    private readonly rpm: number | null,
+    private readonly tpm: number | null,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** 0 when a request of `tokens` may go now (and is recorded); else ms to wait first. */
+  tryAcquire(tokens: number): number {
+    const t = this.now();
+    this.entries = this.entries.filter((e) => e.at > t - WINDOW_MS);
+    const need = this.tpm ? Math.min(tokens, this.tpm) : tokens;
+    let wait = Math.max(0, this.blockedUntil - t);
+    if (this.rpm && this.entries.length >= this.rpm) {
+      const expires = this.entries[this.entries.length - this.rpm]!.at + WINDOW_MS;
+      wait = Math.max(wait, expires - t + WINDOW_SLACK_MS);
+    }
+    if (this.tpm) {
+      let excess = this.entries.reduce((n, e) => n + e.tokens, 0) + need - this.tpm;
+      for (const e of this.entries) {
+        if (excess <= 0) break;
+        excess -= e.tokens;
+        if (excess <= 0) wait = Math.max(wait, e.at + WINDOW_MS - t + WINDOW_SLACK_MS);
+      }
+    }
+    if (wait > 0) return wait;
+    this.entries.push({ at: t, tokens: need });
+    return 0;
+  }
+
+  /** The provider said 429: nothing goes out before `ms` from now. */
+  block(ms: number): void {
+    this.blockedUntil = Math.max(this.blockedUntil, this.now() + ms);
+  }
+}
+
+interface WaitBudget {
+  window: RateWindow | null;
+  /** Epoch ms after which waiting longer throws EmbeddingRateLimitedError. */
+  giveUpAt: number;
+  now: () => number;
+  /** Estimated tokens of this request. */
+  tokens: number;
+}
+
 export interface RetryOptions {
   maxRetries: number;
   baseDelayMs: number;
@@ -39,7 +122,12 @@ const defaultRetry: RetryOptions = {
 
 const retryable = (status: number) => status === 429 || status === 408 || status >= 500;
 
-/** POST JSON with retries on 429/408/5xx and network errors. Never puts secrets in errors. */
+/**
+ * POST JSON with retries on 429/408/5xx and network errors. Never puts secrets in errors.
+ * With a `budget` (document embedding under a rate limit), every request first takes a
+ * slot in the rate window, and a 429 waits its full Retry-After (blocking the window) while
+ * the wait budget allows; past it, `EmbeddingRateLimitedError` is thrown.
+ */
 async function postJson(
   fetchImpl: Fetch,
   url: string,
@@ -47,8 +135,19 @@ async function postJson(
   body: unknown,
   retry: RetryOptions,
   what: string,
+  budget?: WaitBudget,
 ): Promise<unknown> {
   for (let attempt = 0; ; attempt++) {
+    if (budget?.window) {
+      for (;;) {
+        const wait = budget.window.tryAcquire(budget.tokens);
+        if (wait === 0) break;
+        if (budget.now() + wait > budget.giveUpAt) {
+          throw new EmbeddingRateLimitedError(`${what} is rate limited; try again later`, wait);
+        }
+        await retry.sleep(wait);
+      }
+    }
     let res: Response | undefined;
     let networkError: unknown;
     try {
@@ -64,15 +163,38 @@ async function postJson(
     if (res?.ok) return res.json();
     const status = res?.status;
     const canRetry = status === undefined || retryable(status);
+    const retryAfter = Number(res?.headers.get("retry-after"));
+    const hinted = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : null;
+    const backoff = Math.min(retry.maxDelayMs, retry.baseDelayMs * 2 ** attempt);
+    if (status === 429 && budget) {
+      // Rate limited with a wait budget: wait what the provider asked for, not less. Without
+      // a hint, a third of the window (one slot at 3 requests per minute).
+      const delay = hinted ?? Math.max(backoff, WINDOW_MS / 3);
+      budget.window?.block(delay);
+      await res?.body?.cancel().catch(() => undefined);
+      if (attempt >= retry.maxRetries || budget.now() + delay > budget.giveUpAt) {
+        throw new EmbeddingRateLimitedError(
+          `${what} is rate limited (429); try again later`,
+          delay,
+        );
+      }
+      // With a window, the next acquire waits for the block.
+      if (!budget.window) await retry.sleep(delay);
+      continue;
+    }
     if (!canRetry || attempt >= retry.maxRetries) {
       const detail = res ? (await res.text().catch(() => "")).slice(0, 300) : String(networkError);
+      if (status === 429) {
+        throw new EmbeddingRateLimitedError(
+          `${what} failed (429): ${detail}`,
+          hinted ?? retry.maxDelayMs,
+        );
+      }
       throw new EmbeddingError(`${what} failed (${status ?? "network error"}): ${detail}`, status);
     }
-    const retryAfter = Number(res?.headers.get("retry-after"));
-    const backoff = Math.min(retry.maxDelayMs, retry.baseDelayMs * 2 ** attempt);
     const delay =
-      Number.isFinite(retryAfter) && retryAfter > 0
-        ? Math.min(retry.maxDelayMs, retryAfter * 1000)
+      hinted !== null
+        ? Math.min(retry.maxDelayMs, hinted)
         : backoff / 2 + Math.random() * (backoff / 2);
     await res?.body?.cancel().catch(() => undefined);
     await retry.sleep(delay);
@@ -119,6 +241,8 @@ export interface VoyageOptions {
   maxBatchTokens?: number;
   fetch?: Fetch;
   retry?: Partial<RetryOptions>;
+  /** Client-side rate limit for this account (document embedding in the worker). */
+  rateLimit?: RateLimitOptions;
   baseUrl?: string;
 }
 
@@ -129,13 +253,22 @@ export function createVoyageEmbedder(options: VoyageOptions): Embedder {
   const retry = { ...defaultRetry, ...options.retry };
   const url = `${options.baseUrl ?? "https://api.voyageai.com"}/v1/embeddings`;
   const maxItems = options.maxBatchItems ?? 128;
-  const maxTokens = options.maxBatchTokens ?? 100_000;
+  const limit = options.rateLimit;
+  const tpm = limit?.tokensPerMinute ?? null;
+  // One request must fit the per-minute token budget, or it could never succeed.
+  const maxTokens = Math.min(options.maxBatchTokens ?? 100_000, tpm ?? Infinity);
+  const clock = limit?.now ?? Date.now;
+  const window =
+    limit && (limit.requestsPerMinute || tpm)
+      ? new RateWindow(limit.requestsPerMinute ?? null, tpm, clock)
+      : null;
   return {
     provider: "voyage",
     model,
     dimensions,
     async embed(texts: string[], kind: EmbedKind) {
       const out = new Array<number[]>(texts.length);
+      const giveUpAt = limit ? clock() + (limit.maxWaitMs ?? 120_000) : 0;
       for (const batch of batchByTokens(texts, maxItems, maxTokens)) {
         const body = {
           input: batch.map((i) => texts[i]!),
@@ -152,6 +285,14 @@ export function createVoyageEmbedder(options: VoyageOptions): Embedder {
           body,
           retry,
           "Voyage embeddings",
+          limit
+            ? {
+                window,
+                giveUpAt,
+                now: clock,
+                tokens: batch.reduce((n, i) => n + estimateTokens(texts[i]!), 0),
+              }
+            : undefined,
         )) as { data?: Array<{ embedding: unknown; index: number }> };
         if (!res.data || res.data.length !== batch.length) {
           throw new EmbeddingError("Voyage embeddings returned the wrong number of vectors");
@@ -252,13 +393,17 @@ export interface EmbeddingSpec {
 }
 
 /** The embedder configured for this deployment (used for new libraries and ingestion). */
-export function createEmbedder(embedding: Config["embedding"]): Embedder {
+export function createEmbedder(
+  embedding: Config["embedding"],
+  rateLimit?: RateLimitOptions,
+): Embedder {
   switch (embedding.provider) {
     case "voyage":
       return createVoyageEmbedder({
         apiKey: embedding.apiKey,
         model: embedding.model,
         dimensions: embedding.dimensions,
+        ...(rateLimit ? { rateLimit } : {}),
       });
     case "vertex":
       return createVertexEmbedder({
@@ -285,6 +430,8 @@ export function embedderResolver(
     vertexProject?: string | null;
     /** Query-time callers want a short retry budget, not minutes of backoff. */
     retry?: Partial<RetryOptions>;
+    /** Document embedding in the worker: respect the account's rate limit. */
+    rateLimit?: RateLimitOptions;
   } = {},
 ): (spec: EmbeddingSpec) => Embedder {
   const cache = new Map<string, Embedder>();
@@ -305,6 +452,7 @@ export function embedderResolver(
         model: spec.model,
         dimensions: spec.dimensions,
         retry: extra.retry,
+        ...(extra.rateLimit ? { rateLimit: extra.rateLimit } : {}),
       });
     } else {
       const project = embedding.provider === "vertex" ? embedding.project : extra.vertexProject;

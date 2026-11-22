@@ -9,8 +9,9 @@ import type { Database } from "@shoko/db";
 import { createJobs, type SyncJob } from "@shoko/jobs";
 import type { LibraryIndex } from "@shoko/search";
 import { isAuthorizedWorkerCall } from "./auth";
+import { embeddingPolicy } from "./library-index";
 import { deleteLibrary } from "./delete-library";
-import { runSyncSlice, type SliceOutcome } from "./sync/engine";
+import { runSyncSlice, type EmbeddingPolicy, type SliceOutcome } from "./sync/engine";
 import { runTick } from "./tick";
 
 /** One sync slice request (D14). Enqueued by the web app, the tick, or the previous slice. */
@@ -20,6 +21,7 @@ export const syncRequestSchema = z.object({
   syncRunId: z.string().uuid().optional(),
   slice: z.number().int().positive().optional(),
   trigger: z.enum(["initial", "scheduled", "manual"]).default("manual"),
+  notBefore: z.string().datetime().optional(),
 });
 export type SyncRequest = z.infer<typeof syncRequestSchema>;
 
@@ -36,6 +38,9 @@ export interface WorkerAppDeps {
   index: LibraryIndex | null;
   connectorFor?: (type: SourceType) => Connector;
   enqueue?: (job: SyncJob) => Promise<void>;
+  enqueueDeletion?: (job: { organizationId: string; libraryId: string }) => Promise<void>;
+  /** D13 stamping and checks; defaults to the configured embedding provider. */
+  embedding?: EmbeddingPolicy;
   /** OIDC signing keys (tests). */
   oidcKeys?: JWTVerifyGetKey;
   now?: () => number;
@@ -43,6 +48,26 @@ export interface WorkerAppDeps {
 
 /** `x-shoko-async: 1` (local direct calls): answer 202 at once, work in the background. */
 const ASYNC_HEADER = "x-shoko-async";
+const MAX_LOCAL_DELAY_MS = 15 * 60_000;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Upsert batch size for the sync engine. Under an embedding rate limit, one batch should
+ * need about one minute of the account's token budget, so a batch finishes within the
+ * embedder's wait budget and every batch that finishes is recorded (progress across
+ * slices). Estimate: about 3 characters per token, plus ~60% for the title, path and
+ * overlap that go into each chunk's embedded text. Null: the engine's default (4 MB).
+ */
+export function syncBatchBytes(config: Config): number | null {
+  const e = config.embedding;
+  if (e.provider !== "voyage") return null;
+  const perMinute = Math.min(
+    e.tokensPerMinute ?? Infinity,
+    e.requestsPerMinute ? e.requestsPerMinute * 100_000 : Infinity,
+  );
+  if (!Number.isFinite(perMinute)) return null;
+  return Math.max(4096, Math.floor((perMinute * 3) / 1.6));
+}
 
 export function createWorkerApp(deps: WorkerAppDeps) {
   const { config, db, logger, index } = deps;
@@ -50,7 +75,11 @@ export function createWorkerApp(deps: WorkerAppDeps) {
   const connectorFor =
     deps.connectorFor ??
     ((type: SourceType) => createConnector(type, { githubToken: config.githubToken }));
-  const enqueue = deps.enqueue ?? createJobs({ config }).enqueueSync;
+  const jobs = createJobs({ config });
+  const enqueue = deps.enqueue ?? jobs.enqueueSync;
+  const enqueueDeletion = deps.enqueueDeletion ?? jobs.enqueueLibraryDeletion;
+  const embedding = deps.embedding ?? embeddingPolicy(config);
+  const batchBytes = syncBatchBytes(config);
 
   app.use("*", async (c, next) => {
     const started = performance.now();
@@ -82,9 +111,15 @@ export function createWorkerApp(deps: WorkerAppDeps) {
     label: string,
     work: () => Promise<T>,
     respond: (r: T) => Response,
+    notBefore?: string,
   ) => {
     if (c.req.header(ASYNC_HEADER) === "1") {
-      void work().catch((error: unknown) =>
+      // Cloud Tasks delays a scheduled task itself; a direct local call waits here.
+      const delay = notBefore
+        ? Math.min(MAX_LOCAL_DELAY_MS, Date.parse(notBefore) - Date.now())
+        : 0;
+      const start = () => (delay > 0 ? sleep(delay).then(work) : work());
+      void start().catch((error: unknown) =>
         logger.error(`${label} failed in background`, { error }),
       );
       return c.json({ accepted: true }, 202);
@@ -113,6 +148,8 @@ export function createWorkerApp(deps: WorkerAppDeps) {
             encryptionKeys: config.tokenEncryption ? [config.tokenEncryption] : [],
             sliceBudgetMs: config.worker.sliceBudgetMs,
             maxFileBytes: MAX_FILE_BYTES,
+            embedding,
+            ...(batchBytes ? { batchBytes } : {}),
             ...(deps.now ? { now: deps.now } : {}),
           },
           req,
@@ -123,6 +160,7 @@ export function createWorkerApp(deps: WorkerAppDeps) {
         const status = outcome.outcome === "locked" && req.syncRunId ? 409 : 200;
         return c.json(outcome, status);
       },
+      req.notBefore,
     );
   });
 
@@ -131,6 +169,7 @@ export function createWorkerApp(deps: WorkerAppDeps) {
       db,
       logger,
       enqueue,
+      enqueueDeletion,
       sliceBudgetMs: config.worker.sliceBudgetMs,
       ...(deps.now ? { now: deps.now } : {}),
     });
