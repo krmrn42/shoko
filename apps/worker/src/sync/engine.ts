@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, count, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import {
   formatBytes,
@@ -42,6 +42,9 @@ import {
   type SyncKind,
 } from "./kind";
 import { effectiveFrequency, loadLimits, type OrgLimits } from "./limits";
+
+/** A short, stable stand-in for a customer's path or source id in logs (I-2). */
+const logHash = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 
 /**
  * One sync slice (D14). Pure logic over injected dependencies; the Hono handler only maps
@@ -1054,10 +1057,11 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
       if (invalid) {
         // Skip and record one bad document rather than failing the whole run.
         skip(ref.sourceId);
+        // Never the customer's path or source id (I-2): their hashes identify the document.
         p.log.warn("document skipped", {
           reason: invalid,
-          sourceId: document.sourceId.slice(0, 200),
-          path: document.path.slice(0, 200),
+          sourceIdHash: logHash(document.sourceId),
+          pathHash: logHash(document.path),
         });
       } else if (bytes > maxFileBytes || document.content.trim() === "") {
         skip(ref.sourceId);
@@ -1271,7 +1275,7 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
       const item = accepted[0]!;
       p.deferred.add(item.doc.sourceId);
       p.log.warn("document deferred by embedding rate limit", {
-        path: item.doc.path.slice(0, 200),
+        pathHash: logHash(item.doc.path),
         bytes: item.bytes,
       });
       if (item.previous) await markSeen(p.deps.db, p.library.id, p.runId, [item.doc.sourceId]);
