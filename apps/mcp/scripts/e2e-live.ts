@@ -5,8 +5,13 @@
  *
  * Uses WEB_PUBLIC_URL / MCP_PUBLIC_URL and the database from .env.local. Creates a fresh
  * user, a library, an agent identity and an API key; prints each step.
+ *
+ * E2E_CLEANUP=1 deletes what the run created afterwards (the user, its personal
+ * organization with everything in it, and the registered OAuth client), pass or fail.
+ * Use it against production (kb/infra.md "Verify a deploy").
  */
 import { getConfig } from "@shoko/config";
+import { eq } from "drizzle-orm";
 import { closeDb, getDb, schema } from "@shoko/db";
 import { createAgentApiKey, createAuth } from "@shoko/auth";
 import { callTool, legacyCallTool, runOAuthFlow } from "../test/flow";
@@ -19,8 +24,9 @@ const step = (name: string, detail?: unknown) =>
     `✓ ${name}${detail === undefined ? "" : `  ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`,
   );
 
+let flow: Awaited<ReturnType<typeof runOAuthFlow>> | undefined;
 try {
-  const flow = await runOAuthFlow({
+  flow = await runOAuthFlow({
     http,
     webUrl: config.web.publicUrl,
     mcpUrl: config.mcp.publicUrl,
@@ -106,5 +112,13 @@ try {
 
   console.log("\nAll live checks passed.");
 } finally {
+  if (process.env.E2E_CLEANUP === "1" && flow) {
+    // Organization first (cascades libraries, groups, grants, agents, keys), then the
+    // user (sessions, accounts, tokens, consents), then the DCR client.
+    await db.delete(schema.organizations).where(eq(schema.organizations.id, flow.organizationId));
+    await db.delete(schema.users).where(eq(schema.users.id, flow.userId));
+    await db.delete(schema.oauthClients).where(eq(schema.oauthClients.clientId, flow.clientId));
+    step("cleaned up", { organizationId: flow.organizationId, userId: flow.userId });
+  }
   await closeDb();
 }

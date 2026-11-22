@@ -143,6 +143,11 @@ resource "google_cloud_run_v2_service" "svc" {
   }
 
   lifecycle {
+    # The API fills in a service-level scaling block (min 0, manual 0) that would
+    # otherwise show as drift on every plan. Instance limits live in
+    # template.scaling, which stays managed.
+    ignore_changes = [scaling]
+
     precondition {
       condition     = each.value.tag != ""
       error_message = "No image tag for ${each.key}. Deploy with infra/deploy.sh <git-ref>, or pass -var ${each.key}_image_tag=<tag> (see kb/infra.md)."
