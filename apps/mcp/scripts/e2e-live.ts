@@ -4,7 +4,8 @@
  *   pnpm --filter @shoko/mcp e2e:live
  *
  * Uses WEB_PUBLIC_URL / MCP_PUBLIC_URL and the database from .env.local. Creates a fresh
- * user, a library, an agent identity and an API key; prints each step.
+ * user (`delivered+flow-…@resend.dev`, so the verification email Resend sends reaches nobody),
+ * a library, an agent identity and an API key; prints each step.
  *
  * When TURBOPUFFER_API_KEY is set (same value for this script and the MCP server), it also
  * indexes two small documents into the library (namespace `dev_lib_test-…`, deleted at the end)
@@ -39,6 +40,9 @@ try {
     webUrl: config.web.publicUrl,
     mcpUrl: config.mcp.publicUrl,
     log: step,
+    // Sign-up sends a real verification email in production: Resend's test address accepts
+    // it and reaches nobody (never a made-up domain, which would bounce and hurt the sender).
+    email: (label) => `delivered+flow-${label}@resend.dev`,
   });
 
   const [library] = await db

@@ -12,11 +12,12 @@ import { TEST_DATABASE_URL } from "../src/testing";
 /**
  * The migration chain on real Postgres.
  *
- * Production has applied 0000_init, 0001_ingestion_manifest and 0002_release_fixes. Those
- * files must never change (drizzle records each file's sha256), later migrations must sort
- * after them, and a database migrated in two steps (through 0002, then to head) must end
- * with exactly the schema of a fresh one. The security migration's backfill must attribute
- * existing organizations to their oldest owner.
+ * Production has applied 0000_init through 0005_billing. Those files must never change
+ * (drizzle records each file's sha256), later migrations must sort after them, and a
+ * database migrated in two steps (through 0002, then to head) must end with exactly the
+ * schema of a fresh one. The security migration's backfill must attribute existing
+ * organizations to their oldest owner, and 0006 must give a signing key minted before
+ * rotation was configured an expiry.
  */
 
 /** sha256 of the SQL files production applied (drizzle.__drizzle_migrations.hash). */
@@ -24,6 +25,10 @@ const APPLIED_IN_PRODUCTION: Record<string, string> = {
   "0000_init": "3c60f478d35b22b3771ff07f8eea039a0a00940f2a435e7fc1c8504eb51db65f",
   "0001_ingestion_manifest": "cfc73192c372d0d6257eba98ce4ef8ad46f612dcc3f27f828bff60bac3bb41aa",
   "0002_release_fixes": "a4e3eb511f53ee204ed20bdb0da58576b6cbb2ab22aa0235ded1c78089464726",
+  // Applied on 2026-11-22 with the build/launch deploy.
+  "0003_incremental_sync": "911c89a973185cf44ea3a88d29b817816c309d395045e2b38b13fb436a49f650",
+  "0004_security_review": "8729fa8f44d5bda746084b0bdf4bb0716645adc714d016e38161d3e3db923f23",
+  "0005_billing": "df54ebd3a6d8e459446a51a0e90c48d3644d2cc53442f3dd481cd5c32f95334e",
 };
 
 interface Journal {
@@ -139,7 +144,8 @@ describe("migration chain", () => {
       "0003_incremental_sync",
       "0004_security_review",
       "0005_billing",
-      "0006_sec2_sync_engine",
+      "0006_jwks_expiry",
+      "0007_sec2_sync_engine",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -201,6 +207,13 @@ describe("migration chain", () => {
                 ('lib-2', 'org-b', 'going', 'github_public', '{"repo":"o/r"}', 'deleting', 0,
                  'fake', 'fake')`,
       );
+      // Production's signing key was minted before rotation was configured: no expiry.
+      // A key minted after it keeps the expiry Better Auth gave it.
+      await c.query(
+        `INSERT INTO jwkss (id, public_key, private_key, created_at, expires_at) VALUES
+           ('key-legacy', 'pub', 'priv', '2026-11-22 08:45:05', NULL),
+           ('key-rotating', 'pub', 'priv', '2026-11-22 09:00:00', '2027-01-01 00:00:00')`,
+      );
     } finally {
       await c.end();
     }
@@ -226,10 +239,17 @@ describe("migration chain", () => {
                 deletion_requested_at IS NOT NULL AS marked
            FROM libraries ORDER BY id`,
       );
-      // 0006 (second security review N2): a library being deleted gets the deletion marker.
+      // 0007 (second security review N2): a library being deleted gets the deletion marker.
       expect(libs).toEqual([
         { id: "lib-1", status: "limit_reached", bytes: 5, manual_sync_at: null, marked: false },
         { id: "lib-2", status: "deleting", bytes: 0, manual_sync_at: null, marked: true },
+      ]);
+      const { rows: keys } = await after.query(
+        `SELECT id, to_char(expires_at, 'YYYY-MM-DD HH24:MI:SS') AS expires FROM jwkss ORDER BY id`,
+      );
+      expect(keys).toEqual([
+        { id: "key-legacy", expires: "2027-02-20 08:45:05" },
+        { id: "key-rotating", expires: "2027-01-01 00:00:00" },
       ]);
       const { rows: applied } = await after.query<{ hash: string }>(
         `SELECT hash FROM drizzle.__drizzle_migrations ORDER BY created_at`,
@@ -240,7 +260,7 @@ describe("migration chain", () => {
       const { rows: again } = await after.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations`,
       );
-      expect(again[0]!.n).toBe(7);
+      expect(again[0]!.n).toBe(journal().entries.length);
     } finally {
       await after.end();
     }
