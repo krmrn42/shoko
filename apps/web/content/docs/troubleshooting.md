@@ -32,13 +32,14 @@ The error is `Library not found or not accessible`. Shoko gives it for a library
 Open the library in the dashboard and read the last error. The usual causes:
 
 - The token expired or was revoked. Create a new one and replace it.
-- The token does not cover the content: a fine-grained GitHub token without the repository selected, or a Notion integration that pages were never shared with.
+- The token does not cover the content, such as a Notion integration that pages were never shared with.
+- GitHub through the Shoko app: the app was uninstalled or suspended, or the repository was removed from the installation. The library says which. Install the app again and add the repository as a new library, ask an owner to unsuspend it, or add the repository to the installation on GitHub, then press **Sync now**.
 - Atlassian: the site address is wrong, or the email is not the account that created the token.
 - The organization requires approval for the token and it is still pending.
 - There are more libraries than the free plan holds (counted across the free organizations their creator made). See [Sync and limits](/docs/sync-and-limits). A full free plan does not fail a sync; the library shows **Limit reached** instead.
 - "Indexing is paused until 00:00 UTC: the free plan indexes up to {{freeDailyMb}} MB of text a day per person": you have indexed that much today across the free organizations you created (deleted libraries count too). The sync resumes by itself after midnight UTC.
 - "Free-plan indexing is paused until 00:00 UTC": the free plans' shared daily capacity is used up, which takes many people indexing on the same day. The sync resumes by itself after midnight UTC.
-- A public GitHub library says the repository "is no longer public on GitHub": the repository was made private, so Shoko stopped syncing it. Delete the library and add the repository as a private GitHub library with a token.
+- A public GitHub library says the repository "is no longer public on GitHub": the repository was made private, so Shoko stopped syncing it. Delete the library and add the repository through the Shoko GitHub App.
 - The source returned no documents, so Shoko kept the existing index. Check the token's access.
 
 Fix the cause, then press **Sync now** on the library's page (once an hour per library on the free plan, every 5 minutes on a paid plan; the page shows when). Replacing a token starts a sync by itself, within the same limit. Until a sync succeeds, agents can still search what was indexed before.

@@ -222,8 +222,9 @@ const envObject = z.object({
       .regex(/^[A-Za-z0-9._-]{1,100}$/, "the app's client ID (Iv23...)")
       .optional(),
   ),
-  GITHUB_APP_CLIENT_SECRET: optionalString,
-  GITHUB_APP_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().min(20).optional()),
+  // Trimmed: a secret pasted into a file often ends with a newline, which GitHub would refuse.
+  GITHUB_APP_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
+  GITHUB_APP_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().trim().min(20).optional()),
   GITHUB_APP_PRIVATE_KEY: optionalString,
   GITHUB_APP_PRIVATE_KEY_FILE: optionalString,
   GITHUB_APP_OWN_INSTALLATION_ID: z.preprocess(

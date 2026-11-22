@@ -39,8 +39,6 @@ import { requireManage, requireVerifiedEmail } from "../dashboard/roles";
 
 const STATE_TTL_MS = 10 * 60_000;
 const RESULT_TTL_MS = 30 * 60_000;
-/** Flows are kept a day past their deadline (for support), then pruned on the next start. */
-const PRUNE_AFTER_MS = 24 * 60 * 60_000;
 
 const F = schema.githubLinkFlows;
 const G = schema.githubInstallations;
@@ -116,7 +114,8 @@ export async function startGithubLink(
   const app = userApp(ctx);
   const sessionId = await sessionIdOf(ctx);
   const now = options.now ?? new Date();
-  await ctx.db.delete(F).where(lt(F.expiresAt, new Date(now.getTime() - PRUNE_AFTER_MS)));
+  // Expired flows go here and in the worker's tick (the privacy page promises it).
+  await ctx.db.delete(F).where(lt(F.expiresAt, now));
   const state = randomToken();
   const verifier = randomToken();
   await ctx.db.insert(F).values({

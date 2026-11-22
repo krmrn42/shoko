@@ -31,9 +31,20 @@ Libraries in different organizations are separate. Each library has its own sear
 - Sign-ups are rate-limited per network address (an IPv6 network counts as one address) and, when many accounts are created at once, slowed for everyone rather than stopped. One person can create at most 3 organizations. The free plan's allowance belongs to the person who creates the organizations, not to each organization.
 - Invitation emails are limited per recipient, per sender and per organization; their subject is fixed, and the organization's and inviter's names appear only as quoted text that Shoko marks as typed by the sender. Every invitation also has a link you can send yourself.
 
+## GitHub
+
+Shoko reads GitHub through its own GitHub App, [Shoko on GitHub](https://github.com/apps/stillshoko), which asks for exactly two permissions: read repository contents and read metadata. Nobody pastes or stores a GitHub token.
+
+- You choose, on GitHub, which repositories an installation covers. Shoko can read nothing else, and can never write.
+- At each sync, Shoko's sync service asks GitHub for a token that reads only that library's repository and expires within an hour. It is not stored. Only the sync service holds the app's private key; the web app never can create such a token.
+- Adding a library requires an owner or admin of your Shoko organization to authorize the app on GitHub, so that Shoko can see which installations and repositories their own GitHub account can access; they can only add repositories they can see themselves. That authorization is revoked as soon as the list is read, and never stored. A link someone sends you cannot connect their installation to your organization.
+- Every sync first checks that the installation still exists, is not suspended, and still covers the repository. If not, the sync fails with a message and reads nothing; no other credential is ever tried. GitHub also tells Shoko when an installation is removed or suspended, so libraries show it at once.
+- To revoke access, uninstall the app or remove repositories from it on GitHub (**Settings**, **Applications**, **Installed GitHub Apps**).
+- Public repositories are read without your involvement, with Shoko's own installation of the app (which covers only public repositories, to raise GitHub's rate limit) or without any credential. Every sync of a public library first checks that the repository is still public and stops if it is not.
+
 ## Tokens and keys
 
-- Source tokens (GitHub, Linear, Notion, Atlassian) are encrypted with AES-256-GCM before they are stored. The key is held in Google Cloud Secret Manager, not in the database. A token is decrypted only inside the sync service, only to sync. It is never shown again after you save it.
+- Source tokens (Linear, Notion, Atlassian) are encrypted with AES-256-GCM before they are stored. The key is held in Google Cloud Secret Manager, not in the database. A token is decrypted only inside the sync service, only to sync. It is never shown again after you save it.
 - Agent API keys start with `shk_`, are shown once, and are stored only in hashed form.
 - We do not write tokens, API keys, authorization headers or search queries to our logs. Errors are logged without database query parameters, email addresses, links or the bodies of other services' responses. The per-day count of agent tool calls that we keep (see the privacy page) holds only the tool's name, never what was asked or returned.
 - Traffic to Shoko uses HTTPS. Web pages are sent with a strict Content Security Policy, cannot be framed by other sites, and tell browsers to use HTTPS only.
@@ -49,7 +60,7 @@ Deleting a library hides it from agents at once, then deletes its index, its doc
 
 You can delete an organization, or your account, in **Settings**. The organization disappears at once: nobody can sign in to it and no agent or key can read it. Shoko then deletes each library's search index and, once all are gone, the organization's remaining records. This usually takes minutes; if the search service is down, Shoko keeps retrying until it is done. Deleting your account also deletes the organizations you are the only member of. Deleting an organization on a paid plan first cancels that plan with Stripe; if Stripe cannot be reached, nothing is deleted and you can try again. You can also email {{support}}.
 
-A document deleted in the source, or one the token can no longer read, leaves the index at the next sync for GitHub, and at the latest with the daily full sync, within a day, for other sources, as long as the library's syncs succeed. A library whose sync failed, is paused or is blocked keeps its last index until it syncs again or you delete it. See [Sync and limits](/docs/sync-and-limits).
+A document deleted in the source, or one the credential can no longer read, leaves the index at the next sync for GitHub, and at the latest with the daily full sync, within a day, for other sources, as long as the library's syncs succeed. A library whose sync failed, is paused or is blocked keeps its last index until it syncs again or you delete it. See [Sync and limits](/docs/sync-and-limits).
 
 ## No training on your data
 

@@ -19,7 +19,7 @@ The fastest way to try Shoko is a public GitHub repository: paste its URL. Nothi
 
 For your own content, pick a source and follow its page:
 
-- [GitHub](/docs/sources/github) (public by URL, private with a fine-grained token)
+- [GitHub](/docs/sources/github) (public by URL, private and organization repositories through the Shoko GitHub App)
 - [Linear](/docs/sources/linear)
 - [Notion](/docs/sources/notion)
 - [Jira](/docs/sources/jira)

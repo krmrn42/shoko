@@ -19,6 +19,7 @@ import { schema, type Database } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
 import { createGithubAccess } from "../src/github-access";
 import { runSyncSlice } from "../src/sync/engine";
+import { runTick } from "../src/tick";
 import { engineDeps, FakeSource, makeLibrary, makeOrg, silentLogger } from "./support";
 
 let db: Database;
@@ -340,5 +341,40 @@ describe("public libraries and Shoko's own installation", () => {
     const repoCalls = gh.calls.filter((c) => c.path.startsWith("/repos/"));
     expect(repoCalls.length).toBeGreaterThan(0);
     expect(repoCalls.every((c) => c.auth === "")).toBe(true);
+  });
+});
+
+describe("housekeeping", () => {
+  it("deletes GitHub authorization results once they expire (the privacy page's promise)", async () => {
+    const org = await makeOrg(db);
+    const [user] = await db
+      .insert(schema.users)
+      .values({
+        id: crypto.randomUUID(),
+        name: "U",
+        email: `u-${crypto.randomUUID()}@example.test`,
+        emailVerified: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .returning();
+    const flow = (minutes: number) => ({
+      organizationId: org,
+      userId: user!.id,
+      sessionId: "s",
+      stateHash: crypto.randomUUID(),
+      githubLogin: "someone",
+      result: { installations: [] },
+      expiresAt: new Date(Date.now() + minutes * 60_000),
+    });
+    await db.insert(schema.githubLinkFlows).values([flow(-1), flow(20)]);
+    const result = await runTick({
+      db,
+      logger: silentLogger,
+      enqueue: async () => undefined,
+      sliceBudgetMs: 60_000,
+    });
+    expect(result.githubLinkFlowsDeleted).toBe(1);
+    expect(await db.select().from(schema.githubLinkFlows)).toHaveLength(1);
   });
 });

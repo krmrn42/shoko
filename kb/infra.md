@@ -46,10 +46,10 @@ C4Container
   Rel(web, resend, "password reset, invitations")
   Rel(web, tasks, "enqueue sync, deletion")
   Rel(worker, tasks, "enqueue continuation, tick work")
-  Rel(web, github, "validate a repository")
+  Rel(web, github, "public repository check (unauthenticated); GitHub App user authorization (D24, once configured)")
   Rel(sched, worker, "POST /internal/tick, OIDC")
   Rel(tasks, worker, "POST /sync, /internal/delete-library, OIDC")
-  Rel(worker, github, "list and fetch")
+  Rel(worker, github, "list and fetch; GitHub App JWT and installation tokens (D24, once configured)")
   Rel(worker, voyage, "document embeddings, paced to 3 req / 10k tok per min")
   Rel(worker, tpuf, "write, delete namespace")
   Rel(mcp, tpuf, "query")
@@ -105,7 +105,9 @@ Values never pass through Terraform or its state. Each has exactly one enabled v
 | `turbopuffer-api-key` | TURBOPUFFER_API_KEY | mcp, worker | owner's key (v1) |
 | `voyage-api-key` | VOYAGE_API_KEY | mcp (queries), worker (documents) | owner's key (v1) |
 | `resend-api-key` | RESEND_API_KEY | web (required: web does not start in production without it) | owner's key (v1) |
-| `github-token` | GITHUB_TOKEN | (web, worker once it has a version) | none yet, not mounted, no reader. Owner action 10 |
+| `github-app-private-key` | GITHUB_APP_PRIVATE_KEY | (worker only, once it has a version and is in `optional_secrets_ready`) | none yet. The GitHub App's PEM (D24); "GitHub App" below |
+| `github-app-client-secret` | GITHUB_APP_CLIENT_SECRET | (web only, once ready) | none yet. Exchanges a person's authorization code; useless without one |
+| `github-app-webhook-secret` | GITHUB_APP_WEBHOOK_SECRET | (web only, once ready) | none yet. Verifies `X-Hub-Signature-256` |
 | `stripe-secret-key` | STRIPE_SECRET_KEY | (web: checkout, portal; worker: usage to the meter; once it has a version and is in `optional_secrets_ready`) | none, not mounted, no reader |
 | `stripe-webhook-secret` | STRIPE_WEBHOOK_SECRET | (web once ready) | none, not mounted, no reader |
 | `worker-shared-secret` | WORKER_SHARED_SECRET | not mounted | generated (v1). Local dev and CI only: in production Cloud Run IAM consumes the Authorization header before the worker sees it, so the worker is reached only through Cloud Tasks or Scheduler OIDC |
@@ -125,6 +127,8 @@ Plain env (`infra/services.tf`):
 | `TURBOPUFFER_NAMESPACE_PREFIX=lib_` (production's prefix, I5; never change it while namespaces exist) | | yes | yes |
 | `EMAIL_FROM="Shoko <hello@stillshoko.com>"`, `TRUSTED_PROXY_HOPS=0` (L6; verified in production on 2026-11-22: the app keys on the address Google's front end appends last) | yes | | |
 | `STRIPE_PRICE_ID`, `STRIPE_PORTAL_CONFIGURATION_ID`, `STRIPE_AUTOMATIC_TAX` (only when the Terraform variables are set, owner action 12; not set today) | yes | | |
+| `GITHUB_APP_SLUG=stillshoko`, `GITHUB_APP_CLIENT_ID=Iv23liJVPa8iMiyEF4xc` (D24, public values; Terraform `github_app_slug`, `github_app_client_id`) | yes | | client id only |
+| `GITHUB_APP_ID=5879629`, `GITHUB_APP_OWN_INSTALLATION_ID` (Terraform `github_app_id`, `github_app_own_installation_id`; the latter empty until Shoko's own installation exists) | | | yes |
 | `FREE_DAILY_EMBED_BYTES=200000000` (H2; counted in `counters` as `free-embed-bytes:<date>`) | | | yes |
 | `VOYAGE_REQUESTS_PER_MINUTE=3`, `VOYAGE_TOKENS_PER_MINUTE=10000` (Terraform `voyage_requests_per_minute` / `voyage_tokens_per_minute`; `null` removes them, owner action 11) | | | yes |
 
@@ -133,6 +137,60 @@ The images set `NODE_ENV=production`, `PORT=8080` and `SHOKO_SERVICE` (web, mcp,
 ### Per-service configuration (since 2026-11-22)
 
 `packages/config` declares every variable each service reads (`SERVICE_ENV`, since `build/launch`) and, with `SHOKO_SERVICE` set by each image, ignores the rest, so a service behaves locally as in production; `packages/config/test/service-env.test.ts` parses `infra/services.tf` and fails if a service is given a variable it does not declare or cannot start with what it gets. It validates per service: web needs `RESEND_API_KEY` in production (since `build/launch`),  `BETTER_AUTH_SECRET`, `TOKEN_ENCRYPTION_KEY` and a way to reach the worker; mcp needs `API_KEY_PEPPER` (or the auth secret to derive it) and the embedding key; the worker needs `TOKEN_ENCRYPTION_KEY`, the embedding key and Cloud Tasks. Reading a value a service was not given throws a `ConfigError` naming it. Without `SHOKO_SERVICE` (local development, scripts) everything is required. So mcp no longer holds the token-encryption key or the auth secret, web no longer holds the Voyage key, and the worker no longer holds the auth secret or Stripe.
+
+## GitHub App
+
+D24. The app is `stillshoko` (https://github.com/apps/stillshoko), app id 5879629, client ID `Iv23liJVPa8iMiyEF4xc` (public), owned by the GitHub organization `stillshoko`. **Not configured in production yet**: until the three secrets below have versions and are in `optional_secrets_ready`, web shows "This Shoko server is not set up for the GitHub App yet" for GitHub other than public repositories, and the worker reads public repositories unauthenticated (60 requests an hour per Cloud Run egress address, shared), exactly as before. The `github-token` secret is gone from Terraform: the next apply destroys its empty container (it never had a version, a reader or a mount).
+
+Who gets what, and why (`packages/config` `SERVICE_ENV`, `infra/services.tf`):
+
+| Value | web | worker | Why |
+|---|---|---|---|
+| `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID` (plain) | yes | client id | install URL and user authorization (web); JWT issuer (worker) |
+| `GITHUB_APP_CLIENT_SECRET` (secret) | yes | | exchanges a person's authorization code; cannot read any repository by itself |
+| `GITHUB_APP_WEBHOOK_SECRET` (secret) | yes | | `/api/github/webhook` is public, so it is on web |
+| `GITHUB_APP_PRIVATE_KEY` (secret) | **never** | yes | mints installation tokens for every installation: kept off the internet-facing service. The worker has internal ingress only |
+| `GITHUB_APP_ID`, `GITHUB_APP_OWN_INSTALLATION_ID` (plain) | | yes | installations of another app are refused; Shoko's own installation reads public repositories |
+
+Endpoints on web (paths are fixed; the host is `WEB_PUBLIC_URL`): `GET /api/github/install`, `GET /api/github/setup` (the app's Setup URL), `GET /api/github/authorize` ("Choose from installed"), `GET /api/github/callback` (the app's Callback URL), `POST /api/github/webhook` (the app's Webhook URL; 404 while no webhook secret is configured).
+
+### Deploy runbook
+
+Do these in order, after the pull request is merged. Nothing here prints a secret: values go from files straight into Secret Manager.
+
+1. **Deploy the code** as usual (`infra/deploy.sh <ref>`): migration `0013_github_app` runs, the three secret containers are created empty and not mounted, `github-token` is destroyed, web and worker get the plain values. The product behaves as before.
+2. **Configure the app on GitHub** (owner checklist in `kb/owner-actions.md`, "GitHub App"): callback URL, setup URL, webhook URL and secret, permissions, events, "Request user authorization (OAuth) during installation" off, "Any account". The webhook secret is generated in step 3 first.
+3. **Make the secret files** (on the owner's machine, readable only by the owner; nothing is echoed):
+
+   ```sh
+   umask 077 && mkdir -p ~/.config/shoko
+   # Webhook secret: generate it, then paste the file's content into GitHub's "Webhook secret".
+   openssl rand -hex 32 | tr -d '\n' > ~/.config/shoko/github-app-webhook-secret
+   # Client secret: GitHub App page, "Generate a new client secret", copy it, then:
+   IFS= read -rs SECRET && printf '%s' "$SECRET" > ~/.config/shoko/github-app-client-secret && unset SECRET
+   # Private key: the .pem GitHub downloaded (already at ~/Downloads/stillshoko.2026-11-22.private-key.pem).
+   ```
+
+4. **Upload the versions** (each command reads a file; `--data-file` never prints it):
+
+   ```sh
+   gcloud secrets versions add github-app-private-key    --project stillshoko --data-file="$HOME/Downloads/stillshoko.2026-11-22.private-key.pem"
+   gcloud secrets versions add github-app-client-secret  --project stillshoko --data-file="$HOME/.config/shoko/github-app-client-secret"
+   gcloud secrets versions add github-app-webhook-secret --project stillshoko --data-file="$HOME/.config/shoko/github-app-webhook-secret"
+   gcloud secrets versions list github-app-private-key --project stillshoko   # one enabled version each
+   ```
+
+5. **Install the app on `stillshoko`** for Shoko's own public reads (owner checklist), note the installation id from the URL `https://github.com/organizations/stillshoko/settings/installations/<id>`.
+6. **Mount them**: in `infra/variables.tf` add `"github-app-private-key"`, `"github-app-client-secret"` and `"github-app-webhook-secret"` to `optional_secrets_ready` (keep the ones already there), set `github_app_own_installation_id = "<id from step 5>"`, bump `secret_generation`, commit, pull request, merge, `infra/deploy.sh <ref>`.
+7. **Verify**:
+   - `gcloud run services describe worker --project stillshoko --region us-central1 --format='value(spec.template.spec.containers[0].env[].name)' | tr ';' '\n' | grep GITHUB_APP` shows `GITHUB_APP_PRIVATE_KEY` on the worker and the same command for `web` shows `GITHUB_APP_CLIENT_SECRET` and `GITHUB_APP_WEBHOOK_SECRET` but **not** `GITHUB_APP_PRIVATE_KEY`.
+   - In the dashboard, Add library, "GitHub through the Shoko app", "Choose from installed": GitHub asks to authorize, the picker lists the installations your GitHub account can see. Add a small repository; its first sync succeeds.
+   - GitHub App page, Advanced, Recent Deliveries: the `installation` delivery of step 5 answered 200.
+   - Worker logs have no `github-own-installation` warning after a public library syncs (`gcloud logging read 'resource.labels.service_name="worker" AND jsonPayload.alert="github-own-installation"' --project stillshoko --freshness 1h`); if they do, the reason says what is wrong with the own installation (public repositories are then read unauthenticated).
+   - Locally, `SHOKO_LIVE_GITHUB_APP=1 pnpm vitest run apps/worker/test/live-github-app.test.ts` lists the installations, checks the own one, and syncs the smallest repository of the first installation end to end.
+8. Delete the local secret files once a password manager holds them: `shred -u ~/.config/shoko/github-app-client-secret ~/.config/shoko/github-app-webhook-secret`.
+
+Rotating: generate a new client secret (GitHub allows two at once) or private key (several can be active), upload a new version as in step 4, bump `secret_generation`, deploy, then delete the old one on GitHub. For the webhook secret, change it on GitHub and in Secret Manager together (deliveries in between fail with 401 and GitHub's redelivery covers them).
 
 ## Public URLs, issuer and audience
 

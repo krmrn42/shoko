@@ -7,7 +7,7 @@ Things only the owner can do, ordered by what blocks the launch first (re-checke
 | 0 | 14 | Point this machine's application-default credentials at a live quota project: `gcloud auth application-default set-quota-project stillshoko` (and, if you like, `gcloud config set project` to something that exists; the agent does not change gcloud configuration) | ❌ Not started — found 2026-11-22 19:20 UTC: the ADC quota project and the default gcloud project, `krmrn-source`, are `DELETE_REQUESTED`, so `terraform init` fails ("bucket doesn't exist … project was not found"). The 19:27 deploy ran with `GOOGLE_CLOUD_QUOTA_PROJECT=stillshoko` set for that command only | `infra/deploy.sh` without the workaround |
 | 1 | 1c | Verify `stillshoko.com` for the Google account that runs Terraform (`shavkat.aynurin@gmail.com`); see step 1 below. Quickest: in Search Console, signed in as the account that already verified the domain, add `shavkat.aynurin@gmail.com` as an owner (option B) | ❌ Not started — re-checked 2026-11-22 18:12 UTC: `gcloud domains list-user-verified` still lists only slipstreamai.dev and streetrace.ai, so the domain mappings were not attempted with the `81859e5` deploy. An agent tried the Site Verification API with the gcloud login: refused, the token has no `siteverification` scope (403 `ACCESS_TOKEN_SCOPE_INSUFFICIENT`) | Cloud Run domain mappings (D19); mappings, certificates and the URL switch wait on this |
 | 2 | 1b | Add the DNS records in Route 53 | ✅ Done 2026-11-22 17:09 UTC — the owner gave the default AWS profile access to the hosted zone; an agent added apex A and AAAA and the `www` and `mcp` CNAMEs (CREATE only, existing 9 record sets untouched; details in kb/infra.md, "Custom domain"). Compare with the mappings' records once they exist | Certificates, then the URL switch (kb/infra.md) |
-| 3 | 10 | Create a GitHub token for reading public repositories and store it (steps below, "GitHub token for public repositories") | ❌ Not started | 5,000 GitHub API calls an hour instead of 60 per Cloud Run address shared by everyone |
+| 3 | 10 | Configure the Shoko GitHub App, make its secrets, install it on `stillshoko` (checklist below, "GitHub App"; replaces the GitHub token, D24) | ❌ Not started — the app `stillshoko` exists (id 5879629) and its private key is on the owner's machine; the client secret and webhook secret do not exist yet, the app has 0 installations (checked live 2026-11-22), and its callback, setup and webhook settings were not checked | Private and organization repositories through the app; 5,000 GitHub API calls an hour for public repositories instead of 60 per Cloud Run address shared by everyone |
 | 4 | 11 | Add a payment method to the Voyage AI account, then remove the client-side cap (steps below, "Voyage payment method") | ❌ Not started | Embedding at full speed. Under today's 3 requests and 10K tokens a minute a mid-sized repository takes an hour or more, and documents needing more than about two minutes of that budget (prose over about 60 KB, SVG, base64 or CSV over about 20 KB) are deferred, so their library ends in error (seen 2026-11-22 with `kenwheeler/slick` and `getify/You-Dont-Know-JS`) |
 | 5 | 13 | Create the `production` GitHub Environment (yourself as required reviewer, deployment branch `main`) and protect `main` (pull request required, no force push) — security review N12 | ❌ Not started | The deploy workflow (it runs only in that environment, and Workload Identity Federation accepts only it); closes N12 |
 | 6 | — | Merge the "Shoko MVP" pull request (#16, `build/launch` into `main`), then close PRs #1 to #15, which it supersedes | ❌ Not started — opened 2026-11-22; since 18:25 UTC production runs its head `81859e5` (verified the same evening, kb/infra.md), so merging it makes `main` match production | `main` holds what production runs; the deploy workflow becomes dispatchable |
@@ -83,14 +83,36 @@ Everything runs on `*.run.app` today (kb/infra.md). Status on 2026-11-22 17:15 U
 
 **Step 3 — wait for certificates**, usually 15 to 60 minutes after DNS resolves: `gcloud beta run domain-mappings describe --domain mcp.stillshoko.com --region us-central1 --project stillshoko` until `CertificateProvisioned` is True (or `curl -sI https://mcp.stillshoko.com/health`). Then follow "Switch to the custom domain" in kb/infra.md (a separate, breaking step for connected clients). That switch rebuilds the web image (`infra/deploy.sh` bakes the public URLs into the prerendered pages and tags web by them), and `www.stillshoko.com` then redirects permanently to `https://stillshoko.com`.
 
-## GitHub token for public repositories
+## GitHub App
 
-Shoko reads public repositories with its own token (never a person's or the machine's `gh` token). Without it GitHub allows 60 unauthenticated calls an hour per IP, shared by every Cloud Run instance behind the same egress.
+D24. Replaces "GitHub token for public repositories" (no token is created any more). Each line is a setting on https://github.com/organizations/stillshoko/settings/apps/stillshoko and its required value. Paths are fixed by the code; the host is the web public URL. Until the custom-domain switch production is `https://web-671821410117.us-central1.run.app`: GitHub takes up to 10 callback URLs, so add both hosts there, but the Setup URL and Webhook URL take one each, so set them to the host production uses and change them at the switch.
 
-1. Signed in to GitHub (any account; a bot account is fine), open Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token.
-2. Name `shoko-public-read`, expiration 1 year (put the renewal date in a calendar), resource owner: your account, **Repository access: Public repositories (read-only)**. Add **no** permissions (the default "Metadata: read" is all it needs). It must not have access to any private repository or organization.
-3. Store it in Secret Manager without echoing it: `gcloud secrets versions add github-token --project stillshoko --data-file=-`, paste, Enter, Ctrl-D.
-4. In `infra/variables.tf` add `"github-token"` to `optional_secrets_ready`, bump `secret_generation`, commit, `infra/deploy.sh <ref>`. web (checks a repository when a library is added) and worker (syncs) then mount it as `GITHUB_TOKEN`.
+| Setting (GitHub App page) | Value |
+|---|---|
+| GitHub App name / Homepage URL | `StillShoko` (as is) / `https://stillshoko.com` |
+| Callback URL | `https://stillshoko.com/api/github/callback`, and until the switch also `https://web-671821410117.us-central1.run.app/api/github/callback`. Nothing else (no localhost on the production app; make a separate development app for local testing) |
+| Expire user authorization tokens | On (Shoko revokes the token right after use anyway) |
+| Request user authorization (OAuth) during installation | **Off.** When on, GitHub disables the Setup URL and authorizes without Shoko's PKCE challenge; Shoko starts the authorization itself from the Setup URL |
+| Enable Device Flow | Off |
+| Setup URL | `https://stillshoko.com/api/github/setup` (until the switch: `https://web-671821410117.us-central1.run.app/api/github/setup`) |
+| Redirect on update | On (after someone adds repositories to the installation, they come back to Shoko's picker) |
+| Webhook: Active | On |
+| Webhook URL | `https://stillshoko.com/api/github/webhook` (until the switch: the run.app host, same path) |
+| Webhook secret | The content of `~/.config/shoko/github-app-webhook-secret` (generated in kb/infra.md, "GitHub App", step 3; paste it, do not retype it) |
+| SSL verification | Enabled |
+| Repository permissions | **Contents: Read-only** and **Metadata: Read-only**, nothing else (checked live 2026-11-22: exactly these). Organization and account permissions: none |
+| Subscribe to events | None needed: `installation` and `installation_repositories` reach every app without subscribing |
+| Where can this GitHub App be installed? | **Any account** (customers install it on their own accounts and organizations) |
+| Client secrets | "Generate a new client secret", copy it once into `~/.config/shoko/github-app-client-secret` with the `read -rs` command in kb/infra.md step 3 |
+| Private keys | Keep the one at `~/Downloads/stillshoko.2026-11-22.private-key.pem` (uploaded from that path in kb/infra.md step 4); never copy it into the repository |
+
+Secrets to make (files, never chat or the repository): `~/.config/shoko/github-app-webhook-secret` (`openssl rand -hex 32`), `~/.config/shoko/github-app-client-secret` (from GitHub), and the existing `.pem`. Upload with the exact commands in kb/infra.md, "GitHub App", step 4.
+
+Install it on `stillshoko`, for Shoko's own reads of public repositories (rate limit only):
+
+1. If the organization has no public repository, create one (for example `stillshoko/public-access`, public, with a README). The installation must cover at least one repository, and **only public ones**: the worker refuses to use an installation set to "All repositories" or covering any private or internal repository, and reads public repositories unauthenticated instead (logged as `github-own-installation`).
+2. https://github.com/apps/stillshoko/installations/new, choose `stillshoko`, **Only select repositories**, pick that one public repository, Install. Never select a private repository here.
+3. Note the installation id from the URL it lands on (`.../settings/installations/<id>`) and set `github_app_own_installation_id = "<id>"` in `infra/variables.tf` (kb/infra.md step 6).
 
 ## Voyage payment method
 
