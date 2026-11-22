@@ -15,6 +15,13 @@
       "when": 1795336546790,
       "tag": "0001_ingestion_manifest",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795341856124,
+      "tag": "0002_release_fixes",
+      "breakpoints": true
     }
   ]
 }

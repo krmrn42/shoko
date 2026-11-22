@@ -71,6 +71,9 @@ export const libraryStatus = pgEnum("library_status", [
   "error",
   "paused",
   "deleting", // namespace deletion in progress; invisible to agents
+  // The plan's storage cap stopped the last sync from adding or growing documents.
+  // Deletions and shrinking updates were applied; what is indexed stays searchable.
+  "limit_reached",
 ]);
 export const embeddingProvider = pgEnum("embedding_provider", ["voyage", "vertex", "fake"]);
 export const syncRunStatus = pgEnum("sync_run_status", [
@@ -434,4 +437,25 @@ export const auditLog = pgTable(
     index("audit_log_org_created_idx").on(t.organizationId, t.createdAt),
     index("audit_log_target_idx").on(t.targetType, t.targetId),
   ],
+);
+
+// ---------------------------------------------------------------------------
+// OAuth access-token revocation (RFC 7009)
+// ---------------------------------------------------------------------------
+
+/**
+ * Access tokens are self-contained JWTs, so revoking one records its `jti` here until it
+ * would have expired anyway; the MCP verifier refuses a token whose `jti` is listed.
+ * Not organization-scoped: a token id is globally unique and carries no tenant data.
+ * Rows past `expires_at` are useless and are pruned on the next revocation.
+ */
+export const oauthRevokedAccessTokens = pgTable(
+  "oauth_revoked_access_tokens",
+  {
+    jti: text("jti").primaryKey(),
+    clientId: text("client_id").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("oauth_revoked_access_tokens_expires_idx").on(t.expiresAt)],
 );
