@@ -257,12 +257,21 @@ importers:
       '@shoko/auth':
         specifier: workspace:*
         version: link:../../packages/auth
+      '@shoko/billing':
+        specifier: workspace:*
+        version: link:../../packages/billing
       '@shoko/config':
         specifier: workspace:*
         version: link:../../packages/config
+      '@shoko/connectors':
+        specifier: workspace:*
+        version: link:../../packages/connectors
       '@shoko/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@shoko/jobs':
+        specifier: workspace:*
+        version: link:../../packages/jobs
       '@shoko/ui':
         specifier: workspace:*
         version: link:../../packages/ui
