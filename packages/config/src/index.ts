@@ -1,6 +1,7 @@
 import { hkdfSync } from "node:crypto";
 import { z } from "zod";
 import { loadLocalEnvFiles } from "./env-files";
+import { FREE_EMBED_RESERVE_BYTES, FREE_PERSON_DAILY_EMBED_BYTES } from "./free-embedding";
 
 export { loadLocalEnvFiles, ENV_FILES } from "./env-files";
 
@@ -47,20 +48,11 @@ export type EmbeddingProvider = (typeof embeddingProviders)[number];
 /** D13: every library is embedded at this many dimensions, whichever provider. */
 export const EMBEDDING_DIMENSIONS = 512;
 
-/**
- * Second security review N3: what one person may take from the free daily embedding budget
- * (FREE_DAILY_EMBED_BYTES). The person is the free allowance's owner (the creator of the
- * free organizations); bytes embedded stay counted for the UTC day whatever is deleted.
- */
-export const FREE_PERSON_DAILY_EMBED_BYTES = 150_000_000;
-/**
- * Of FREE_DAILY_EMBED_BYTES, this much is kept for people who have embedded little today
- * (at most FREE_RESERVE_PER_PERSON_BYTES, counted with the batch): it is used only once
- * the rest of the budget is gone.
- */
-export const FREE_EMBED_RESERVE_BYTES = 25_000_000;
-/** How much of their day one person may have embedded and still draw on the reserve. */
-export const FREE_RESERVE_PER_PERSON_BYTES = 5_000_000;
+export {
+  FREE_EMBED_RESERVE_BYTES,
+  FREE_PERSON_DAILY_EMBED_BYTES,
+  FREE_RESERVE_PER_PERSON_BYTES,
+} from "./free-embedding";
 
 const envObject = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),

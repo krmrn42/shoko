@@ -11,6 +11,8 @@ One library is one repository, on a branch you choose (the default branch if you
 
 Paste the repository as `owner/name` or a github.com URL. There is nothing to authorize.
 
+Every sync first checks that the repository is still public. If it was made private, the sync stops, adds nothing, and the library says so. What was indexed while it was public stays searchable until you delete the library; to keep syncing the repository, add it as a private repository with a token.
+
 ## Private repository
 
 Shoko reads private repositories with a fine-grained personal access token that you create. It needs read-only access to one repository.

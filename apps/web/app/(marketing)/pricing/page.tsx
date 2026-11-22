@@ -42,7 +42,7 @@ const faqs: { q: string; a: string }[] = [
   },
   {
     q: "What happens at the free limit?",
-    a: `The free plan holds ${pricing.freeMegabytes} MB in ${pricing.freeLibraries} libraries with daily sync, shared by the free organizations you create (up to 3). When it is full, syncs keep applying deletions and changes that fit, and new content waits for room. What is indexed stays searchable. Free indexing also shares a daily capacity across all free accounts; on a busy day free syncs pause until midnight UTC.`,
+    a: `The free plan holds ${pricing.freeMegabytes} MB in ${pricing.freeLibraries} libraries with daily sync, shared by the free organizations you create (up to 3). When it is full, syncs keep applying deletions and changes that fit, and new content waits for room. What is indexed stays searchable. Each person may index up to ${pricing.freeDailyIndexMegabytes} MB of text and add up to ${pricing.freeLibraryAddsPerDay} libraries a day; deleting a library does not give either back. Free indexing also shares a daily capacity across all free accounts that no one person can use up; if many people use it on the same day, free syncs pause until midnight UTC.`,
   },
   {
     q: "Are there seat fees?",
