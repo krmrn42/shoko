@@ -15,6 +15,8 @@ import {
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { billingSummary, confirmCheckout } from "@/lib/dashboard/billing";
 import { MIN_BILLABLE_BYTES } from "@shoko/billing";
+import { FREE_LIBRARY_CREATIONS_PER_DAY } from "@shoko/billing/units";
+import { FREE_PERSON_DAILY_EMBED_BYTES } from "@shoko/config/free-embedding";
 import { FREQUENCY_LABEL, formatBytes, formatCents, formatDate } from "@/lib/format";
 import { AutoRefresh } from "../_components/auto-refresh";
 import { PortalButton, SpendCeilingForm, UpgradeButton } from "./billing-forms";
@@ -155,7 +157,12 @@ export default async function BillingPage({
                 max={b.limits.maxLibraries}
                 detail={`${b.freeAllowance?.libraries ?? b.usage.libraries} of ${b.limits.maxLibraries}`}
               />
-              <p className="text-sm text-muted">Sync runs once a day on the free plan.</p>
+              <p className="text-sm text-muted">
+                Sync runs once a day on the free plan. Each person may also index up to{" "}
+                {formatBytes(FREE_PERSON_DAILY_EMBED_BYTES)} of text and add up to{" "}
+                {FREE_LIBRARY_CREATIONS_PER_DAY} libraries a day (UTC), across the free
+                organizations they created; deleting a library gives neither back.
+              </p>
             </div>
           </Section>
         ) : (
