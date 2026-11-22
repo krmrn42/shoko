@@ -10,7 +10,8 @@ import {
   createTokenVerifier,
   type TokenVerifier,
 } from "@shoko/auth/verify";
-import { CALLER_KEY, createShokoMcpHandler } from "@shoko/mcp-tools";
+import { CALLER_KEY, createShokoMcpHandler, type RateLimiter } from "@shoko/mcp-tools";
+import { createSearchServiceFromConfig, type SearchService } from "@shoko/search";
 
 export interface McpAppDeps {
   config: Config;
@@ -18,6 +19,10 @@ export interface McpAppDeps {
   logger: Logger;
   verifier?: TokenVerifier;
   fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
+  /** Defaults to turbopuffer from config (null when TURBOPUFFER_API_KEY is unset). */
+  search?: SearchService | null;
+  /** Defaults to an in-memory token bucket per principal; null disables limiting. */
+  rateLimiter?: RateLimiter | null;
 }
 
 /**
@@ -29,7 +34,15 @@ export interface McpAppDeps {
  *   GET  /                                         markdown pointer to connect.md
  *   GET  /health
  */
-export function createMcpApp({ config, db, logger, verifier, fetchImpl = fetch }: McpAppDeps) {
+export function createMcpApp({
+  config,
+  db,
+  logger,
+  verifier,
+  fetchImpl = fetch,
+  search,
+  rateLimiter,
+}: McpAppDeps) {
   const resource = config.mcp.resource;
   const prmUrl = `${config.mcp.publicUrl}/.well-known/oauth-protected-resource/mcp`;
   const allowedOrigins = new Set([config.mcp.publicUrl, ...config.mcp.allowedOrigins]);
@@ -43,7 +56,11 @@ export function createMcpApp({ config, db, logger, verifier, fetchImpl = fetch }
     });
   const mcpHandler = createShokoMcpHandler({
     db,
+    search: search === undefined ? createSearchServiceFromConfig(config) : search,
+    ...(rateLimiter !== undefined ? { rateLimiter } : {}),
     onerror: (error) => logger.warn("mcp handler error", { error }),
+    // Never log arguments: they carry query text (dev-guide: no query text in logs).
+    onToolError: (error, context) => logger.error("tool error", { error, ...context }),
   });
 
   const app = new Hono();

@@ -17,6 +17,7 @@
     "@shoko/config": "workspace:*",
     "@shoko/db": "workspace:*",
     "@shoko/mcp-tools": "workspace:*",
+    "@shoko/search": "workspace:*",
     "hono": "4.13.20"
   },
   "devDependencies": {

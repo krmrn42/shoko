@@ -14,6 +14,13 @@ import { createLogger } from "@shoko/config/logger";
 import { schema } from "@shoko/db";
 import { fixtures, setupTestDatabase } from "@shoko/db/testing";
 import { createAgentApiKey, createAuth } from "@shoko/auth";
+import {
+  createFakeEmbedder,
+  createLibraryIndex,
+  createSearchService,
+  embedderResolver,
+} from "@shoko/search";
+import { createMemoryTurbopuffer } from "@shoko/search/testing";
 import { createMcpApp } from "../src/app";
 import { callTool, legacyCallTool, parseChallenge, runOAuthFlow, type Http } from "./flow";
 
@@ -47,11 +54,18 @@ const http: Http = async (url, init) => {
   if (origin === MCP) return mcpApp.fetch(request);
   throw new Error(`unrouted request to ${url}`);
 };
+// Search backend: the in-memory turbopuffer and the fake embedder (the live suite in
+// packages/search covers the real services).
+const tpuf = createMemoryTurbopuffer();
 const mcpApp = createMcpApp({
   config,
   db: t.db,
   logger: createLogger("mcp", "error"),
   fetchImpl: http,
+  search: createSearchService({
+    client: tpuf,
+    embedderFor: embedderResolver({ provider: "fake", model: "fake", dimensions: 512 }),
+  }),
 });
 const f = fixtures(t.db);
 
@@ -61,7 +75,55 @@ let libraryId: string;
 beforeAll(async () => {
   flow = await runOAuthFlow({ http, webUrl: WEB, mcpUrl: MCP });
   libraryId = (await f.library(flow.organizationId, "handbook")).id;
+  await createLibraryIndex({ client: tpuf, embedder: createFakeEmbedder() }).upsertDocuments(
+    libraryId,
+    [
+      {
+        sourceId: "setup",
+        path: "docs/setup.md",
+        title: "Setup guide",
+        content: "# Setup\n\nInstall with pnpm.\nRun the server on port 3000.\n",
+      },
+      {
+        sourceId: "server",
+        path: "src/server.ts",
+        content: "export function startServer(port: number) {\n  // TODO: graceful shutdown\n}\n",
+      },
+    ],
+  );
 }, 60_000);
+
+/** Every D3 tool, called the way an agent would, with the expected first output line. */
+async function callEveryTool(bearer: string) {
+  const text = async (name: string, args: Record<string, unknown>) => {
+    const { result } = await callTool(http, MCP, bearer, name, args);
+    expect(result.isError, `${name} ${JSON.stringify(result.content)}`).toBeFalsy();
+    return (result.content as Array<{ text: string }>).map((c) => c.text).join("\n");
+  };
+  expect(await text("glob", { pattern: "docs/**" })).toBe(
+    [
+      '1 path in 1 library matching "docs/**":',
+      "handbook:docs/setup.md (4 lines)  Setup guide",
+    ].join("\n"),
+  );
+  expect(await text("grep", { pattern: "^Install", library: "handbook" })).toBe(
+    ["1 matching line in 1 document:", "handbook:docs/setup.md:3:Install with pnpm."].join("\n"),
+  );
+  expect(await text("search", { query: "graceful shutdown", mode: "keyword" })).toMatch(
+    /^1\. handbook:src\/server\.ts:1-3\n/,
+  );
+  expect(await text("search", { query: "pnpm", library: libraryId })).toContain(
+    "handbook:docs/setup.md:1-4",
+  );
+  expect(await text("read", { library: "handbook", path: "docs/setup.md", start_line: 3 })).toBe(
+    [
+      "handbook:docs/setup.md  Setup guide (lines 3-4 of 4)",
+      "",
+      "3\tInstall with pnpm.",
+      "4\tRun the server on port 3000.",
+    ].join("\n"),
+  );
+}
 
 afterAll(() => t.close());
 
@@ -87,12 +149,26 @@ describe("OAuth connect flow", () => {
     expect(seen.map((s) => s.method)).toContain("tools/call");
     expect(seen.every((s) => s.method !== "initialize")).toBe(true);
     expect(seen.find((s) => s.method === "tools/call")?.version).toBe("2026-07-28");
-    expect(tools.map((x) => x.name)).toEqual(["list_libraries"]);
-    expect(tools[0]!.annotations?.readOnlyHint).toBe(true);
+    expect(tools.map((x) => x.name)).toEqual(["list_libraries", "search", "grep", "glob", "read"]);
+    expect(tools.every((x) => x.annotations?.readOnlyHint === true)).toBe(true);
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toMatchObject({
       libraries: [{ id: libraryId, name: "handbook" }],
     });
+  });
+
+  it("runs every search tool for the OAuth-connected user", async () => {
+    await callEveryTool(flow.accessToken);
+  });
+
+  it("answers a library outside the caller's organization with the not-accessible tool error", async () => {
+    const elsewhere = await f.library((await f.organization("Elsewhere")).id, "elsewhere");
+    const { result } = await callTool(http, MCP, flow.accessToken, "read", {
+      library: elsewhere.id,
+      path: "docs/setup.md",
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content).toEqual([{ type: "text", text: "Library not found or not accessible" }]);
   });
 
   it("serves the v2 client in its default 2025-11-25 mode", async () => {
@@ -218,6 +294,23 @@ describe("agent API keys", () => {
       body: "{}",
     });
     expect(revoked.status).toBe(401);
+  });
+
+  it("runs every search tool with an agent API key granted the library", async () => {
+    const agent = await f.agent(flow.organizationId, "search-bot");
+    const { key } = await createAgentApiKey(t.db, config.auth.apiKeyPepper, {
+      organizationId: flow.organizationId,
+      agentIdentityId: agent.id,
+    });
+    const denied = await callTool(http, MCP, key, "grep", { pattern: "x", library: "handbook" });
+    expect(denied.result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: "Library not found or not accessible" }],
+    });
+    const group = await f.group(flow.organizationId, "search-bots");
+    await f.addToGroup(flow.organizationId, group.id, "agent", agent.id);
+    await f.grant(flow.organizationId, group.id, libraryId);
+    await callEveryTool(key);
   });
 
   it("rejects a well-formed key that does not exist", async () => {

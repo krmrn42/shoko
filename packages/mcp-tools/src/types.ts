@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Principal } from "@shoko/access";
 import type { Database } from "@shoko/db";
+import type { SearchService } from "@shoko/search";
 
 /** Everything a tool handler may use. Built once per request by the MCP service. */
 export interface ToolContext {
@@ -11,6 +12,10 @@ export interface ToolContext {
   via: "oauth" | "api_key";
   /** OAuth client id or API key id, for audit records. */
   clientId: string;
+  /** turbopuffer-backed search; null when this deployment has none configured. */
+  search: SearchService | null;
+  /** Report an unexpected error (logged by the MCP service; never shown to the agent). */
+  onError?: (error: unknown, context: Record<string, unknown>) => void;
 }
 
 export type ToolResult = CallToolResult;
@@ -38,6 +43,11 @@ export function jsonResult(data: Record<string, unknown>): ToolResult {
     content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
     structuredContent: data,
   };
+}
+
+/** A successful result as compact text for the model (no structured duplicate). */
+export function textResult(text: string): ToolResult {
+  return { content: [{ type: "text", text }] };
 }
 
 /** A tool error (HTTP 200, `isError: true`). D11: access denials are tool errors, never 403. */

@@ -1,53 +1,87 @@
 /**
  * @shoko/search: turbopuffer access, chunking, embeddings, and the glob/grep/search/read
- * operations behind the MCP tools (D12, D13). Owned by the search + ingestion agent
- * (phase 3a). Phase 1 fixes the namespace rule and the embedder interface.
+ * operations behind the MCP tools (D12, D13). See kb/dev-guide.md "Search and tools".
  */
-import { createHash } from "node:crypto";
-import { EMBEDDING_DIMENSIONS } from "@shoko/config";
+import type { Config } from "@shoko/config";
+import type { Logger } from "@shoko/config/logger";
+import { createEmbedder, embedderResolver } from "./embedders";
+import { createLibraryIndex, type LibraryIndexOptions } from "./library-index-impl";
+import type { LibraryIndex } from "./library-index";
+import { createSearchService, type SearchService } from "./search-service";
+import { createTurbopufferClient } from "./turbopuffer";
 
-/**
- * D12/D16: the turbopuffer namespace for a library. Only call this with a library id that
- * came back from @shoko/access (readableLibraryIds / assertCanRead), never with input
- * from a tool call.
- */
-export function namespaceForLibrary(libraryId: string): string {
-  if (!/^[A-Za-z0-9-]{1,100}$/.test(libraryId)) throw new Error("invalid library id");
-  return `lib_${libraryId}`;
-}
-
-export type EmbedKind = "document" | "query";
-
-/** D13: one interface, 512 dimensions, provider recorded per library. */
-export interface Embedder {
-  readonly provider: "voyage" | "vertex" | "fake";
-  readonly model: string;
-  readonly dimensions: number;
-  embed(texts: string[], kind: EmbedKind): Promise<number[][]>;
-}
-
-/**
- * Deterministic, offline embedder for tests and local development. Same text, same
- * vector; vectors are unit length. Not semantically meaningful.
- */
-export function createFakeEmbedder(dimensions = EMBEDDING_DIMENSIONS): Embedder {
-  return {
-    provider: "fake",
-    model: "fake",
-    dimensions,
-    async embed(texts) {
-      return texts.map((text) => {
-        const out = new Array<number>(dimensions);
-        let block = Buffer.alloc(0);
-        for (let i = 0; i < dimensions; i++) {
-          if (i % 8 === 0) block = createHash("sha256").update(`${i}:${text}`).digest();
-          out[i] = block.readInt32BE((i % 8) * 4) / 2 ** 31;
-        }
-        const norm = Math.hypot(...out) || 1;
-        return out.map((v) => v / norm);
-      });
-    },
-  };
-}
-
+export { namespaceForLibrary } from "./namespace";
+export { createFakeEmbedder, type EmbedKind, type Embedder } from "./embedder";
+export {
+  createEmbedder,
+  createVertexEmbedder,
+  createVoyageEmbedder,
+  embedderResolver,
+  batchByTokens,
+  estimateTokens,
+  EmbeddingError,
+  type EmbeddingSpec,
+  type VertexOptions,
+  type VoyageOptions,
+} from "./embedders";
 export * from "./library-index";
+export {
+  createLibraryIndex,
+  rowId,
+  type LibraryIndexOptions,
+  type WriteReport,
+} from "./library-index-impl";
+export {
+  chunkText,
+  embeddingText,
+  DEFAULT_CHUNK_OPTIONS,
+  type Chunk,
+  type ChunkOptions,
+} from "./chunking";
+export {
+  normalizeText,
+  countLines,
+  splitLines,
+  contentHash,
+  contentBytes,
+  decodeDocumentBytes,
+} from "./text";
+export { compileGrepPattern, globToRegExp, PatternError, type CompiledPattern } from "./regex";
+export { SearchError, SearchUnavailableError } from "./errors";
+export * from "./search-service";
+export {
+  CHUNK_SCHEMA,
+  createTurbopufferClient,
+  isNotFound,
+  type TpufClient,
+  type TpufNamespace,
+} from "./turbopuffer";
+
+/**
+ * The search service for the MCP server, or `null` when turbopuffer is not configured
+ * (tools then answer with a clear tool error instead of failing at startup).
+ */
+export function createSearchServiceFromConfig(config: Config): SearchService | null {
+  if (!config.turbopuffer) return null;
+  return createSearchService({
+    client: createTurbopufferClient(config.turbopuffer),
+    // A query waits at most a few seconds for the embedding API; hybrid then falls back
+    // to keyword (searchLibraries) instead of holding the agent for minutes.
+    embedderFor: embedderResolver(config.embedding, {
+      retry: { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 },
+    }),
+  });
+}
+
+/** The index writer for the ingestion worker, using the configured embedder. */
+export function createLibraryIndexFromConfig(
+  config: Config,
+  extra: Omit<LibraryIndexOptions, "client" | "embedder"> & { logger?: Logger } = {},
+): LibraryIndex | null {
+  if (!config.turbopuffer) return null;
+  return createLibraryIndex({
+    client: createTurbopufferClient(config.turbopuffer),
+    embedder: createEmbedder(config.embedding),
+    ...extra,
+  });
+}

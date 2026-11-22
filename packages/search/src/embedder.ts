@@ -1,0 +1,36 @@
+import { createHash } from "node:crypto";
+import { EMBEDDING_DIMENSIONS } from "@shoko/config";
+
+export type EmbedKind = "document" | "query";
+
+/** D13: one interface, 512 dimensions, provider recorded per library. */
+export interface Embedder {
+  readonly provider: "voyage" | "vertex" | "fake";
+  readonly model: string;
+  readonly dimensions: number;
+  embed(texts: string[], kind: EmbedKind): Promise<number[][]>;
+}
+
+/**
+ * Deterministic, offline embedder for tests and local development. Same text, same
+ * vector; vectors are unit length. Not semantically meaningful.
+ */
+export function createFakeEmbedder(dimensions = EMBEDDING_DIMENSIONS): Embedder {
+  return {
+    provider: "fake",
+    model: "fake",
+    dimensions,
+    async embed(texts) {
+      return texts.map((text) => {
+        const out = new Array<number>(dimensions);
+        let block = Buffer.alloc(0);
+        for (let i = 0; i < dimensions; i++) {
+          if (i % 8 === 0) block = createHash("sha256").update(`${i}:${text}`).digest();
+          out[i] = block.readInt32BE((i % 8) * 4) / 2 ** 31;
+        }
+        const norm = Math.hypot(...out) || 1;
+        return out.map((v) => v / norm);
+      });
+    },
+  };
+}

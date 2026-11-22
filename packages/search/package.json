@@ -4,12 +4,15 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@shoko/config": "workspace:*"
+    "@shoko/config": "workspace:*",
+    "@turbopuffer/turbopuffer": "2.14.0",
+    "google-auth-library": "11.3.4"
   }
 }

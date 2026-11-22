@@ -13,6 +13,8 @@
     "@modelcontextprotocol/server": "2.4.0",
     "@shoko/access": "workspace:*",
     "@shoko/db": "workspace:*",
+    "@shoko/search": "workspace:*",
+    "drizzle-orm": "0.45.4",
     "zod": "4.6.7"
   }
 }
