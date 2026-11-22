@@ -41,7 +41,8 @@ Internal packages are TypeScript source (`exports` point at `src/*.ts`); Next tr
 - **Denials are tool errors.** Throw `LibraryNotAccessibleError` (same message for missing and forbidden); the MCP layer turns it into `isError: true`. Never a 403.
 - **Every Shoko table carries `organization_id`** and references parents by `(id, organization_id)` so cross-tenant rows are impossible in Postgres.
 - **Group members** are written as `principal_type` + `principal_id`. The `user_id` / `agent_identity_id` columns are generated; never write them.
-- **Config** comes from `getConfig()` inside handlers or factories, never at module top level (Next builds without secrets).
+- **Config** comes from `getConfig()` inside handlers or factories, never at module top level (Next builds without secrets). Each image sets `SHOKO_SERVICE`; a value that service was not configured with throws when read, so read only what your service needs.
+- **OAuth endpoints** are Better Auth's, except `POST /api/auth/oauth2/revoke` (Shoko's, `packages/auth/src/revocation.ts`) and the discovery documents (`authServerMetadata` / `openIdConfigMetadata` in `@shoko/auth`, which add `none` for revocation).
 - **Logs** are JSON through `createLogger` from `@shoko/config/logger`. Never log tokens, keys, Authorization headers or query text.
 - **UI** is black and white only. State is shown with weight, borders, inversion and words. Use `@shoko/ui` primitives; add new ones there, not in an app.
 
@@ -55,7 +56,7 @@ Internal packages are TypeScript source (`exports` point at `src/*.ts`); Next tr
 | A marketing page    | `apps/web/app/(marketing)/...`. `connect.md` and `llms.txt` go there too (research 6.2).                                                                                                                                       |
 | A table or column   | Edit `packages/db/src/schema/shoko.ts`, run `pnpm db:generate`, commit the SQL in `packages/db/migrations/`. Never edit an applied migration; add a new one.                                                                    |
 | A Better Auth plugin | `packages/auth/src/server.ts`, then `pnpm auth:schema` and `pnpm db:generate`. Never hand-edit `schema/auth.ts`.                                                                                                               |
-| An env variable     | `packages/config/src/index.ts` (schema + `Config`), `.env.example`, and a test in `packages/config/test`.                                                                                                                      |
+| An env variable     | `packages/config/src/index.ts` (schema + `Config`), `.env.example`, and a test in `packages/config/test`. If a service must have it, add it to `requirements` for that service only (web, mcp, worker; `SHOKO_SERVICE`), then mount it only there in `infra/services.tf`. |
 
 ## Tests
 

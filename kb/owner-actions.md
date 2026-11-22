@@ -15,6 +15,8 @@ Things only the owner can do. The build does not wait for these; each one unlock
 | 7 | Create a Cloudflare account if we choose it for DNS and TLS (D19) | ❌ Not started | Custom domain in front of Cloud Run |
 | 8 | Legal entity name, address and contact email for the terms and privacy pages | ❌ Not started | Final legal pages |
 | 9 | Optional: Google and GitHub OAuth apps for sign-in | ❌ Not started | One-click sign-in |
+| 10 | Create a GitHub token for reading public repositories and store it (steps below, "GitHub token for public repositories") | ❌ Not started | 5,000 GitHub API calls an hour instead of 60 per Cloud Run IP; public-repo libraries larger than a few hundred files sync reliably |
+| 11 | Add a payment method to the Voyage AI account, then remove the client-side cap (steps below, "Voyage payment method") | ❌ Not started | Embedding at full speed: today the worker paces itself to Voyage's 3 requests and 10,000 tokens a minute, so a first sync of a mid-sized repository takes hours |
 
 ## Custom domain: DNS records (D19)
 
@@ -40,6 +42,21 @@ Everything runs on `*.run.app` today (kb/infra.md). Add these in the Route 53 ho
 | CNAME | `www.stillshoko.com` | `ghs.googlehosted.com.` | 300 |
 | CNAME | `mcp.stillshoko.com` | `ghs.googlehosted.com.` | 300 |
 
-**Step 3 — wait for certificates**, usually 15 to 60 minutes after DNS resolves: `gcloud beta run domain-mappings describe --domain mcp.stillshoko.com --region us-central1 --project stillshoko` until `CertificateProvisioned` is True (or `curl -sI https://mcp.stillshoko.com/health`). Then follow "Switch to the custom domain" in kb/infra.md (a separate, breaking step for connected clients).
+**Step 3 — wait for certificates**, usually 15 to 60 minutes after DNS resolves: `gcloud beta run domain-mappings describe --domain mcp.stillshoko.com --region us-central1 --project stillshoko` until `CertificateProvisioned` is True (or `curl -sI https://mcp.stillshoko.com/health`). Then follow "Switch to the custom domain" in kb/infra.md (a separate, breaking step for connected clients). That switch rebuilds the web image (`infra/deploy.sh` bakes the public URLs into the prerendered pages and tags web by them), and `www.stillshoko.com` then redirects permanently to `https://stillshoko.com`.
+
+## GitHub token for public repositories
+
+Shoko reads public repositories with its own token (never a person's or the machine's `gh` token). Without it GitHub allows 60 unauthenticated calls an hour per IP, shared by every Cloud Run instance behind the same egress.
+
+1. Signed in to GitHub (any account; a bot account is fine), open Settings → Developer settings → Personal access tokens → **Fine-grained tokens** → Generate new token.
+2. Name `shoko-public-read`, expiration 1 year (put the renewal date in a calendar), resource owner: your account, **Repository access: Public repositories (read-only)**. Add **no** permissions (the default "Metadata: read" is all it needs). It must not have access to any private repository or organization.
+3. Store it in Secret Manager without echoing it: `gcloud secrets versions add github-token --project stillshoko --data-file=-`, paste, Enter, Ctrl-D.
+4. In `infra/variables.tf` add `"github-token"` to `optional_secrets_ready`, bump `secret_generation`, commit, `infra/deploy.sh <ref>`. web (checks a repository when a library is added) and worker (syncs) then mount it as `GITHUB_TOKEN`.
+
+## Voyage payment method
+
+1. In the Voyage AI dashboard (project of the key in `.env`, `VOYAGEAI_PROJECT_ID`), Billing → add a payment method. The free token allowance still applies; past it `voyage-4-lite` costs about $5.50 per GB embedded (kb/spend.md).
+2. Check the new limits on the dashboard's rate-limit page (they rise to the tier-1 limits).
+3. In `infra/variables.tf` set `voyage_requests_per_minute` and `voyage_tokens_per_minute` to `null` (or to the new tier's numbers if you want the worker to stay under them), commit, `infra/deploy.sh <ref>`. That removes `VOYAGE_REQUESTS_PER_MINUTE` / `VOYAGE_TOKENS_PER_MINUTE` from the worker.
 
 Secrets are never committed. They live in the git-ignored `.env` at the repo root (all accounts there are new and used only by Shoko) and in Secret Manager.

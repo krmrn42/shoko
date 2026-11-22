@@ -41,3 +41,10 @@ Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) 
   - Logging: well under the 50 GB free.
   - Total: about $0.12 now, at most about $0.28 later. Rounded to $0.25 in the table.
   - Actual billing: none visible from the CLI yet (no billing export; the "Shoko monthly" $5 budget exists and has sent no alert). Check the console's Billing reports after a few days.
+- 2026-11-22 — Release deploy of the full product (`build/release`) and the production test. Created: secret container `github-token` (no version, $0), Cloud Tasks queue `sync-jobs-free` ($0 idle), two queue IAM bindings; the Scheduler tick is now enabled (one job, as counted before: at most $0.10 a month); removed 7 secret reader bindings ($0). No load balancer, NAT, VPC connector or min instances; Neon stays on the free plan. Artifact Registry holds 0.18 GB after the release (layers are shared between releases; free to 0.5 GB). What the production test cost, measured or bounded:
+  - Voyage: one 13-file repository (5.4 KB of text, a few thousand tokens) plus about ten query embeddings, and the same again for the local Voyage pass: inside Voyage's free token allowance, $0.00.
+  - turbopuffer: two small namespaces written, queried a few dozen times and deleted: well under $0.01, inside the plan minimum.
+  - Resend: three emails to `@resend.dev` test addresses (invitation, password reset): free tier, $0.00.
+  - Cloud Run, Cloud Tasks, Scheduler, logging: a few hundred requests and a few CPU-minutes, inside the free tiers, $0.00.
+  - Claude Code runs used for the client test (three `claude -p` calls, about $0.70 of model usage at list price) are on the owner's Claude account, not Shoko's bill.
+  - Idle run rate unchanged: about $0.25 a month on Google Cloud. No billing data in the CLI yet; the $5 budget has sent no alert.

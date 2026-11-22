@@ -4,6 +4,8 @@ Google Cloud project **`stillshoko`** (display name "Shoko"), project number **6
 
 ## What is live (since 2026-11-22)
 
+The full product (search, ingestion, dashboard, site) runs since the release deploy of 2026-11-22 10:28 UTC: images `web:9d6bd64b0ebb-d28833`, `mcp:9d6bd64b0ebb`, `worker:9d6bd64b0ebb` from `build/release` (PR #10). The foundation deploy `f51fed2f0f39` before it served sign-up, OAuth and `list_libraries` only.
+
 | Service | URL | Access |
 |---|---|---|
 | web | https://web-671821410117.us-central1.run.app | public. OAuth issuer, sign-up, dashboard |
@@ -18,6 +20,7 @@ C4Container
   Person(user, "User", "Browser")
   System_Ext(client, "MCP client", "Claude, Cursor, headless agent")
   System_Ext(neon, "Neon Postgres", "free plan, aws-us-east-2, pooled endpoint, TLS")
+  System_Ext(github, "GitHub", "public repositories, REST API")
   System_Ext(resend, "Resend", "email from stillshoko.com")
   System_Ext(tpuf, "turbopuffer", "gcp-us-central1")
   System_Ext(voyage, "Voyage AI", "embeddings")
@@ -25,11 +28,11 @@ C4Container
   System_Boundary(gcp, "GCP project stillshoko, us-central1") {
     Container(web, "web", "Next.js, Cloud Run", "OAuth authorization server, sign-up, dashboard")
     Container(mcp, "mcp", "Hono, Cloud Run", "POST /mcp, protected-resource metadata")
-    Container(worker, "worker", "Hono, Cloud Run, private", "sync stub")
+    Container(worker, "worker", "Hono, Cloud Run, private", "sync engine, tick, library deletion")
     Container(migrate, "migrate", "Cloud Run job", "worker image, node db/migrate.mjs")
-    Container(sched, "worker-tick", "Cloud Scheduler", "every 5 min, PAUSED")
-    Container(tasks, "sync-jobs", "Cloud Tasks queue", "not used yet")
-    Container(sm, "Secret Manager", "10 secrets", "mounted as env vars")
+    Container(sched, "worker-tick", "Cloud Scheduler", "every 5 min, enabled")
+    Container(tasks, "sync-jobs, sync-jobs-free", "Cloud Tasks queues", "OIDC as tasks-invoker")
+    Container(sm, "Secret Manager", "11 secrets", "each service mounts only its own")
   }
 
   Rel(user, web, "HTTPS")
@@ -40,10 +43,16 @@ C4Container
   Rel(worker, neon, "pg pool, TLS")
   Rel(migrate, neon, "migrations")
   Rel(web, resend, "password reset, invitations")
-  Rel(sched, worker, "OIDC as tasks-invoker")
-  Rel(tasks, worker, "OIDC as tasks-invoker")
-  Rel(mcp, tpuf, "later: queries")
-  Rel(worker, voyage, "later: embeddings")
+  Rel(web, tasks, "enqueue sync, deletion")
+  Rel(worker, tasks, "enqueue continuation, tick work")
+  Rel(web, github, "validate a repository")
+  Rel(sched, worker, "POST /internal/tick, OIDC")
+  Rel(tasks, worker, "POST /sync, /internal/delete-library, OIDC")
+  Rel(worker, github, "list and fetch")
+  Rel(worker, voyage, "document embeddings, paced to 3 req / 10k tok per min")
+  Rel(worker, tpuf, "write, delete namespace")
+  Rel(mcp, tpuf, "query")
+  Rel(mcp, voyage, "query embeddings")
 ```
 
 ## What exists in GCP
@@ -52,16 +61,16 @@ C4Container
 |---|---|
 | Cloud Run services | `web` (512 MiB), `mcp` (256 MiB), `worker` (512 MiB, 1200 s timeout, concurrency 4). All: 1 vCPU, min 0, max 3 instances, request-based billing, startup CPU boost, no VPC connector |
 | Cloud Run job | `migrate`: worker image, `node db/migrate.mjs`, runs as `worker-runtime`, no retries, 300 s timeout |
-| Cloud Scheduler | `worker-tick`, `*/5 * * * *` UTC, POST `worker` + `/internal/tick` with OIDC as `tasks-invoker`. **PAUSED**: the stub worker has no `/internal/tick` yet (phase 3a adds it; then set `worker_tick_paused = false`) |
+| Cloud Scheduler | `worker-tick`, `*/5 * * * *` UTC, POST `worker` + `/internal/tick` with OIDC as `tasks-invoker`. Enabled since 2026-11-22 (`worker_tick_paused = false`); ticks answered 200 |
 | Service accounts | `web-runtime`, `mcp-runtime`, `worker-runtime`, `tasks-invoker`, `deployer` (all `@stillshoko.iam.gserviceaccount.com`). Names are `*-runtime` because account ids need 6+ characters |
 | Artifact Registry | Docker repo `us-central1-docker.pkg.dev/stillshoko/shoko`; keeps the 5 most recent versions, deletes untagged after 3 days. One release is about 210 MB compressed (web 96, mcp 57, worker 57) |
-| Cloud Tasks queue | `sync-jobs` (not `sync`: that name was reserved by an earlier deleted queue for a week). 2 dispatches/s, 3 concurrent, 5 attempts, backoff 10s to 300s |
-| Workload Identity Federation | pool `github`, provider `github`, condition `assertion.repository == "krmrn42/shoko"`, bound to `deployer` |
+| Cloud Tasks queues | `sync-jobs` (not `sync`: that name was reserved by an earlier deleted queue for a week): 2 dispatches/s, 3 concurrent, 5 attempts, backoff 10s to 300s. `sync-jobs-free`: 1 dispatch/s, 1 concurrent, same retries, for free-plan syncs so they cannot starve paid ones; its name reaches web and worker as `TASKS_QUEUE_FREE` (unused until the billing work routes to it) |
+| Workload Identity Federation | pool `github`, provider `github`. Condition: repository `krmrn42/shoko`, `ref == refs/heads/main`, `environment == production`, `job_workflow_ref == krmrn42/shoko/.github/workflows/deploy.yml@refs/heads/main`. `workloadIdentityUser` on `deployer` is bound to the single subject `repo:krmrn42/shoko:environment:production` (since 2026-11-22; before, any branch or workflow of the repository could impersonate the deployer) |
 | Budget | "Shoko monthly", $5, alerts at 50%, 90%, 100% of actual spend, emails billing admins |
 | APIs | run, artifactregistry, secretmanager, cloudtasks, cloudscheduler, iam, iamcredentials, sts, cloudresourcemanager, aiplatform, billingbudgets, monitoring, logging (plus serviceusage, cloudbilling) |
 | Domain mappings | none yet (`domain_mappings_enabled = false`, see "Custom domain") |
 
-IAM besides secrets: `web` and `worker` are Cloud Tasks enqueuers on `sync-jobs` and may act as `tasks-invoker`; `mcp` and `worker` have `roles/aiplatform.user` (Vertex fallback); `allUsers` may invoke `web` and `mcp`; only `tasks-invoker` may invoke `worker`. `deployer` has `artifactregistry.writer` on the repo, `run.developer` and `serviceusage.serviceUsageConsumer` on the project, `serviceAccountUser` on the three runtime accounts, and `storage.objectAdmin` on the state bucket only.
+IAM besides secrets: `web` and `worker` are Cloud Tasks enqueuers on both queues and may act as `tasks-invoker` (the worker enqueues continuations, the tick's due syncs and re-sent deletions to `/sync` and `/internal/delete-library`); `mcp` and `worker` have `roles/aiplatform.user` (Vertex fallback); `allUsers` may invoke `web` and `mcp`; only `tasks-invoker` may invoke `worker`. `deployer` has `artifactregistry.writer` on the repo, `run.developer` and `serviceusage.serviceUsageConsumer` on the project, `serviceAccountUser` on the three runtime accounts, and `storage.objectAdmin` on the state bucket only.
 
 ## Database (Neon)
 
@@ -86,30 +95,36 @@ Values never pass through Terraform or its state. Each has exactly one enabled v
 | Secret | Env var | Mounted in | Value |
 |---|---|---|---|
 | `database-url` | DATABASE_URL | web, mcp, worker, migrate job | Neon pooled URL (v1) |
-| `better-auth-secret` | BETTER_AUTH_SECRET | web, mcp, worker | generated (v1) |
-| `api-key-pepper` | API_KEY_PEPPER | web, mcp | generated 32 bytes (v1). Separate so rotating `better-auth-secret` cannot invalidate `shk_` keys |
-| `token-encryption-key` | TOKEN_ENCRYPTION_KEY | web, mcp, worker | generated 32 bytes (v1) |
+| `better-auth-secret` | BETTER_AUTH_SECRET | web | generated (v1) |
+| `api-key-pepper` | API_KEY_PEPPER | web (creates `shk_` keys), mcp (checks them) | generated 32 bytes (v1). Separate so rotating `better-auth-secret` cannot invalidate `shk_` keys |
+| `token-encryption-key` | TOKEN_ENCRYPTION_KEY | web (encrypts pasted tokens), worker (decrypts) | generated 32 bytes (v1) |
 | `turbopuffer-api-key` | TURBOPUFFER_API_KEY | mcp, worker | owner's key (v1) |
-| `voyage-api-key` | VOYAGE_API_KEY | web, mcp, worker | owner's key (v1) |
+| `voyage-api-key` | VOYAGE_API_KEY | mcp (queries), worker (documents) | owner's key (v1) |
 | `resend-api-key` | RESEND_API_KEY | web | owner's key (v1) |
-| `stripe-secret-key` | STRIPE_SECRET_KEY | (web, worker once ready) | none, not mounted |
-| `stripe-webhook-secret` | STRIPE_WEBHOOK_SECRET | (web once ready) | none, not mounted |
+| `github-token` | GITHUB_TOKEN | (web, worker once it has a version) | none yet, not mounted, no reader. Owner action 10 |
+| `stripe-secret-key` | STRIPE_SECRET_KEY | (web once ready) | none, not mounted, no reader |
+| `stripe-webhook-secret` | STRIPE_WEBHOOK_SECRET | (web once ready) | none, not mounted, no reader |
 | `worker-shared-secret` | WORKER_SHARED_SECRET | not mounted | generated (v1). Local dev and CI only: in production Cloud Run IAM consumes the Authorization header before the worker sees it, so the worker is reached only through Cloud Tasks or Scheduler OIDC |
 
 Not created: `EDGE_SECRET` (only for the Cloudflare fallback in D19; when set, mcp answers 404 to anything without the header).
 
-Plain env on every service: `EMBEDDING_PROVIDER=voyage`, `TURBOPUFFER_REGION=gcp-us-central1`, `WEB_PUBLIC_URL`, `MCP_PUBLIC_URL`, `WORKER_URL` (the run.app URL), `GCP_PROJECT_ID`, `TASKS_QUEUE=sync-jobs`, `TASKS_LOCATION`, `TASKS_INVOKER_SA`, `EMAIL_FROM="Shoko <hello@stillshoko.com>"`. The images set `NODE_ENV=production` and `PORT=8080`.
+Secret readers (`roles/secretmanager.secretAccessor`) are derived from what each service actually mounts (`local.mounted_secret_env`), so they match exactly; an optional secret without a version has no reader.
 
-### Config reconciliation (why some services hold secrets they do not use)
+Plain env (`infra/services.tf`):
 
-All three apps parse the same schema (`packages/config`, `getConfig()` at start-up), and it refuses to start without:
+| Variable | web | mcp | worker |
+|---|---|---|---|
+| `EMBEDDING_PROVIDER=voyage`, `WEB_PUBLIC_URL`, `MCP_PUBLIC_URL` | yes | yes | yes |
+| `WORKER_URL`, `GCP_PROJECT_ID`, `TASKS_QUEUE=sync-jobs`, `TASKS_QUEUE_FREE=sync-jobs-free`, `TASKS_LOCATION`, `TASKS_INVOKER_SA` | yes | | yes |
+| `TURBOPUFFER_REGION=gcp-us-central1` | | yes | yes |
+| `EMAIL_FROM="Shoko <hello@stillshoko.com>"` | yes | | |
+| `VOYAGE_REQUESTS_PER_MINUTE=3`, `VOYAGE_TOKENS_PER_MINUTE=10000` (Terraform `voyage_requests_per_minute` / `voyage_tokens_per_minute`; `null` removes them, owner action 11) | | | yes |
 
-- `BETTER_AUTH_SECRET` — always required. Used by web (sessions, encrypting JWKS private keys). mcp uses it only to derive the API-key pepper when `API_KEY_PEPPER` is unset (it is set). worker does not use it.
-- `TOKEN_ENCRYPTION_KEY` — required when `NODE_ENV=production`. Used by web (encrypt pasted source tokens) and worker (decrypt). mcp does not use it.
-- `VOYAGE_API_KEY` — required when `EMBEDDING_PROVIDER=voyage`. Used by mcp (query embeddings) and worker. web needs `EMBEDDING_PROVIDER` (it records the provider per library) but not the key.
-- `WORKER_SHARED_SECRET` — required only when Cloud Tasks is not configured. Production sets `GCP_PROJECT_ID`, `TASKS_QUEUE` and `TASKS_INVOKER_SA`, so it is not needed.
+The images set `NODE_ENV=production`, `PORT=8080` and `SHOKO_SERVICE` (web, mcp, worker). mcp embeds one short query per semantic or hybrid search and does not pace itself; while a sync is embedding under the 3-requests-a-minute cap, a query can get a 429, and hybrid then falls back to keyword with a note.
 
-So mcp holds the token-encryption key and web and worker hold keys they never call. Loose end: make these requirements per service in `packages/config` (for example a `service` argument to `getConfig`) and then drop the extra mounts in `services.tf`.
+### Per-service configuration (since 2026-11-22)
+
+`packages/config` validates per service (`SHOKO_SERVICE`, set by each image): web needs `BETTER_AUTH_SECRET`, `TOKEN_ENCRYPTION_KEY` and a way to reach the worker; mcp needs `API_KEY_PEPPER` (or the auth secret to derive it) and the embedding key; the worker needs `TOKEN_ENCRYPTION_KEY`, the embedding key and Cloud Tasks. Reading a value a service was not given throws a `ConfigError` naming it. Without `SHOKO_SERVICE` (local development, scripts) everything is required. So mcp no longer holds the token-encryption key or the auth secret, web no longer holds the Voyage key, and the worker no longer holds the auth secret or Stripe.
 
 ## Public URLs, issuer and audience
 
@@ -141,7 +156,8 @@ What breaks for clients connected before the switch:
 - **A client configured with the old MCP URL cannot simply re-authorize.** The old host still serves mcp, but its metadata now says `resource: https://mcp.stillshoko.com/mcp`, which does not match the URL the client was given; spec-following clients (Claude among them) refuse a mismatched resource. Users must remove the server and add `https://mcp.stillshoko.com/mcp`.
 - **Browser sessions end**: cookies are host-only on the run.app host. Users sign in again on stillshoko.com. Sign-in forms served from the old host fail the trusted-origin check.
 - **Unaffected:** `shk_` API keys (no issuer or audience; the pepper does not change), users, organizations, libraries, grants, JWT signing keys, DCR client ids (they are rows in the same database; clients usually register again anyway because they key registrations by issuer).
-- `www.stillshoko.com` serves the same web app, but `trustedOrigins` holds only the apex, so sign-in on www fails. Loose end: redirect www to the apex in the web app (or drop the www mapping).
+- `www.stillshoko.com` answers 308 to the same path and query on `https://stillshoko.com` (apps/web/proxy.ts, driven by `WEB_PUBLIC_URL`), so nobody signs in on www.
+- **The web image must be rebuilt**: prerendered pages carry the public URLs in canonical and Open Graph tags. `infra/deploy.sh` reads the URLs from Terraform, passes them as build args and tags web `<sha>-<hash of the URLs>`, so step 1 builds a new web image by itself.
 
 With no real users before launch, do the switch before announcing anything.
 
@@ -155,11 +171,13 @@ infra/deploy.sh <ref> --yes     # any commit, branch or tag, no prompts
 infra/deploy.sh --plan          # drift check: plan against the tags running now (exit 0 = no changes)
 ```
 
-`<ref>` selects the images; the Terraform configuration always comes from the current checkout, so `infra/deploy.sh <older-sha>` with today's `infra/` redeploys old code on today's infrastructure. It builds the three images from `git archive <ref>` (the committed tree only), tags them with the 12-character SHA, skips tags already in Artifact Registry, points the `migrate` job at the new worker image and runs it, then plans and applies all of Terraform with the new tags, and finally curls the health endpoints. A redeploy of the same ref is a no-op.
+`<ref>` selects the images; the Terraform configuration always comes from the current checkout, so `infra/deploy.sh <older-sha>` with today's `infra/` redeploys old code on today's infrastructure. It builds the three images from `git archive <ref>` (the committed tree only), tags mcp and worker with the 12-character SHA and web with `<sha>-<6 hex of the public URLs>` (web bakes `WEB_PUBLIC_URL` / `MCP_PUBLIC_URL`, read from Terraform, into its prerendered pages), skips tags already in Artifact Registry, points the `migrate` job at the new worker image and runs it, then plans and applies all of Terraform with the new tags, and finally curls the health endpoints. A redeploy of the same ref is a no-op.
 
 Terraform refuses a plan without image tags (`deploy_services` defaults to `true` and the tags have no default), so a bare `terraform apply` can neither deploy a missing image nor destroy the services. For a manual plan use the tags that are running: `infra/deploy.sh --plan`.
 
-`.github/workflows/deploy.yml` does the same as the `deployer` service account (WIF, no keys): build, push, targeted apply of the migrate job, run it, targeted apply of the services (`-refresh=false`; the deployer cannot read secrets or change IAM). **Unproven**: never run, and it cannot be dispatched until the file is on the default branch. Changes to IAM, Scheduler, secrets mounts or domain mappings still need `infra/deploy.sh` run by the owner.
+`.github/workflows/deploy.yml` does the same as the `deployer` service account (WIF, no keys): build, push, targeted apply of the migrate job, run it, targeted apply of the services (`-refresh=false`; the deployer cannot change IAM). It runs only on `main` in the GitHub Environment `production` (the owner sets required reviewers), its actions are pinned to commit SHAs, and only that workflow on main can impersonate the deployer. The deployer has no secret role, but it rolls out images that run as the runtime accounts, which read their secrets, so running the workflow is equivalent to secret access. **Unproven**: never run, and it cannot be dispatched until the file is on the default branch.
+
+Targeted applies refuse to run while a `moved` block has not been applied yet ("Moved resource instances excluded by targeting"). The release deploy hit this with the enqueuer bindings; the fix was a one-time `terraform apply -target=google_cloud_tasks_queue_iam_member.enqueuer` with the image-tag variables, then `deploy.sh` again. Whoever adds a `moved` block next: apply it once (untargeted or targeted at it) before the next deploy. Changes to IAM, Scheduler, secrets mounts or domain mappings still need `infra/deploy.sh` run by the owner.
 
 ## Roll back
 
@@ -220,6 +238,50 @@ E2E_CLEANUP=1 pnpm --filter @shoko/mcp e2e:live
 
 It signs up a throwaway `flow-…@example.test` user, registers a client, runs authorization code + PKCE with `resource`, token, refresh rotation, `list_libraries` over OAuth (2026-07-28 and 2025-06-18 clients) and with an API key, checks a wrong-audience token is rejected, then deletes the user, its organization and the client.
 
+## Verified on 2026-11-22 (release, deploy `9d6bd64b0ebb`)
+
+On the run.app URLs, by doing it: a headless Chromium (Playwright, own profiles per user) for the dashboard, `curl` and a small JSON-RPC script for MCP, and Claude Code 2.1.330 as the real client. Test users used `delivered+…@resend.dev` addresses. Times are UTC.
+
+| Step | How | Observed | Timing |
+|---|---|---|---|
+| Deploy | `infra/deploy.sh HEAD --yes` | first run stopped at the targeted migrate apply ("Moved resource instances excluded by targeting"); after a one-time targeted apply of the moved enqueuer bindings, build reused, migrate job ran (migration 0002), apply 1 added, 5 changed, 1 destroyed; health 200 | images built in about 6 min |
+| Drift | `infra/deploy.sh --plan` | "No changes" | |
+| Health, worker private | curl | web `/api/health`, mcp `/health` 200 JSON; worker `/health` and `POST /sync` 403 from Google's front end | 0.1 s warm |
+| Discovery | curl | AS metadata, OIDC configuration, PRM (both paths), mcp AS mirror, JWKS: 200 `application/json`; issuer = web run.app URL; `revocation_endpoint_auth_methods_supported` includes `none` | |
+| 401 challenge | `POST /mcp` without token | 401, `WWW-Authenticate: Bearer resource_metadata="<mcp>/.well-known/oauth-protected-resource/mcp", scope="libraries:read"` | |
+| Agent and public pages | curl | `/connect.md` 200 `text/markdown`; `/llms.txt` 200 `text/plain`; `/`, `/pricing`, `/docs/tools`, `/docs/sync-and-limits`, `/terms`, `/privacy`, `/security`, `/subprocessors` 200 `text/html`; `/docs` 308 to `/docs/quickstart`; `/docs/tools.md` 200 markdown; sitemap and robots 200; unknown path 404 | |
+| Canonical URLs | grep the HTML | `rel=canonical` and `og:url` on home, pricing and a docs page are the web run.app URL; no `localhost` in the home page; sitemap and llms.txt links use the run.app URLs | |
+| Sign-up | browser | account created, landed on `/app` ("Get started") | 1.3 s |
+| Add a library | browser, Add library: public GitHub `sindresorhus/escape-string-regexp`, Everyone unchecked | submitted 10:29:53.5; Cloud Tasks delivered `POST /sync` 10:29:54.5 (user agent Google-Cloud-Tasks, 200, OIDC checked by the worker); run started 10:29:55.2, finished 10:29:58.3: 13 seen, 13 added, 0 skipped, 1 slice; library Ready, 13 documents, 5 KB, `voyage-4-lite`; namespace `lib_<id>` in turbopuffer with the documented schema. The dashboard showed Queued, then Ready on its next refresh (the sync took 3 s, so Syncing was not caught on screen) | queued to ready 4.8 s |
+| Scheduler tick | logs | `POST /internal/tick` 200 from Google-Cloud-Scheduler every 5 minutes from 10:30 | |
+| Group, agent, key | browser | group `readers`; agent `release-bot` (Everyone unchecked) added to it; key created and shown once; library granted to the group | |
+| Every tool with the API key | JSON-RPC over `POST <mcp>/mcp` | `tools/list`: 5 tools, all `readOnlyHint`; `list_libraries`: esr, ready, 13 docs; `glob **`: the 13 real paths; `grep replace\(`: `index.js:9` and `:10`, the real lines; `search` keyword `escapeStringRegexp`: test.js, index.test-d.ts, index.d.ts; semantic paraphrase "how do I make user input safe to put inside a regular expression pattern": top hit `index.js:1-11`; hybrid "which characters get escaped": readme, index.d.ts, index.js; `read index.js`: the 11 real lines | 0.26 to 0.51 s each |
+| Real client: Claude Code | `claude mcp add --transport http shoko-prod <mcp>/mcp` in a throwaway directory, `claude mcp login --no-browser`, sign-in and consent in the browser, then `claude -p` with only `mcp__shoko-prod` allowed | CIMD client, PKCE, `resource`, `offline_access`; status Connected; asked which characters escapeStringRegexp escapes: correct answer citing `esr:index.js:9`, `:10`, `:6-7` and `esr:test.js` lines | answer in 16 s, 3 turns |
+| Disconnect | dashboard Connect page, Disconnect | consent deleted, refresh token marked revoked; the next `claude -p` got 401 on its first call, its refresh got 400, and the server showed "Needs authentication" | immediate |
+| Logout revocation | login again (a call worked), then `claude mcp logout` | two `POST /api/auth/oauth2/revoke` (refresh token, then access token), both **200**; no refresh-token row left, consent gone, the access token's `jti` listed. (After the disconnect above Claude had already dropped its tokens, so that logout sent nothing.) The server entry was removed afterwards | |
+| Invitation | Members, invite `delivered+shoko-member@resend.dev` | link shown to copy; Resend email "Join Release Owner on Shoko" from `Shoko <hello@stillshoko.com>`, delivered, link `https://web-…run.app/accept-invitation/…` | |
+| Second user, no grant | sign up, accept the invitation, OAuth token for the shared organization | dashboard "Nothing shared with you yet"; `list_libraries` empty; `grep` on esr: "Library not found or not accessible"; `search`: "You cannot read any library yet" | |
+| Grant | owner adds the member to `readers` | `list_libraries` shows esr; `grep x2d` returns `index.js:10` and `test.js:14` | immediate |
+| Other organization | third user, own organization, OAuth token | `read` esr by name and by library id: "Library not found or not accessible"; `list_libraries` empty | |
+| Password reset email | `POST /api/auth/request-password-reset` (there is no page for it) | 200; Resend email "Reset your Shoko password", delivered, link on the web run.app URL. No page exists to request a reset or to set the new password: **password reset is not usable by people** | |
+| Delete the library | dashboard, Delete library (type the name) | 10:59:23.5 submitted, list shows Deleting; Cloud Tasks `POST /internal/delete-library` 200 at 10:59:24.2; namespace gone from turbopuffer (`GET /v1/namespaces` empty), library, document and run rows gone | namespace gone within about 1 s |
+| Cleanup | SQL on Neon (organizations, then users, then the three OAuth clients, verifications, rate-limit row, revoked-jti row) | remaining in production: one `jwkss` row (the signing key) and one `oauth_resources` row (the run.app resource); 0 users, organizations, libraries, clients, consents, tokens, sessions, audit rows; no turbopuffer namespaces | |
+| Logs | `gcloud logging read` over all services and the migrate job, 10:20 to 11:05, 727 entries | no ERROR entries; warnings are the expected 401/403/404s, the token 400 after the disconnect, and "Truncated response body" for Claude Code's listen streams cut at 60 s. Scanned for JWTs, `shk_` keys, bearer values, connection strings, Resend/Voyage/turbopuffer/Stripe key shapes, `code=`, token parameters, reset tokens, test emails, passwords and the three search queries: none. Found: the invitation id appears in Cloud Run's own request log (request URL and referer of `/accept-invitation/<id>`), not in app logs | |
+
+### Cold start (2026-11-22 10:58 UTC, release)
+
+After 16 minutes without traffic to web and mcp (Neon suspended too), five requests at once; the logs show five "Starting new instance" events (web 3, mcp 2). Time to first byte from this machine:
+
+| Request | Cold | Right after | Server latency, cold |
+|---|---|---|---|
+| mcp `POST /mcp` without token (401) | 1.21 s | 0.13 s | 0.93 s |
+| mcp `search` with an API key (keyword; Neon resume, turbopuffer query) | 3.39 s | 0.98 s | 2.98 s |
+| web `GET /` | 3.87 s | 0.53 s | 3.54 s |
+| web `GET /.well-known/oauth-authorization-server` | 4.17 s | 0.78 s | 3.83 s |
+| web `POST /api/auth/oauth2/token` (bogus code, 400) | 4.70 s | 0.88 s | 4.32 s |
+
+Within Claude's roughly 10 s allowance and close to the foundation numbers; nothing changed.
+
 ## Verified on 2026-11-22 (deploy `f51fed2f0f39`)
 
 | Check | How | Result |
@@ -265,6 +327,10 @@ infra/deploy.sh             # everything else
 
 Never change your default gcloud project for this; pass `--project=stillshoko`.
 
+## Revocation (RFC 7009), since 2026-11-22
+
+`POST /api/auth/oauth2/revoke` is answered by Shoko (`packages/auth/src/revocation.ts`, a Better Auth before-hook). Public clients authenticate with `client_id` only; the metadata lists `none` for revocation. A JWT access token's `jti` goes into `oauth_revoked_access_tokens` until it expires and mcp refuses it; a refresh token is deleted with its grant, and when it was the connection's last live refresh token the consent goes too, so every access token of that connection is refused at once. Unknown, retired or foreign tokens get 200. Better Auth's own endpoint answered 400 to all of Claude Code's revocations and, worse, deleted a client's live refresh token whenever it revoked the token it had just rotated away (Claude Code does that after every refresh).
+
 ## Custom domain
 
 D19: `stillshoko.com` and `www` to web, `mcp.stillshoko.com` to mcp, through Cloud Run domain mappings (`infra/domains.tf`, gated by `domain_mappings_enabled`, default false). Not created: the domain is not verified for the account that runs Terraform. The owner's steps and the exact Route 53 records are in [owner-actions.md](owner-actions.md#custom-domain-dns-records-d19). Mapping the domain changes nothing the apps advertise; "Switch to the custom domain" above is the second, separate step.
@@ -280,13 +346,11 @@ gcloud projects delete stillshoko      # removes everything, including the state
 
 ## Known issues and loose ends
 
-- **Token revocation from public clients fails.** `POST /api/auth/oauth2/revoke` answered 400 when `claude mcp logout` revoked its token, and the refresh-token row was still in the database afterwards (removed by hand). An unknown token also gets 400 `token not found`, where RFC 7009 says 200. The AS metadata lists no `none` method for revocation. Phase 3b/auth should decide whether public clients may revoke.
-- **Extra secret mounts** because every service parses one config schema (see "Config reconciliation").
-- **`www` cannot sign in** after the switch until www redirects to the apex.
-- **`resource_documentation` points at `/connect.md`**, which is 404 until phase 3d.
+- **MCP listen streams hit the 60 s request timeout.** Claude Code opens a long-lived SSE request on `POST /mcp` (the MCP SDK serves `subscriptions/listen` over SSE even in JSON mode); Cloud Run cuts it at mcp's 60 s timeout and logs "Truncated response body". Tool calls are unaffected (seen 2026-11-22), but each open stream keeps an instance busy for up to 60 s. Decide whether the stateless server should refuse listen streams (405) instead.
+- **Password reset is half built.** The API sends the email (Resend, production link), but there is no "forgot password" page to request it and no page that takes the token from the link and sets a new password (`/reset-password` is 404; the link lands on `/sign-in?token=…`, which ignores it).
 - **Database region.** Neon is in AWS us-east-2, Cloud Run in GCP us-central1, so every query crosses providers and roughly 1,000 km. Fine for the foundation; measure again when search traffic exists.
 - **GitHub deploy workflow never run** (needs the file on the default branch).
-- **Scheduler tick paused**, Cloud Tasks queue unused, until phase 3a.
+- **Revocation is Shoko's code** (`packages/auth/src/revocation.ts`) in front of Better Auth's endpoint: re-check it, and whether Better Auth fixed its own, when upgrading Better Auth.
 
 ## Deliberately not created
 
