@@ -358,6 +358,7 @@ export async function runOAuthFlow(opts: FlowOptions) {
 
   return {
     clientId: client.client_id,
+    email,
     userId: user.id,
     organizationId,
     accessToken: tokens.access_token,

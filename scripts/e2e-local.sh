@@ -1,34 +1,42 @@
 #!/usr/bin/env bash
 # End-to-end proof against live local servers: web, mcp and worker on this machine, local
-# Postgres, the real GitHub connector, the real turbopuffer index and (optionally) Voyage.
+# Postgres, the real GitHub connector, the turbopuffer index and (optionally) Voyage.
 #
+#   E2E_PASS=fake              scripts/e2e-local.sh   # offline index: a local fake turbopuffer
 #   E2E_LIVE=1 E2E_PASS=fake   scripts/e2e-local.sh   # mid-sized repo: volume, slices, re-sync
 #   E2E_LIVE=1 E2E_PASS=voyage scripts/e2e-local.sh   # tiny repo: real embeddings
 #
+# Without E2E_LIVE=1 the index is apps/mcp/scripts/fake-turbopuffer.ts (the in-memory
+# turbopuffer behind the real SDK, on the worker port + 1); only public GitHub is contacted.
 # Live parts are behind explicit flags. Needed in the environment (never in a committed file):
-#   TURBOPUFFER_API_KEY                 always (E2E_LIVE=1)
+#   TURBOPUFFER_API_KEY                 with E2E_LIVE=1 (a development account, never production's)
 #   VOYAGE_API_KEY or VOYAGEAI_API_KEY  for E2E_PASS=voyage
 # Optional: GITHUB_TOKEN (unauthenticated GitHub allows 60 API calls an hour per IP; one fake
 # pass uses about 15), E2E_REPO / E2E_REF / E2E_REF2, E2E_PARAPHRASES, E2E_LEDGER,
 # E2E_SLICE_SECONDS (fake pass, default 10), VOYAGE_REQUESTS_PER_MINUTE /
 # VOYAGE_TOKENS_PER_MINUTE (voyage pass, default 3 / 10000: the free account cap).
 #
-# Everything else (DATABASE_URL, public URLs, secrets) comes from .env.local. The servers run
-# from the production builds (pnpm build) on the ports in WEB_PUBLIC_URL, MCP_PUBLIC_URL and
-# WORKER_URL. The script migrates DATABASE_URL, starts the three servers, runs
-# apps/mcp/scripts/e2e-local.ts, and stops the servers on exit. Every library it creates is
-# recorded in the ledger and its namespace deleted at the end, also on failure.
+# Everything else (DATABASE_URL, public URLs, secrets) comes from .env.local. The mcp and
+# worker run from their production builds (pnpm build) on the ports in MCP_PUBLIC_URL and
+# WORKER_URL; the web app runs with `next dev` on WEB_PUBLIC_URL's port, because it reads the
+# email verification link from the web app's console email fallback, which prints messages
+# only outside production (security review H2: verification has no bypass). The script
+# migrates DATABASE_URL, starts the servers, runs apps/mcp/scripts/e2e-local.ts, and stops
+# the servers on exit. Every library it creates is recorded in the ledger and its namespace
+# deleted at the end, also on failure.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [[ "${E2E_LIVE:-}" != "1" ]]; then
-  echo "This talks to turbopuffer (and Voyage with E2E_PASS=voyage). Set E2E_LIVE=1 to run it." >&2
-  exit 2
-fi
-: "${TURBOPUFFER_API_KEY:?TURBOPUFFER_API_KEY must be set in the environment}"
 [[ -f .env.local ]] || { echo ".env.local is missing (node scripts/dev-env.mjs)" >&2; exit 2; }
 
 export E2E_PASS="${E2E_PASS:-fake}"
+OFFLINE=0
+if [[ "${E2E_LIVE:-}" == "1" ]]; then
+  : "${TURBOPUFFER_API_KEY:?TURBOPUFFER_API_KEY must be set in the environment}"
+else
+  [[ "$E2E_PASS" == fake ]] || { echo "E2E_PASS=voyage needs E2E_LIVE=1" >&2; exit 2; }
+  OFFLINE=1
+fi
 case "$E2E_PASS" in
   fake)
     export EMBEDDING_PROVIDER=fake
@@ -56,10 +64,11 @@ MCP_PORT="$(port_of MCP_PUBLIC_URL)"
 WORKER_PORT="$(port_of WORKER_URL)"
 
 LOGS="${E2E_LOG_DIR:-$(mktemp -d)}"
-echo "pass=$E2E_PASS ports web=$WEB_PORT mcp=$MCP_PORT worker=$WORKER_PORT logs=$LOGS ledger=$E2E_LEDGER"
+export E2E_WEB_LOG="$LOGS/web.log"
+echo "pass=$E2E_PASS offline=$OFFLINE ports web=$WEB_PORT mcp=$MCP_PORT worker=$WORKER_PORT logs=$LOGS ledger=$E2E_LEDGER"
 
 pnpm db:migrate >"$LOGS/migrate.log" 2>&1
-if [[ ! -f apps/web/.next/BUILD_ID || ! -f apps/mcp/dist/main.mjs || ! -f apps/worker/dist/main.mjs ]]; then
+if [[ ! -f apps/mcp/dist/main.mjs || ! -f apps/worker/dist/main.mjs ]]; then
   pnpm build >"$LOGS/build.log" 2>&1
 fi
 
@@ -71,12 +80,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# `next start` forces NODE_ENV=production, where the config refuses the fake embedder, so the
-# fake pass runs the web app with `next dev` instead.
-WEB_MODE=start
-[[ "$EMBEDDING_PROVIDER" == fake ]] && WEB_MODE=dev
-setsid bash -c 'cd apps/web && exec pnpm exec next "$1" --port "$0"' "$WEB_PORT" "$WEB_MODE" \
-  >"$LOGS/web.log" 2>&1 &
+if [[ "$OFFLINE" == 1 ]]; then
+  TPUF_PORT=$((WORKER_PORT + 1))
+  # The SDK reads TURBOPUFFER_BASE_URL and substitutes {region}.
+  export TURBOPUFFER_API_KEY=offline-fake
+  export TURBOPUFFER_BASE_URL="http://127.0.0.1:$TPUF_PORT/{region}"
+  PORT="$TPUF_PORT" setsid pnpm --filter @shoko/mcp exec tsx scripts/fake-turbopuffer.ts \
+    >"$LOGS/turbopuffer.log" 2>&1 &
+  PIDS+=($!)
+fi
+
+setsid bash -c 'cd apps/web && exec pnpm exec next dev --port "$0"' "$WEB_PORT" \
+  >"$E2E_WEB_LOG" 2>&1 &
 PIDS+=($!)
 PORT="$MCP_PORT" setsid node apps/mcp/dist/main.mjs >"$LOGS/mcp.log" 2>&1 &
 PIDS+=($!)
