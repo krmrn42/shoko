@@ -22,8 +22,10 @@ export interface FlowOptions {
    * Make `email` verified, as its owner would by opening the link the web app emailed
    * (security review N1: an unverified account cannot sign in). Tests read the link from an
    * email sink (`emailSink()`); the local e2e script from the web app's console log.
+   * `signUpCookie` is what the sign-up answer set: the link verifies with the sign-up's
+   * password only in the browser that signed up (third security review, F1).
    */
-  verifyEmail: (email: string) => Promise<void>;
+  verifyEmail: (email: string, signUpCookie: string) => Promise<void>;
   log?: (step: string, detail?: unknown) => void;
   /**
    * The sign-up address for a random label. Defaults to `flow-<label>@example.test`, which is
@@ -44,14 +46,18 @@ export function emailSink() {
     sendEmail: async (message: { to: string; subject: string; text: string }) => {
       outbox.push(message);
     },
-    verifier: (http: Http) => async (email: string) => {
+    verifier: (http: Http) => async (email: string, signUpCookie: string) => {
       const link = outbox
         .filter((m) => m.to === email)
         .flatMap((m) => m.text.match(/https?:\/\/\S+\/verify-email\S+/g) ?? [])
         .pop();
       assert(link, `no verification email to ${email}`);
-      const res = await http(link, { redirect: "manual" });
+      const res = await http(link, { redirect: "manual", headers: { Cookie: signUpCookie } });
       assert(res.status < 400, `verify-email ${res.status}`);
+      assert(
+        res.headers.getSetCookie().some((c) => c.includes("session_token")),
+        `verify-email did not sign in (went to ${res.headers.get("location")})`,
+      );
     },
   };
 }
@@ -66,6 +72,13 @@ export class CookieJar {
       const value = pair!.slice(eq + 1).trim();
       if (value === "" || /max-age=0/i.test(c)) this.cookies.delete(name);
       else this.cookies.set(name, value);
+    }
+  }
+  /** Add the cookies of a Cookie header (`a=1; b=2`). */
+  add(header: string) {
+    for (const pair of header.split(";")) {
+      const eq = pair.indexOf("=");
+      if (eq > 0) this.cookies.set(pair.slice(0, eq).trim(), pair.slice(eq + 1).trim());
     }
   }
   header(): string {
@@ -265,8 +278,10 @@ export async function runOAuthFlow(opts: FlowOptions) {
   assert(signUp.ok, `sign-up ${signUp.status}: ${await signUp.clone().text()}`);
   const user = (await json<{ user: { id: string } }>(signUp, "sign-up")).user;
   // Sign-up does not sign in (security review H2/L3), and an unverified account has no
-  // session at all (N1): verify first, then sign in.
-  await opts.verifyEmail(email);
+  // session at all (N1): verify first, from this browser (its sign-up cookie, F1), then sign in.
+  const signUpJar = new CookieJar();
+  signUpJar.store(signUp);
+  await opts.verifyEmail(email, signUpJar.header());
   const signIn = await http(`${webUrl}/api/auth/sign-in/email`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: webUrl },

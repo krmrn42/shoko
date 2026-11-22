@@ -1,35 +1,28 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
-import { consumeCounter, peekCounter } from "@shoko/db/counters";
 
 /**
- * Accounts before and at email verification (second security review, N1).
+ * Accounts before and at email verification (second security review N1, third review F1/F2).
  *
  * No session exists before an address is verified: sign-up does not sign in, sign-in refuses
- * an unverified account, and Better Auth's session hook refuses to create one (server.ts).
- * So an account nobody has verified is only a claim on an address, and it is REPLACED when
- * someone signs up with that address again: the old user row, its credential and the empty
- * personal organization go, and Better Auth creates the account afresh with the new password
- * and a new verification link (links are bound to the user id, so the old ones stop working).
- * A squatter who registered an address first therefore cannot keep their password on it.
+ * an unverified account with the same answer whatever the password, and Better Auth's
+ * session hook refuses to create one (server.ts). So an account nobody has verified is only
+ * a claim on an address, and it is REPLACED by every valid sign-up for that address: the old
+ * user row, its credential, its sign-up proof and the empty personal organization go, and
+ * Better Auth creates the account afresh with the new password and a new verification link
+ * (links are bound to the user id, so the old ones stop working). Replacement does not depend
+ * on the address's email budget: over it, the account is replaced and no email is sent.
  *
- * The reverse order needs one more rule. If the owner signs up first and a squatter signs up
- * again before the owner opens the link, the newest link (the squatter's sign-up) is the one
- * that works, and opening it would verify the squatter's password. So when an address was
- * signed up more than once before it was verified ("contended"), opening the verification
- * link verifies nothing: the person is sent to choose a password with a reset link, which
- * only the inbox owner receives (a reset also verifies the address, see server.ts).
+ * Whoever signed up last therefore holds the password, which may not be the inbox owner's.
+ * The verification link never activates it for someone else: only the browser that made that
+ * sign-up (its cookie, sign-up-proof.ts) verifies with that password; anyone else opening the
+ * link chooses a new password, which verifies the address and signs them in.
  *
- * At verification (by link or by a reset), every other session, every OAuth grant and every
- * API key the account created is revoked, so nothing set up before the address was proven
- * survives it. Under this model there is nothing to revoke; it covers accounts from before
- * the change.
+ * At verification (by link or by choosing a password), every other session, every OAuth
+ * grant and every API key the account created is revoked, so nothing set up before the
+ * address was proven survives it. Under this model there is nothing to revoke; it covers
+ * accounts from before the change.
  */
-
-/** How long a repeated sign-up keeps an address "contended": the verification link's life. */
-export const SIGNUP_CONTENTION_WINDOW_MS = 24 * 60 * 60_000;
-
-const contentionKey = (email: string) => `signup-contended:${email.trim().toLowerCase()}`;
 
 /** The account registered for `email`, if any (emails are stored lower-cased). */
 export async function findAccountByEmail(
@@ -96,21 +89,6 @@ export async function replaceNeverVerifiedAccount(db: Database, userId: string):
     await tx.delete(schema.users).where(eq(schema.users.id, userId));
     return true;
   });
-}
-
-/** Remember that `email` was signed up again before anyone verified it. */
-export async function markSignUpContended(db: Database, email: string): Promise<void> {
-  await consumeCounter(db, {
-    key: contentionKey(email),
-    windowMs: SIGNUP_CONTENTION_WINDOW_MS,
-    max: Number.MAX_SAFE_INTEGER,
-  });
-}
-
-/** Whether `email` was signed up more than once within the last verification-link lifetime. */
-export async function isSignUpContended(db: Database, email: string): Promise<boolean> {
-  const { count } = await peekCounter(db, contentionKey(email), SIGNUP_CONTENTION_WINDOW_MS);
-  return count > 0;
 }
 
 /**

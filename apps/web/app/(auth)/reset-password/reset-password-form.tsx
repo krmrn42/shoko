@@ -23,7 +23,8 @@ export function TokenRefused({ expired = false }: { expired?: boolean }) {
   );
 }
 
-type Outcome = { agentsDisconnected: boolean; disconnectToken?: string } | "refused" | null;
+type Outcome =
+  { agentsDisconnected: boolean; signedIn: boolean; disconnectToken?: string } | "refused" | null;
 
 /**
  * I-8: someone who reset their password because the account may be compromised can also cut
@@ -73,7 +74,7 @@ function DisconnectEverything({ token }: { token: string }) {
  * Sets the new password with the token from the email. Better Auth checks the same policy as
  * sign-up (10 to 128 characters), spends the token, and deletes every session of the account.
  */
-export function ResetPasswordForm({ token }: { token: string }) {
+export function ResetPasswordForm({ token, next = "/app" }: { token: string; next?: string }) {
   const [error, setError] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -98,14 +99,33 @@ export function ResetPasswordForm({ token }: { token: string }) {
       else setError(error.message ?? "Could not change the password. Try again.");
       return;
     }
-    const result = data as { agentsDisconnected?: boolean; disconnectToken?: string } | null;
+    const result = data as {
+      agentsDisconnected?: boolean;
+      signedIn?: boolean;
+      disconnectToken?: string;
+    } | null;
     setOutcome({
       agentsDisconnected: result?.agentsDisconnected === true,
+      signedIn: result?.signedIn === true,
       disconnectToken: result?.disconnectToken,
     });
   }
 
   if (outcome === "refused") return <TokenRefused />;
+
+  if (outcome?.signedIn) {
+    // F1: this password verified the address; the person is signed in here.
+    return (
+      <div className="space-y-5">
+        <Notice tone="success" title="Your address is verified.">
+          <p>Your password is set and you are signed in on this device.</p>
+        </Notice>
+        <a href={next} className={cn(buttonClass("primary"), "w-full")}>
+          Continue
+        </a>
+      </div>
+    );
+  }
 
   if (outcome) {
     return (

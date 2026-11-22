@@ -58,13 +58,27 @@ export async function setupDashboardTest() {
       .map((c) => c.split(";")[0])
       .join("; ");
 
-  /** Open the verification link from the outbox, as the person would; returns the cookie. */
-  async function verifyEmail(email: string): Promise<string> {
+  /** The cookies each sign-up handed its browser (the sign-up secret, F1), by address. */
+  const signUpCookies = new Map<string, string>();
+
+  /**
+   * Open the verification link from the outbox in the browser that signed up (its sign-up
+   * cookie, F1), as the person would; returns the session cookie. Pass `cookie` to open it
+   * in another browser.
+   */
+  async function verifyEmail(email: string, cookie = signUpCookies.get(email)): Promise<string> {
     const res = await auth.handler(
-      new Request(linkFor(email, "/verify-email"), { redirect: "manual" }),
+      new Request(linkFor(email, "/verify-email"), {
+        redirect: "manual",
+        headers: cookie ? { cookie } : {},
+      }),
     );
     if (res.status >= 400) throw new Error(`verify-email failed: ${res.status}`);
-    return cookieOf(res);
+    const session = cookieOf(res);
+    if (!session.includes("session_token")) {
+      throw new Error(`verify-email did not sign in: ${res.headers.get("location")}`);
+    }
+    return session;
   }
 
   async function signIn(email: string, password = "a-long-test-password"): Promise<string> {
@@ -93,6 +107,7 @@ export async function setupDashboardTest() {
       }),
     );
     if (!res.ok) throw new Error(`sign-up failed: ${res.status} ${await res.text()}`);
+    signUpCookies.set(email, cookieOf(res));
     return email;
   }
 
@@ -146,6 +161,8 @@ export async function setupDashboardTest() {
     jobs,
     outbox,
     linkFor,
+    signUpCookies,
+    cookieOf,
     verifyEmail,
     signIn,
     signUp,

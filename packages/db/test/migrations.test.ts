@@ -153,6 +153,9 @@ describe("migration chain", () => {
       "0007_sec2_sync_engine",
       "0008_billing_credit_control",
       "0009_no_unverified_sessions",
+      // 0010 is taken by another branch (build/activation); whichever merges second puts
+      // 0010 before 0011 here and in the journal, and renumbers idx.
+      "0011_signup_proofs",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);

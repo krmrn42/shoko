@@ -95,6 +95,17 @@ interface RequestState {
   invitationEmail?: InvitationEmailOutcome;
   /** Set by a successful password reset (server.ts hands its page a disconnect token). */
   resetUserId?: string;
+  /** Set by a password reset that verified the address: the person is signed in (F1). */
+  resetVerified?: boolean;
+  /**
+   * A sign-up's decision on its email budget (F1): false when the address's sign-up
+   * budget is spent, so neither the verification link nor the "already have an account"
+   * notice is sent. Unset outside sign-up.
+   */
+  signUpEmailAllowed?: boolean;
+  /** The user and credential rows a sign-up created (Better Auth's database hooks). */
+  createdUserId?: string;
+  createdCredentialId?: string;
 }
 
 const requestState = new AsyncLocalStorage<RequestState>();

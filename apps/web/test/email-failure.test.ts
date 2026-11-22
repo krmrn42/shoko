@@ -87,12 +87,17 @@ const cookieOf = (res: Response) =>
 /** A verified, signed-in account (emails delivered while it is created). */
 async function verifiedPerson(name: string) {
   const email = fresh(name);
-  await post("/sign-up/email", { name, email, password: PASSWORD });
+  // The sign-up's cookie: the link verifies in the browser that signed up (F1).
+  const signUpCookie = cookieOf(await post("/sign-up/email", { name, email, password: PASSWORD }));
   const link = outbox
     .filter((m) => m.to === email)
     .pop()!
     .text.match(/https?:\/\/\S+verify-email\S+/)![0];
-  const cookie = cookieOf(await auth.handler(new Request(link, { redirect: "manual" })));
+  const cookie = cookieOf(
+    await auth.handler(
+      new Request(link, { redirect: "manual", headers: { cookie: signUpCookie } }),
+    ),
+  );
   const headers = new Headers({ cookie, origin: WEB });
   const session = (await auth.api.getSession({ headers }))!;
   return {

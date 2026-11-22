@@ -1,7 +1,8 @@
 export {
   createAuth,
   getAuth,
-  CONTENDED_SIGN_UP_PATH,
+  VERIFY_ELSEWHERE_REASON,
+  SIGN_UP_MINIMUM_MS,
   RESET_PASSWORD_TOKEN_TTL_S,
   type Auth,
   type CreateAuthOptions,

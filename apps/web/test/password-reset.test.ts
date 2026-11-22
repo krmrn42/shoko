@@ -284,8 +284,13 @@ describe("setting the new password", () => {
     expect(await res.json()).toEqual({
       status: true,
       agentsDisconnected: true,
+      // F1: the reset verified the address, so it signs the person in.
+      signedIn: true,
       disconnectToken: expect.any(String),
     });
+    expect(res.headers.getSetCookie().some((c) => c.includes("session_token"))).toBe(true);
+    // The only session is the one just created; the old ones are gone.
+    expect(await sessionsOf(person.userId)).toHaveLength(1);
     await expect(verifier().verifyApiKey(key.key)).rejects.toThrow();
 
     const [user] = await h.db

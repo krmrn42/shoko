@@ -13,18 +13,39 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** Emails Shoko sends unprompted to one address (verification, "you already have an
- * account"): at most this many per hour. */
-export const EMAILS_PER_ADDRESS_PER_HOUR = 3;
+/**
+ * Emails a sign-up sends to one address (the verification link, or "you already have an
+ * account"): at most this many per hour. Over it, the sign-up still does everything else
+ * (a never-verified account is still replaced) and sends nothing.
+ */
+export const SIGN_UP_EMAILS_PER_ADDRESS_PER_HOUR = 3;
+/** Verification links re-sent to one address through the public resend endpoint. */
+export const RESEND_EMAILS_PER_ADDRESS_PER_HOUR = 3;
 
-/** Takes one from the address's hourly email budget; false when it is used up. */
-export async function underEmailLimit(db: Database, email: string): Promise<boolean> {
-  const { allowed } = await consumeCounter(db, {
-    key: `email:${email.trim().toLowerCase()}`,
-    windowMs: HOUR,
-    max: EMAILS_PER_ADDRESS_PER_HOUR,
-  });
-  return allowed;
+const takeEmail = async (db: Database, key: string, max: number) =>
+  (await consumeCounter(db, { key, windowMs: HOUR, max })).allowed;
+
+/**
+ * Takes one from the address's hourly sign-up email budget; false when it is used up. Its
+ * own budget (third security review, F1): the public resend endpoint cannot spend it, so a
+ * squatter's resends cannot keep the owner's sign-up from emailing them, and nothing a
+ * sign-up does besides emailing depends on it.
+ */
+export async function underSignUpEmailLimit(db: Database, email: string): Promise<boolean> {
+  return takeEmail(
+    db,
+    `signup-email:${email.trim().toLowerCase()}`,
+    SIGN_UP_EMAILS_PER_ADDRESS_PER_HOUR,
+  );
+}
+
+/** Takes one from the address's hourly resend budget; false when it is used up. */
+export async function underResendLimit(db: Database, email: string): Promise<boolean> {
+  return takeEmail(
+    db,
+    `resend-email:${email.trim().toLowerCase()}`,
+    RESEND_EMAILS_PER_ADDRESS_PER_HOUR,
+  );
 }
 
 /** Password-reset requests for one address per hour, whether or not it has an account. */
