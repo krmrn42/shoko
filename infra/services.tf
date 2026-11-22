@@ -1,18 +1,17 @@
 # Cloud Run services, invoker bindings and the Scheduler tick.
-# GATED: nothing here is created while var.deploy_services = false.
+# Gated by var.deploy_services (default true since the first deploy on 2026-11-22;
+# setting it to false DESTROYS the services).
 #
-# Env var names below MUST be reconciled with packages/config (written by the
-# app-code agent on another branch). Secret env vars map to the Secret Manager
-# containers in secrets.tf.
+# Env var names match packages/config/src/index.ts. Every service parses the SAME
+# schema (getConfig), so a service must receive everything that schema requires in
+# production, even values it never uses:
+#   - BETTER_AUTH_SECRET is required by the schema       -> web, mcp, worker
+#   - NODE_ENV=production requires TOKEN_ENCRYPTION_KEY  -> web, mcp, worker
+#   - EMBEDDING_PROVIDER=voyage requires VOYAGE_API_KEY  -> web, mcp, worker
+# (kb/infra.md "Config reconciliation" lists which of these each service really uses.)
 #
 # All three services: min instances 0, max 3, request-based billing
 # (cpu_idle = true), startup CPU boost. No VPC connector, no load balancer.
-
-variable "optional_secrets_ready" {
-  description = "Optional secret ids that now have a version (voyage-api-key, resend-api-key, stripe-secret-key, stripe-webhook-secret). Cloud Run fails to deploy if it references a secret with no version."
-  type        = set(string)
-  default     = []
-}
 
 locals {
   registry = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.images.repository_id}"
@@ -20,46 +19,66 @@ locals {
   # Deterministic Cloud Run URLs (avoids self-references and cycles).
   run_url = { for s in ["web", "mcp", "worker"] : s => "https://${s}-${var.project_number}.${var.region}.run.app" }
 
+  # The public URLs the apps advertise. They define the OAuth issuer (web) and the
+  # protected resource / token audience (<mcp>/mcp). Changing them is a breaking
+  # change for connected clients: see kb/infra.md "Switch to the custom domain".
+  web_public_url = var.web_public_url != "" ? var.web_public_url : local.run_url["web"]
+  mcp_public_url = var.mcp_public_url != "" ? var.mcp_public_url : local.run_url["mcp"]
+
   plain_env = {
     EMBEDDING_PROVIDER = var.embedding_provider
     TURBOPUFFER_REGION = var.turbopuffer_region
-    WEB_PUBLIC_URL     = var.web_public_url != "" ? var.web_public_url : local.run_url["web"]
-    MCP_PUBLIC_URL     = var.mcp_public_url != "" ? var.mcp_public_url : local.run_url["mcp"]
+    WEB_PUBLIC_URL     = local.web_public_url
+    MCP_PUBLIC_URL     = local.mcp_public_url
     WORKER_URL         = local.run_url["worker"]
     GCP_PROJECT_ID     = var.project_id
     TASKS_QUEUE        = google_cloud_tasks_queue.sync.name
     TASKS_LOCATION     = var.region
     TASKS_INVOKER_SA   = local.sa_email["tasks-invoker"]
+    EMAIL_FROM         = var.email_from
   }
 
-  # ENV_VAR_NAME => secret id
+  # ENV_VAR_NAME => secret id, per service. secrets.tf derives the secret readers
+  # from this map, so access and env stay in step.
   secret_env = {
     web = {
       DATABASE_URL          = "database-url"
       BETTER_AUTH_SECRET    = "better-auth-secret"
+      API_KEY_PEPPER        = "api-key-pepper"
       TOKEN_ENCRYPTION_KEY  = "token-encryption-key"
+      VOYAGE_API_KEY        = "voyage-api-key"
       RESEND_API_KEY        = "resend-api-key"
       STRIPE_SECRET_KEY     = "stripe-secret-key"
       STRIPE_WEBHOOK_SECRET = "stripe-webhook-secret"
-      WORKER_SHARED_SECRET  = "worker-shared-secret"
     }
     mcp = {
-      DATABASE_URL        = "database-url"
-      BETTER_AUTH_SECRET  = "better-auth-secret"
-      TURBOPUFFER_API_KEY = "turbopuffer-api-key"
-      VOYAGE_API_KEY      = "voyage-api-key"
+      DATABASE_URL         = "database-url"
+      BETTER_AUTH_SECRET   = "better-auth-secret"
+      API_KEY_PEPPER       = "api-key-pepper"
+      TOKEN_ENCRYPTION_KEY = "token-encryption-key"
+      TURBOPUFFER_API_KEY  = "turbopuffer-api-key"
+      VOYAGE_API_KEY       = "voyage-api-key"
     }
     worker = {
       DATABASE_URL         = "database-url"
+      BETTER_AUTH_SECRET   = "better-auth-secret"
       TOKEN_ENCRYPTION_KEY = "token-encryption-key"
       TURBOPUFFER_API_KEY  = "turbopuffer-api-key"
       VOYAGE_API_KEY       = "voyage-api-key"
       STRIPE_SECRET_KEY    = "stripe-secret-key"
-      WORKER_SHARED_SECRET = "worker-shared-secret"
     }
   }
 
-  optional_secret_ids = ["voyage-api-key", "resend-api-key", "stripe-secret-key", "stripe-webhook-secret"]
+  # Secrets the apps treat as optional. They are only mounted once listed in
+  # var.optional_secrets_ready (Cloud Run refuses a reference to a secret with no
+  # enabled version).
+  optional_secret_ids = [
+    "turbopuffer-api-key",
+    "voyage-api-key",
+    "resend-api-key",
+    "stripe-secret-key",
+    "stripe-webhook-secret",
+  ]
 
   services = var.deploy_services ? {
     web    = { tag = var.web_image_tag, memory = "512Mi", timeout = "60s", concurrency = 80 }
@@ -123,6 +142,17 @@ resource "google_cloud_run_v2_service" "svc" {
     }
   }
 
+  lifecycle {
+    precondition {
+      condition     = each.value.tag != ""
+      error_message = "No image tag for ${each.key}. Deploy with infra/deploy.sh <git-ref>, or pass -var ${each.key}_image_tag=<tag> (see kb/infra.md)."
+    }
+    precondition {
+      condition     = var.embedding_provider != "voyage" || contains(var.optional_secrets_ready, "voyage-api-key")
+      error_message = "embedding_provider=voyage needs voyage-api-key in optional_secrets_ready (the app refuses to start without the key)."
+    }
+  }
+
   depends_on = [
     google_project_service.api,
     google_secret_manager_secret_iam_member.accessor,
@@ -147,13 +177,15 @@ resource "google_cloud_run_v2_service_iam_member" "worker_invoker" {
   member   = "serviceAccount:${local.sa_email["tasks-invoker"]}"
 }
 
-# The single tick that enqueues libraries that are due.
+# The single tick that enqueues libraries that are due (D14). Created paused while
+# the worker has no tick endpoint (var.worker_tick_paused).
 resource "google_cloud_scheduler_job" "tick" {
   count     = var.deploy_services ? 1 : 0
   name      = "worker-tick"
   region    = var.region
   schedule  = "*/5 * * * *"
   time_zone = "Etc/UTC"
+  paused    = var.worker_tick_paused
 
   retry_config {
     retry_count = 1

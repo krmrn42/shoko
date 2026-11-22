@@ -29,45 +29,53 @@ variable "budget_usd" {
   default = 5
 }
 
-# ---- Cloud Run (gated; nothing in services.tf is created until true) ----
+# ---- Cloud Run (services.tf) ----
 
 variable "deploy_services" {
-  description = "Create Cloud Run services and the Scheduler job. Needs images in Artifact Registry first."
+  description = "Create the Cloud Run services and the Scheduler job. true since the first deploy (2026-11-22); false DESTROYS them."
   type        = bool
-  default     = false
+  default     = true
 }
 
+# Image tags are the git short SHA. No default on purpose: deploy with
+# infra/deploy.sh, which passes the tag it built (a plan without tags fails fast).
 variable "web_image_tag" {
   type    = string
-  default = "latest"
+  default = ""
 }
 
 variable "mcp_image_tag" {
   type    = string
-  default = "latest"
+  default = ""
 }
 
 variable "worker_image_tag" {
   type    = string
-  default = "latest"
+  default = ""
 }
 
 variable "web_public_url" {
-  description = "Empty = the deterministic run.app URL."
+  description = "Empty = the deterministic run.app URL. Custom domain: https://stillshoko.com (breaking change for connected clients, see kb/infra.md)."
   type        = string
   default     = ""
 }
 
 variable "mcp_public_url" {
-  description = "Empty = the deterministic run.app URL."
+  description = "Empty = the deterministic run.app URL. Custom domain: https://mcp.stillshoko.com (changes the token audience, see kb/infra.md)."
   type        = string
   default     = ""
 }
 
+variable "optional_secrets_ready" {
+  description = "Optional secret ids that have an enabled version and are mounted. Cloud Run fails to deploy a reference to a secret with no version."
+  type        = set(string)
+  default     = ["turbopuffer-api-key", "voyage-api-key", "resend-api-key"]
+}
+
 variable "embedding_provider" {
-  description = "voyage or vertex. Use vertex until a Voyage key exists."
+  description = "voyage, or vertex (fallback, ADC). D13."
   type        = string
-  default     = "vertex"
+  default     = "voyage"
 }
 
 variable "turbopuffer_region" {
@@ -75,8 +83,33 @@ variable "turbopuffer_region" {
   default = "gcp-us-central1"
 }
 
+variable "email_from" {
+  description = "Sender for Resend. The domain must be verified in Resend (stillshoko.com is)."
+  type        = string
+  default     = "Shoko <hello@stillshoko.com>"
+}
+
 variable "worker_tick_path" {
   description = "Worker endpoint the Scheduler job calls every 5 minutes."
   type        = string
   default     = "/internal/tick"
+}
+
+variable "worker_tick_paused" {
+  description = "Keep the Scheduler tick paused. true until the worker serves worker_tick_path (phase 3a)."
+  type        = bool
+  default     = true
+}
+
+# ---- Custom domain (domains.tf, D19) ----
+
+variable "domain" {
+  type    = string
+  default = "stillshoko.com"
+}
+
+variable "domain_mappings_enabled" {
+  description = "Create Cloud Run domain mappings for the apex, www and mcp. Needs the domain verified for the Google account running Terraform first (kb/infra.md)."
+  type        = bool
+  default     = false
 }

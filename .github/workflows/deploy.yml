@@ -1,13 +1,19 @@
 name: Deploy
 
-# Manual only until the app exists and the first services have been created
-# locally with `deploy_services=true` (see kb/infra.md).
+# Manual only. The same steps as infra/deploy.sh, run as the `deployer` service
+# account through Workload Identity Federation (no keys, no secrets in GitHub).
+# The deployer can push images, update and run Cloud Run services and jobs, and
+# read/write the Terraform state. It cannot read secrets or change IAM, so
+# first-time creation, IAM, Scheduler and domain changes go through
+# infra/deploy.sh run by the owner (see kb/infra.md).
+#
+# workflow_dispatch only works once this file is on the default branch.
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
-  id-token: write # Workload Identity Federation, no service account keys
+  id-token: write
 
 concurrency:
   group: deploy
@@ -19,8 +25,9 @@ env:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: google-github-actions/auth@v2
         with:
@@ -31,28 +38,45 @@ jobs:
 
       - run: gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
 
-      - name: Build and push images
+      - name: Build and push images (tag = 12-character commit SHA)
         run: |
           TAG="${GITHUB_SHA::12}"
           for app in web mcp worker; do
-            docker build -f "apps/${app}/Dockerfile" -t "${REGISTRY}/${app}:${TAG}" .
-            docker push "${REGISTRY}/${app}:${TAG}"
+            docker build --platform linux/amd64 \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              -f "apps/${app}/Dockerfile" -t "${REGISTRY}/${app}:${TAG}" .
+            docker push --quiet "${REGISTRY}/${app}:${TAG}"
           done
           echo "TAG=${TAG}" >> "$GITHUB_ENV"
 
       - uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: 1.15.0
+          terraform_version: 1.15.9
 
-      # Targeted apply: the deployer may only touch Cloud Run revisions and the
-      # state bucket, so refresh is skipped and only the services are planned.
-      - name: Apply image tags
+      # Targeted applies with -refresh=false: the deployer may only change Cloud Run
+      # revisions and jobs. Everything else must already match the state.
+      - name: Point the migrate job at the new worker image
         working-directory: infra
         run: |
           terraform init -input=false
           terraform apply -input=false -auto-approve -refresh=false \
+            -target=google_cloud_run_v2_job.migrate \
+            -var "web_image_tag=${TAG}" -var "mcp_image_tag=${TAG}" -var "worker_image_tag=${TAG}"
+
+      - name: Run migrations
+        run: gcloud run jobs execute migrate --project "${{ vars.GCP_PROJECT_ID }}" --region "${{ vars.GCP_REGION }}" --wait
+
+      - name: Roll out the services
+        working-directory: infra
+        run: |
+          terraform apply -input=false -auto-approve -refresh=false \
             -target=google_cloud_run_v2_service.svc \
-            -var deploy_services=true \
-            -var "web_image_tag=${TAG}" \
-            -var "mcp_image_tag=${TAG}" \
-            -var "worker_image_tag=${TAG}"
+            -var "web_image_tag=${TAG}" -var "mcp_image_tag=${TAG}" -var "worker_image_tag=${TAG}"
+
+      - name: Health
+        run: |
+          for app in web mcp; do
+            url="$(gcloud run services describe "$app" --project "${{ vars.GCP_PROJECT_ID }}" --region "${{ vars.GCP_REGION }}" --format='value(status.url)')"
+            path=/health; [ "$app" = web ] && path=/api/health
+            curl -fsS --max-time 30 "$url$path"; echo
+          done

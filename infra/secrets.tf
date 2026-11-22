@@ -1,17 +1,26 @@
 # Containers only. Values never pass through Terraform or its state; add them
 # with `gcloud secrets versions add` (see kb/infra.md).
-# Map value = which runtime accounts may read the secret.
+#
+# Readers are derived from local.secret_env in services.tf: a runtime account may
+# read a secret exactly when its service mounts it.
 locals {
+  secret_ids = [
+    "database-url",
+    "better-auth-secret",
+    "api-key-pepper", # HMAC pepper for shk_ API keys; separate so rotating better-auth-secret keeps keys valid
+    "token-encryption-key",
+    "turbopuffer-api-key",
+    "voyage-api-key",
+    "resend-api-key",
+    "stripe-secret-key",
+    "stripe-webhook-secret",
+    "worker-shared-secret", # local dev / CI only; not mounted in production (Cloud Run IAM fronts the worker)
+  ]
+
   secrets = {
-    "database-url"          = ["web", "mcp", "worker"]
-    "better-auth-secret"    = ["web", "mcp"]
-    "token-encryption-key"  = ["web", "worker"]
-    "turbopuffer-api-key"   = ["mcp", "worker"]
-    "voyage-api-key"        = ["mcp", "worker"]
-    "resend-api-key"        = ["web"]
-    "stripe-secret-key"     = ["web", "worker"]
-    "stripe-webhook-secret" = ["web"]
-    "worker-shared-secret"  = ["web", "worker"]
+    for id in local.secret_ids : id => sort([
+      for svc, env in local.secret_env : svc if contains(values(env), id)
+    ])
   }
 
   secret_accessors = merge([
@@ -22,7 +31,7 @@ locals {
 }
 
 resource "google_secret_manager_secret" "s" {
-  for_each  = local.secrets
+  for_each  = toset(local.secret_ids)
   secret_id = each.key
 
   replication {

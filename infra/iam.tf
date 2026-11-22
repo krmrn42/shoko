@@ -60,6 +60,14 @@ resource "google_service_account_iam_member" "deployer_acts_as_runtime" {
   member             = "serviceAccount:${local.sa_email["deployer"]}"
 }
 
+# The provider bills API calls to the project (user_project_override in
+# versions.tf), which needs serviceusage.services.use.
+resource "google_project_iam_member" "deployer_service_usage" {
+  project = var.project_id
+  role    = "roles/serviceusage.serviceUsageConsumer"
+  member  = "serviceAccount:${local.sa_email["deployer"]}"
+}
+
 # The workflow runs a targeted `terraform apply` for image tags. It needs the
 # state bucket (state and lock objects) and nothing else.
 resource "google_storage_bucket_iam_member" "deployer_state" {
