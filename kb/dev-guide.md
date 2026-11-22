@@ -56,7 +56,7 @@ Internal packages are TypeScript source (`exports` point at `src/*.ts`); Next tr
 | A marketing page    | `apps/web/app/(marketing)/...`. `connect.md` and `llms.txt` go there too (research 6.2).                                                                                                                                       |
 | A table or column   | Edit `packages/db/src/schema/shoko.ts`, run `pnpm db:generate`, commit the SQL in `packages/db/migrations/`. Never edit an applied migration; add a new one.                                                                    |
 | A Better Auth plugin | `packages/auth/src/server.ts`, then `pnpm auth:schema` and `pnpm db:generate`. Never hand-edit `schema/auth.ts`.                                                                                                               |
-| An env variable     | `packages/config/src/index.ts` (schema + `Config`), `.env.example`, and a test in `packages/config/test`. If a service must have it, add it to `requirements` for that service only (web, mcp, worker; `SHOKO_SERVICE`), then mount it only there in `infra/services.tf`. |
+| An env variable     | `packages/config/src/index.ts`: schema, `Config`, and `SERVICE_ENV` for exactly the services that read it (a service ignores variables it does not declare); `requirements` if a service must have it; `.env.example`; a test in `packages/config/test`. Then mount it only for those services in `infra/services.tf` (`service-env.test.ts` checks the two agree). |
 
 ## Signing keys and secrets (security review I2)
 

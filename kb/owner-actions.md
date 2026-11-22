@@ -17,6 +17,20 @@ Things only the owner can do. The build does not wait for these; each one unlock
 | 9 | Optional: Google and GitHub OAuth apps for sign-in | ❌ Not started | One-click sign-in |
 | 10 | Create a GitHub token for reading public repositories and store it (steps below, "GitHub token for public repositories") | ❌ Not started | 5,000 GitHub API calls an hour instead of 60 per Cloud Run IP; public-repo libraries larger than a few hundred files sync reliably |
 | 11 | Add a payment method to the Voyage AI account, then remove the client-side cap (steps below, "Voyage payment method") | ❌ Not started | Embedding at full speed: today the worker paces itself to Voyage's 3 requests and 10,000 tokens a minute, so a first sync of a mid-sized repository takes hours |
+| 12 | Stripe go-live (steps below, "Stripe go-live") | ❌ Not started — needs action 6 (charges enabled) first; the code runs without Stripe and keeps everyone on free | Paid plans in production |
+| 13 | Create the `production` GitHub Environment in the repository settings with yourself as required reviewer | ❌ Not started | The deploy workflow (`.github/workflows/deploy.yml` runs only in that environment, and Workload Identity Federation accepts only it) |
+
+## Stripe go-live
+
+From the billing build (D18) and the launch merge. Test mode was exercised on 2026-11-22 (`pnpm stripe:setup` against a placeholder URL; Upgrade reached Stripe Checkout under the CSP); live mode has never run.
+
+1. Stripe must have enabled charges on the account (action 6). In the Stripe Dashboard (live mode): Settings → Payments → Payment methods: choose what Checkout offers (the API version refuses `payment_method_types`; the test account offered card, Klarna, Cash App and bank). Settings → Billing → Subscriptions and emails → "Manage failed payments": pick what happens after the last retry (cancel, or leave unpaid). Shoko follows the subscription either way and stops syncing 7 days after the first failure. Turn on Stripe's failed-payment emails to customers.
+2. Decide Stripe Tax (research 4.3). Until registrations and the head-office address exist in Stripe, leave `stripe_automatic_tax = false`.
+3. With the live key in your shell only (never echoed, never in a file in the repo): `STRIPE_SECRET_KEY=<live key> pnpm stripe:setup --base-url https://<web public URL> --secret-file <path outside the repo> --live`. It finds or creates the product, the meter (`shoko_gb_days`), the graduated price, the portal configuration and the webhook endpoint `<web>/api/stripe/webhook`, and prints only ids. Use the final public URL (after "Switch to the custom domain" if that comes first); a later URL change needs `--recreate-webhook`.
+4. Store the secrets without echoing them: `gcloud secrets versions add stripe-secret-key --project stillshoko --data-file=-` (paste the live restricted key) and `gcloud secrets versions add stripe-webhook-secret --project stillshoko --data-file=<the secret file>` (the file holds `STRIPE_WEBHOOK_SECRET=…`; store only the value after `=`). Delete the secret file.
+5. In `infra/variables.tf`: add `"stripe-secret-key"` and `"stripe-webhook-secret"` to `optional_secrets_ready`; set `stripe_price_id` and `stripe_portal_configuration_id` to the printed ids; bump `secret_generation`. Commit, `infra/deploy.sh <ref>`. web then mounts the key and webhook secret (checkout, portal, webhooks) and the worker the key (daily usage to the meter).
+6. Check: Billing shows **Upgrade**; a real card upgrade on a throwaway organization reaches Checkout, returns "You are on the paid plan", the webhook delivery in the Stripe Dashboard shows 200, and the next day's tick reports usage (Dashboard → Billing → Meters). Cancel it in **Manage billing** afterwards.
+7. Test mode leftovers from 2026-11-22: a test webhook endpoint `we_1UeZdLD6tyGJigzUATlJJJst` pointing at `https://example.com/api/stripe/webhook` and a test Checkout session; delete the endpoint in the test Dashboard if you like.
 
 ## Custom domain: DNS records (D19)
 

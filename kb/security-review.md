@@ -1,11 +1,11 @@
 # Security review
 
-**Overall status: NOT COMPLETE.** Every finding assigned to `build/security-fixes` is fixed and tested there, but three findings (M2, I1, I3) belong to the release work on `build/release` and are not verified here, and nothing has been re-reviewed on a deployment.
+**Overall status: NOT COMPLETE.** Every finding is fixed in the code on `build/launch` (2026-11-22: security, release and billing merged; M2, I1 and I3 verified there in `infra/` and `.github/workflows`), but nothing has been re-reviewed on a deployment: the fixes are not in production yet, and Cloud Run's live `X-Forwarded-For` chain (L6) and IAM (M2) are unverified against the running project.
 
 - **Date:** 2026-11-22
 - **Scope:** commit `3343db2` of `build/integration`, independent review of the three services (web, mcp, worker), the shared packages, the public pages and the local tooling. Proof-of-concept scripts were run against a local Postgres and in-memory search.
 - **Verdict at the time:** not ready: 2 High, 2 Medium, 6 Low, 7 Informational; no cross-tenant read found.
-- **Fixes:** branch `build/security-fixes` (pull request into `build/integration`). Schema changes are in migration `0002_security_review`.
+- **Fixes:** branch `build/security-fixes` (PR #12), merged into `build/launch` with the release and billing work. Schema changes are in migration `0004_security_review` (it was `0002_security_review` on the branch; renumbered because production had applied the release's `0002_release_fixes`, and the incremental sync migration became `0003`).
 
 ## Findings
 
@@ -14,16 +14,16 @@
 | H1 | High | Deleting an organization or an account deleted the row at once; libraries cascaded away and every search index was orphaned. Better Auth's own delete endpoint did the same and queued nothing. | ✅ Fixed | `apps/web/lib/dashboard/organization.ts`, `packages/access/src/organizations.ts`, `apps/worker/src/delete-library.ts`, `tick.ts`, `maintenance/orphan-namespaces.ts`; test `apps/worker/test/organization-deletion.test.ts` |
 | H2 | High | Free-tier abuse: no verified email, unlimited organizations each with its own free allowance, no "Sync now" cooldown, shared sync queue, no cap on total free spend, no sign-up limit, unbounded dynamic client registrations. | ✅ Fixed | email verification (`packages/auth/src/server.ts`), `packages/billing/src/free-allowance.ts`, `apps/web/lib/dashboard/libraries.ts`, `apps/worker/src/free-budget.ts`, `packages/jobs`, `packages/auth/src/limits.ts`, `apps/worker/src/maintenance/oauth-clients.ts`; tests in `apps/web/test` and `apps/worker/test` |
 | M1 | Medium | grep re-ran the pattern with JavaScript's backtracking RegExp in a 128 MB worker thread per grep per library; a crafted pattern and line burnt the budget and a burst exhausted the instance. | ✅ Fixed | `packages/search/src/line-matcher.ts` (RE2 via re2js), `packages/mcp-tools/src/server.ts` (per-organization rate limit and grep concurrency) |
-| M2 | Medium | Deploy identity has broader permissions than deploying needs. | 🚧 In progress, owned by the release agent (`build/release`); not verified here | `infra/` |
+| M2 | Medium | Deploy identity has broader permissions than deploying needs. | ✅ Fixed (release work), verified in code on `build/launch` | `infra/wif.tf`: the pool accepts only `krmrn42/shoko`, `refs/heads/main`, environment `production` and `deploy.yml@refs/heads/main`, and `workloadIdentityUser` is bound to the one subject `repo:krmrn42/shoko:environment:production`; `infra/iam.tf`: the deployer has `artifactregistry.writer` on the repository, `run.developer` and `serviceUsageConsumer` on the project, `serviceAccountUser` on the three runtime accounts, `storage.objectAdmin` on the state bucket, no secret role. Live IAM not re-checked |
 | L1 | Low | Open redirect after sign-in or sign-up (`/\evil.example`, `/<TAB>/evil.example`). | ✅ Fixed | `apps/web/lib/safe-next.ts` |
 | L2 | Low | No security headers on the web app or the MCP service. | ✅ Fixed | `apps/web/proxy.ts`, `apps/web/lib/security-headers.ts`, `apps/mcp/src/app.ts` |
 | L3 | Low | Sign-up revealed whether an address was registered; unverified addresses. | ✅ Fixed | sign-up no longer signs in, so Better Auth answers alike for new and existing addresses |
 | L4 | Low | Plain members saw names and statistics of libraries they cannot read on group, member and agent pages. | ✅ Fixed | `apps/web/lib/dashboard/groups.ts`, `libraries.ts`, `overview.ts` |
 | L5 | Low | The consent headline trusted a dynamically registered client's own name. | ✅ Fixed | `apps/web/lib/consent.ts`, consent page |
 | L6 | Low | Rate-limit client address on Cloud Run: Better Auth put every multi-entry `X-Forwarded-For` in one shared bucket. | ✅ Fixed | `packages/auth/src/client-ip.ts`, `apps/web/proxy.ts`, `TRUSTED_PROXY_HOPS` |
-| I1 | Info | Services share secrets; give each service only its own. | 🚧 In progress, owned by the release agent (`build/release`); not verified here | `infra/`, per-service config validation |
+| I1 | Info | Services share secrets; give each service only its own. | ✅ Fixed (release work, extended at the launch merge), verified | `packages/config` `SERVICE_ENV` declares every variable each service reads and ignores the rest when `SHOKO_SERVICE` is set; `infra/services.tf` mounts exactly those and secret readers are derived from the mounts; `packages/config/test/service-env.test.ts` parses `services.tf` and starts each service with only its own variables; the three images were booted that way |
 | I2 | Info | No documented or automatic JWT signing-key rotation. | ✅ Fixed | Better Auth `jwks.rotationInterval` (90 days, 30-day grace); procedure in `dev-guide.md` and below |
-| I3 | Info | GitHub Actions are not pinned to commit SHAs. | 🚧 In progress, owned by the release agent (`build/release`); not verified here | `.github/workflows` |
+| I3 | Info | GitHub Actions are not pinned to commit SHAs. | ✅ Fixed (release work), verified | every `uses:` in `.github/workflows/ci.yml` and `deploy.yml` is a full commit SHA with the version in a comment |
 | I4 | Info | Document text returned by tools is attacker-influenced; the boundary with tool output was ambiguous. | ✅ Fixed | `packages/mcp-tools/src/format.ts` (`<document-text id="…">` block) |
 | I5 | Info | Development and production could share turbopuffer namespaces. | ✅ Fixed | `TURBOPUFFER_NAMESPACE_PREFIX` (`dev_lib_` outside production, `lib_` refused there) |
 | I6 | Info | AES-GCM decryption did not pin the tag length. | ✅ Fixed | `packages/connectors/src/credentials.ts` |
@@ -64,7 +64,7 @@ Condensed from the review and confirmed in the code on this branch:
 - Live Cloud Run behaviour (the actual `X-Forwarded-For` chain, domain mappings, IAM), which `TRUSTED_PROXY_HOPS=0` assumes from Google's documentation.
 - Real turbopuffer and Voyage (only the in-memory index and a local fake of turbopuffer's HTTP API were used).
 - Deep parsing in the Linear, Notion, Jira and Confluence connectors (only recorded HTTP).
-- Stripe (billing is being built on `build/billing`).
+- Stripe beyond test mode: webhooks are verified by signature and re-read from the API (billing tests); Checkout was opened in test mode under the CSP on 2026-11-22, but no live payment, portal session or webhook delivery from Stripe has been exercised.
 - Real-browser clickjacking and CSRF testing beyond the headers and Better Auth's origin checks.
 
 ## Residual risks
@@ -72,7 +72,7 @@ Condensed from the review and confirmed in the code on this branch:
 - In-memory MCP limits (per principal, per organization, concurrent greps) are per instance: up to 3x with 3 instances.
 - Someone can register another person's address and wait for that person to open the verification email; the email says to ignore it if they did not sign up. The account cannot accept invitations or add libraries until the address is verified.
 - The free daily budget counts a batch's bytes before embedding, so a batch that then fails still counts (it errs towards spending less).
-- The Billing page still shows usage per organization, not the per-person free pool (owned by the billing work).
+- Password reset: Better Auth's per-client-address limit on `/request-password-reset` runs only in production and was checked by reading its source; a known address waits for the send while an unknown one does not (a timing difference Better Auth also has).
 
 ## Public claims
 

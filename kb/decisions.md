@@ -20,8 +20,17 @@ Each entry: the decision, then why. Research is in `research/`. Dated 2026-11-21
 - **The minimum is the first tier of one graduated metered Stripe price:** first 30 units flat $5.00 (charged even at zero usage), then 16.666666666667 cents per weighted GB-day ($5/30 at Stripe's 12-decimal limit). One product, one meter, one price, one invoice line pair. Why: no second price or credit grant to keep in sync; verified in test mode that zero usage previews $5.00.
 - **A month in the price is 30 days.** Stripe periods are calendar months from the upgrade day (28 to 31 days); 1 GB daily costs $5.17 in a 31-day period. Each UTC day is reported once, timestamped at its close, so it is billed in the period containing that instant.
 - **Spending limit:** default $50 for a new paid organization, owner-editable, minimum $5. When the period's projected bill would pass it, growth stops like the free cap; search keeps working.
+- **Billable floor for frequent syncs** (decided 2026-11-22, launch merge): hourly libraries are billed as at least 10 MB and every-5-minutes libraries as at least 20 MB (`MIN_BILLABLE_BYTES` in `@shoko/billing`); daily libraries have no floor, and free plans sync daily so never have one. Why: a changes-only sync costs a fixed few cents per library per month whatever its size (`unit-economics.md`, "with deltas"), so tiny frequent libraries would lose money.
 
 **D6. Free-tier limits:** 100 MB total, daily sync only, 3 libraries. Per-file cap 1 MB of text; binary and vendored files skipped.
+
+**D6 details (decided 2026-11-22, security review H2 and the launch merge):**
+- **Email verification is required** before anything costs money or reaches people: an unverified account cannot add libraries, invite, create agents or keys, or accept an invitation. Sign-up does not sign in; it answers the same for new and existing addresses. Opening a password-reset link also verifies the address. Why: free-tier abuse and invitation squatting (H2, L3). Consequence: nobody can use the product without email delivery, so web refuses to start in production without an email provider.
+- **3 organizations per person** (the personal one included), on every path (dashboard and Better Auth's endpoint). Deleting one frees the slot.
+- **The free allowance is per person, pooled:** the 100 MB and 3 libraries are shared by every free organization the same person created (`organization_states.created_by_user_id`), oldest libraries first. Paid organizations are outside the pool.
+- **Manual-sync cooldowns:** "Sync now" (and a replaced token) may start a sync once an hour per library on the free plan, every 5 minutes on a paid plan; scheduled syncs are not affected.
+- **A daily free embedding budget,** global across all free accounts (`FREE_DAILY_EMBED_BYTES`, 200 MB a day to start). When it is used up, free syncs pause until 00:00 UTC with a plain message; paid syncs are never affected. Public pages describe it as a fair-use pause.
+- **At a cap a sync does not stop** (release build, kept at the merge): new and growing documents that do not fit are left out, deletions and non-growing changes are applied, the library ends `limit_reached`. The same rule holds at the free allowance, at the spending limit and after a cancel.
 
 ## Architecture
 
@@ -33,7 +42,7 @@ Each entry: the decision, then why. Research is in `research/`. Dated 2026-11-21
 
 **D10. Auth: Better Auth, self-hosted,** with its organization plugin (owner, admin, member, invitations), its OAuth provider for MCP clients (both dynamic client registration and Client ID Metadata Documents), and API keys (`shk_` prefix) for headless agents. Fallback if the OAuth provider fails against real clients: WorkOS AuthKit. Human sign-in at launch: email and password. Google and GitHub sign-in when the owner creates those OAuth apps.
 
-**D11. MCP endpoint: `POST https://mcp.stillshoko.com/mcp`, stateless Streamable HTTP, JSON responses.** The authorization server is `https://stillshoko.com`. Unauthenticated calls get 401 with `WWW-Authenticate` pointing at the protected-resource metadata. A library the caller may not read is a tool error, never a 403. Hostnames come from configuration so the same build runs on `*.run.app` URLs before the domain exists.
+**D11. MCP endpoint: `POST https://mcp.stillshoko.com/mcp`, stateless Streamable HTTP, JSON responses** (both protocol eras; `GET` and `DELETE` answer 405 with `Allow: POST`, and the server does not advertise `tools.listChanged`, so clients open no listen stream; 2026-11-22). The authorization server is `https://stillshoko.com`. Unauthenticated calls get 401 with `WWW-Authenticate` pointing at the protected-resource metadata. A library the caller may not read is a tool error, never a 403. Hostnames come from configuration so the same build runs on `*.run.app` URLs before the domain exists.
 
 **D12. Search backend: turbopuffer, one namespace per library,** named `lib_<libraryId>`. Documents are chunked; each chunk row carries path (glob-enabled and filterable), content (regex and BM25 enabled), a 512-dimension vector, title, url, chunk index, start and end line, document id, content hash, updated-at. Hybrid search is a multi-query fused with reciprocal rank. Grep re-runs the regex in the app over returned chunks to produce line numbers. Deleting a library deletes its namespace. Region: `gcp-us-central1`.
 
@@ -52,14 +61,14 @@ Each entry: the decision, then why. Research is in `research/`. Dated 2026-11-21
 **D18. Billing: Stripe, one usage meter (GB-days weighted by sync frequency), Checkout and the customer portal.** Built behind configuration so the product runs without Stripe keys (everyone is on the free tier until keys exist).
 
 **D18 details (decided 2026-11-22, billing build):**
-- **Cancel:** at the end of the period (portal setting, no proration). The organization then returns to free. Nothing is deleted. Libraries over the free limits stay searchable but do not sync: only the 3 oldest libraries may sync, and none sync while the organization holds more than 100 MB, until the owner deletes libraries or upgrades again. The partial last day of the period is not billed.
+- **Cancel:** at the end of the period (portal setting, no proration). The organization then returns to free. Nothing is deleted and everything stays searchable. Only the 3 oldest libraries of the free allowance sync; while they hold more than 100 MB their syncs apply deletions and non-growing changes but add nothing (amended at the launch merge, 2026-11-22: the billing build had stopped all syncing over 100 MB, which left documents deleted at the source in the index). The partial last day of the period is not billed.
 - **Payment failure:** the subscription goes `past_due` and Stripe retries. Libraries keep syncing for a 7-day grace period, then stop syncing (search keeps working, nothing deleted) until a payment succeeds. Usage keeps being reported meanwhile. What Stripe does after its last retry (cancel or leave unpaid) is a dashboard setting the owner chooses; either way Shoko follows the subscription's state.
 - **Webhooks are triggers, not state:** the handler re-reads the subscription from the Stripe API under a per-subscription lock, so late or out-of-order events cannot move an organization back. Idempotent by event id.
 - **Stripe Tax** is a configuration flag (`STRIPE_AUTOMATIC_TAX`), off. The owner decides registrations first (research 4.3).
 
 **D19. Domain and TLS: Cloud Run domain mappings, DNS in the Route 53 hosted zone that came with the domain** (decided 2026-11-22). `stillshoko.com` and `www` → `web`, `mcp.stillshoko.com` → `mcp`. Why: free, no extra account, and MCP responses are plain JSON so no long-lived streams need a proxy. Domain mappings are a preview feature; if they misbehave, the fallback is Cloudflare's free proxy in front of Cloud Run.
 
-**D20. Email: Resend,** behind an interface with a console-logging fallback. Without a key, invitations work by copyable link and password reset is unavailable.
+**D20. Email: Resend,** behind an interface with a console-logging fallback. The fallback is for development and for local production builds on a plain-http loopback URL only: a real deployment without `RESEND_API_KEY` does not start (amended 2026-11-22, because sign-up requires email verification). A failed send shows "We could not send the email. Try again in a minute." and is logged without the address. Password reset: a link that works once for 1 hour, signs out every session and leaves OAuth grants (connected agents) alone, except on a never-verified account, where they are disconnected.
 
 ## Brand
 

@@ -100,9 +100,9 @@ Values never pass through Terraform or its state. Each has exactly one enabled v
 | `token-encryption-key` | TOKEN_ENCRYPTION_KEY | web (encrypts pasted tokens), worker (decrypts) | generated 32 bytes (v1) |
 | `turbopuffer-api-key` | TURBOPUFFER_API_KEY | mcp, worker | owner's key (v1) |
 | `voyage-api-key` | VOYAGE_API_KEY | mcp (queries), worker (documents) | owner's key (v1) |
-| `resend-api-key` | RESEND_API_KEY | web | owner's key (v1) |
+| `resend-api-key` | RESEND_API_KEY | web (required since `build/launch`: web does not start in production without it) | owner's key (v1) |
 | `github-token` | GITHUB_TOKEN | (web, worker once it has a version) | none yet, not mounted, no reader. Owner action 10 |
-| `stripe-secret-key` | STRIPE_SECRET_KEY | (web once ready) | none, not mounted, no reader |
+| `stripe-secret-key` | STRIPE_SECRET_KEY | (web: checkout, portal; worker: usage to the meter; once it has a version and is in `optional_secrets_ready`) | none, not mounted, no reader |
 | `stripe-webhook-secret` | STRIPE_WEBHOOK_SECRET | (web once ready) | none, not mounted, no reader |
 | `worker-shared-secret` | WORKER_SHARED_SECRET | not mounted | generated (v1). Local dev and CI only: in production Cloud Run IAM consumes the Authorization header before the worker sees it, so the worker is reached only through Cloud Tasks or Scheduler OIDC |
 
@@ -114,17 +114,21 @@ Plain env (`infra/services.tf`):
 
 | Variable | web | mcp | worker |
 |---|---|---|---|
-| `EMBEDDING_PROVIDER=voyage`, `WEB_PUBLIC_URL`, `MCP_PUBLIC_URL` | yes | yes | yes |
+| `EMBEDDING_PROVIDER=voyage` | yes | yes | yes |
+| `WEB_PUBLIC_URL`, `MCP_PUBLIC_URL` | yes | yes | (`build/release` passes them; `build/launch` no longer does: the worker reads neither) |
 | `WORKER_URL`, `GCP_PROJECT_ID`, `TASKS_QUEUE=sync-jobs`, `TASKS_QUEUE_FREE=sync-jobs-free`, `TASKS_LOCATION`, `TASKS_INVOKER_SA` | yes | | yes |
 | `TURBOPUFFER_REGION=gcp-us-central1` | | yes | yes |
-| `EMAIL_FROM="Shoko <hello@stillshoko.com>"` | yes | | |
+| `TURBOPUFFER_NAMESPACE_PREFIX=lib_` (`build/launch`; production's prefix, I5; never change it while namespaces exist) | | yes | yes |
+| `EMAIL_FROM="Shoko <hello@stillshoko.com>"`, `TRUSTED_PROXY_HOPS=0` (`build/launch`, L6) | yes | | |
+| `STRIPE_PRICE_ID`, `STRIPE_PORTAL_CONFIGURATION_ID`, `STRIPE_AUTOMATIC_TAX` (`build/launch`; only when the Terraform variables are set, owner action 12) | yes | | |
+| `FREE_DAILY_EMBED_BYTES=200000000` (`build/launch`, H2) | | | yes |
 | `VOYAGE_REQUESTS_PER_MINUTE=3`, `VOYAGE_TOKENS_PER_MINUTE=10000` (Terraform `voyage_requests_per_minute` / `voyage_tokens_per_minute`; `null` removes them, owner action 11) | | | yes |
 
 The images set `NODE_ENV=production`, `PORT=8080` and `SHOKO_SERVICE` (web, mcp, worker). mcp embeds one short query per semantic or hybrid search and does not pace itself; while a sync is embedding under the 3-requests-a-minute cap, a query can get a 429, and hybrid then falls back to keyword with a note.
 
 ### Per-service configuration (since 2026-11-22)
 
-`packages/config` validates per service (`SHOKO_SERVICE`, set by each image): web needs `BETTER_AUTH_SECRET`, `TOKEN_ENCRYPTION_KEY` and a way to reach the worker; mcp needs `API_KEY_PEPPER` (or the auth secret to derive it) and the embedding key; the worker needs `TOKEN_ENCRYPTION_KEY`, the embedding key and Cloud Tasks. Reading a value a service was not given throws a `ConfigError` naming it. Without `SHOKO_SERVICE` (local development, scripts) everything is required. So mcp no longer holds the token-encryption key or the auth secret, web no longer holds the Voyage key, and the worker no longer holds the auth secret or Stripe.
+`packages/config` declares every variable each service reads (`SERVICE_ENV`, since `build/launch`) and, with `SHOKO_SERVICE` set by each image, ignores the rest, so a service behaves locally as in production; `packages/config/test/service-env.test.ts` parses `infra/services.tf` and fails if a service is given a variable it does not declare or cannot start with what it gets. It validates per service: web needs `RESEND_API_KEY` in production (since `build/launch`),  `BETTER_AUTH_SECRET`, `TOKEN_ENCRYPTION_KEY` and a way to reach the worker; mcp needs `API_KEY_PEPPER` (or the auth secret to derive it) and the embedding key; the worker needs `TOKEN_ENCRYPTION_KEY`, the embedding key and Cloud Tasks. Reading a value a service was not given throws a `ConfigError` naming it. Without `SHOKO_SERVICE` (local development, scripts) everything is required. So mcp no longer holds the token-encryption key or the auth secret, web no longer holds the Voyage key, and the worker no longer holds the auth secret or Stripe.
 
 ## Public URLs, issuer and audience
 
@@ -346,8 +350,8 @@ gcloud projects delete stillshoko      # removes everything, including the state
 
 ## Known issues and loose ends
 
-- **MCP listen streams hit the 60 s request timeout.** Claude Code opens a long-lived SSE request on `POST /mcp` (the MCP SDK serves `subscriptions/listen` over SSE even in JSON mode); Cloud Run cuts it at mcp's 60 s timeout and logs "Truncated response body". Tool calls are unaffected (seen 2026-11-22), but each open stream keeps an instance busy for up to 60 s. Decide whether the stateless server should refuse listen streams (405) instead.
-- **Password reset is half built.** The API sends the email (Resend, production link), but there is no "forgot password" page to request it and no page that takes the token from the link and sets a new password (`/reset-password` is 404; the link lands on `/sign-in?token=…`, which ignores it).
+- **MCP listen streams** (fixed on `build/launch`, not deployed). Claude Code (2026-07-28 protocol) opened a long-lived `POST subscriptions/listen` SSE stream because the MCP SDK advertises `tools.listChanged` by default, and Cloud Run cut it at 60 s ("Truncated response body"). The server now advertises `tools.listChanged: false`, so clients open no listen stream; one that asks anyway gets the acknowledgement and completion at once. `GET` and `DELETE /mcp` answer `405 Allow: POST` before auth, every POST answers plain JSON in both protocol eras, and the request log carries `mcpMethod` to spot any future streaming method. Verified locally with Claude Code 2.1.330; confirm the warnings are gone after the deploy.
+- **Password reset** is built on `build/launch` (`/forgot-password`, `/reset-password?token=…`), not deployed: production still has only the API.
 - **Database region.** Neon is in AWS us-east-2, Cloud Run in GCP us-central1, so every query crosses providers and roughly 1,000 km. Fine for the foundation; measure again when search traffic exists.
 - **GitHub deploy workflow never run** (needs the file on the default branch).
 - **Revocation is Shoko's code** (`packages/auth/src/revocation.ts`) in front of Better Auth's endpoint: re-check it, and whether Better Auth fixed its own, when upgrading Better Auth.
