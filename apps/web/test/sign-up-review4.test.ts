@@ -287,7 +287,8 @@ describe("R5: opening a link creates nothing", () => {
     });
     expect(late.status).toBe(400);
     expect(((await late.json()) as { code: string }).code).toBe("ALREADY_VERIFIED");
-    expect(page.pathname).toBe("/");
+    // Verification links only ever lead to the dashboard or an invitation (review 5).
+    expect(page.pathname).toBe("/app");
     expect(await signInStatus(owner, OWNER_PASSWORD)).toBe(200);
   });
 
@@ -417,5 +418,6 @@ describe("R3: odd inputs answer alike for every address state", () => {
         expect(new Set(answers).size, `${name} variant ${v}: ${answers.join(" | ")}`).toBe(1);
       }
     }
-  });
+    // About 90 requests: well over the 30 s default on a slow runner (review 5).
+  }, 120_000);
 });

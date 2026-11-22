@@ -1,6 +1,11 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
-import { consumeCounter, peekCounter } from "@shoko/db/counters";
+import {
+  consumeCounter,
+  peekCounter,
+  refundCounter,
+  type ConsumeOptions,
+} from "@shoko/db/counters";
 import { rateLimitKeyForIp } from "./client-ip";
 import { invitationBackoffKey } from "./email-delivery";
 
@@ -8,6 +13,24 @@ import { invitationBackoffKey } from "./email-delivery";
  * Abuse limits around accounts (security reviews H2, N5, N6), counted in Postgres so every
  * instance shares them (@shoko/db/counters).
  */
+
+/**
+ * What one request took from the counters (review 5, A). If Better Auth then refuses the
+ * request, `refundAll` gives it back, so a refused request never spends a budget or a slot.
+ */
+export type CounterLedger = Array<{ key: string; windowMs: number; resetAt: Date }>;
+
+async function take(db: Database, o: ConsumeOptions, ledger?: CounterLedger) {
+  const result = await consumeCounter(db, o);
+  if (result.allowed && ledger)
+    ledger.push({ key: o.key, windowMs: o.windowMs, resetAt: result.resetAt });
+  return result;
+}
+
+/** Give back everything in `ledger` (and empty it). */
+export async function refundAll(db: Database, ledger: CounterLedger): Promise<void> {
+  for (const entry of ledger.splice(0)) await refundCounter(db, entry);
+}
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -39,23 +62,26 @@ export const EMAILS_PER_ADDRESS_PER_REQUESTER_PER_HOUR = 2;
 async function takeAddressBudget(
   db: Database,
   kind: string,
-  email: string,
+  address: string,
   ip: string | null,
   max: number,
+  ledger?: CounterLedger,
 ): Promise<boolean> {
-  // Lower-cased only, as Better Auth matches addresses; a padded address is another key (and
-  // one Better Auth refuses as invalid anyway).
-  const address = email.toLowerCase();
+  // `address` is an `addressKey` (address.ts): valid for Better Auth, ASCII, lower-cased.
   const requester = rateLimitKeyForIp(ip);
   if (requester) {
-    const share = await consumeCounter(db, {
-      key: `${kind}:${address}:from:${requester}`,
-      windowMs: HOUR,
-      max: EMAILS_PER_ADDRESS_PER_REQUESTER_PER_HOUR,
-    });
+    const share = await take(
+      db,
+      {
+        key: `${kind}:${address}:from:${requester}`,
+        windowMs: HOUR,
+        max: EMAILS_PER_ADDRESS_PER_REQUESTER_PER_HOUR,
+      },
+      ledger,
+    );
     if (!share.allowed) return false;
   }
-  return (await consumeCounter(db, { key: `${kind}:${address}`, windowMs: HOUR, max })).allowed;
+  return (await take(db, { key: `${kind}:${address}`, windowMs: HOUR, max }, ledger)).allowed;
 }
 
 /**
@@ -65,19 +91,35 @@ async function takeAddressBudget(
  */
 export async function underSignUpEmailLimit(
   db: Database,
-  email: string,
+  address: string,
   ip: string | null = null,
+  ledger?: CounterLedger,
 ): Promise<boolean> {
-  return takeAddressBudget(db, "signup-email", email, ip, SIGN_UP_EMAILS_PER_ADDRESS_PER_HOUR);
+  return takeAddressBudget(
+    db,
+    "signup-email",
+    address,
+    ip,
+    SIGN_UP_EMAILS_PER_ADDRESS_PER_HOUR,
+    ledger,
+  );
 }
 
 /** The address's resend budget. */
 export async function underResendLimit(
   db: Database,
-  email: string,
+  address: string,
   ip: string | null = null,
+  ledger?: CounterLedger,
 ): Promise<boolean> {
-  return takeAddressBudget(db, "resend-email", email, ip, RESEND_EMAILS_PER_ADDRESS_PER_HOUR);
+  return takeAddressBudget(
+    db,
+    "resend-email",
+    address,
+    ip,
+    RESEND_EMAILS_PER_ADDRESS_PER_HOUR,
+    ledger,
+  );
 }
 
 /**
@@ -87,10 +129,18 @@ export async function underResendLimit(
  */
 export async function underResetLimit(
   db: Database,
-  email: string,
+  address: string,
   ip: string | null = null,
+  ledger?: CounterLedger,
 ): Promise<boolean> {
-  return takeAddressBudget(db, "reset-email", email, ip, RESET_REQUESTS_PER_ADDRESS_PER_HOUR);
+  return takeAddressBudget(
+    db,
+    "reset-email",
+    address,
+    ip,
+    RESET_REQUESTS_PER_ADDRESS_PER_HOUR,
+    ledger,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -124,6 +174,8 @@ export interface SignUpAttempt {
   createsAccount: boolean;
   /** Called (at most every 10 minutes) when the brake is on; the caller logs an alert. */
   onBrake?: (state: { perHour: number }) => void;
+  /** Records what was taken, so a request refused later can give it back. */
+  ledger?: CounterLedger;
 }
 
 /**
@@ -140,19 +192,23 @@ export async function signUpRefusal(db: Database, attempt: SignUpAttempt): Promi
   const braked = global.count >= SIGNUPS_PER_HOUR;
   const key = rateLimitKeyForIp(attempt.ip);
   if (key) {
-    const perIp = await consumeCounter(db, {
-      key: `signup-ip:${key}`,
-      windowMs: HOUR,
-      max: braked ? SIGNUPS_PER_IP_PER_HOUR_BRAKED : SIGNUPS_PER_IP_PER_HOUR,
-    });
+    const perIp = await take(
+      db,
+      {
+        key: `signup-ip:${key}`,
+        windowMs: HOUR,
+        max: braked ? SIGNUPS_PER_IP_PER_HOUR_BRAKED : SIGNUPS_PER_IP_PER_HOUR,
+      },
+      attempt.ledger,
+    );
     if (!perIp.allowed) return TOO_MANY_SIGNUPS_FROM_NETWORK;
   }
   if (attempt.createsAccount) {
-    const taken = await consumeCounter(db, {
-      key: GLOBAL_KEY,
-      windowMs: HOUR,
-      max: SIGNUPS_PER_HOUR,
-    });
+    const taken = await take(
+      db,
+      { key: GLOBAL_KEY, windowMs: HOUR, max: SIGNUPS_PER_HOUR },
+      attempt.ledger,
+    );
     if (!taken.allowed && attempt.onBrake) {
       const alert = await consumeCounter(db, {
         key: "signup-brake-alert",

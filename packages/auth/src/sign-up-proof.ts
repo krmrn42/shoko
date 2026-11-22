@@ -98,6 +98,41 @@ export async function storeSignUpProof(
   return true;
 }
 
+/**
+ * Bind the secret of the sign-up that CREATED `userId` (review 5, B). Under the address lock,
+ * and only if nothing has happened since the creation: the account is unverified, has no
+ * proof yet, and its credential still holds exactly the hash this sign-up created. A
+ * re-claim that landed in between (it binds its own proof) wins, and nothing is stored, so
+ * the creator's browser never gets bound to someone else's password.
+ */
+export async function storeCreatorProof(
+  db: Database,
+  proof: { userId: string; email: string; passwordHash: string; secret: string },
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await lockAddress(tx, proof.email);
+    const { rows } = await tx.execute<{ verified: boolean }>(
+      sql`SELECT email_verified AS verified FROM ${schema.users} WHERE id = ${proof.userId} FOR UPDATE`,
+    );
+    if (!rows[0] || rows[0].verified) return false;
+    const [existing] = await tx
+      .select({ userId: schema.signUpProofs.userId })
+      .from(schema.signUpProofs)
+      .where(eq(schema.signUpProofs.userId, proof.userId))
+      .limit(1);
+    if (existing) return false;
+    const credential = await credentialOf(tx, proof.userId);
+    if (!credential || credential.digest !== hash(proof.passwordHash)) return false;
+    await tx.insert(schema.signUpProofs).values({
+      userId: proof.userId,
+      accountId: credential.id,
+      secretHash: hash(proof.secret),
+      credentialDigest: credential.digest,
+    });
+    return true;
+  });
+}
+
 /** The value of cookie `name` in a Cookie header, or null. */
 export function readCookie(header: string | null | undefined, name: string): string | null {
   if (!header) return null;

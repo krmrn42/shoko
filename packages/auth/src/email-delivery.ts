@@ -4,6 +4,7 @@ import type { Logger } from "@shoko/config/logger";
 import type { Database } from "@shoko/db";
 import { consumeCounter, peekCounter } from "@shoko/db/counters";
 import { EmailSendError, type EmailMessage } from "./email";
+import type { CounterLedger } from "./limits";
 
 /**
  * What happens when an email does not go out (Gap C), and how email capacity is shared
@@ -105,8 +106,12 @@ interface RequestState {
   signUpEmailAllowed?: boolean;
   /** The user a sign-up created (Better Auth's database hook). */
   createdUserId?: string;
-  /** The never-verified user a sign-up re-claimed (R1). */
-  reclaimedUserId?: string;
+  /** A sign-up for a never-verified address: re-claimed once Better Auth accepts it (R1). */
+  pendingReclaim?: { userId: string; name: string; password: string };
+  /** The sign-up's address, as `addressKey` gives it. */
+  signUpEmail?: string;
+  /** Counters this request took (limits.ts); given back if the request is refused. */
+  ledger?: CounterLedger;
   /** The secret the sign-up hands its browser (and binds to the account). */
   signUpSecret?: string;
   /** The request reached the sign-up endpoint (its answer gets the timing floor). */
@@ -120,6 +125,15 @@ const requestState = new AsyncLocalStorage<RequestState>();
 /** Run `fn` with its own email state, unless it already runs inside one. */
 export function withEmailState<T>(fn: () => T): T {
   if (requestState.getStore()) return fn();
+  return requestState.run({ emailFailed: false, agentsDisconnected: false }, fn);
+}
+
+/**
+ * Run `fn` with a new email state, even inside another one: each HTTP request handled by
+ * `auth.handler` is its own request (review 5: a request started while another was in
+ * flight, in the same async context, must not share its sign-up secret or re-claim).
+ */
+export function withNewEmailState<T>(fn: () => T): T {
   return requestState.run({ emailFailed: false, agentsDisconnected: false }, fn);
 }
 

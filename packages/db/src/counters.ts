@@ -57,6 +57,21 @@ export async function consumeCounter(db: Executor, o: ConsumeOptions): Promise<C
   return { allowed: false, count: current.count, resetAt: current.resetAt };
 }
 
+/**
+ * Give back `amount` taken by a `consumeCounter` call, if its window is still the current one
+ * (`resetAt` from that call identifies the window). Used when the request that took it was
+ * refused afterwards, so it must not have spent anything (review 5, A).
+ */
+export async function refundCounter(
+  db: Executor,
+  o: { key: string; windowMs: number; resetAt: Date; amount?: number },
+): Promise<void> {
+  const windowStart = new Date(o.resetAt.getTime() - o.windowMs);
+  await db.execute(sql`
+    UPDATE counters SET count = GREATEST(count - ${o.amount ?? 1}::bigint, 0)
+     WHERE key = ${o.key} AND window_start = ${windowStart.toISOString()}::timestamptz`);
+}
+
 /** The current window's count without changing it. */
 export async function peekCounter(
   db: Executor,

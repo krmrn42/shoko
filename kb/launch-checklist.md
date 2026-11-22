@@ -34,4 +34,19 @@ flowchart TD
 | 11 | Stripe go-live (owner actions 6 and 12) | owner-actions.md, "Stripe go-live": charges enabled, `pnpm stripe:setup --live` against the final URL, two secret versions, `optional_secrets_ready`, price and portal ids, deploy | Paid plans | Billing shows Upgrade; a real card upgrade on a throwaway organization reaches "You are on the paid plan"; the webhook shows 200 in Stripe; cancel it afterwards |
 | 12 | First listings | kb/research/go-to-market.md, "Directories": Official MCP Registry first (`mcp-publisher`, name `com.stillshoko/shoko`, verified by a DNS TXT record), then the Anthropic Connectors Directory (claude.ai/directory/manage), then Smithery, mcp.so and the awesome lists | Discovery | The registry lists `com.stillshoko/shoko`; the Anthropic submission is accepted for review |
 
+Before announcing, also run this read-only check against production (security reviews 4 and 5). A sign-up for a never-verified address re-claims that account in place, except an account from before email verification existed that holds a library or a membership in someone else's organization: those are left alone and answered as existing addresses, so their address cannot be taken over, nor used by its real owner until they reset the password. The query should return no rows; if it does, decide per account (delete it, or ask the owner to reset):
+
+```sql
+SELECT u.id, u.created_at,
+       count(DISTINCT l.id) AS libraries,
+       count(DISTINCT m2.id) AS other_members
+  FROM users u
+  LEFT JOIN members m ON m.user_id = u.id
+  LEFT JOIN libraries l ON l.organization_id = m.organization_id AND l.deletion_requested_at IS NULL
+  LEFT JOIN members m2 ON m2.organization_id = m.organization_id AND m2.user_id <> u.id
+ WHERE u.email_verified = false
+ GROUP BY u.id, u.created_at
+HAVING count(DISTINCT l.id) > 0 OR count(DISTINCT m2.id) > 0;
+```
+
 Not a step but worth doing once before announcing: check the turbopuffer plan on its dashboard (owner action 2), since it is most of the monthly cost (kb/spend.md).

@@ -42,7 +42,7 @@ export async function findAccountByEmail(
   const rows = await db
     .select({ id: schema.users.id, emailVerified: schema.users.emailVerified })
     .from(schema.users)
-    .where(eq(schema.users.email, email.trim().toLowerCase()))
+    .where(eq(schema.users.email, email.toLowerCase()))
     .limit(1);
   return rows[0] ?? null;
 }
@@ -100,9 +100,11 @@ export async function reclaimNeverVerifiedAccount(
       .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.providerId, "credential")))
       .returning({ id: schema.accounts.id });
     if (credential.length === 0) return null;
+    // Every user column a claimant chose or that dates the claim starts afresh (review 5):
+    // name, image, and created_at (which the free plan's reserve reads as account age).
     await tx
       .update(schema.users)
-      .set({ name: input.name, updatedAt: now })
+      .set({ name: input.name, image: null, createdAt: now, updatedAt: now })
       .where(eq(schema.users.id, userId));
     if (created.length > 0) {
       await tx
@@ -135,8 +137,8 @@ export async function forgetResetTokens(tx: Pick<Database, "delete">, userId: st
 
 /**
  * Verification by link (R4): under the address lock, verify `userId` only if `secret` is
- * the proof of its current password, and only if it is still unverified. Returns false when
- * the proof does not match (the caller sends the person to choose a password). Better Auth
+ * the proof of its current password, and only if it is still unverified. Returns false
+ * otherwise (the caller sends the person to choose a password). Better Auth
  * marks the address verified again afterwards, which changes nothing.
  */
 export async function verifyWithProof(
@@ -148,8 +150,9 @@ export async function verifyWithProof(
     const { rows } = await tx.execute<{ verified: boolean }>(
       sql`SELECT email_verified AS verified FROM ${schema.users} WHERE id = ${input.userId} FOR UPDATE`,
     );
-    if (!rows[0]) return false;
-    if (rows[0].verified) return true;
+    // Already verified (a race with another verification): no session without a proof
+    // (review 5); the person is sent to the password page, which says so.
+    if (!rows[0] || rows[0].verified) return false;
     if (!(await signUpProofMatches(tx, input.userId, input.secret))) return false;
     await tx
       .update(schema.users)
