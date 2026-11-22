@@ -59,12 +59,7 @@ export interface DeltaSince {
   lastSyncStartedAt: Date;
 }
 
-/**
- * How far before `DeltaSince.lastSyncStartedAt` a time-based delta starts: covers clock skew
- * between the worker and the source, minute-granular filters (JQL, CQL) and search indexes
- * that lag a few minutes behind edits (Notion, Confluence).
- */
-export const DELTA_OVERLAP_MS = 10 * 60_000;
+export { DELTA_OVERLAP_MS } from "./util";
 
 /** One page of a delta. */
 export interface ChangesPage {

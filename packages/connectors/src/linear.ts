@@ -1,19 +1,32 @@
 import { ConnectorError } from "./errors";
 import { HttpClient, readJson, unexpectedStatus, type HttpDeps } from "./http";
 import type {
+  ChangesPage,
   Connector,
   ConnectorContext,
   FetchResult,
   SourceDocument,
   SourceDocumentRef,
 } from "./index";
-import { chunks, keyList, metadataHeader, pathSegment, requireCredential } from "./util";
+import {
+  DELTA_OVERLAP_MS,
+  chunks,
+  keyList,
+  metadataHeader,
+  pathSegment,
+  requireCredential,
+} from "./util";
 
 /**
  * Linear (D4) over GraphQL with a personal API key. Lists issues, then projects, then
  * documents (light fields only, 250 per page), and fetches changed ones in batches of 50
  * with `id: { in: [...] }`. `teamKeys` narrows all three. An issue's first 50 comments come
  * with the batch; more are paged from `issue.comments` up to MAX_COMMENTS.
+ *
+ * Delta (D14a): one request asks issues, projects and documents updated since the last
+ * sync (minus DELTA_OVERLAP_MS), newest first, archived included; archived or trashed
+ * items, and issues moved to a team outside `teamKeys`, come back as removals. Permanently
+ * deleted items and lost access are left to the daily full sync.
  *
  * Paths: `ENG/ENG-123.md`, `projects/<name>-<slugId>.md`, `docs/<title>-<slugId>.md`.
  * `sourceId` is `issue:<uuid>` / `project:<uuid>` / `document:<uuid>`; `version` is
@@ -35,6 +48,11 @@ const PHASES: Phase[] = ["issues", "projects", "documents"];
 interface LinearCursor extends Record<string, unknown> {
   phase: Phase;
   after: string | null;
+}
+
+/** Delta paging: the phases still to read, each with its page cursor. */
+interface LinearDeltaCursor extends Record<string, unknown> {
+  pending: Array<{ phase: Phase; after: string | null }>;
 }
 
 interface Connection<T> {
@@ -109,6 +127,18 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
       else filter.or = [{ team: { key: { in: keys } } }, { project: { accessibleTeams: teams } }];
     }
     return Object.keys(filter).length ? filter : null;
+  }
+
+  /**
+   * Delta filter: updated at or after `after`. Issues also match on `archivedAt` (archive
+   * and trash set it; whether they move `updatedAt` is not documented), and are asked for in
+   * every team so an issue moved out of the library's teams can be removed.
+   */
+  function changesFilter(phase: Phase, keys: string[], after: string) {
+    if (phase === "issues") {
+      return { or: [{ updatedAt: { gte: after } }, { archivedAt: { gte: after } }] };
+    }
+    return { ...filterFor(phase, keys), updatedAt: { gte: after } };
   }
 
   const LIST_FIELDS: Record<Phase, string> = {
@@ -326,6 +356,69 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
         next = following ? { phase: following, after: null } : null;
       }
       return { documents, cursor: next };
+    },
+
+    async listChanges(ctx, since, cursor): Promise<ChangesPage> {
+      const keys = teamKeys(ctx);
+      const after = new Date(since.lastSyncStartedAt.getTime() - DELTA_OVERLAP_MS).toISOString();
+      const state = (cursor as LinearDeltaCursor | null) ?? {
+        pending: PHASES.map((phase) => ({ phase, after: null })),
+      };
+      // The first page asks all three phases in one request, so an empty delta is one call;
+      // a phase with more pages continues alone.
+      const ask = cursor === null ? state.pending : state.pending.slice(0, 1);
+      const parts = ask.map(
+        ({ phase }, i) =>
+          `p${i}: ${phase}(first: $first, after: $a${i}, filter: $f${i}, includeArchived: true, orderBy: updatedAt) {
+            nodes { ${LIST_FIELDS[phase]} archivedAt${phase === "issues" ? " trashed" : ""} }
+            pageInfo { hasNextPage endCursor }
+          }`,
+      );
+      const vars = ask
+        .map(({ phase }, i) => `$f${i}: ${FILTER_TYPE[phase]}, $a${i}: String`)
+        .join(", ");
+      const variables: Record<string, unknown> = { first: LIST_PAGE };
+      ask.forEach(({ phase, after: page }, i) => {
+        variables[`f${i}`] = changesFilter(phase, keys, after);
+        variables[`a${i}`] = page;
+      });
+      const data = await gql<Record<string, Connection<Node>>>(
+        ctx,
+        `query Changes($first: Int!, ${vars}) { ${parts.join("\n")} }`,
+        variables,
+      );
+      const upserts = new Map<string, SourceDocumentRef>();
+      const deletes = new Set<string>();
+      const more: LinearDeltaCursor["pending"] = [];
+      ask.forEach(({ phase }, i) => {
+        const conn = data[`p${i}`];
+        if (!conn) return;
+        for (const n of conn.nodes) {
+          const ref = toRef(phase, n);
+          const team = (n.team as { key?: string } | null)?.key?.toUpperCase() ?? "";
+          // Archived or trashed (Linear's delete), or an issue moved to a team outside the
+          // library: gone from the library.
+          const outOfScope = phase === "issues" && keys.length > 0 && !keys.includes(team);
+          if (n.archivedAt || n.trashed || outOfScope) {
+            deletes.add(ref.sourceId);
+            upserts.delete(ref.sourceId);
+          } else if (!deletes.has(ref.sourceId)) {
+            upserts.set(ref.sourceId, ref);
+          }
+        }
+        if (conn.pageInfo.hasNextPage && conn.pageInfo.endCursor) {
+          more.push({ phase, after: conn.pageInfo.endCursor });
+        }
+      });
+      const pending = [...more, ...state.pending.slice(ask.length)];
+      return {
+        upserts: [...upserts.values()],
+        deletes: [...deletes],
+        cursor: pending.length ? ({ pending } satisfies LinearDeltaCursor) : null,
+        // Archive and trash are reported (issues by `archivedAt`, projects and documents
+        // when archiving moves `updatedAt`); permanent deletion and lost access are not.
+        complete: false,
+      };
     },
 
     async fetch(ctx, ref) {
