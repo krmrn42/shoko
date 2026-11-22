@@ -49,3 +49,5 @@ export interface Connector {
   list(ctx: ConnectorContext, cursor: Record<string, unknown> | null): Promise<ListPage>;
   fetch(ctx: ConnectorContext, ref: SourceDocumentRef): Promise<SourceDocument | null>;
 }
+
+export * from "./sources";

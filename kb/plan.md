@@ -1,14 +1,14 @@
 # Plan
 
-Overall status: **NOT COMPLETE** — research finished, build starting.
+Overall status: **NOT COMPLETE** — foundation and cloud bootstrap done; feature builds running.
 
 Labels: ✅ Done, 🚧 In progress, ❌ Not started.
 
 | # | Phase | Status | Notes |
 |---|---|---|---|
 | 0 | Research and decisions | ✅ Done | `research/`, `decisions.md` |
-| 1 | Foundation: monorepo, config, database schema, auth with orgs, design system, local dev, CI | ❌ Not started | Everything else builds on this |
-| 2 | Cloud bootstrap: GCP project, Terraform state, registry, service accounts, deploy identity, budget alert | ❌ Not started | Independent of phase 1 |
+| 1 | Foundation: monorepo, config, database schema, auth with orgs, design system, local dev, CI | ✅ Done | PR #3. Verified locally: sign-up, orgs, OAuth flow, `list_libraries` over MCP, access tests |
+| 2 | Cloud bootstrap: GCP project, Terraform state, registry, service accounts, deploy identity, budget alert | ✅ Done | PR #2. Project `stillshoko`. Cloud Run services written but not created |
 | 3a | Search and ingestion: turbopuffer layer, chunking, embeddings, connectors, worker | ❌ Not started | After 1 |
 | 3b | MCP service: token and key verification, tools, OAuth metadata, client connect test | ❌ Not started | After 1; tools wired after 3a |
 | 3c | Dashboard: libraries, members, groups, agent identities, connect page | ❌ Not started | After 1 |

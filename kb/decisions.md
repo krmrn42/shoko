@@ -30,7 +30,7 @@ Each entry: the decision, then why. Research is in `research/`. Dated 2026-11-21
 
 **D12. Search backend: turbopuffer, one namespace per library,** named `lib_<libraryId>`. Documents are chunked; each chunk row carries path (glob-enabled and filterable), content (regex and BM25 enabled), a 512-dimension vector, title, url, chunk index, start and end line, document id, content hash, updated-at. Hybrid search is a multi-query fused with reciprocal rank. Grep re-runs the regex in the app over returned chunks to produce line numbers. Deleting a library deletes its namespace. Region: `gcp-us-central1`.
 
-**D13. Embeddings behind one interface, 512 dimensions.** Providers: Voyage `voyage-4-lite` (preferred, about $5.50 per GB), Vertex `gemini-embedding-001` (works with existing GCP credentials, about 7x the price), and a deterministic fake for tests. The provider is chosen by configuration and recorded per library, because switching means re-embedding.
+**D13. Embeddings behind one interface, 512 dimensions.** Production uses Voyage `voyage-4-lite` (key available since 2026-11-22). Providers: Voyage `voyage-4-lite` (about $5.50 per GB), Vertex `gemini-embedding-001` (works with existing GCP credentials, about 7x the price), and a deterministic fake for tests. The provider is chosen by configuration and recorded per library, because switching means re-embedding.
 
 **D14. Ingestion: Cloud Tasks pushes to the private `worker` service.** Work is cut into resumable slices under 20 minutes with a cursor saved in Postgres. One Cloud Scheduler tick every 5 minutes enqueues libraries that are due. Locally, the web app calls the worker directly over HTTP. Every sync does a full id-diff so deletions are caught.
 
@@ -42,7 +42,7 @@ Each entry: the decision, then why. Research is in `research/`. Dated 2026-11-21
 
 **D18. Billing: Stripe, one usage meter (GB-days weighted by sync frequency), Checkout and the customer portal.** Built behind configuration so the product runs without Stripe keys (everyone is on the free tier until keys exist).
 
-**D19. Domain and TLS: open.** Options are Cloudflare free proxy in front of Cloud Run, or Cloud Run domain mappings. Decided when the domain is bought. Until then the product runs on `*.run.app` URLs.
+**D19. Domain and TLS: Cloud Run domain mappings, DNS in the Route 53 hosted zone that came with the domain** (decided 2026-11-22). `stillshoko.com` and `www` → `web`, `mcp.stillshoko.com` → `mcp`. Why: free, no extra account, and MCP responses are plain JSON so no long-lived streams need a proxy. Domain mappings are a preview feature; if they misbehave, the fallback is Cloudflare's free proxy in front of Cloud Run.
 
 **D20. Email: Resend,** behind an interface with a console-logging fallback. Without a key, invitations work by copyable link and password reset is unavailable.
 

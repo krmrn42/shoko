@@ -49,3 +49,5 @@ export function createFakeEmbedder(dimensions = EMBEDDING_DIMENSIONS): Embedder 
     },
   };
 }
+
+export * from "./library-index";
