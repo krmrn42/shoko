@@ -69,7 +69,7 @@ variable "mcp_public_url" {
 variable "optional_secrets_ready" {
   description = "Optional secret ids that have an enabled version and are mounted. Cloud Run fails to deploy a reference to a secret with no version."
   type        = set(string)
-  default     = ["turbopuffer-api-key", "voyage-api-key", "resend-api-key"]
+  default     = ["turbopuffer-api-key", "voyage-api-key"]
 }
 
 variable "embedding_provider" {
@@ -81,6 +81,42 @@ variable "embedding_provider" {
 variable "turbopuffer_region" {
   type    = string
   default = "gcp-us-central1"
+}
+
+variable "turbopuffer_namespace_prefix" {
+  description = "Prefix of every library namespace (I5). Production is lib_; changing it orphans every existing namespace."
+  type        = string
+  default     = "lib_"
+}
+
+variable "trusted_proxy_hops" {
+  description = "TRUSTED_PROXY_HOPS on web (L6): proxies that append to X-Forwarded-For after Google's front end. 0 while Cloud Run is reached directly; 1 behind one load balancer or Cloudflare."
+  type        = number
+  default     = 0
+}
+
+variable "free_daily_embed_bytes" {
+  description = "FREE_DAILY_EMBED_BYTES on the worker (H2): bytes all free-plan libraries together may embed per UTC day before free syncs pause until midnight. Decimal bytes."
+  type        = number
+  default     = 200000000
+}
+
+variable "stripe_price_id" {
+  description = "STRIPE_PRICE_ID on web, from `pnpm stripe:setup` (kb/owner-actions.md). Empty = not set. Billing turns on only when the price, stripe-secret-key and stripe-webhook-secret are all present."
+  type        = string
+  default     = ""
+}
+
+variable "stripe_portal_configuration_id" {
+  description = "STRIPE_PORTAL_CONFIGURATION_ID on web, from `pnpm stripe:setup`. Empty = Stripe's default portal configuration."
+  type        = string
+  default     = ""
+}
+
+variable "stripe_automatic_tax" {
+  description = "STRIPE_AUTOMATIC_TAX on web: Stripe Tax in Checkout. Off until the owner has registered for tax (D18)."
+  type        = bool
+  default     = false
 }
 
 variable "email_from" {

@@ -179,25 +179,138 @@ const envObject = z.object({
   EDGE_SECRET: optionalString,
 });
 
+/** Read by every service. */
+const COMMON_ENV = [
+  "NODE_ENV",
+  "SHOKO_SERVICE",
+  "LOG_LEVEL",
+  "DATABASE_URL",
+  "DATABASE_POOL_MAX",
+] as const;
+
+/**
+ * Every variable each service reads, and nothing else. With a service set (each image sets
+ * `SHOKO_SERVICE`), variables outside its list are ignored, so a service behaves locally
+ * exactly as it does in production, where infra/services.tf mounts only these. Without a
+ * service (local development, scripts, tests) every variable is read.
+ *
+ * STRIPE_PUBLISHABLE_KEY belongs to no service: Checkout and the portal are redirects, so
+ * only the setup script (`pnpm stripe:setup`) reads it.
+ */
+export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObject>)[]> = {
+  web: [
+    ...COMMON_ENV,
+    "WEB_PUBLIC_URL",
+    "MCP_PUBLIC_URL",
+    "TRUSTED_PROXY_HOPS",
+    "BETTER_AUTH_SECRET",
+    "API_KEY_PEPPER",
+    // Recorded on each new library (D13); web never calls the provider.
+    "EMBEDDING_PROVIDER",
+    "VOYAGE_MODEL",
+    "VERTEX_MODEL",
+    "TOKEN_ENCRYPTION_KEY",
+    "TOKEN_ENCRYPTION_KEY_ID",
+    "WORKER_URL",
+    "WORKER_SHARED_SECRET",
+    "GCP_PROJECT_ID",
+    "TASKS_LOCATION",
+    "TASKS_QUEUE",
+    "TASKS_QUEUE_FREE",
+    "TASKS_INVOKER_SA",
+    "GITHUB_TOKEN",
+    "RESEND_API_KEY",
+    "EMAIL_FROM",
+    "STRIPE_SECRET_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+    "STRIPE_PRICE_ID",
+    "STRIPE_METER_EVENT_NAME",
+    "STRIPE_PORTAL_CONFIGURATION_ID",
+    "STRIPE_AUTOMATIC_TAX",
+  ],
+  mcp: [
+    ...COMMON_ENV,
+    "WEB_PUBLIC_URL",
+    "MCP_PUBLIC_URL",
+    "MCP_ALLOWED_ORIGINS",
+    "API_KEY_PEPPER",
+    "TURBOPUFFER_API_KEY",
+    "TURBOPUFFER_REGION",
+    "TURBOPUFFER_NAMESPACE_PREFIX",
+    "EMBEDDING_PROVIDER",
+    "VOYAGE_API_KEY",
+    "VOYAGE_MODEL",
+    "VERTEX_PROJECT",
+    "VERTEX_LOCATION",
+    "VERTEX_MODEL",
+    "EDGE_SECRET",
+  ],
+  worker: [
+    ...COMMON_ENV,
+    "TURBOPUFFER_API_KEY",
+    "TURBOPUFFER_REGION",
+    "TURBOPUFFER_NAMESPACE_PREFIX",
+    "EMBEDDING_PROVIDER",
+    "VOYAGE_API_KEY",
+    "VOYAGE_MODEL",
+    "VOYAGE_REQUESTS_PER_MINUTE",
+    "VOYAGE_TOKENS_PER_MINUTE",
+    "VERTEX_PROJECT",
+    "VERTEX_LOCATION",
+    "VERTEX_MODEL",
+    "TOKEN_ENCRYPTION_KEY",
+    "TOKEN_ENCRYPTION_KEY_ID",
+    "WORKER_URL",
+    "WORKER_SHARED_SECRET",
+    "WORKER_OIDC_AUDIENCE",
+    "GCP_PROJECT_ID",
+    "TASKS_LOCATION",
+    "TASKS_QUEUE",
+    "TASKS_QUEUE_FREE",
+    "TASKS_INVOKER_SA",
+    "FREE_DAILY_EMBED_BYTES",
+    "SYNC_SLICE_SECONDS",
+    "GITHUB_TOKEN",
+    // Daily usage to the Stripe meter (D18).
+    "STRIPE_SECRET_KEY",
+    "STRIPE_METER_EVENT_NAME",
+  ],
+};
+
+/** Plain-http loopback (a local production build or image), where email may go to the console. */
+export function isLoopbackHttpUrl(value: string | undefined): boolean {
+  if (!value) return false;
+  try {
+    const u = new URL(value);
+    return u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * What each service needs. `all` (no service given) is the union. Everything else in
  * the schema is optional or has a default for every service.
  *
  * - web: BETTER_AUTH_SECRET (Better Auth); TOKEN_ENCRYPTION_KEY in production (encrypts
- *   pasted source tokens); a way to reach the worker (Cloud Tasks, or the shared secret).
- *   It records the embedding provider and model per library but never calls them.
- * - mcp: API_KEY_PEPPER (or BETTER_AUTH_SECRET to derive it) to check `shk_` keys; the
- *   embedding provider's key for query vectors. It never decrypts source tokens.
+ *   pasted source tokens); a way to reach the worker (Cloud Tasks, or the shared secret);
+ *   RESEND_API_KEY in production (email verification, password reset and invitations
+ *   cannot work without it), except on a plain-http loopback URL (local production builds,
+ *   where email goes to the console). It records the embedding provider and model per
+ *   library but never calls them.
+ * - mcp: API_KEY_PEPPER to check `shk_` keys (without a service, BETTER_AUTH_SECRET may
+ *   stand in for it); the embedding provider's key for query vectors. It never decrypts
+ *   source tokens.
  * - worker: TOKEN_ENCRYPTION_KEY in production (decrypts source tokens); the embedding
  *   provider's key; Cloud Tasks or the shared secret (continuations, deletions, and
  *   authenticating direct calls locally). It never touches sessions or API keys.
  */
-type Requirement = "authSecret" | "pepper" | "encryptionKey" | "embeddingKey" | "jobs";
+type Requirement = "authSecret" | "pepper" | "encryptionKey" | "embeddingKey" | "jobs" | "email";
 const requirements: Record<Service | "all", Requirement[]> = {
-  web: ["authSecret", "encryptionKey", "jobs"],
+  web: ["authSecret", "encryptionKey", "jobs", "email"],
   mcp: ["pepper", "embeddingKey"],
   worker: ["encryptionKey", "embeddingKey", "jobs"],
-  all: ["authSecret", "pepper", "encryptionKey", "embeddingKey", "jobs"],
+  all: ["authSecret", "pepper", "encryptionKey", "embeddingKey", "jobs", "email"],
 };
 
 function envSchemaFor(forced?: Service) {
@@ -224,6 +337,11 @@ function envSchemaFor(forced?: Service) {
           issue("EMBEDDING_PROVIDER", "fake is not allowed in production");
         if (needs.has("encryptionKey") && !env.TOKEN_ENCRYPTION_KEY)
           issue("TOKEN_ENCRYPTION_KEY", "required in production");
+        if (needs.has("email") && !env.RESEND_API_KEY && !isLoopbackHttpUrl(env.WEB_PUBLIC_URL))
+          issue(
+            "RESEND_API_KEY",
+            "required in production: sign-up needs email verification, so web refuses to start without email",
+          );
       }
       if (env.NODE_ENV !== "production" && env.TURBOPUFFER_NAMESPACE_PREFIX === "lib_")
         issue(
@@ -318,6 +436,12 @@ export interface Config {
   /** H2: bytes free-plan libraries may embed per UTC day, all accounts together. */
   freeDailyEmbedBytes: number;
   email: { resendApiKey: string; from: string } | null;
+  /**
+   * No email provider, and email may be written to the log instead (development, tests, or
+   * a production build on a plain-http loopback URL). False in a real deployment: there,
+   * sending without a provider is an error (web does not start without one).
+   */
+  emailConsoleFallback: boolean;
   emailFrom: string;
   /** Null without a secret key: every organization is on the free plan. */
   stripe: {
@@ -387,6 +511,17 @@ export function billingAvailableFromEnv(
   return set("STRIPE_SECRET_KEY") && set("STRIPE_PRICE_ID") && set("STRIPE_WEBHOOK_SECRET");
 }
 
+/** Keep only the variables the service reads (SERVICE_ENV); everything without a service. */
+function onlyServiceEnv(
+  env: Record<string, string | undefined>,
+  forced?: Service,
+): Record<string, string | undefined> {
+  const raw = forced ?? env.SHOKO_SERVICE?.trim();
+  if (!raw || !(services as readonly string[]).includes(raw)) return env;
+  const keep = new Set<string>(SERVICE_ENV[raw as Service]);
+  return Object.fromEntries(Object.entries(env).filter(([k]) => keep.has(k)));
+}
+
 /** HKDF-derived pepper, used when API_KEY_PEPPER is not set. */
 function derivePepper(secret: string): string {
   return Buffer.from(hkdfSync("sha256", secret, "shoko", "shoko-api-key-pepper-v1", 32)).toString(
@@ -408,7 +543,9 @@ export function parseConfig(
   source: Record<string, string | undefined>,
   options: ParseConfigOptions = {},
 ): Config {
-  const parsed = envSchemaFor(options.service).safeParse(applyAliases(source));
+  const parsed = envSchemaFor(options.service).safeParse(
+    onlyServiceEnv(applyAliases(source), options.service),
+  );
   if (!parsed.success) {
     throw new ConfigError(
       parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`),
@@ -496,6 +633,8 @@ export function parseConfig(
           }
         : null,
     email: e.RESEND_API_KEY ? { resendApiKey: e.RESEND_API_KEY, from: e.EMAIL_FROM } : null,
+    emailConsoleFallback:
+      !e.RESEND_API_KEY && (e.NODE_ENV !== "production" || isLoopbackHttpUrl(e.WEB_PUBLIC_URL)),
     emailFrom: e.EMAIL_FROM,
     stripe: e.STRIPE_SECRET_KEY
       ? {

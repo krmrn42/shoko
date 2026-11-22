@@ -1,0 +1,182 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { parseConfig, SERVICE_ENV, services, type Service } from "../src/index";
+
+/**
+ * Every variable is declared for exactly the services that read it (SERVICE_ENV), each
+ * service starts with only its own, and infra/services.tf mounts exactly those.
+ */
+
+const key = Buffer.alloc(32, 7).toString("base64");
+
+/** Production values for every variable any service reads. */
+const everything: Record<string, string> = {
+  NODE_ENV: "production",
+  LOG_LEVEL: "info",
+  DATABASE_URL: "postgres://u:p@db.example/neondb",
+  DATABASE_POOL_MAX: "5",
+  WEB_PUBLIC_URL: "https://stillshoko.com",
+  MCP_PUBLIC_URL: "https://mcp.stillshoko.com",
+  MCP_ALLOWED_ORIGINS: "https://example.com",
+  TRUSTED_PROXY_HOPS: "0",
+  BETTER_AUTH_SECRET: "x".repeat(40),
+  API_KEY_PEPPER: "p".repeat(40),
+  TURBOPUFFER_API_KEY: "tpuf_test",
+  TURBOPUFFER_REGION: "gcp-us-central1",
+  TURBOPUFFER_NAMESPACE_PREFIX: "lib_",
+  EMBEDDING_PROVIDER: "voyage",
+  VOYAGE_API_KEY: "pa-test",
+  VOYAGE_MODEL: "voyage-4-lite",
+  VOYAGE_REQUESTS_PER_MINUTE: "3",
+  VOYAGE_TOKENS_PER_MINUTE: "10000",
+  VERTEX_LOCATION: "us-central1",
+  VERTEX_MODEL: "gemini-embedding-001",
+  TOKEN_ENCRYPTION_KEY: key,
+  TOKEN_ENCRYPTION_KEY_ID: "k1",
+  WORKER_URL: "https://worker.example",
+  GCP_PROJECT_ID: "p",
+  TASKS_LOCATION: "us-central1",
+  TASKS_QUEUE: "sync-jobs",
+  TASKS_QUEUE_FREE: "sync-jobs-free",
+  TASKS_INVOKER_SA: "sa@p.iam.gserviceaccount.com",
+  FREE_DAILY_EMBED_BYTES: "200000000",
+  SYNC_SLICE_SECONDS: "900",
+  GITHUB_TOKEN: "github_pat_test",
+  RESEND_API_KEY: "re_test",
+  EMAIL_FROM: "Shoko <hello@stillshoko.com>",
+  STRIPE_SECRET_KEY: "rk_live_test",
+  STRIPE_WEBHOOK_SECRET: "whsec_test",
+  STRIPE_PRICE_ID: "price_test",
+  STRIPE_METER_EVENT_NAME: "shoko_gb_days",
+  STRIPE_PORTAL_CONFIGURATION_ID: "bpc_test",
+  STRIPE_AUTOMATIC_TAX: "false",
+  EDGE_SECRET: "edge",
+};
+
+const own = (service: Service) =>
+  Object.fromEntries(
+    Object.entries(everything).filter(([k]) => (SERVICE_ENV[service] as string[]).includes(k)),
+  );
+
+describe("SERVICE_ENV", () => {
+  it("each service starts with only its own variables", () => {
+    for (const service of services) {
+      expect(() => parseConfig(own(service), { service }), service).not.toThrow();
+    }
+  });
+
+  it("ignores variables a service does not declare", () => {
+    const web = parseConfig({ ...everything, SHOKO_SERVICE: "web" });
+    expect(web.turbopuffer).toBeNull();
+    expect(web.edgeSecret).toBeNull();
+    const worker = parseConfig({ ...everything, SHOKO_SERVICE: "worker" });
+    expect(() => worker.auth.secret).toThrow(/BETTER_AUTH_SECRET.*worker/);
+    expect(worker.stripe).toMatchObject({
+      secretKey: "rk_live_test",
+      meterEventName: "shoko_gb_days",
+    });
+    expect(worker.email).toBeNull();
+    const mcp = parseConfig({ ...everything, SHOKO_SERVICE: "mcp" });
+    expect(mcp.tokenEncryption).toBeNull();
+    expect(mcp.stripe).toBeNull();
+    // mcp never derives the pepper from the auth secret: it needs API_KEY_PEPPER itself.
+    const { API_KEY_PEPPER: _p, ...noPepper } = own("mcp");
+    expect(() =>
+      parseConfig({ ...noPepper, BETTER_AUTH_SECRET: "x".repeat(40) }, { service: "mcp" }),
+    ).toThrow(/API_KEY_PEPPER/);
+  });
+
+  it("declares every variable for at least one service, except the publishable key", () => {
+    const declared = new Set(services.flatMap((s) => SERVICE_ENV[s] as string[]));
+    const unused = Object.keys(everything).filter((k) => !declared.has(k));
+    expect(unused).toEqual([]);
+    expect(declared.has("STRIPE_PUBLISHABLE_KEY")).toBe(false);
+  });
+});
+
+describe("web needs email in production (gap C)", () => {
+  const { RESEND_API_KEY: _r, ...webNoEmail } = own("web");
+
+  it("refuses to start without RESEND_API_KEY", () => {
+    expect(() => parseConfig(webNoEmail, { service: "web" })).toThrow(/RESEND_API_KEY/);
+    expect(() => parseConfig(webNoEmail)).toThrow(/RESEND_API_KEY/);
+  });
+
+  it("allows the console fallback only outside production or on a loopback http URL", () => {
+    const local = parseConfig(
+      { ...webNoEmail, WEB_PUBLIC_URL: "http://localhost:3210" },
+      { service: "web" },
+    );
+    expect(local.email).toBeNull();
+    expect(local.emailConsoleFallback).toBe(true);
+    expect(() =>
+      parseConfig({ ...webNoEmail, WEB_PUBLIC_URL: "http://example.com" }, { service: "web" }),
+    ).toThrow(/RESEND_API_KEY/);
+    const dev = parseConfig(
+      { ...webNoEmail, NODE_ENV: "development", STRIPE_SECRET_KEY: "" },
+      { service: "web" },
+    );
+    expect(dev.emailConsoleFallback).toBe(true);
+    const prod = parseConfig(own("web"), { service: "web" });
+    expect(prod.emailConsoleFallback).toBe(false);
+    expect(prod.email).toMatchObject({ resendApiKey: "re_test" });
+  });
+
+  it("mcp and the worker do not need email", () => {
+    expect(() => parseConfig(own("mcp"), { service: "mcp" })).not.toThrow();
+    expect(() => parseConfig(own("worker"), { service: "worker" })).not.toThrow();
+  });
+});
+
+/**
+ * infra/services.tf: the env each service gets (plain and secret) is a subset of what it
+ * declares, and holds every secret it requires. Read from the HCL with a small parser for
+ * the shapes used there (`name = {` maps of `KEY = value` and `merge(local.a, ..., {...})`).
+ */
+describe("infra/services.tf", () => {
+  const tf = readFileSync(new URL("../../../infra/services.tf", import.meta.url), "utf8");
+
+  /** The text of the `{ ... }` block that starts at `from` (balanced braces). */
+  const block = (from: number): string => {
+    const start = tf.indexOf("{", from);
+    let depth = 0;
+    for (let i = start; i < tf.length; i++) {
+      if (tf[i] === "{") depth++;
+      if (tf[i] === "}" && --depth === 0) return tf.slice(start + 1, i);
+    }
+    throw new Error("unbalanced");
+  };
+  const envKeys = (text: string) =>
+    [...text.matchAll(/^\s*([A-Z][A-Z0-9_]+)\s*=/gm)].map((m) => m[1]!);
+  const local = (name: string) => envKeys(block(tf.search(new RegExp(`\\n  ${name} = `))));
+
+  const plain = (service: Service): string[] => {
+    const body = block(tf.indexOf("\n  plain_env = {"));
+    const line = body.slice(body.indexOf(`${service} = merge(`));
+    const call = line.slice(0, line.indexOf("})") + 2);
+    const locals = [...call.matchAll(/local\.([a-z_]+)/g)].map((m) => m[1]!);
+    return [...locals.flatMap(local), ...envKeys(call.slice(call.indexOf("{")))];
+  };
+  const secrets = (service: Service): string[] =>
+    envKeys(block(tf.indexOf(`${service} = {`, tf.indexOf("\n  secret_env = {"))));
+
+  it("mounts only declared variables, and what each service requires", () => {
+    const image = ["NODE_ENV", "SHOKO_SERVICE"];
+    for (const service of services) {
+      const mounted = [...plain(service), ...secrets(service)];
+      expect(mounted.length, service).toBeGreaterThan(3);
+      const undeclared = mounted.filter((k) => !(SERVICE_ENV[service] as string[]).includes(k));
+      expect(undeclared, service).toEqual([]);
+      // Starting with only what Terraform gives it (values from the table above) works.
+      const env = Object.fromEntries(
+        [...mounted, ...image].map((k) => [k, k === "SHOKO_SERVICE" ? service : everything[k]]),
+      );
+      expect(() => parseConfig(env), service).not.toThrow();
+    }
+    expect(plain("web")).toContain("TRUSTED_PROXY_HOPS");
+    expect(plain("worker")).toContain("TASKS_QUEUE_FREE");
+    expect(plain("mcp")).toContain("TURBOPUFFER_NAMESPACE_PREFIX");
+    expect(secrets("web")).toContain("RESEND_API_KEY");
+    expect(plain("worker")).not.toContain("WEB_PUBLIC_URL");
+  });
+});

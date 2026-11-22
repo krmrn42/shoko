@@ -2,15 +2,18 @@
 # Gated by var.deploy_services (default true since the first deploy on 2026-11-22;
 # setting it to false DESTROYS the services).
 #
-# Env var names match packages/config/src/index.ts. Each image sets SHOKO_SERVICE
-# (web, mcp, worker) and the config then requires only what that service uses, so
-# each service mounts only its own secrets (kb/infra.md "Secrets"):
+# Env var names match packages/config/src/index.ts, which declares every variable each
+# service reads (SERVICE_ENV) and ignores the rest once the image sets SHOKO_SERVICE. Each
+# service mounts only its own (kb/infra.md "Secrets"):
 #   web    BETTER_AUTH_SECRET, API_KEY_PEPPER (creates shk_ keys), TOKEN_ENCRYPTION_KEY
-#          (encrypts pasted source tokens), RESEND_API_KEY, GITHUB_TOKEN (validates
-#          public repos when a library is added). Records the embedding model, never calls it.
+#          (encrypts pasted source tokens), RESEND_API_KEY (required: web refuses to start
+#          in production without email), GITHUB_TOKEN (validates public repos), Stripe
+#          secret and webhook secret (checkout, portal, webhooks; optional). Records the
+#          embedding model, never calls it.
 #   mcp    API_KEY_PEPPER (checks shk_ keys), TURBOPUFFER_API_KEY, VOYAGE_API_KEY (queries).
 #   worker TOKEN_ENCRYPTION_KEY (decrypts), TURBOPUFFER_API_KEY, VOYAGE_API_KEY,
-#          GITHUB_TOKEN (reads public repos).
+#          GITHUB_TOKEN (reads public repos), STRIPE_SECRET_KEY (daily usage to the meter;
+#          optional).
 #
 # All three services: min instances 0, max 3, request-based billing
 # (cpu_idle = true), startup CPU boost. No VPC connector, no load balancer.
@@ -27,10 +30,27 @@ locals {
   web_public_url = var.web_public_url != "" ? var.web_public_url : local.run_url["web"]
   mcp_public_url = var.mcp_public_url != "" ? var.mcp_public_url : local.run_url["mcp"]
 
-  common_env = {
-    EMBEDDING_PROVIDER = var.embedding_provider
-    WEB_PUBLIC_URL     = local.web_public_url
-    MCP_PUBLIC_URL     = local.mcp_public_url
+  # web and mcp advertise both URLs (issuer, resource); the worker reads neither.
+  public_urls = {
+    WEB_PUBLIC_URL = local.web_public_url
+    MCP_PUBLIC_URL = local.mcp_public_url
+  }
+
+  # mcp and the worker address turbopuffer; lib_ is production's namespace prefix (I5) and
+  # must never change while namespaces exist (they would be orphaned).
+  turbopuffer_env = {
+    TURBOPUFFER_REGION           = var.turbopuffer_region
+    TURBOPUFFER_NAMESPACE_PREFIX = var.turbopuffer_namespace_prefix
+  }
+
+  # Billing settings that are not secrets (D18). Set once `pnpm stripe:setup` has created
+  # the price and portal configuration; empty values are left out.
+  stripe_env = {
+    for k, v in {
+      STRIPE_PRICE_ID                = var.stripe_price_id
+      STRIPE_PORTAL_CONFIGURATION_ID = var.stripe_portal_configuration_id
+      STRIPE_AUTOMATIC_TAX           = var.stripe_automatic_tax ? "true" : ""
+    } : k => v if v != ""
   }
 
   # Client-side Voyage limits while the account is capped (no payment method). Only the
@@ -55,14 +75,19 @@ locals {
   }
 
   plain_env = {
-    web = merge(local.common_env, local.tasks_env, {
-      EMAIL_FROM = var.email_from
+    web = merge(local.public_urls, local.tasks_env, local.stripe_env, {
+      EMBEDDING_PROVIDER = var.embedding_provider
+      EMAIL_FROM         = var.email_from
+      # L6: Cloud Run is reached directly, so Google's own entry in X-Forwarded-For is
+      # the client address.
+      TRUSTED_PROXY_HOPS = tostring(var.trusted_proxy_hops)
     })
-    mcp = merge(local.common_env, {
-      TURBOPUFFER_REGION = var.turbopuffer_region
+    mcp = merge(local.public_urls, local.turbopuffer_env, {
+      EMBEDDING_PROVIDER = var.embedding_provider
     })
-    worker = merge(local.common_env, local.tasks_env, local.voyage_limits, {
-      TURBOPUFFER_REGION = var.turbopuffer_region
+    worker = merge(local.tasks_env, local.turbopuffer_env, local.voyage_limits, {
+      EMBEDDING_PROVIDER     = var.embedding_provider
+      FREE_DAILY_EMBED_BYTES = tostring(var.free_daily_embed_bytes)
     })
   }
 
@@ -91,16 +116,16 @@ locals {
       TURBOPUFFER_API_KEY  = "turbopuffer-api-key"
       VOYAGE_API_KEY       = "voyage-api-key"
       GITHUB_TOKEN         = "github-token"
+      STRIPE_SECRET_KEY    = "stripe-secret-key"
     }
   }
 
   # Secrets the apps treat as optional. They are only mounted once listed in
   # var.optional_secrets_ready (Cloud Run refuses a reference to a secret with no
-  # enabled version).
+  # enabled version). resend-api-key is not optional: web needs email in production.
   optional_secret_ids = [
     "turbopuffer-api-key",
     "voyage-api-key",
-    "resend-api-key",
     "github-token",
     "stripe-secret-key",
     "stripe-webhook-secret",
