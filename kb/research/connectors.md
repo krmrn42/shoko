@@ -1,0 +1,248 @@
+# Shoko connector research (GitHub, Confluence, Jira, Notion, Linear)
+
+Researched 2026-11-21. Legend: **[docs: URL]** = read from official docs this session. **[inferred]** = my judgement or prior knowledge, not re-verified; verify before building. **[community]** = non-official source (forum/KB).
+Several Atlassian and GitHub reference pages are JS-rendered and returned truncated text to my fetcher, so some endpoint details (Confluence v2 params, Jira search params, GitHub compare limits) are [inferred] and listed in Open risks.
+
+## 0. Summary matrix
+
+| | GitHub | Confluence Cloud | Jira Cloud | Notion | Linear |
+|---|---|---|---|---|---|
+| Paste-token option | Fine-grained PAT (Contents: read), single owner | Atlassian API token + email + site URL | Same Atlassian API token | Internal integration secret (workspace owner) or user PAT | Personal API key |
+| Paste-token effort for non-engineer | High (6-8 clicks, repo picker, owner-scoped, org approval) | Medium (4 clicks + needs email and site URL) | Same as Confluence (one token covers both) | Medium-high (create integration, then share each page with it) | Low-medium (3-4 clicks; may be disabled by admin) |
+| Proper OAuth | GitHub App (manifest flow, no review) | OAuth 2.0 3LO, console-only, review for "unreviewed" warning | same app as Confluence | Public integration, no review needed | OAuth2 app, console-only |
+| Webhooks without OAuth/App | Repo webhooks need admin on repo | Admin-only UI webhooks [inferred] | Admin UI webhooks | Per-connection UI only | Workspace admin can create |
+| Incremental primitive | Commit SHA / tree SHA compare, ETag | CQL `lastModified` (v1 search) | JQL `updated >=` | search sorted by `last_edited_time` desc | `updatedAt` filter / `orderBy: updatedAt` |
+| Deletion detection | Tree diff | Full id listing diff | Full id listing diff | Search `in_trash`, id diff | `includeArchived` + id diff, webhook `remove` |
+| Rate limit headline | 60/h anon, 5000/h token | API token exempt from new points model | same | ~3 rps per connection | 2500 req/h API key, 5000/h OAuth |
+
+---
+
+## 1. GitHub
+
+### 1.1 Auth
+
+**(a) Pasted token.**
+- Fine-grained PAT: one resource owner per token (a user or one org); org may hold it `pending` until an admin approves and until then only public repos are readable; expiration configurable, org policy can force a maximum; needs repository permission **Contents: read**; write implies read. [docs: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens]
+- Classic PAT: `repo` scope grants every repo the user can reach (over-broad, scary for customers). Same page.
+- Honest UX: for a non-engineer this is the worst of the five (name, expiry, owner, repository picker, permissions list). Only worthwhile for private repos before the GitHub App ships. [inferred]
+
+**(b) GitHub App (recommended proper path).**
+- Public apps can be installed by any account; no GitHub review is required (docs only say others "can also install it"; I found no review gate) [docs: https://docs.github.com/en/apps/creating-github-apps/about-creating-github-apps/about-creating-github-apps]. Marketplace listing is optional and separate [inferred].
+- Permissions are fine-grained and per-repo selectable at install. Contents (read) covers `/contents`, `/git/trees`, `/tarball`, `/commits`, `/compare` [docs: https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps]. Issues (read) and Pull requests (read) cover those endpoints; Metadata read is implicit for apps [inferred].
+- Tokens: installation access token expires after 1 hour [docs: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app]. You mint it from a JWT signed with the app private key, so Shoko needs no per-customer stored secret, only the installation id. User-to-server tokens: 8h, refresh token 6 months [docs: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens]. We only need installation tokens for ingestion.
+- Webhooks: apps come with built-in webhooks; need a public HTTPS URL; GitHub generates the secret in the manifest flow [docs: manifest page below]. Push events give changes without polling.
+- **Manifest flow** [docs: https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest]: POST a JSON manifest to `https://github.com/settings/apps/new` (or org equivalent); the human must still review the name and click **Create GitHub App** (user confirmation is mandatory), then GitHub redirects to `redirect_url` with a code, which your server exchanges via `POST /app-manifests/{code}/conversions` within one hour (rate limited) to get app id, PEM private key and webhook secret. Manifest fields include `url`, `hook_attributes`, `redirect_url`, `callback_urls` (up to 10), `setup_url`, `public`, `default_events`, `default_permissions`.
+- Implication: **registering Shoko's own App is a one-time owner task of ~5 minutes by hand or via manifest; it cannot be fully automated by API/CLI.** The manifest flow is mainly useful for generating per-tenant apps (not wanted) or for reproducible dev/staging apps.
+
+### 1.2 Full sync
+- Preferred for whole repo: `GET /repos/{owner}/{repo}/tarball/{ref}` returns a 302 to a short-lived URL (private-repo link expires after 5 minutes); follow redirects and stream-extract in memory/tmp [docs: https://docs.github.com/en/rest/repos/contents]. One request instead of N; good for Cloud Run (stream, do not buffer). Filter by extension/size while streaming; skip binaries.
+- Alternative for selective sync: `GET /git/trees/{sha}?recursive=1` — capped at 100,000 entries / 7 MB, `truncated: true` means walk sub-trees non-recursively [docs: https://docs.github.com/en/rest/git/trees]. Then blobs via contents API: <=1 MB fully supported; 1-100 MB only raw/object media types; >100 MB unsupported [docs: contents page]. Use `Accept: application/vnd.github.raw+json`.
+- Issues/PRs/discussions are optional later libraries; keep MVP to files + READMEs/docs.
+- Markdown: files already text. Treat `.md/.mdx/.rst/.txt` and source code as-is; fence code files as markdown by extension if you want uniform shape [inferred].
+
+### 1.3 Incremental
+- Store `commit_sha` (default branch HEAD) per library. Cheap check: `GET /repos/{o}/{r}/commits/{branch}` (or conditional request with ETag; 304 handling reportedly does not consume primary quota, not verified here [inferred]).
+- Diff: tree SHAs; compare old and new recursive trees by blob SHA; added/changed/removed falls out, including deletions and renames. This is more robust than `compare` (which paginates and has file-count caps I could not verify [inferred]).
+- Webhooks: GitHub App `push` event; for PAT/public mode, poll (e.g. hourly).
+
+### 1.4 Limits and traps
+- Rate: 60/h unauthenticated per IP; 5,000/h for PAT/user tokens; installation tokens 5,000/h minimum, +50/h per repo and per user above 20, up to 12,500/h; secondary: 100 concurrent, 900 points/min per endpoint (GET = 1 point), 90 s CPU per 60 s [docs: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api].
+- Tarball approach is 1-2 requests per repo, so quotas are rarely the issue.
+- Traps: huge/monorepo trees, vendored dirs (`node_modules`, `dist`, lockfiles, minified), LFS pointers (you get pointer text, not content), submodules (no content), binaries, generated files. Apply default ignore list plus per-file cap (e.g. 1 MB) and per-library byte budget. [inferred]
+
+### 1.5 Naming and metadata
+- `owner/repo/path/to/file.ext` (doc id = `repo-id:blob-path`; stable id by path, content hash = blob sha). Title = file path basename or first H1. URL = `https://github.com/{o}/{r}/blob/{sha-or-branch}/{path}`. Updated-at: blob has no timestamp; use the commit date of the sync commit or last commit touching the file (expensive; use sync commit date) [inferred]. Keep: sha, branch, language, size.
+
+### 1.6 Public repos, no auth
+- Unauthenticated REST is 60 requests/hour per IP [docs: rate-limit page above]. Since Shoko runs from shared Cloud Run egress IPs, the 60/h pool is shared across all users, so it will exhaust fast. Fine-grained PATs and apps always read public repos [docs: PAT page].
+- Tarball path is cheap in requests (resolve ref: 1 call; tarball: 1 call), and `codeload.github.com` downloads are generally not subject to API rate limits [inferred; verify]. So the "paste a public URL" demo could work with ~2 API calls per repo; but protect with a Shoko-owned token (5,000/h) for all public-repo calls and a per-IP/user throttle. Recommended: use a Shoko-owned read-only token (fine-grained PAT, public repos only, no permissions) for anonymous "try it".
+
+---
+
+## 2. Confluence Cloud
+
+### 2.1 Auth
+**(a) API token.** Created at id.atlassian.com/manage-profile/security/api-tokens: Create API token, name, expiry (1-365 days, default 1 year), copy once. Used as Basic auth with the account email as username. Unscoped tokens call `https://{site}.atlassian.net`; **scoped** tokens must call `https://api.atlassian.com/ex/confluence/{cloudId}` (and `/ex/jira/{cloudId}`). Tokens carry the creating user's permissions. [docs: https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/] User needs three values: site URL, email, token. Non-engineer rating: medium; tokens are tied to a person (breaks when they leave) and they must paste an email. No plan restrictions found.
+Traffic with API tokens is exempt from the new points-based quota (still has burst limits) [docs: https://developer.atlassian.com/cloud/jira/platform/rate-limiting/].
+
+**(b) OAuth 2.0 (3LO).** Registered by hand in developer.atlassian.com console (no API to create apps) [inferred]. New apps are private by default; enable sharing in Distribution and give users the authorization URL; users see a warning that Atlassian has not reviewed the app until approved via the Marketplace listing steps (no informative listing needed) [docs: https://developer.atlassian.com/cloud/oauth/getting-started/managing-oauth-apps/]. Refresh tokens are rotating, single-use, 30-day expiry [community, older: https://developer.atlassian.com/cloud/jira/platform/oauth-2-3lo-apps/ ; verify in the "refresh token flow" doc]. Needs HTTPS callback URL, scopes (e.g. `read:page:confluence`, `read:space:confluence`, `offline_access`). Webhooks for OAuth apps are available via REST but are quota-limited and need renewal (see Jira) [inferred for Confluence].
+
+### 2.2 Full sync
+- Spaces: `GET /wiki/api/v2/spaces` (cursor pagination). Pages: `GET /wiki/api/v2/spaces/{id}/pages` or `/pages?space-id=`; body requires `body-format` (without it the body is empty) with `storage` and `atlas_doc_format` (and `view` on single get) [community: https://community.developer.atlassian.com/t/get-body-of-a-page-through-api-v2/67966]. Cursor pagination via `limit` + `cursor`, next URL in `Link` header / `_links.next` [docs: https://developer.atlassian.com/cloud/confluence/rest/v2/intro/].
+- Hierarchy: v2 pages have `parentId`; build path from the tree (`/pages/{id}/ancestors` or `/spaces/{id}/pages?depth=root` + children) [inferred].
+- Clean text: ask for `atlas_doc_format` (ADF JSON) and convert to markdown yourself (e.g. a TS ADF-to-markdown walker), or `storage` (XHTML + macros) and convert with a HTML-to-markdown lib; ADF is cleaner. Macros (expand, includes, Jira macro) lose content; accept. [inferred]
+- Attachments: separate endpoint; skip in MVP (or index only filename/link).
+
+### 2.3 Incremental
+- CQL search lives only in v1: `GET /wiki/rest/api/search?cql=lastModified >= "2026-11-01 10:00" and type=page`; community sources (2026) say v1 search remains the only CQL option with no v2 replacement planned [community: https://community.developer.atlassian.com/t/rest-api-v2-cql-and-expand/68601 and activepieces 2026 guide]. Atlassian is deprecating individual v1 endpoints, so keep this call isolated behind an adapter.
+- Fallback robust approach: v2 pages list sorted by modified date (sort values to verify) and stop at the watermark [inferred]. Version number on each page (`version.number`, `version.createdAt`) gives change detection.
+- Deletions: CQL won't tell you; do a periodic id-only listing diff (trashed/archived appear in status filter) [inferred].
+- Webhooks: need OAuth app/Connect/Forge or admin; skip for MVP.
+
+### 2.4 Limits
+- API-token traffic keeps old burst limits; OAuth/Forge/Connect apps are under the points model from 2026-03-02: 65,000 points/hour global pool shared across ALL tenants by default (!), per-tenant pool only after Atlassian review; 429 with `Retry-After` and `RateLimit-Reason` [docs: https://developer.atlassian.com/cloud/jira/platform/rate-limiting/]. **This makes a multi-tenant OAuth app on the global pool a real throughput risk**, and token-paste actually gets better treatment.
+- Traps: huge pages (tables, macros), pagination depth, embedded images/attachments, page versions/drafts.
+
+### 2.5 Naming
+`SPACEKEY/Parent/Child.md` built from slugged titles (collisions: append page id, e.g. `Child~12345.md`; titles can contain `/`, escape it). Doc id = page id. URL = `_links.base + _links.webui`. Keep: spaceKey, version, authorId, labels, parentId, createdAt, updatedAt (`version.createdAt`). [inferred]
+
+---
+
+## 3. Jira Cloud
+
+### 3.1 Auth
+Same API token as Confluence (one token covers both products, if unscoped) and same OAuth 3LO app (add Jira scopes like `read:jira-work`). Scoped tokens use `https://api.atlassian.com/ex/jira/{cloudId}` [docs: support page above]. Dynamic webhooks via `POST /rest/api/3/webhook` for OAuth/Connect apps: expire after 30 days unless refreshed, max 5 per app per user per tenant for OAuth; admin UI webhooks do not expire (not stated; inferred) [docs: https://developer.atlassian.com/cloud/jira/platform/webhooks/].
+
+### 3.2 Full sync
+- Projects: `GET /rest/api/3/project/search` (offset paging).
+- Issues: **`/rest/api/3/search/jql`** (GET or POST), token-based `nextPageToken` pagination. The old `/rest/api/3/search` and `/rest/api/2/search` were removed (410 Gone reported) [community/KB: https://confluence.atlassian.com/display/JIRAKB/Run+JQL+search+query+using+Jira+Cloud+REST+API]. New endpoint no longer returns total; unbounded JQL (no restriction) is rejected [inferred; verify]. Always bound with `project = X` and `ORDER BY updated`. Request `fields=summary,description,comment,updated,status,...`; comments beyond the embedded set (first ~20-ish) need `/issue/{key}/comment` paging [inferred].
+- Body format: v3 returns ADF for description/comments; v2 returns wiki markup or rendered via `expand=renderedFields` (HTML). Convert ADF to markdown. [inferred]
+- Upcoming: JQL validation behaviour change 2026-10-08 for custom functions; JQL on voter/watcher/creator entity properties deprecated 2026-11-16 [docs: https://developer.atlassian.com/cloud/jira/platform/changelog/]. Not relevant to our queries.
+
+### 3.3 Incremental
+JQL `project = X AND updated >= "yyyy/MM/dd HH:mm" ORDER BY updated ASC`; JQL time precision is minutes and in the user's timezone, so overlap the watermark by a few minutes and dedupe by (key, updated) [inferred]. Deletions: periodic key listing diff; also moved issues change keys. Webhooks as above.
+
+### 3.4 Limits
+Same Atlassian regime (global 65k points/h for OAuth apps; API tokens exempt; per-second ~100 rps GET steady) [docs: rate-limiting]. Cost: base 1 point + 1 per core object returned, so a 100-issue page is ~100+ points, i.e. one tenant's 10k issues is ~10k+ points of a 65k/h shared pool. [inferred from docs]
+
+### 3.5 Naming
+`PROJ/PROJ-123.md`; optionally `PROJ/Epic-KEY/PROJ-123.md`. Content: title, status, type, assignee, labels, description, then comments chronologically. Metadata: key, status, priority, assignee, reporter, labels, fixVersions, parent, updated. URL `https://{site}/browse/PROJ-123`.
+
+---
+
+## 4. Notion
+
+### 4.1 Auth
+- **Internal integration secret**: workspace owner creates in the developer portal; the user must then open every top-level page, ••• menu, Add connections, pick the integration; unshared pages 404 [docs: https://developers.notion.com/guides/get-started/authorization]. Non-engineer rating: poor (owner-only, per-page sharing is easily forgotten).
+- **Personal access token (PAT)**: created in the developer portal; name, select Notion API capability, create; shown once; acts with the creator's permissions across their accessible pages in one workspace; configured by capabilities, not scopes [docs summary via search: https://developers.notion.com/guides/connections-and-tokens/overview]. This is new and attractive (no per-page sharing) but I could not verify plan restrictions or whether it is intended for third-party services; treat as [inferred] suitable for token-paste.
+- **Public integration (OAuth)**: Shoko registers once in the portal (by hand); Marketplace submission/review is not required to start authorization; user picks pages in a page picker during the consent; response includes access and refresh tokens (store both; refresh endpoint exists; expiry value not confirmed) [docs: authorization page above]. Best UX for non-engineers: 3 clicks. Needs HTTPS redirect URI.
+- Versions: send `Notion-Version` header always; latest named is `2026-03-11`; 2025-09-03 introduced the data source model; SDK `@notionhq/client` >= 5.12 supports 2026-03-11; 2026-03-11 renames `archived` to `in_trash`, `after` to `position`, block `transcription` to `meeting_notes` [docs: https://developers.notion.com/reference/versioning, https://developers.notion.com/guides/get-started/upgrade-guide-2026-03-11]. Pin to `2026-03-11`.
+
+### 4.2 Full sync
+- Enumerate: `POST /v1/search` with `filter: {property: "object", value: "page"}` and also `data_source`; cursor pagination (`start_cursor`, `next_cursor`, `has_more`); can sort by `last_edited_time`; warns that search is not a complete inventory (excludes duplicate linked databases; `request_status.incomplete_reason: query_result_limit_reached` possible) [docs: https://developers.notion.com/reference/post-search]. For databases: query each data source for its pages.
+- Content: **`GET /v1/pages/{page_id}/markdown`** (version 2026-03-11) returns Notion-flavored markdown (`markdown_version=v2` recommended; v1 deprecated, will be rejected next version), `truncated` flag (about 20,000 blocks cap), `unknown_block_ids` (re-request them as page_id; 404 if inaccessible); bookmarks/embeds/link previews unsupported [docs: https://developers.notion.com/reference/retrieve-page-markdown]. Fallback: block children API (`GET /v1/blocks/{id}/children`, recursive) and own converter.
+- Path: parents via `parent` on each page (walk up to build breadcrumb; cache titles).
+
+### 4.3 Incremental
+Search sorted by `last_edited_time` descending; stop paging when results are older than watermark minus small overlap [docs: search page]. Caveat: a page's `last_edited_time` does not always bump when child page/blocks inside change; and parent title changes don't propagate [inferred]. Deletions: `filter.in_trash` listing, or id diff. Webhooks: configured per connection in UI only; events like `page.content_updated` are aggregated and can lag a minute or two, payload carries only ids so you refetch; HMAC `X-Notion-Signature`; no API subscription described [docs: https://developers.notion.com/reference/webhooks]. So webhooks = not a MVP feature.
+
+### 4.4 Limits
+180 req/min per connection (600/min on Business/Enterprise), separate workspace-wide limit, data-source queries about 3 rps; 429 with `Retry-After` (<=60s per-connection), also retry 529 [docs: https://developers.notion.com/reference/request-limits]. Practical: about 2-3 pages/sec, so 1,000 pages is ~6-8 minutes; fits a Cloud Run job. Traps: markdown endpoint one call per page (plus unknown block follow-ups), files/images are expiring S3 URLs (don't store), databases with thousands of rows, synced blocks.
+
+### 4.5 Naming
+`Workspace/Parent/Child.md` (use top-level page title as root; database rows under `Database Name/Row.md`; dedupe collisions with short id). Metadata: page id, url, last_edited_time, created_by, parent id, database properties (status, tags) as frontmatter.
+
+---
+
+## 5. Linear
+
+### 5.1 Auth
+- **Personal API key**: Settings > Account > Security & Access > New API key, label, permissions, copy; header `Authorization: <key>` (no Bearer); can be disabled by workspace admin; carries the creating user's access [community: https://linear.app/docs/api-and-webhooks]. 4 clicks; the best token-paste UX of the five. Rate limit lower (2,500 req/h).
+- **OAuth2 app**: created by hand at linear.app/settings/api/applications/new with redirect URLs; docs mention no review/approval gate; `actor=user|app`; auth-code access token 24 h, refresh token 30 days, rotates on refresh; client-credentials tokens 30 days with no refresh (workspace-owned, useful for server-to-server but app must be installed by admin); PKCE supported; scopes `read` always included [docs: https://linear.app/developers/oauth-2-0-authentication].
+- Webhooks: UI (Settings > API) or `webhookCreate`; only workspace admins or OAuth apps with `admin` scope; resources include Issue, Comment, Document, Project etc.; `Linear-Signature` HMAC-SHA256; failure retries at 1 min, 1 h, 6 h; `remove` action on deletes [docs: https://linear.app/developers/webhooks]. The `admin` scope requirement is a trust friction.
+
+### 5.2 Full sync
+GraphQL at `https://api.linear.app/graphql`. Queries: `teams`, `team.issues`, `issues(filter:..., first:, after:)`, `projects`, `documents`; `pageInfo.hasNextPage/endCursor`; default 50 per page [docs: https://linear.app/developers/pagination]. Issue `description` is markdown already; comments via `issue.comments`; Documents have `content` markdown [inferred; docs not fully verified]. Complexity: a query above 10,000 points is rejected, so keep page size and nesting modest (e.g. `first: 50` issues with `comments(first: 50)`) [docs: https://linear.app/developers/rate-limiting]. Use the official `@linear/sdk` or raw fetch.
+
+### 5.3 Incremental
+`issues(filter: {updatedAt: {gt: "ISO"}}, orderBy: updatedAt, first: 50, includeArchived: true)` [orderBy: docs; filter and includeArchived: inferred]. Archived/deleted issues appear with `archivedAt`; hard-deleted ones need webhook `remove` or id diff.
+
+### 5.4 Limits
+2,500 req/h and 3,000,000 complexity points/h for API keys; 5,000 req/h and 2,000,000 points for OAuth; Business 2x, Enterprise 5x; leaky bucket; 429 with `RATELIMITED` and `Retry-After` [docs: rate-limiting]. Per-workspace scale is small (issues in the thousands), so this is the easiest connector.
+
+### 5.5 Naming
+`TEAMKEY/ENG-45.md`, projects at `TEAMKEY/projects/Project-Name.md`, docs at `TEAMKEY/docs/Title.md`. Metadata: identifier, state, priority, assignee, labels, project, cycle, url, updatedAt.
+
+---
+
+## 6. Recommendations
+
+### 6.1 MVP order and auth
+
+| # | Source | Auth at launch | Owner hand setup | Incremental | Non-engineer friendliness |
+|---|---|---|---|---|---|
+| 1 | Public GitHub repo by URL | None for the user; Shoko-owned read-only token server-side | Create one fine-grained PAT (or the GitHub App) | Poll default-branch HEAD sha; tree-sha diff | Excellent: paste a URL |
+| 2 | Linear | Personal API key | None | `updatedAt` poll; webhook later | Good: 4 clicks, may be admin-disabled |
+| 3 | Notion | Public OAuth integration if owner can register (5 min, no review), else PAT | Create public integration (portal, by hand) | search sorted by last_edited_time | OAuth: good; PAT/internal secret: poor |
+| 4 | Jira + Confluence | Atlassian API token (+ email + site URL) in one form | None | JQL `updated`, CQL `lastModified` | Fair: three fields; token tied to a person |
+| 5 | Private GitHub | GitHub App (follow-up) | Register App once (manifest flow, still one human click) | push webhook + sha diff | Good: 3 clicks, repo picker on GitHub |
+| 6 | Atlassian OAuth | Follow-up, only if token-paste hurts conversion | Console app, enable sharing, optionally Marketplace review for approval warning | polling; webhooks limited | Good UX, but global 65k points/h shared pool |
+
+Rationale: GitHub App and Notion OAuth are the two best-UX proper integrations with no review gate. Atlassian OAuth is the weakest case because of the shared global quota and the unreviewed warning, while API-token traffic is exempt, so token-paste is actually the technically better Atlassian path.
+
+### 6.2 Common TypeScript interface (design sketch, not repo code)
+
+```ts
+interface Connector<Cfg, Cursor> {
+  readonly kind: 'github' | 'confluence' | 'jira' | 'notion' | 'linear';
+  validate(cfg: Cfg, secret: Secret): Promise<{ ok: boolean; label: string; scopeNote?: string }>;
+  listScopes(cfg, secret): Promise<Scope[]>;            // repos / spaces / projects / teams, for the picker
+  // Full or incremental: yields batches; cursor is opaque JSON persisted after each batch.
+  list(scope: Scope, state: SyncState<Cursor>): AsyncIterable<{ refs: DocRef[]; cursor: Cursor }>;
+  fetch(ref: DocRef): Promise<Doc | null>;              // null = gone
+  changedSince?(scope, since: Cursor): AsyncIterable<{ refs: DocRef[]; cursor: Cursor }>;
+  listIds?(scope): AsyncIterable<string[]>;             // for deletion diff
+  deleted?(scope, since: Cursor): AsyncIterable<string[]>; // webhooks/trash feeds, if available
+}
+interface Doc { id: string; path: string; title: string; url: string; markdown: string;
+  updatedAt: string; bytes: number; meta: Record<string, string | number | string[]> }
+interface SyncState<C> { cursor?: C; watermark?: string; fullScanAt?: string; bytesThisRun: number }
+```
+Notes: (inferred design)
+- Byte accounting: `Doc.bytes = Buffer.byteLength(markdown)` computed centrally by the runner, not the connector; the runner enforces a per-run and per-library budget and aborts with a resumable cursor.
+- `changedSince` is optional; the fallback is `list` plus content-hash compare. Always run a periodic full `listIds` diff (e.g. weekly) because few sources signal deletions reliably.
+- Cursor must be resumable, because Cloud Run jobs have timeouts: persist every batch.
+- Central retry/backoff honoring `Retry-After` (Atlassian, Notion, Linear all send it).
+- All five fit: GitHub (cursor = commit sha + tree), Atlassian (cursor = watermark + next page token), Notion (watermark + cursor), Linear (watermark + endCursor).
+
+### 6.3 Secrets handling
+- Customer tokens are bearer credentials; a plain DB leak would be a breach. Options [inferred, pricing not verified because the pricing pages returned truncated text]:
+  1. **Envelope with Cloud KMS**: one KMS key (symmetric, software), per-secret DEK (AES-256-GCM) wrapped by the KMS key and stored beside the ciphertext; decrypt calls only when a job starts. Cost is small: a single key version plus a few thousand operations/month is pennies (verify current price list). Gets IAM-scoped access, audit logs, rotation, and the key never touches the app disk.
+  2. **App-level key in Secret Manager**: one secret holding a master key, loaded at boot, AES-GCM in app. Cheapest (essentially free tier) but the master key is in process memory, rotation is manual, and a compromised service reads everything.
+  3. Per-customer secrets in Secret Manager: priced per secret version; scales badly. Avoid.
+- Recommendation: option 1 (KMS envelope), AAD = tenant id + connection id, tokens decrypted only in the ingestion job, never logged, never returned by API. Cost difference vs option 2 is negligible at this scale. For GitHub App use, store only installation ids and keep the App private key as one Secret Manager secret.
+
+### 6.4 Next sources (demand vs effort)
+
+| Source | Demand | Effort | Verdict |
+|---|---|---|---|
+| Upload files (md/txt/pdf/docx) | High | Low | Cheap early win; build with MVP; no auth, no sync; PDF/docx text extraction is the work |
+| Website / sitemap crawl | High | Low-medium | Cheap early win: `sitemap.xml`, fetch, HTML to markdown (Readability + turndown), `ETag/Last-Modified` for incremental, robots.txt respect, politeness delay, SSRF protection; path = host + URL path |
+| Google Drive | Very high | Medium-high | OAuth app with restricted scopes (`drive.readonly`) triggers Google verification and a third-party security assessment (CASA); plan weeks, not days [inferred] |
+| Slack | Medium-high | Medium-high | Data is conversational, needs thread chunking; app distribution and rate limits for non-Marketplace apps are tight [inferred] |
+
+### 6.5 Framework vs thin clients
+All judgments [inferred]; I did not verify current licences or pricing this session (Nango docs fetch failed).
+- **Airbyte**: heavy (Java/Python, container per connector, Postgres), built for warehouse ELT; not near-zero idle cost; no.
+- **Nango**: nice token vault + OAuth + refresh + sync functions (TypeScript). Self-hosting needs Postgres/Redis (idle cost) and parts are source-available not OSS; cloud tier costs money per connection. Optional later for Atlassian/Google OAuth plumbing, but you'd carry a dependency just for a refresh loop you can write in a day.
+- **Unstructured**: a document parsing (PDF/DOCX) tool, not a sync framework; consider only for upload connector, as a hosted API or later.
+- **LlamaIndex readers**: Python-first (a TS port exists with fewer readers), each reader is thin and mediocre on incremental sync; useful as reference for field mapping, not as dependency.
+- **Onyx connectors**: good reference implementations (Python, per-source quirks encoded such as Confluence CQL and Jira JQL handling); the repo is MIT for community edition but Python and tied to Onyx's models. Read it for edge cases; don't adopt.
+- **Recommendation: thin TypeScript clients** (about 300-500 lines each) over `fetch` plus official SDKs only where they help (`@octokit/*`, `@notionhq/client`, `@linear/sdk`); Atlassian via raw `fetch`. This keeps cold start small and idle cost zero on Cloud Run.
+
+---
+
+## Decisions recommended
+
+1. Launch with: public GitHub URL (zero-auth UX, Shoko-owned token behind it), then Linear key, Notion, Jira/Confluence API token. Ship GitHub App for private repos next.
+2. Use tarball download for GitHub full sync and tree-SHA diff for incremental; ignore-list + per-file/per-library byte caps.
+3. Pin Notion API to `2026-03-11` and use `GET /pages/{id}/markdown` with `markdown_version=v2`, with a block-API fallback.
+4. Jira: only `/rest/api/3/search/jql`; always bounded JQL with `updated` watermark and a few minutes overlap. Confluence: v2 for content, v1 CQL only inside an isolated adapter.
+5. Prefer Atlassian API tokens over OAuth until there is a reason; defer OAuth because of the shared 65k points/h pool and unreviewed-app warning.
+6. Cloud KMS envelope encryption for stored customer tokens; GitHub App private key in Secret Manager.
+7. Build upload and sitemap-crawl connectors early; defer Drive (verification) and Slack.
+8. Write thin clients; use Onyx and LlamaIndex code only as reference; skip Airbyte/Nango for now.
+9. Mandatory periodic full id-diff for deletions on every connector.
+
+## Open risks
+
+- Atlassian: Confluence v2 parameter details (`sort` values, `limit` max, ancestors endpoint), Jira search parameters (`nextPageToken`, unbounded JQL rejection, comment embedding limits) were not confirmed from official reference; OAuth refresh-token expiry is from an older community source.
+- Atlassian points-based quota (since 2026-03-02) with a single global 65k/h pool could throttle every OAuth customer simultaneously; per-tenant pool requires Atlassian review.
+- Confluence CQL exists only in v1 with no stated v2 replacement; endpoint-level deprecations could land.
+- Notion: PAT capabilities, plan restrictions, and OAuth token lifetime not verified; `last_edited_time` may not bump for nested changes; search can be incomplete; markdown endpoint omits bookmarks/embeds.
+- GitHub: unauthenticated limit of 60/h is per IP and Cloud Run egress is shared; codeload download rate behaviour unverified; `compare` limits unverified; LFS/submodules not ingested.
+- Linear: OAuth approval/distribution policy not documented in what I read; `admin` scope needed for webhooks; filter syntax for `updatedAt` and `includeArchived` unverified.
+- Token-paste tokens are tied to individuals and expire (Atlassian up to 365 days, fine-grained PATs per policy); you need expiry warnings and a reconnect flow.
+- Prompt injection and data leakage: indexing customer content for agents means per-tenant isolation and read-only credentials are mandatory.
+- Pricing for KMS/Secret Manager and licences for Nango/Onyx were not verified (fetches were truncated or failed).
+- Not covered by docs reading: per-document copyright/ToS for public GitHub repo indexing in the free tier (only public content, respect licence, offer takedown).
