@@ -9,6 +9,9 @@ import { getDb } from "@shoko/db";
 import { enqueueLibraryDeletion, enqueueSync } from "@shoko/jobs";
 import { createLogger } from "@shoko/config/logger";
 import { ActionError, ValidationError, type DashboardContext } from "./context";
+import type { ActionResult } from "./result";
+
+export type { ActionResult } from "./result";
 
 /**
  * Builds the dashboard context from the request's session. The organization is always the
@@ -20,20 +23,32 @@ export async function getDashboardContext(returnTo = "/app"): Promise<DashboardC
   const session = await auth.api.getSession({ headers: requestHeaders });
   if (!session) redirect(`/sign-in?next=${encodeURIComponent(returnTo)}`);
   const organizationId = session.session.activeOrganizationId;
-  if (!organizationId) redirect("/app/no-organization");
+  if (!organizationId) redirect("/no-organization");
   return {
     db: getDb(),
     config: getConfig(),
     auth,
     headers: requestHeaders,
     actor: { userId: session.user.id, organizationId },
-    jobs: { enqueueSync, enqueueLibraryDeletion },
+    jobs: jobsForEnvironment(),
   };
 }
 
-export type ActionResult<T = undefined> =
-  | { ok: true; data: T; message?: string }
-  | { ok: false; error: string; fieldErrors?: Record<string, string> };
+/**
+ * The real jobs API, except in local development with SHOKO_FAKE_JOBS=1, where enqueues
+ * are accepted and logged without a worker (to click through the dashboard before the
+ * ingestion work lands). Never active in production.
+ */
+function jobsForEnvironment(): DashboardContext["jobs"] {
+  if (process.env.NODE_ENV !== "production" && process.env.SHOKO_FAKE_JOBS === "1") {
+    const log = createLogger("web", "info");
+    return {
+      enqueueSync: async (job) => log.info("fake enqueueSync", { ...job }),
+      enqueueLibraryDeletion: async (job) => log.info("fake enqueueLibraryDeletion", { ...job }),
+    };
+  }
+  return { enqueueSync, enqueueLibraryDeletion };
+}
 
 let logger: ReturnType<typeof createLogger> | undefined;
 

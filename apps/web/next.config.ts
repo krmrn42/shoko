@@ -17,6 +17,7 @@ const nextConfig: NextConfig = {
   ],
   serverExternalPackages: ["pg"],
   poweredByHeader: false,
+  devIndicators: false,
   typedRoutes: false,
 };
 

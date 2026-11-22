@@ -33,8 +33,8 @@ const buttonVariants: Record<ButtonVariant, string> = {
   primary: "border-fg bg-fg text-bg hover:bg-bg hover:text-fg",
   secondary: "border-line bg-bg text-fg hover:bg-fg hover:text-bg",
   ghost: "border-transparent bg-transparent text-fg underline-offset-4 hover:underline",
-  // Destructive: heavier border and an uppercase label, inverts on hover. No red.
-  danger: "border-2 border-fg bg-bg text-fg uppercase tracking-wide hover:bg-fg hover:text-bg",
+  // Destructive: heavier border and bold label, inverts on hover. No red.
+  danger: "border-2 border-fg bg-bg font-semibold text-fg hover:bg-fg hover:text-bg",
 };
 
 const buttonSizes: Record<ButtonSize, string> = {
@@ -204,7 +204,7 @@ export function Badge({
   return (
     <span
       className={cn(
-        "inline-flex items-center px-1.5 py-px font-mono text-xs uppercase",
+        "inline-flex items-center px-1.5 py-px text-xs font-medium whitespace-nowrap",
         styles[variant],
         className,
       )}
@@ -242,7 +242,7 @@ export function Th({ className, ...props }: ThHTMLAttributes<HTMLTableCellElemen
     <th
       scope="col"
       className={cn(
-        "border-b border-line px-4 py-2 text-xs font-medium tracking-wide text-muted uppercase",
+        "border-b border-line px-4 py-2 text-xs font-medium whitespace-nowrap text-muted",
         className,
       )}
       {...props}
@@ -287,7 +287,7 @@ export function Notice({
       )}
     >
       <p className={cn(tone === "error" ? "font-semibold" : "font-medium")}>
-        <span className="font-mono text-xs uppercase">{noticeLabel[tone]}:</span> {title}
+        <span className="font-semibold">{noticeLabel[tone]}.</span> {title}
       </p>
       {children ? <div className="mt-1 text-muted">{children}</div> : null}
     </div>
