@@ -65,6 +65,14 @@ async function maxStall<T>(
 }
 
 /**
+ * Longest the event loop may stall while a slow grep runs. A blocked loop stalls for the whole
+ * budget (hundreds of ms here, 3 to 25 s before N4); a free one stalls only for scheduling.
+ * GitHub's 2-vCPU runners share those CPUs with the pool's worker threads, and saw 61 ms once
+ * (2026-11-22), so the bound leaves room for that and still catches a blocked loop.
+ */
+const MAX_STALL_MS = 150;
+
+/**
  * Under the program size limit (2,003 instructions) but slow in RE2: about 50-70 ms per
  * 2,000-character line on a laptop, so 300 such chunks take 15-20 s to match.
  */
@@ -159,7 +167,7 @@ describe("line matcher pool", () => {
       Array.from({ length: 5 }, (_, text) => ({ text, line: 0, column: 0 })),
     );
     expect(ms).toBeLessThan(400 + 150);
-    expect(stall).toBeLessThan(50);
+    expect(stall).toBeLessThan(MAX_STALL_MS);
   });
 
   it("terminates a worker stuck inside one line at the deadline and replaces it", async () => {
@@ -169,7 +177,7 @@ describe("line matcher pool", () => {
     const { value, stall, ms } = await maxStall(() => p.match(job(texts, 200, 100_000)));
     expect(value).toMatchObject({ stopped: true, matches: [{ text: 0, line: 0, column: 0 }] });
     expect(ms).toBeLessThan(200 + 150);
-    expect(stall).toBeLessThan(50);
+    expect(stall).toBeLessThan(MAX_STALL_MS);
     expect(p.started).toBe(1);
     // The next job runs on a fresh worker.
     const next = await p.match({ ...job(["b1\n"], 5000), source: "b", flags: "" });
@@ -235,7 +243,7 @@ describe("grep time budget (N4)", () => {
     );
     expect(value.stopped).toBe(true);
     expect(ms).toBeLessThan(500 + 200);
-    expect(stall).toBeLessThan(50);
+    expect(stall).toBeLessThan(MAX_STALL_MS);
   });
 
   it("shares one deadline across six libraries", async () => {
@@ -255,6 +263,6 @@ describe("grep time budget (N4)", () => {
     expect(value).toHaveLength(6);
     for (const s of value) expect("value" in s && s.value.stopped).toBe(true);
     expect(ms).toBeLessThan(500 + 200);
-    expect(stall).toBeLessThan(50);
+    expect(stall).toBeLessThan(MAX_STALL_MS);
   });
 });
