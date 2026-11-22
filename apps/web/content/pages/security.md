@@ -23,6 +23,7 @@ Libraries in different organizations are separate. Each library has its own sear
 
 - Sign-up sends a link to verify your email address. Until it is verified, an account can look around but cannot add libraries, invite people or create agents and keys. An invitation can be accepted only by an account whose verified address matches it.
 - Sign-up answers the same whether or not an address already has an account; the owner of an existing address gets an email instead.
+- Forgot your password? The sign-in page sends a reset link, only to an address with an account, and answers the same either way. The link works once, for 1 hour. Setting a new password signs you out everywhere and marks the address verified; connected agents stay connected until you disconnect them on the Connect page (on an account whose address was never verified, they are disconnected).
 - Sign-ups are rate-limited per network address and overall, and one person can create at most 3 organizations. The free plan's allowance belongs to the person who creates the organizations, not to each organization.
 
 ## Tokens and keys
@@ -31,6 +32,7 @@ Libraries in different organizations are separate. Each library has its own sear
 - Agent API keys start with `shk_`, are shown once, and are stored only in hashed form.
 - We do not write tokens, API keys, authorization headers or search queries to our logs. Errors are logged without database query parameters, email addresses, links or the bodies of other services' responses.
 - Traffic to Shoko uses HTTPS. Web pages are sent with a strict Content Security Policy, cannot be framed by other sites, and tell browsers to use HTTPS only.
+- Agent access tokens are signed with a key that is replaced every 90 days. Disconnecting a client, or a client revoking its own token, stops it at once.
 
 ## Where your data lives
 

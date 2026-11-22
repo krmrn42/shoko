@@ -31,13 +31,13 @@ Do not use Shoko to index content you have no right to share, to break the law, 
 
 ## Plans and fees
 
-The free plan includes {{freeMb}} MB of extracted text and {{freeLibraries}} libraries with daily sync. Paid plans are charged per GB of extracted text per month by sync frequency, with a ${{minimum}} monthly minimum, at the prices on the [pricing page](/pricing). Searches are not metered, and fair-use rate limits apply. Prices exclude taxes where taxes apply. Paid plans are bought from the Billing page of the dashboard, by the organization's owner.
+The free plan includes {{freeMb}} MB (100,000,000 bytes) of extracted text and {{freeLibraries}} libraries with daily sync, per person: they are shared by the free organizations you create, and you may create up to 3 organizations. Free indexing shares a daily capacity with all free accounts and pauses until 00:00 UTC when it is used up. Sign-up requires a verified email address. Paid plans are charged per GB of extracted text per month by sync frequency, with a ${{minimum}} monthly minimum, at the prices on the [pricing page](/pricing); hourly and every-5-minutes libraries are billed as at least {{minHourlyMb}} MB and {{minLiveMb}} MB. Searches are not metered, and fair-use rate limits apply. Prices exclude taxes where taxes apply. Paid plans are bought from the Billing page of the dashboard, by the organization's owner.
 
 We will give notice before changing prices, and a change applies to you from your next billing period.
 
 ## Cancelling and deleting
 
-You may stop using Shoko at any time. Deleting a library deletes its index and stored token. To close your account and delete its data, email {{support}}. Fees already paid for a period are not refunded, except where we made a mistake.
+You may stop using Shoko at any time. Cancelling a paid plan takes effect at the end of the billing period; then the free plan applies and nothing is deleted. If a payment fails, libraries keep syncing for 7 days and then pause until it is paid. Deleting a library deletes its index and stored token within minutes. You can delete an organization or your account in Settings, or ask {{support}}. Fees already paid for a period are not refunded, except where we made a mistake.
 
 ## Availability and warranty
 

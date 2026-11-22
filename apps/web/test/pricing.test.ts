@@ -23,6 +23,13 @@ describe("monthlyPrice", () => {
     expect(monthlyPrice(0.05, "live").free).toBe(false);
   });
 
+  it("bills hourly as at least 10 MB and every 5 minutes as at least 20 MB", () => {
+    expect(monthlyPrice(0.001, "hourly").usage).toBeCloseTo(0.01 * 8, 9);
+    expect(monthlyPrice(0, "live").usage).toBeCloseTo(0.02 * 12, 9);
+    expect(monthlyPrice(0.05, "hourly").usage).toBeCloseTo(0.05 * 8, 9);
+    expect(monthlyPrice(0.001, "daily").usage).toBe(0); // free tier
+  });
+
   it("treats invalid sizes as zero", () => {
     expect(monthlyPrice(Number.NaN, "daily").total).toBe(0);
     expect(monthlyPrice(-3, "daily").total).toBe(0);

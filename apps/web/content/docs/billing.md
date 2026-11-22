@@ -15,11 +15,13 @@ Per GB of extracted text per month, multiplied only by how often it syncs:
 | Hourly          | ${{rateHourly}}  |
 | Every 5 minutes | ${{rateLive}}    |
 
-- Free plan: {{freeMb}} MB and {{freeLibraries}} libraries with daily sync. No card.
+- Free plan: {{freeMb}} MB and {{freeLibraries}} libraries with daily sync. No card. The allowance is yours, not each organization's: it is shared by all the free organizations you create (up to 3).
 - Paid plan: ${{minimum}} monthly minimum, no size limit, any frequency, any number of libraries.
 - No seat fees. Searches are not metered, though fair-use rate limits apply.
 
 The paid plan has no free part. The ${{minimum}} minimum includes what 1 GB at daily sync uses in 30 days; usage above that is billed at the rates above.
+
+Hourly libraries are billed as at least {{minHourlyMb}} MB, and every-5-minutes libraries as at least {{minLiveMb}} MB, because each sync between the daily full syncs has a fixed cost whatever the size. Daily libraries are billed at their size.
 
 ## What a GB is
 
@@ -35,13 +37,13 @@ You are billed monthly, after the month, by card. The invoice shows the minimum 
 
 ## Spending limit
 
-A paid organization has a monthly spending limit, $50 to start. The owner changes it in **Billing**. When the projected bill for the month would pass the limit, Shoko indexes what fits and stops, the same way the free plan stops at {{freeMb}} MB: new and changed content is not indexed, and everything already indexed stays searchable. Billing and every dashboard page say so. Raise the limit to index the rest.
+A paid organization has a monthly spending limit, $50 to start. The owner changes it in **Billing**. When the projected bill for the month would pass the limit, syncs add only what fits, the same way as at the free plan's {{freeMb}} MB: deletions and changes that do not grow a document are still applied, new and growing content waits, and the library shows **Limit reached**. Everything indexed stays searchable. Billing says so. Raise the limit to index the rest.
 
 ## Upgrade, manage, cancel
 
 - **Upgrade**: the owner presses **Upgrade** in Billing and enters a card on Stripe's page. The plan changes as soon as Stripe confirms.
 - **Manage billing** opens Stripe's page for the card, billing details and invoices.
-- **Cancel** there too. The paid plan runs to the end of the month already started, which is billed as usual. Then the free plan applies. Nothing is deleted: libraries keep what they have indexed and stay searchable. If the organization has more than {{freeMb}} MB or more than {{freeLibraries}} libraries, its libraries do not sync until it is back under the limits (only the {{freeLibraries}} oldest count). Delete libraries, or upgrade again.
+- **Cancel** there too. The paid plan runs to the end of the month already started, which is billed as usual. Then the free plan applies. Nothing is deleted: libraries keep what they have indexed and stay searchable. Only the {{freeLibraries}} oldest libraries keep syncing, daily. While they hold more than {{freeMb}} MB, their syncs still apply deletions and changes that do not grow a document, but add nothing new. Delete libraries, or upgrade again.
 
 Only the organization's owner can upgrade, change the limit or manage billing. Admins and members can see Billing.
 
@@ -55,7 +57,7 @@ Prices exclude taxes where taxes apply.
 
 ## Delete
 
-You can delete a library at any time. To delete your account and its data, email [{{support}}](mailto:{{support}}).
+You can delete a library at any time. The owner deletes an organization in **Settings**, and you delete your account there too; access ends at once and the indexes are gone within minutes. See [Sync and limits](/docs/sync-and-limits#deleting-an-organization-or-your-account).
 
 Payments are handled by Stripe. Shoko does not store card numbers.
 

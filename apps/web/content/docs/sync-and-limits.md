@@ -89,7 +89,9 @@ If the free organizations you created hold more than {{freeMb}} MB, which can on
 
 There is no size limit, only the monthly spending limit the owner sets in Billing ($50 to start). When the projected bill for the month would pass it, a sync adds only what fits and the library shows **Limit reached**, the same way as at the free plan's {{freeMb}} MB. Raise the limit to index the rest.
 
-If a payment fails, libraries keep syncing for 7 days, then stop until the payment goes through. Search keeps working. See [Billing](/docs/billing).
+Hourly libraries are billed as at least {{minHourlyMb}} MB and every-5-minutes libraries as at least {{minLiveMb}} MB, whatever they hold. See [Billing](/docs/billing).
+
+If a payment fails, libraries keep syncing for 7 days, then stop until the payment goes through. Search keeps working.
 
 ## What is skipped
 

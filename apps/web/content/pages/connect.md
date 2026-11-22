@@ -10,7 +10,7 @@ This page is written for an AI agent. Follow it to connect yourself to Shoko, a 
 ## What you are connecting to
 
 - MCP endpoint: `{{mcp}}`
-- Transport: Streamable HTTP, stateless, JSON responses
+- Transport: Streamable HTTP, stateless, POST only, JSON responses. No server-sent event stream, no sessions and no change notifications: `GET` and `DELETE` answer 405. Clients on 2025 protocol versions send `Accept: application/json, text/event-stream`.
 - Authorization server: `{{web}}`
 - Tools: `list_libraries`, `glob`, `grep`, `search`, `read`. All read-only.
 

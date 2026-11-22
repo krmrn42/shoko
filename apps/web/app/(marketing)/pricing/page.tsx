@@ -30,7 +30,11 @@ const faqs: { q: string; a: string }[] = [
   },
   {
     q: "Can I cap my bill?",
-    a: "Yes. Set a monthly spending limit in Billing ($50 to start). When the projected bill reaches it, new content stops being indexed and what is indexed stays searchable.",
+    a: "Yes. Set a monthly spending limit in Billing ($50 to start). When the projected bill reaches it, new content waits, deletions are still applied, and what is indexed stays searchable.",
+  },
+  {
+    q: "Is there a smallest size for fast syncs?",
+    a: `Yes. Hourly libraries are billed as at least ${pricing.minHourlyMegabytes} MB and every-5-minutes libraries as at least ${pricing.minLiveMegabytes} MB, because each sync between the daily full syncs costs the same whatever the size. Daily libraries are billed at their size.`,
   },
   {
     q: "What does a faster sync pick up?",
@@ -38,7 +42,7 @@ const faqs: { q: string; a: string }[] = [
   },
   {
     q: "What happens at the free limit?",
-    a: `The free plan holds ${pricing.freeMegabytes} MB in ${pricing.freeLibraries} libraries with daily sync. When it is full, Shoko indexes what fits and stops; new and changed content is not indexed until there is room. What is already indexed stays searchable.`,
+    a: `The free plan holds ${pricing.freeMegabytes} MB in ${pricing.freeLibraries} libraries with daily sync, shared by the free organizations you create (up to 3). When it is full, syncs keep applying deletions and changes that fit, and new content waits for room. What is indexed stays searchable. Free indexing also shares a daily capacity across all free accounts; on a busy day free syncs pause until midnight UTC.`,
   },
   {
     q: "Are there seat fees?",
@@ -46,7 +50,7 @@ const faqs: { q: string; a: string }[] = [
   },
   {
     q: "Can I cancel or delete my data?",
-    a: `Yes. Cancelling keeps the paid plan to the end of the period, then the free plan applies; nothing is deleted, and libraries over its limits stay searchable but stop syncing. Deleting a library removes its index and the stored token. To delete everything, email support.`,
+    a: `Yes. Cancelling keeps the paid plan to the end of the period, then the free plan applies; nothing is deleted, only the ${pricing.freeLibraries} oldest libraries keep syncing, and nothing new is added above ${pricing.freeMegabytes} MB. If a payment fails, libraries keep syncing for 7 days, then pause until it goes through. Deleting a library removes its index and the stored token within minutes; deleting your organization or account in Settings does the same for everything.`,
   },
 ];
 

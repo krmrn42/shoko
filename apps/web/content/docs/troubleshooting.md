@@ -5,6 +5,11 @@ description: Fixes for sign-in loops, empty library lists, failed syncs and miss
 
 # Troubleshooting
 
+## I cannot sign in
+
+- No verification email: check spam, then sign in and press **Send the link again** on the banner. "We could not send the email" means sending failed on our side; try again in a minute.
+- Forgot the password: **Forgot password?** on the sign-in page. The link works once, for 1 hour. Setting a new password signs you out everywhere.
+
 ## The agent gets a 401 or keeps asking me to sign in
 
 - Interactive client: remove the server from the client and add it again, then sign in once. Make sure you complete the consent screen in the browser.

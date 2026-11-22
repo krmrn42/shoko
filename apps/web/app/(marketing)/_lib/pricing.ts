@@ -7,6 +7,7 @@ import {
   BYTES_PER_GB,
   BYTES_PER_MB,
   FREE_TIER,
+  MIN_BILLABLE_BYTES,
   PAID_MINIMUM_CENTS,
   PRICE_CENTS_PER_GB_MONTH,
 } from "@shoko/billing/units";
@@ -37,6 +38,9 @@ export const pricing = {
   bytesPerGb: BYTES_PER_GB,
   /** A month in the price is 30 days; the bill counts the days in the period. */
   daysPerMonth: BILLING_DAYS_PER_MONTH,
+  /** Hourly and every-5-minutes libraries are billed as at least this size, in MB. */
+  minHourlyMegabytes: MIN_BILLABLE_BYTES.hourly / BYTES_PER_MB,
+  minLiveMegabytes: MIN_BILLABLE_BYTES.live / BYTES_PER_MB,
 } as const;
 
 /**
@@ -52,7 +56,9 @@ export function monthlyPrice(
   const safe = Number.isFinite(gb) && gb > 0 ? gb : 0;
   const free = frequency === "daily" && safe * BYTES_PER_GB <= FREE_TIER.maxStoredBytes;
   if (free) return { total: 0, usage: 0, minimumApplied: false, free: true };
-  const usage = safe * rate;
+  // Hourly and every-5-minutes libraries are billed as at least their floor.
+  const billed = Math.max(safe, MIN_BILLABLE_BYTES[frequency] / BYTES_PER_GB);
+  const usage = billed * rate;
   const minimumApplied = usage < pricing.minimumMonthly;
   return { total: Math.max(usage, pricing.minimumMonthly), usage, minimumApplied, free: false };
 }

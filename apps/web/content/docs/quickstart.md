@@ -9,7 +9,7 @@ Four steps. The only part that takes time is the first sync of a large library.
 
 ## 1. Create an account
 
-[Sign up]({{web}}/sign-up) with an email and password, then open the link we email you: it verifies your address and signs you in. Your account comes with an organization. Everything you add below belongs to it. Until the address is verified you can look around, but not add libraries, invite people or create agents.
+[Sign up]({{web}}/sign-up) with an email and password, then open the link we email you: it verifies your address and signs you in. Your account comes with an organization. Everything you add below belongs to it. Until the address is verified you can look around, but not add libraries, invite people or create agents. Forgot your password? Use **Forgot password?** on the sign-in page.
 
 ## 2. Add a library
 

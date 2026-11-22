@@ -36,6 +36,8 @@ export function fill(text: string): string {
     minimum: String(pricing.minimumMonthly),
     freeMb: String(pricing.freeMegabytes),
     freeLibraries: String(pricing.freeLibraries),
+    minHourlyMb: String(pricing.minHourlyMegabytes),
+    minLiveMb: String(pricing.minLiveMegabytes),
     hello: siteConfig.contact.hello,
     support: siteConfig.contact.support,
     security: siteConfig.contact.security,
