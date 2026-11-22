@@ -112,7 +112,7 @@ Finds lines matching a regular expression, like `grep -n`. Use it for exact name
 | `context`     | integer | 0       | Lines before and after each match, 0 to 10. |
 | `limit`       | integer | 50      | Matching lines, 1 to 500.                   |
 
-The syntax is ripgrep's (Rust regex). `^` and `$` match at line starts and ends, and a match never spans lines. Look-around and backreferences are not supported; the tool error says what to change.
+The syntax is ripgrep's (Rust regex). `^` and `$` match at line starts and ends, and a match never spans lines. Look-around and backreferences are not supported; the tool error says what to change. Patterns that compile to a very large program are refused as too complex: one counted repetition such as `\w{1,1000}` fits, several of them do not (use `+` or `*`, or a smaller count).
 
 ```json
 { "pattern": "retry_budget", "library": "handbook", "glob": "src/**" }
@@ -148,6 +148,8 @@ Results truncated at 3. Narrow with glob or library, make the pattern more speci
 ```
 
 Very long lines are clipped around the match.
+
+One `grep` call spends at most 1.5 seconds matching, across all the libraries it covers. If it runs out, it returns the matches found so far with a line starting `Matching stopped at the 1.5 s time limit`, or a tool error when none were found yet; narrow it with `glob` or `library`. The printed matches are capped at 256 KB, with a line starting `Output truncated at 256 KB` that says how to narrow; lower `context` or `limit` to see more matches.
 
 ## search
 
@@ -263,4 +265,4 @@ Everything that comes from documents (paths, titles, links and text) is printed 
 
 ## Limits
 
-Searches are not metered. Each person or agent can make about 60 tool calls in a burst, then one per second; an organization as a whole about 300 in a burst, then five per second, with at most two `grep` calls running at once. Past that a call returns `Rate limit reached. Retry in N s.` (or asks you to wait for running greps). See [Sync and limits](/docs/sync-and-limits).
+Searches are not metered. Each person or agent can make about 60 tool calls in a burst, then one per second; an organization as a whole about 300 in a burst, then five per second, with at most two `grep` calls running at once. Past that a call returns `Rate limit reached. Retry in N s.` (or asks you to wait for running greps, or to retry in a few seconds when the server is busy with other greps). See [Sync and limits](/docs/sync-and-limits).
