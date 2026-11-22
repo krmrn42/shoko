@@ -101,15 +101,29 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
       )
       .returning({ id: L.id });
     if (!claimed.length) continue; // another tick got it
+    // The run is created here, `queued`, and the job names it (slice 1): while it waits in
+    // the queue or runs, the NOT EXISTS above keeps the library from being enqueued again,
+    // so a slow queue cannot stack up syncs of one library; a duplicate delivery of the job
+    // is dropped by the worker as a finished slice; a lost one is resumed by step 2.
+    const trigger = lib.nextSyncAt === null && lib.status === "pending" ? "initial" : "scheduled";
+    const [run] = await db
+      .insert(R)
+      .values({ organizationId: lib.organizationId, libraryId: lib.id, trigger, status: "queued" })
+      .onConflictDoNothing()
+      .returning({ id: R.id });
+    if (!run) continue; // a run started meanwhile (Sync now)
     try {
       await deps.enqueue({
         organizationId: lib.organizationId,
         libraryId: lib.id,
-        trigger: lib.nextSyncAt === null && lib.status === "pending" ? "initial" : "scheduled",
+        trigger,
+        syncRunId: run.id,
+        slice: 1,
       });
       result.enqueued++;
     } catch (error) {
       deps.logger.error("tick could not enqueue a sync", { libraryId: lib.id, error });
+      await db.delete(R).where(and(eq(R.id, run.id), eq(R.status, "queued"), eq(R.slices, 0)));
       await db.update(L).set({ nextSyncAt: lib.nextSyncAt }).where(eq(L.id, lib.id));
     }
   }

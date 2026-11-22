@@ -4,8 +4,10 @@ import type { Logger } from "@shoko/config/logger";
 import {
   ConnectorError,
   decryptCredential,
+  type ChangesPage,
   type Connector,
   type ConnectorContext,
+  type DeltaSince,
   type EncryptionKey,
   type SourceDocument,
   type SourceDocumentRef,
@@ -23,15 +25,25 @@ import {
   type LibraryIndex,
 } from "@shoko/search";
 import { fetchAll } from "./fetch-all";
+import {
+  decideKind,
+  fallbackFullAllowed,
+  fingerprint,
+  type DeltaState,
+  type FullReason,
+  type SyncKind,
+} from "./kind";
 import { effectiveFrequency, loadLimits, type OrgLimits } from "./limits";
 
 /**
  * One sync slice (D14). Pure logic over injected dependencies; the Hono handler only maps
  * the outcome to an HTTP status.
  *
- *   lease the library -> find or create the run -> list pages from the saved cursor ->
- *   diff each page against the manifest -> fetch what changed -> upsert in batches ->
- *   when the listing is complete, delete what was not seen -> mark the run succeeded.
+ *   lease the library -> find or create the run -> decide full or delta (D14a) ->
+ *   list pages from the saved cursor -> diff each page against the manifest -> fetch
+ *   what changed -> upsert in batches -> full: when the listing is complete, delete what
+ *   was not seen; delta: apply the deletions the source reported -> mark the run
+ *   succeeded and save where the next delta starts.
  *
  * When the time budget runs out the cursor is saved, the lease released and the next slice
  * enqueued. Safe under retries and duplicate deliveries:
@@ -47,6 +59,8 @@ export interface SyncRequest {
   trigger: "initial" | "scheduled" | "manual";
   syncRunId?: string | undefined;
   slice?: number | undefined;
+  /** Ask for a full sync (complete listing, deletions caught) instead of a delta. */
+  full?: boolean | undefined;
 }
 
 /**
@@ -86,7 +100,12 @@ export type SliceOutcome =
   /** This slice (or the whole run) already finished. */
   | { outcome: "duplicate"; runId?: string }
   /** The library or run no longer exists, or is being deleted. */
-  | { outcome: "gone" };
+  | { outcome: "gone" }
+  /**
+   * No delta was possible and a full sync already ran within the full-sync interval: the
+   * run was cancelled and the library waits until `until`.
+   */
+  | { outcome: "postponed"; runId: string; until: string };
 
 /** Saved in `sync_runs.cursor`. */
 interface EngineCursor {
@@ -115,6 +134,17 @@ interface EngineCursor {
    * never holds more than one page.
    */
   pageSkipped?: string[];
+  /** D14a, decided by the first slice. Absent on runs started by an older worker: full. */
+  kind?: SyncKind;
+  reason?: FullReason;
+  /** When the run's first slice started (ISO, worker clock); the next delta's `since`. */
+  runStartedAt?: string;
+  /** `fingerprint()` of the library when the run was decided. */
+  fingerprint?: string;
+  /** Delta runs: where this delta starts (the library's delta state at decision time). */
+  from?: DeltaState;
+  /** The last `deltaCursor` a page reported; saved for the next delta on success. */
+  deltaCursor?: Record<string, unknown> | null;
 }
 
 /** Keep the cursor small: remember at most this many deferred ids. */
@@ -201,7 +231,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
   // 2. Run.
   let run: Run | undefined;
   try {
-    run = await findOrCreateRun(db, library, req);
+    run = await findOrCreateRun(db, library, req, new Date(startedAt));
   } catch (error) {
     await release();
     throw error;
@@ -396,6 +426,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       libStored: (await totals(db, library.id)).storedBytes,
       deadline: startedAt + deps.sliceBudgetMs,
       now,
+      isDelta: () => state.kind === "delta",
       heartbeat: async () => {
         const next = new Date(now() + leaseMs);
         const [row] = await db
@@ -409,21 +440,106 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       },
     };
 
+    /** Turn this run into a full one (decided, or a delta the connector could not do). */
+    const becomeFull = async (reason: FullReason) => {
+      state.kind = "full";
+      state.reason = reason;
+      state.listCursor = null;
+      state.listDone = false;
+      delete state.from;
+      await db.update(schema.syncRuns).set({ kind: "full" }).where(eq(schema.syncRuns.id, runId));
+      log.info("full sync", { reason });
+    };
+    /** No delta possible and the day's full sync already ran: wait for the next one. */
+    const postpone = async (reason: FullReason, until: Date) => {
+      const message = `This source could not report its changes, so Shoko syncs it in full once a day. The next sync is at ${until.toISOString().slice(0, 16).replace("T", " ")} UTC.`;
+      log.info("sync postponed", { reason, until: until.toISOString() });
+      await checkpoint({ status: "cancelled", error: message, finishedAt: new Date(now()) });
+      await release({
+        status:
+          library.status === "syncing" || library.status === "pending" ? "ready" : library.status,
+        nextSyncAt: new Date(
+          Math.max(until.getTime(), nextSyncAt(limits!.plan === "paid").getTime()),
+        ),
+        ...(await totals(db, library.id)),
+      });
+      return { outcome: "postponed" as const, runId, until: until.toISOString() };
+    };
+
     try {
-      // 4. Listing pages.
+      // 4. Full or delta (D14a), decided once per run by its first slice. A run started by
+      // an older worker (slices done, no kind recorded) carries on as the full sync it was.
+      if (!state.kind) {
+        state.runStartedAt = new Date(startedAt).toISOString();
+        state.fingerprint = fingerprint(library);
+        if (run.slices > 0) {
+          state.kind = "full";
+          state.reason = "no_delta_state";
+        } else {
+          const decision = await decideKind({
+            db,
+            library,
+            connector,
+            runId,
+            requestedFull: req.full === true,
+            trigger: run.trigger,
+            now: now(),
+          });
+          if (decision.kind === "postpone") return await postpone(decision.reason, decision.until);
+          if (decision.kind === "full") {
+            await becomeFull(decision.reason);
+          } else {
+            state.kind = "delta";
+            state.from = decision.state;
+            await db
+              .update(schema.syncRuns)
+              .set({ kind: "delta" })
+              .where(eq(schema.syncRuns.id, runId));
+          }
+        }
+      }
+
+      // 5. Listing pages: the whole source, or what changed since the last success.
       while (!state.listDone) {
         if (now() >= pageCtx.deadline) throw new StopSlice("budget");
-        const page = await connector.list(ctx, state.listCursor);
-        await processPage(pageCtx, page.documents);
-        state.listCursor = page.cursor;
-        state.listDone = page.cursor === null;
+        let next: Record<string, unknown> | null;
+        if (state.kind === "delta" && state.from && connector.listChanges) {
+          const since: DeltaSince = {
+            cursor: state.from.cursor,
+            lastSyncStartedAt: new Date(state.from.since),
+          };
+          const page = await connector.listChanges(ctx, since, state.listCursor);
+          if ("unavailable" in page) {
+            const gate = await fallbackFullAllowed(db, library, runId, now());
+            log.info("delta unavailable", { reason: page.unavailable.slice(0, 200) });
+            if (!gate.allowed) return await postpone("unavailable", gate.until);
+            await becomeFull("unavailable");
+            continue;
+          }
+          await applyChanges(pageCtx, page);
+          if (page.deltaCursor !== undefined) state.deltaCursor = page.deltaCursor;
+          next = page.cursor;
+        } else {
+          if (state.kind === "delta") await becomeFull("unsupported");
+          const page = await connector.list(ctx, state.listCursor);
+          await processPage(pageCtx, page.documents);
+          if (page.deltaCursor !== undefined) state.deltaCursor = page.deltaCursor;
+          next = page.cursor;
+        }
+        state.listCursor = next;
+        state.listDone = next === null;
         state.failures = 0;
         pageSkipped.clear();
         await checkpoint({}, false);
         await pageCtx.heartbeat();
       }
+    } finally {
+      clearTimeout(hardTimer);
+    }
 
-      // 5. Deletions: whatever the complete listing did not see.
+    // 6. Full sync only: deletions, whatever the complete listing did not see. (A delta
+    // applied the deletions the source reported, page by page.)
+    if (state.kind === "full") {
       const [{ seen } = { seen: 0 }] = await db
         .select({ seen: schema.syncRuns.documentsSeen })
         .from(schema.syncRuns)
@@ -459,11 +575,9 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
           );
         counters.deleted += ids.length;
       }
-    } finally {
-      clearTimeout(hardTimer);
     }
 
-    // 6. Done, unless some documents are still waiting for embeddings.
+    // 7. Done, unless some documents are still waiting for embeddings.
     if (deferred.size > 0) {
       return await fail(
         `${deferred.size} document${deferred.size === 1 ? " was" : "s were"} not indexed because the embedding service's rate limit was reached. Everything else is indexed and searchable; the next sync retries the rest.`,
@@ -473,15 +587,31 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     // The storage cap left documents out: the run still did all it could (deletions,
     // updates that fit), so it succeeds and the library says what is missing.
     const capped = (state.capped ?? 0) + counters.capped;
+    // Where the next delta starts: this run's start. Documents the storage cap left out are
+    // offered again by the next full sync (daily, or Sync now on a `limit_reached`
+    // library), or by a delta when they change again.
+    const full = state.kind === "full";
+    const nextState: DeltaState = {
+      v: 1,
+      since: state.runStartedAt ?? new Date(startedAt).toISOString(),
+      cursor: state.deltaCursor ?? null,
+      fingerprint: state.fingerprint ?? fingerprint(library),
+    };
     await checkpoint({ status: "succeeded", finishedAt: new Date(now()), cursor: null });
     await release({
       status: capped > 0 ? "limit_reached" : "ready",
       lastError: capped > 0 ? limits.capMessage(capped) : null,
       lastSyncedAt: new Date(now()),
       nextSyncAt: nextSyncAt(limits.plan === "paid"),
+      deltaState: nextState as unknown as Record<string, unknown>,
+      ...(full ? { lastFullSyncAt: new Date(state.runStartedAt ?? startedAt) } : {}),
       ...(await totals(db, library.id)),
     });
-    log.info("sync succeeded", capped > 0 ? { notAddedForCap: capped } : {});
+    log.info("sync succeeded", {
+      kind: state.kind,
+      ...(state.reason ? { reason: state.reason } : {}),
+      ...(capped > 0 ? { notAddedForCap: capped } : {}),
+    });
     return { outcome: "succeeded", runId };
   } catch (error) {
     if (error instanceof StopSlice) {
@@ -541,6 +671,7 @@ async function findOrCreateRun(
   db: Database,
   library: Library,
   req: SyncRequest,
+  at: Date,
 ): Promise<Run | undefined> {
   const r = schema.syncRuns;
   if (req.syncRunId) {
@@ -562,7 +693,7 @@ async function findOrCreateRun(
       libraryId: library.id,
       trigger: req.trigger,
       status: "running",
-      startedAt: new Date(),
+      startedAt: at,
     })
     .onConflictDoNothing()
     .returning();
@@ -605,6 +736,8 @@ interface PageContext {
   libStored: number;
   deadline: number;
   now: () => number;
+  /** True while the run is a delta (D14a). */
+  isDelta: () => boolean;
   heartbeat: () => Promise<void>;
 }
 
@@ -659,10 +792,18 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
   // counted when what happens to it is recorded, in the manifest (`last_seen_run_id` was
   // not this run before) or, for one skipped without a manifest update, in `pageSkipped`,
   // which is saved with the counters.
+  // A delta has no deletion step: an indexed document the source reported as changed but
+  // that can no longer be indexed (now too big, blank, gone, invalid) is removed here, as a
+  // full sync's deletion step would remove it.
+  const dropped: string[] = [];
   const skip = (sourceId: string) => {
     p.counters.seen++;
     p.counters.skipped++;
     p.pageSkipped.add(sourceId);
+    if (p.isDelta() && manifest.has(sourceId)) dropped.push(sourceId);
+  };
+  const dropSkipped = async () => {
+    if (dropped.length) await removeDocuments(p, dropped.splice(0));
   };
 
   const unchanged: string[] = [];
@@ -690,7 +831,7 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
   await markSeen(db, p.library.id, p.runId, unchanged);
   // Unchanged rows were not seen by this run yet (the first check above).
   p.counters.seen += unchanged.length;
-  if (toFetch.length === 0) return;
+  if (toFetch.length === 0) return await dropSkipped();
 
   let batch: Pending[] = [];
   let batchBytes = 0;
@@ -699,6 +840,7 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
   const hashOnly: Array<{ sourceId: string; version: string | null; firstSeen: boolean }> = [];
 
   const flush = async () => {
+    await dropSkipped();
     if (hashOnly.length) {
       const rows = hashOnly.splice(0);
       await markSeenWithVersions(db, p.library.id, p.runId, rows);
@@ -758,6 +900,47 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
     if (batch.length >= maxDocs || batchBytes >= maxBytes || hashOnly.length >= 500) await flush();
   }
   await flush();
+}
+
+/**
+ * One page of a delta: first the removals the source reported (which also frees room under
+ * the storage cap), then the changed documents through the same diff as a full listing.
+ * Idempotent on a re-listed page: a removal finds no manifest row and does nothing, a
+ * change already applied compares equal.
+ */
+export async function applyChanges(p: PageContext, page: ChangesPage): Promise<void> {
+  const removed = new Set(page.deletes.filter((id) => typeof id === "string" && id.length > 0));
+  if (removed.size) {
+    await removeDocuments(p, [...removed]);
+    await p.heartbeat();
+  }
+  await processPage(
+    p,
+    page.upserts.filter((r) => !removed.has(r.sourceId)),
+  );
+}
+
+/**
+ * Removes documents from the index and the manifest; ids without a manifest row are
+ * ignored, so a repeat is harmless and counts nothing.
+ */
+async function removeDocuments(p: PageContext, sourceIds: string[]): Promise<void> {
+  const d = schema.documents;
+  for (let i = 0; i < sourceIds.length; i += 500) {
+    const rows = await p.deps.db
+      .select({ sourceId: d.sourceId })
+      .from(d)
+      .where(and(eq(d.libraryId, p.library.id), inArray(d.sourceId, sourceIds.slice(i, i + 500))));
+    if (!rows.length) continue;
+    const present = rows.map((r) => r.sourceId);
+    await p.deps.index.deleteDocuments(p.library.id, present);
+    const gone = await p.deps.db
+      .delete(d)
+      .where(and(eq(d.libraryId, p.library.id), inArray(d.sourceId, present)))
+      .returning({ bytes: d.bytes });
+    p.counters.deleted += gone.length;
+    p.libStored -= gone.reduce((sum, r) => sum + r.bytes, 0);
+  }
 }
 
 /** Why @shoko/search would refuse this document, or null. */

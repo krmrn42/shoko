@@ -31,6 +31,69 @@ export interface ListPage {
   documents: SourceDocumentRef[];
   /** Opaque resume point saved in `sync_runs.cursor`; null when the listing is complete. */
   cursor: Record<string, unknown> | null;
+  /**
+   * Optional: the state a later `listChanges` should start from, describing the snapshot
+   * this listing reads (GitHub: the commit and tree listed). The engine keeps the last one
+   * a run reports and hands it back as `DeltaSince.cursor` after the run succeeds.
+   */
+  deltaCursor?: Record<string, unknown> | null;
+}
+
+/**
+ * Where a delta starts (decision D14a). The engine passes the same value for every page of
+ * one run.
+ */
+export interface DeltaSince {
+  /**
+   * The `deltaCursor` the last successful sync of this library reported (from `list` or
+   * `listChanges`), or null when it reported none.
+   */
+  cursor: Record<string, unknown> | null;
+  /**
+   * When the last successful sync of this library started, by the worker's clock. A delta
+   * returns every document changed at or after this instant, minus the connector's own
+   * overlap window (clock skew, the source's timestamp granularity, eventual consistency).
+   * Returning a document that did not change is harmless: the engine compares its version
+   * with the manifest and skips it without fetching.
+   */
+  lastSyncStartedAt: Date;
+}
+
+/**
+ * How far before `DeltaSince.lastSyncStartedAt` a time-based delta starts: covers clock skew
+ * between the worker and the source, minute-granular filters (JQL, CQL) and search indexes
+ * that lag a few minutes behind edits (Notion, Confluence).
+ */
+export const DELTA_OVERLAP_MS = 10 * 60_000;
+
+/** One page of a delta. */
+export interface ChangesPage {
+  /** Added or changed documents, the same refs `list` would return for them. */
+  upserts: SourceDocumentRef[];
+  /**
+   * Source ids that are gone: deleted, archived, trashed, or moved out of the library's
+   * scope. Ids the library never had are ignored. An id must not be in both lists.
+   */
+  deletes: string[];
+  /** Resume point for the next page of this delta; null on the last page. */
+  cursor: Record<string, unknown> | null;
+  /** As `ListPage.deltaCursor`: where the next delta should start. */
+  deltaCursor?: Record<string, unknown> | null;
+  /**
+   * True when `deletes` covers every removal since `since` (GitHub's commit diff). False
+   * when removals the source does not report (hard deletes, lost access) may be missing;
+   * only the daily full sync catches those.
+   */
+  complete: boolean;
+}
+
+/**
+ * A connector's answer when it cannot compute a delta from `since` (no base commit stored,
+ * the base commit or tree is gone, the source cannot filter by time). The engine then runs
+ * a full sync instead, at most once per full-sync interval.
+ */
+export interface DeltaUnavailable {
+  unavailable: string;
 }
 
 export interface ConnectorContext {
@@ -55,11 +118,22 @@ export interface Connector {
    */
   validate(ctx: ConnectorContext): Promise<void>;
   /**
-   * One page of the full listing (D14: every sync does a full id-diff). Must be
+   * One page of the full listing (a full sync: complete id-diff, deletions caught). Must be
    * deterministic for a given cursor while the source is unchanged: the sync engine
    * re-requests the same page when it resumes a slice.
    */
   list(ctx: ConnectorContext, cursor: Record<string, unknown> | null): Promise<ListPage>;
+  /**
+   * Optional delta (D14a): one page of what changed since the last successful sync. Paged
+   * like `list` (`cursor` null for the first page, deterministic for a given cursor and
+   * `since`). An empty delta should cost one or two requests. Returns `DeltaUnavailable`
+   * (only for the first page) when it cannot answer from `since`.
+   */
+  listChanges?(
+    ctx: ConnectorContext,
+    since: DeltaSince,
+    cursor: Record<string, unknown> | null,
+  ): Promise<ChangesPage | DeltaUnavailable>;
   /** Null when the document is gone, or turned out to be unindexable (binary, LFS). */
   fetch(ctx: ConnectorContext, ref: SourceDocumentRef): Promise<SourceDocument | null>;
   /**
