@@ -112,6 +112,10 @@ interface RequestState {
   signUpEmail?: string;
   /** Counters this request took (limits.ts); given back if the request is refused. */
   ledger?: CounterLedger;
+  /** The endpoint whose before-hook took them (only its after-hook refunds, review 6). */
+  ledgerPath?: string;
+  /** An account email was refused by the provider for good (400/422), not an outage. */
+  emailRejected?: boolean;
   /** The secret the sign-up hands its browser (and binds to the account). */
   signUpSecret?: string;
   /** The request reached the sign-up endpoint (its answer gets the timing floor). */
@@ -212,7 +216,10 @@ export function createDelivery(options: DeliveryOptions) {
         }
         const outage = retryable(error);
         const state = requestState.getStore();
-        if (state) state.emailFailed = true;
+        if (state) {
+          state.emailFailed = true;
+          if (!outage) state.emailRejected = true;
+        }
         const declared = outage
           ? await recordAuthFailure(db).catch((recordError: unknown) => {
               logger.error("could not record the email failure", { error: recordError });
