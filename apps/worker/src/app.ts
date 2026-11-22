@@ -13,6 +13,8 @@ import { embeddingPolicy } from "./library-index";
 import { deleteLibrary } from "./delete-library";
 import { runSyncSlice, type EmbeddingPolicy, type SliceOutcome } from "./sync/engine";
 import { runTick } from "./tick";
+import { freeEmbedBudget } from "./free-budget";
+import { isPaid } from "./sync/limits";
 
 /** One sync slice request (D14). Enqueued by the web app, the tick, or the previous slice. */
 export const syncRequestSchema = z.object({
@@ -76,7 +78,15 @@ export function createWorkerApp(deps: WorkerAppDeps) {
     deps.connectorFor ??
     ((type: SourceType) => createConnector(type, { githubToken: config.githubToken }));
   const jobs = createJobs({ config });
-  const enqueue = deps.enqueue ?? jobs.enqueueSync;
+  // H2: free-plan syncs go to TASKS_QUEUE_FREE when it is set, continuations included.
+  const enqueue =
+    deps.enqueue ??
+    (async (job: SyncJob) =>
+      jobs.enqueueSync({
+        ...job,
+        plan: job.plan ?? ((await isPaid(db, job.organizationId)) ? "paid" : "free"),
+      }));
+  const reserveFreeEmbedBytes = freeEmbedBudget(db, config.freeDailyEmbedBytes, deps.now);
   const enqueueDeletion = deps.enqueueDeletion ?? jobs.enqueueLibraryDeletion;
   const embedding = deps.embedding ?? embeddingPolicy(config);
   const batchBytes = syncBatchBytes(config);
@@ -149,6 +159,7 @@ export function createWorkerApp(deps: WorkerAppDeps) {
             sliceBudgetMs: config.worker.sliceBudgetMs,
             maxFileBytes: MAX_FILE_BYTES,
             embedding,
+            reserveFreeEmbedBytes,
             ...(batchBytes ? { batchBytes } : {}),
             ...(deps.now ? { now: deps.now } : {}),
           },

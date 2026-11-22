@@ -29,6 +29,11 @@ export interface SyncJob {
    * worker, which waits before starting.
    */
   notBefore?: string;
+  /**
+   * The organization's plan (security review H2). Free-plan syncs go to the queue named by
+   * TASKS_QUEUE_FREE when it is set, so they never hold up paid ones. Not sent to the worker.
+   */
+  plan?: "free" | "paid";
 }
 
 export interface LibraryDeletionJob {
@@ -94,10 +99,11 @@ export function createJobs(deps: JobsDeps) {
     payload: object,
     id: string,
     scheduleTime?: string,
+    queue?: string,
   ): Promise<void> {
     const url = `${worker.url}${path}`;
     if (cloudTasks) {
-      const parent = `projects/${cloudTasks.project}/locations/${cloudTasks.location}/queues/${cloudTasks.queue}`;
+      const parent = `projects/${cloudTasks.project}/locations/${cloudTasks.location}/queues/${queue ?? cloudTasks.queue}`;
       const token = await (deps.getAccessToken ?? adcAccessToken)();
       const res = await fetchImpl(`https://cloudtasks.googleapis.com/v2/${parent}/tasks`, {
         method: "POST",
@@ -155,7 +161,9 @@ export function createJobs(deps: JobsDeps) {
   return {
     /** Ask the worker to sync a library. Resolves once the job is accepted, not finished. */
     async enqueueSync(job: SyncJob): Promise<void> {
-      await push("/sync", job, syncTaskId(job, now()), job.notBefore);
+      const { plan, ...payload } = job;
+      const queue = plan === "free" ? (cloudTasks?.freeQueue ?? undefined) : undefined;
+      await push("/sync", payload, syncTaskId(job, now()), job.notBefore, queue);
     },
     /**
      * Ask the worker to delete a library's index and then its rows. The caller has already

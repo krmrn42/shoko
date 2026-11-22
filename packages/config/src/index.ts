@@ -118,6 +118,20 @@ const envSchema = z
     GCP_PROJECT_ID: optionalString,
     TASKS_LOCATION: z.preprocess(emptyToUndefined, z.string().default("us-central1")),
     TASKS_QUEUE: optionalString,
+    /** H2: optional separate queue for free-plan syncs (falls back to TASKS_QUEUE). */
+    TASKS_QUEUE_FREE: optionalString,
+    /**
+     * H2: global daily budget of bytes embedded for free-plan libraries, all accounts
+     * together. When it is used up, free syncs pause until the next UTC day.
+     */
+    FREE_DAILY_EMBED_BYTES: z.preprocess(
+      emptyToUndefined,
+      z.coerce
+        .number()
+        .int()
+        .positive()
+        .default(200 * 1024 * 1024),
+    ),
     /** Service account whose OIDC token Cloud Tasks attaches when calling the worker. */
     TASKS_INVOKER_SA: optionalString,
     /** Expected OIDC audience on worker requests (defaults to WORKER_URL). */
@@ -254,7 +268,16 @@ export interface Config {
   };
   /** Shoko-owned token for public GitHub repositories, or null (unauthenticated). */
   githubToken: string | null;
-  cloudTasks: { project: string; location: string; queue: string; serviceAccount: string } | null;
+  cloudTasks: {
+    project: string;
+    location: string;
+    queue: string;
+    /** Queue for free-plan syncs (TASKS_QUEUE_FREE), or null to use `queue`. */
+    freeQueue?: string | null;
+    serviceAccount: string;
+  } | null;
+  /** H2: bytes free-plan libraries may embed per UTC day, all accounts together. */
+  freeDailyEmbedBytes: number;
   email: { resendApiKey: string; from: string } | null;
   emailFrom: string;
   stripe: {
@@ -379,6 +402,7 @@ export function parseConfig(source: Record<string, string | undefined>): Config 
             project: e.GCP_PROJECT_ID,
             location: e.TASKS_LOCATION,
             queue: e.TASKS_QUEUE,
+            ...(e.TASKS_QUEUE_FREE ? { freeQueue: e.TASKS_QUEUE_FREE } : {}),
             serviceAccount: e.TASKS_INVOKER_SA,
           }
         : null,
@@ -394,6 +418,7 @@ export function parseConfig(source: Record<string, string | undefined>): Config 
         }
       : null,
     edgeSecret: e.EDGE_SECRET ?? null,
+    freeDailyEmbedBytes: e.FREE_DAILY_EMBED_BYTES,
   };
 }
 

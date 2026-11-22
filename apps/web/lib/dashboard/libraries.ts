@@ -409,7 +409,14 @@ async function queueSync(
   trigger: "initial" | "manual",
 ): Promise<boolean> {
   try {
-    await ctx.jobs.enqueueSync({ organizationId: ctx.actor.organizationId, libraryId, trigger });
+    // H2: free-plan syncs may go to their own queue (TASKS_QUEUE_FREE).
+    const plan = await planFor(ctx.db, ctx.actor.organizationId);
+    await ctx.jobs.enqueueSync({
+      organizationId: ctx.actor.organizationId,
+      libraryId,
+      trigger,
+      plan,
+    });
     await ctx.db
       .update(L)
       .set({ lastError: null })

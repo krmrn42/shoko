@@ -117,6 +117,7 @@ describe("libraries", () => {
       organizationId: t.orgId,
       libraryId: id,
       trigger: "initial",
+      plan: "free",
     });
     const [row] = await db.select().from(schema.libraries).where(eq(schema.libraries.id, id));
     expect(row).toMatchObject({
@@ -302,6 +303,7 @@ describe("libraries", () => {
       organizationId: t.orgId,
       libraryId: id,
       trigger: "manual",
+      plan: "free",
     });
   });
 

@@ -71,6 +71,11 @@ export interface SyncDeps {
   sliceBudgetMs: number;
   maxFileBytes?: number;
   fetchConcurrency?: number;
+  /**
+   * Security review H2: take `bytes` from the global daily budget for free-plan embedding
+   * before a free-plan batch is embedded. Refused: the sync pauses until `resumeAt`.
+   */
+  reserveFreeEmbedBytes?: (bytes: number) => Promise<{ allowed: boolean; resumeAt: Date }>;
   /** Upsert batch bounds. */
   batchDocs?: number;
   batchBytes?: number;
@@ -108,6 +113,10 @@ const MAX_DEFERRED_IDS = 1000;
 /** turbopuffer caps filterable strings (path, doc_id) at 4 KiB; @shoko/search rejects more. */
 const MAX_KEY_BYTES = 4000;
 
+/** Library status when the global free-plan daily budget is used up (H2). */
+export const FREE_BUDGET_PAUSED =
+  "Free-plan indexing is paused until 00:00 UTC: today's shared capacity for free accounts is used up. What is already indexed stays searchable, and the sync resumes by itself after midnight UTC. Paid plans are not affected.";
+
 const MAX_FAILURES = 5;
 const MAX_SLICES = 500;
 const LEASE_EXTRA_MS = 5 * 60_000;
@@ -138,7 +147,7 @@ interface Counters {
 
 class StopSlice extends Error {
   constructor(
-    readonly reason: "budget" | "cap" | "gone" | "lease_lost" | "rate_limited",
+    readonly reason: "budget" | "cap" | "gone" | "lease_lost" | "rate_limited" | "free_budget",
     readonly retryAfterMs = 0,
   ) {
     super(reason);
@@ -460,6 +469,9 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
   } catch (error) {
     if (error instanceof StopSlice) {
       if (error.reason === "cap") return await fail(limits!.capMessage);
+      if (error.reason === "free_budget") {
+        return await fail(FREE_BUDGET_PAUSED, { at: new Date(now() + error.retryAfterMs) });
+      }
       if (error.reason === "gone" || error.reason === "lease_lost") {
         await checkpoint({}, false);
         // Being deleted: let go of the lease at once so the deletion can proceed.
@@ -763,6 +775,12 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
       projected += delta;
       accepted.push(item);
     }
+  }
+
+  if (accepted.length && p.limits.plan === "free" && p.deps.reserveFreeEmbedBytes) {
+    const bytes = accepted.reduce((s, a) => s + a.bytes, 0);
+    const budget = await p.deps.reserveFreeEmbedBytes(bytes);
+    if (!budget.allowed) throw new StopSlice("free_budget", budget.resumeAt.getTime() - p.now());
   }
 
   if (accepted.length) {

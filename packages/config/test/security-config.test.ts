@@ -25,6 +25,27 @@ describe("L6: trusted proxy hops", () => {
   });
 });
 
+describe("H2: free-plan budget and queue", () => {
+  it("defaults the daily free embedding budget to 200 MB", () => {
+    expect(parseConfig(base).freeDailyEmbedBytes).toBe(200 * 1024 * 1024);
+    expect(parseConfig({ ...base, FREE_DAILY_EMBED_BYTES: "1000" }).freeDailyEmbedBytes).toBe(1000);
+    expect(() => parseConfig({ ...base, FREE_DAILY_EMBED_BYTES: "0" })).toThrow(ConfigError);
+  });
+
+  it("reads the optional free-plan queue next to the normal one", () => {
+    const tasks = {
+      ...base,
+      GCP_PROJECT_ID: "p",
+      TASKS_QUEUE: "sync-jobs",
+      TASKS_INVOKER_SA: "sa@p.iam.gserviceaccount.com",
+    };
+    expect(parseConfig(tasks).cloudTasks?.freeQueue ?? null).toBeNull();
+    expect(
+      parseConfig({ ...tasks, TASKS_QUEUE_FREE: "sync-jobs-free" }).cloudTasks?.freeQueue,
+    ).toBe("sync-jobs-free");
+  });
+});
+
 describe("I5: turbopuffer namespace prefix", () => {
   it("keeps production's lib_ and gives every other environment dev_lib_", () => {
     expect(parseConfig(production).turbopuffer?.namespacePrefix).toBe("lib_");
