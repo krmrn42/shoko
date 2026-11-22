@@ -11,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SUSPENDED_MESSAGE } from "@shoko/billing";
 import { schema, type Database } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
-import { FREE_BUDGET_PAUSED, runSyncSlice, type SyncDeps } from "../src/sync/engine";
+import { FREE_BUDGET_PAUSED, runSyncSlice } from "../src/sync/engine";
 import { engineDeps, FakeSource, makeLibrary, makeOrg } from "./support";
 
 let db: Database;
@@ -72,7 +72,7 @@ async function scenario(state: PlanState, kind: Kind): Promise<Outcome> {
   let t = Date.now();
   let budgetCalls = 0;
   let budgetAllowed = true;
-  const deps: SyncDeps & { jobs: unknown[] } = engineDeps(db, source, {
+  const deps = engineDeps(db, source, {
     now: () => t,
     reserveFreeEmbedBytes: async () => {
       budgetCalls++;

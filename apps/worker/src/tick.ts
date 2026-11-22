@@ -20,7 +20,7 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  * 5. finish organization deletions (security review H1): an organization whose deletion
  *    was requested is removed once none of its libraries is left;
  * 6. delete dynamically registered OAuth clients nobody approved within a day, and
- *    counter rows whose window is over.
+ *    counter rows whose window is over, and expired entries of the revoked-token list.
  */
 export interface TickDeps {
   db: Database;
@@ -42,6 +42,7 @@ export interface TickResult {
   organizationsDeleted: number;
   oauthClientsDeleted: number;
   countersDeleted: number;
+  revokedTokensDeleted: number;
 }
 
 /** A freshly created library gets its initial sync from the dashboard; give it this long. */
@@ -68,6 +69,7 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     organizationsDeleted: 0,
     oauthClientsDeleted: 0,
     countersDeleted: 0,
+    revokedTokensDeleted: 0,
   };
   const paidCache = new Map<string, boolean>();
   const paid = async (org: string) => {
@@ -237,10 +239,17 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
   }
 
   // 6. Housekeeping (security review H2): dynamically registered OAuth clients nobody
-  // approved within a day, and counter windows that are over.
+  // approved within a day, counter windows that are over, and revoked access-token ids
+  // whose token has expired anyway (RFC 7009 list; revocation also prunes it).
   try {
     result.oauthClientsDeleted = await deleteUnusedOAuthClients(db, at);
     result.countersDeleted = await deleteExpiredCounters(db, at);
+    result.revokedTokensDeleted = (
+      await db
+        .delete(schema.oauthRevokedAccessTokens)
+        .where(lt(schema.oauthRevokedAccessTokens.expiresAt, at))
+        .returning({ jti: schema.oauthRevokedAccessTokens.jti })
+    ).length;
   } catch (error) {
     deps.logger.error("tick housekeeping failed", { error });
   }

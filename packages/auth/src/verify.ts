@@ -173,6 +173,7 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
         revoked: jti
           ? sql<boolean>`exists (select 1 from ${R} where ${R.jti} = ${jti})`
           : sql<boolean>`false`,
+        deleting: orgDeleting(schema.members.organizationId),
       })
       .from(schema.members)
       .leftJoin(
@@ -191,6 +192,9 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
       )
       .limit(1);
     if (!row) throw new InvalidTokenError("The user is no longer a member of the organization");
+    // Deleting an organization removes members, consents and tokens at once (H1); this
+    // refuses anything that slipped through until the organization row is gone.
+    if (row.deleting) throw new InvalidTokenError("The organization is being deleted");
     // Better Auth stores consent times in whole seconds, like `iat`. A token issued before
     // the current consent belongs to an earlier connection that was revoked; without this
     // check, reconnecting the same client would revive tokens issued before the
@@ -221,6 +225,7 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
         agentId: schema.agentIdentities.id,
         organizationId: schema.agentIdentities.organizationId,
         lastUsedAt: schema.agentApiKeys.lastUsedAt,
+        deleting: orgDeleting(schema.agentIdentities.organizationId),
       })
       .from(schema.agentApiKeys)
       .innerJoin(
@@ -240,7 +245,8 @@ export function createTokenVerifier(opts: TokenVerifierOptions) {
       )
       .limit(1);
     const row = rows[0];
-    if (!row) throw new InvalidTokenError("The API key is invalid, revoked or expired");
+    if (!row || row.deleting)
+      throw new InvalidTokenError("The API key is invalid, revoked or expired");
 
     // Record use at most once a minute per key; never block the request on it.
     const staleBefore = new Date(now.getTime() - 60_000);
@@ -288,4 +294,10 @@ export function bearerFromHeader(header: string | null | undefined): string | nu
   if (!header) return null;
   const match = /^Bearer\s+(\S+)\s*$/i.exec(header);
   return match?.[1] ?? null;
+}
+
+/** SQL: the organization's deletion was requested (`organization_states`, H1). */
+function orgDeleting(organizationId: unknown) {
+  const S = schema.organizationStates;
+  return sql<boolean>`exists (select 1 from ${S} where ${S.organizationId} = ${organizationId} and ${S.deletionRequestedAt} is not null)`;
 }
