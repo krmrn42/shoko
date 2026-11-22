@@ -17,9 +17,9 @@ Total spent so far: **about $15**.
 | turbopuffer Launch plan minimum | 16.00 | From research; plan not yet confirmed on the dashboard |
 | Domain, spread over the year | 1.25 | |
 | Route 53 hosted zone | 0.50 | Created with the registration |
-| Google Cloud (Cloud Run, Secret Manager, Artifact Registry) | about 0.35 | Estimate; several pricing pages could not be verified |
+| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.25 | Estimate with arithmetic in the 2026-11-22 log entry; no billing data yet |
 | Neon, Cloudflare, Resend free tiers | 0.00 | |
-| **Total** | **about 18.10** | |
+| **Total** | **about 18.00** | |
 
 Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) and research usage on the existing turbopuffer account (a few test writes and queries on 2026-11-21, well under a cent).
 
@@ -32,3 +32,12 @@ Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) 
   - Cloud Scheduler: first 3 jobs per billing account free; if the other projects already use them, 1 job = $0.10 (not created yet).
   - State bucket (KBs, us-central1), Cloud Tasks, budgets, WIF, service accounts, APIs: $0.00. Cloud Run at zero traffic and min 0: $0.00.
   - Total: $0.00 now; about $0.30 once everything is filled and deployed. Matches the $0.35 line above.
+- 2026-11-22 — First production deploy (phase 5). Created: Cloud Run services `web`, `mcp`, `worker` (min 0, max 3, request-based billing), Cloud Run job `migrate`, Scheduler job `worker-tick` (paused), secret `api-key-pepper`, 5 new secret versions (database-url, turbopuffer, Voyage, Resend, pepper), first images (about 210 MB compressed per release). Neon project `damp-shape-40885855` used on the free plan ($0, scale to zero after 5 minutes). One Resend test email ($0, free tier). No load balancer, NAT, VPC connector or min instances. Expected Google Cloud cost per month at idle:
+  - Cloud Run services and job: $0.00. Request-based billing, min 0; test traffic and a few migration runs are far inside the free tier (180,000 vCPU-s, 360,000 GiB-s, 2 million requests per month).
+  - Secret Manager: 8 enabled versions (database-url, better-auth-secret, api-key-pepper, token-encryption-key, turbopuffer, Voyage, Resend, worker-shared-secret); 6 are free, so 2 x $0.06 = $0.12. Access calls (about 7 per instance start) stay under the 10,000 free.
+  - Artifact Registry: 0.21 GB now (free to 0.5 GB). The cleanup policy keeps 5 versions, so at most about 1.05 GB: (1.05 - 0.5) x $0.10 = $0.06.
+  - Cloud Scheduler: 1 job (paused); the first 3 jobs per billing account are free, and this account has other projects, so count $0.10 at most.
+  - Egress from Cloud Run to Neon in AWS us-east-2 and to vendors: kilobytes per request, under the 1 GB free.
+  - Logging: well under the 50 GB free.
+  - Total: about $0.12 now, at most about $0.28 later. Rounded to $0.25 in the table.
+  - Actual billing: none visible from the CLI yet (no billing export; the "Shoko monthly" $5 budget exists and has sent no alert). Check the console's Billing reports after a few days.

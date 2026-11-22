@@ -101,6 +101,12 @@ variable "worker_tick_paused" {
   default     = true
 }
 
+variable "secret_generation" {
+  description = "Bump after adding a new secret version: rolls new revisions of all services, which read `latest` at start."
+  type        = number
+  default     = 1
+}
+
 # ---- Custom domain (domains.tf, D19) ----
 
 variable "domain" {

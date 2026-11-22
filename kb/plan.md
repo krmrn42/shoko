@@ -1,6 +1,6 @@
 # Plan
 
-Overall status: **NOT COMPLETE** — foundation and cloud bootstrap done; feature builds running.
+Overall status: **NOT COMPLETE** — foundation and cloud bootstrap done; the foundation is live on run.app URLs; feature builds running.
 
 Labels: ✅ Done, 🚧 In progress, ❌ Not started.
 
@@ -14,7 +14,7 @@ Labels: ✅ Done, 🚧 In progress, ❌ Not started.
 | 3c | Dashboard: libraries, members, groups, agent identities, connect page | ❌ Not started | After 1 |
 | 3d | Marketing site, docs for humans and agents, legal pages | ❌ Not started | After 1 |
 | 4 | Billing: plans, limits, usage metering, Stripe | ❌ Not started | Runs without Stripe keys |
-| 5 | Deploy: images, Cloud Run services, tasks, scheduler, secrets | ❌ Not started | Needs a production database |
+| 5 | Deploy: images, Cloud Run services, tasks, scheduler, secrets | 🚧 In progress | 2026-11-22: the foundation (sign-up, orgs, OAuth server, MCP with `list_libraries`, stub worker) is live on run.app URLs with Neon, secrets, migrate job and `infra/deploy.sh`; verified end to end, including a real Claude Code client (see `infra.md`). Not done: custom domain (owner DNS + verification), Scheduler tick paused until the worker has `/internal/tick`, Cloud Tasks unused until phase 3a, GitHub deploy workflow never run. Each later feature merge needs its own deploy |
 | 6 | Verification: end-to-end test, security review, real MCP client connect | ❌ Not started | |
 | 7 | Domain, email, launch listings | ❌ Not started | Needs owner actions |
 

@@ -95,8 +95,11 @@ resource "google_cloud_run_v2_service" "svc" {
   deletion_protection = false
 
   template {
-    service_account                  = local.sa_email[each.key]
-    timeout                          = each.value.timeout
+    service_account = local.sa_email[each.key]
+    timeout         = each.value.timeout
+    # Bumping var.secret_generation rolls new revisions, which read the
+    # secrets' latest versions at start (kb/infra.md "Rotate a secret").
+    labels                           = { "secret-generation" = tostring(var.secret_generation) }
     max_instance_request_concurrency = each.value.concurrency
 
     scaling {
