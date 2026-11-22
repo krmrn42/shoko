@@ -137,7 +137,10 @@ export async function getGroupDetail(ctx: DashboardContext, groupId: string) {
         id: schema.libraries.id,
         name: schema.libraries.name,
         sourceType: schema.libraries.sourceType,
-        status: schema.libraries.status,
+        // `deleting` whenever a deletion was requested (the marker, N2), as in libraries.ts.
+        status: sql<
+          (typeof schema.libraries.status.enumValues)[number]
+        >`case when ${schema.libraries.deletionRequestedAt} is not null then 'deleting'::library_status else ${schema.libraries.status} end`,
       })
       .from(schema.libraryGrants)
       .innerJoin(
