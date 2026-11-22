@@ -51,15 +51,16 @@ export const siteConfig = {
   },
 
   /**
-   * Legal identity. Replace every value that starts with "[TODO" before launch. While any
-   * remain, the legal pages and footer show a visible draft marker.
+   * Legal identity. A value that starts with "[TODO" is a placeholder; while any remain,
+   * the legal pages and footer show a visible draft marker.
    */
   legal: {
-    entityName: "[TODO owner: legal entity name]",
-    entityType: "[TODO owner: entity type, for example sole proprietor or LLC]",
-    address: "[TODO owner: registered postal address]",
-    country: "[TODO owner: country of establishment]",
-    governingLaw: "[TODO owner: governing law and venue]",
+    entityName: "Noor River Ventures LLC",
+    entityType: "a limited liability company",
+    address: "522 W Riverside Ave, Ste N, Spokane, WA 99201, United States",
+    country: "the United States",
+    governingLaw:
+      "These terms are governed by the laws of the State of Washington, United States, without regard to its conflict-of-laws rules. The state and federal courts located in Spokane County, Washington, have exclusive jurisdiction over any dispute arising from these terms or the service, and you and we consent to their jurisdiction.",
     privacyContact: "security@stillshoko.com",
     /** Date the legal drafts were last edited (ISO). Bump when the text changes. */
     lastUpdated: "2026-11-22",
