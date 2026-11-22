@@ -454,7 +454,12 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     const postpone = async (reason: FullReason, until: Date) => {
       const message = `This source could not report its changes, so Shoko syncs it in full once a day. The next sync is at ${until.toISOString().slice(0, 16).replace("T", " ")} UTC.`;
       log.info("sync postponed", { reason, until: until.toISOString() });
-      await checkpoint({ status: "cancelled", error: message, finishedAt: new Date(now()) });
+      await checkpoint({
+        status: "cancelled",
+        kind: "delta", // it read nothing; never counted as the day's full sync
+        error: message,
+        finishedAt: new Date(now()),
+      });
       await release({
         status:
           library.status === "syncing" || library.status === "pending" ? "ready" : library.status,

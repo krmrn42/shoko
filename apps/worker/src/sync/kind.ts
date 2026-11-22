@@ -111,6 +111,7 @@ export async function lastFullStart(
       and(
         eq(R.libraryId, libraryId),
         eq(R.kind, "full"),
+        ne(R.status, "cancelled"),
         ne(R.id, exceptRunId),
         isNotNull(R.startedAt),
       ),

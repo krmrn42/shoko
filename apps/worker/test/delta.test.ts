@@ -308,8 +308,17 @@ describe("full-sync rules", () => {
 
     // A connector without deltas at all: one full a day, postponed in between.
     source.deltas = false;
-    expect((await runSyncSlice(deps, req(lib))).outcome).toBe("postponed");
-    c.advance(FULL_SYNC_INTERVAL_MS);
+    // Postponed runs do not count as the day's full sync, however many there are.
+    for (let i = 0; i < 3; i++) {
+      c.advance(60 * 60_000);
+      const p = await runSyncSlice(deps, req(lib));
+      expect(p).toMatchObject({
+        outcome: "postponed",
+        until: new Date(fullAt + FULL_SYNC_INTERVAL_MS).toISOString(),
+      });
+      expect(await runOf(runId(p))).toMatchObject({ kind: "delta", status: "cancelled" });
+    }
+    c.advance(FULL_SYNC_INTERVAL_MS - 4 * 60 * 60_000);
     const full = await runSyncSlice(deps, req(lib));
     expect(await runOf(runId(full))).toMatchObject({ kind: "full", status: "succeeded" });
     l = await library(lib.id);
