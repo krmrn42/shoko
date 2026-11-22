@@ -51,6 +51,7 @@ import {
 } from "./constants";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
 import { revokeToken } from "./revocation";
+import { parseSignupSource } from "./signup-source";
 import { createTokenVerifier } from "./verify";
 
 /** A password-reset link works this long, and once (Better Auth consumes the token). */
@@ -290,9 +291,31 @@ export function createAuth(options: CreateAuthOptions = {}) {
       // Shoko's own limits do the same with rateLimitKeyForIp).
       ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER], ipv6Subnet: 64 },
     },
+    // Sign-up source (first touch): the sign-up form sends it as `signupSource`, which
+    // Better Auth maps onto users.signup_source. It is only ever set at creation (below).
+    user: {
+      additionalFields: {
+        signupSource: { type: "string", required: false, input: true, returned: false },
+      },
+    },
     databaseHooks: {
       user: {
+        update: {
+          // First touch wins: the field is writable by the sign-up body, never by update-user.
+          before: async (data) => {
+            if (!("signupSource" in data)) return;
+            // undefined, not removed: Better Auth merges what the hook returns over `data`.
+            return { data: { ...data, signupSource: undefined } };
+          },
+        },
         create: {
+          // Whatever the browser sent is checked here; an invalid value is dropped, not stored.
+          before: async (user) => ({
+            data: {
+              ...user,
+              signupSource: parseSignupSource((user as { signupSource?: unknown }).signupSource),
+            },
+          }),
           // After-hooks run once the sign-up transaction has committed, after the first
           // session row exists. Create the personal organization, then make it active on
           // the sessions created so far.
