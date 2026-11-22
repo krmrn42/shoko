@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { readableLibraryIds } from "@shoko/access";
 import { SYNC_INTERVAL_MS, type SyncFrequency } from "@shoko/billing";
-import { encryptCredential } from "@shoko/connectors";
+import { ConnectorError, encryptCredential, type SourceType } from "@shoko/connectors";
 import { schema } from "@shoko/db";
 import { audit } from "./audit";
 import { ActionError, NotFoundError, ValidationError, type DashboardContext } from "./context";
@@ -288,6 +288,10 @@ export async function createLibrary(ctx: DashboardContext, input: CreateLibraryI
     );
   }
 
+  // A wrong token or an unreachable repository is refused here, with the source's message,
+  // instead of surfacing later as a failed sync.
+  await checkSource(ctx, parsed.type, parsed.sourceConfig, parsed.credential);
+
   const libraryId = crypto.randomUUID();
   const encrypted = parsed.credential
     ? encryptCredential(parsed.credential, libraryId, ctx.config.tokenEncryption!)
@@ -352,6 +356,31 @@ export async function createLibrary(ctx: DashboardContext, input: CreateLibraryI
   return { id: libraryId, queued };
 }
 
+/**
+ * Run the connector's `validate` (D4). Its `ConnectorError` messages are written for the
+ * person adding the source, so they are shown as is, on the token field when the source
+ * takes one. Anything else (Shoko could not reach the source) is a plain retry message.
+ */
+async function checkSource(
+  ctx: DashboardContext,
+  type: SourceType,
+  config: Record<string, unknown>,
+  credential: string | null,
+) {
+  if (!ctx.validateSource) return;
+  try {
+    await ctx.validateSource(type, { config, credential });
+  } catch (error) {
+    if (error instanceof ConnectorError) {
+      if ((error.kind === "auth" || error.kind === "forbidden") && credential !== null) {
+        throw new ValidationError({ credential: error.message });
+      }
+      throw new ActionError(error.message);
+    }
+    throw new ActionError("Shoko could not reach the source to check it. Try again in a minute.");
+  }
+}
+
 /** Enqueue a sync; on failure record a plain error on the library instead of throwing. */
 async function queueSync(
   ctx: DashboardContext,
@@ -380,6 +409,7 @@ async function loadForWrite(ctx: DashboardContext, libraryId: string) {
       name: L.name,
       status: L.status,
       sourceType: L.sourceType,
+      sourceConfig: L.sourceConfig,
       hasCredential: libraryColumns.hasCredential,
       lastSyncedAt: L.lastSyncedAt,
     })
@@ -465,6 +495,7 @@ export async function replaceCredential(ctx: DashboardContext, libraryId: string
       "This server cannot store tokens yet. Ask whoever runs it to set TOKEN_ENCRYPTION_KEY.",
     );
   }
+  await checkSource(ctx, library.sourceType, library.sourceConfig, token);
   const encrypted = encryptCredential(token, libraryId, ctx.config.tokenEncryption);
   await ctx.db.transaction(async (tx) => {
     await tx

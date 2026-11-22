@@ -6,6 +6,7 @@ import { ForbiddenError } from "@shoko/access";
 import { getAuth } from "@shoko/auth";
 import { getConfig } from "@shoko/config";
 import { getDb } from "@shoko/db";
+import { createConnector, type SourceType } from "@shoko/connectors";
 import { enqueueLibraryDeletion, enqueueSync } from "@shoko/jobs";
 import { createLogger } from "@shoko/config/logger";
 import { ActionError, ValidationError, type DashboardContext } from "./context";
@@ -30,24 +31,18 @@ export async function getDashboardContext(returnTo = "/app"): Promise<DashboardC
     auth,
     headers: requestHeaders,
     actor: { userId: session.user.id, organizationId },
-    jobs: jobsForEnvironment(),
+    jobs: { enqueueSync, enqueueLibraryDeletion },
+    validateSource,
   };
 }
 
-/**
- * The real jobs API, except in local development with SHOKO_FAKE_JOBS=1, where enqueues
- * are accepted and logged without a worker (to click through the dashboard before the
- * ingestion work lands). Never active in production.
- */
-function jobsForEnvironment(): DashboardContext["jobs"] {
-  if (process.env.NODE_ENV !== "production" && process.env.SHOKO_FAKE_JOBS === "1") {
-    const log = createLogger("web", "info");
-    return {
-      enqueueSync: async (job) => log.info("fake enqueueSync", { ...job }),
-      enqueueLibraryDeletion: async (job) => log.info("fake enqueueLibraryDeletion", { ...job }),
-    };
-  }
-  return { enqueueSync, enqueueLibraryDeletion };
+/** The connector's own check of a source's settings and token, with a time limit. */
+async function validateSource(
+  type: SourceType,
+  source: { config: Record<string, unknown>; credential: string | null },
+): Promise<void> {
+  const connector = createConnector(type, { githubToken: getConfig().githubToken });
+  await connector.validate({ ...source, signal: AbortSignal.timeout(20_000) });
 }
 
 let logger: ReturnType<typeof createLogger> | undefined;

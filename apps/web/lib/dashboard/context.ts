@@ -1,5 +1,6 @@
 import type { Auth } from "@shoko/auth";
 import type { Config } from "@shoko/config";
+import type { SourceType } from "@shoko/connectors";
 import type { Database } from "@shoko/db";
 import type { SyncJob } from "@shoko/jobs";
 
@@ -27,6 +28,15 @@ export interface DashboardContext {
   /** The request headers (session cookie) to call Better Auth as the signed-in user. */
   headers: Headers;
   jobs: Jobs;
+  /**
+   * Checks a source's settings and token against the source itself (the connector's
+   * `validate`), throwing a `ConnectorError` whose message is written for the person. The
+   * server always sets it; tests that do not exercise it may leave it out (no check).
+   */
+  validateSource?: (
+    type: SourceType,
+    source: { config: Record<string, unknown>; credential: string | null },
+  ) => Promise<void>;
 }
 
 /** A user-facing failure. The message is shown as is, so keep it short and plain. */
