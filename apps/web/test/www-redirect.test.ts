@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
+import { resetConfigForTests } from "@shoko/config";
 import { wwwRedirectTarget } from "../lib/www-redirect";
 import { proxy } from "../proxy";
 
@@ -28,8 +29,17 @@ describe("www to apex redirect", () => {
   });
 
   it("answers a permanent redirect from the proxy, driven by WEB_PUBLIC_URL", () => {
-    const before = process.env.WEB_PUBLIC_URL;
-    process.env.WEB_PUBLIC_URL = apex;
+    // The proxy reads the whole configuration: give it a complete one, so the test does not
+    // depend on a developer's .env files (CI has none).
+    const env: Record<string, string> = {
+      WEB_PUBLIC_URL: apex,
+      DATABASE_URL: "postgres://shoko@localhost:5432/unused",
+      BETTER_AUTH_SECRET: "x".repeat(40),
+      WORKER_SHARED_SECRET: "s".repeat(24),
+    };
+    const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, env);
+    resetConfigForTests();
     try {
       const res = proxy(
         new NextRequest("https://www.stillshoko.com/api/auth/oauth2/token?a=b", {
@@ -45,8 +55,11 @@ describe("www to apex redirect", () => {
       expect(pass.headers.get("location")).toBeNull();
       expect(pass.headers.get("x-middleware-next")).toBe("1");
     } finally {
-      if (before === undefined) delete process.env.WEB_PUBLIC_URL;
-      else process.env.WEB_PUBLIC_URL = before;
+      for (const [k, v] of Object.entries(before)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      resetConfigForTests();
     }
   });
 });
