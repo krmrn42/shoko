@@ -281,6 +281,49 @@ describe("GitHub connector", () => {
     ).rejects.toMatchObject({ kind: "auth" });
   });
 
+  it("follows GitHub's 301 for a renamed or transferred repository, and no other host", async () => {
+    // GitHub answers the old name with 301 to /repositories/<id>/… on the API host
+    // (seen in production for sindresorhus/ansi-regex, now chalk/ansi-regex).
+    const moved = (path: string) => () =>
+      new Response(null, {
+        status: 301,
+        headers: { location: `https://api.github.com/repositories/42${path}` },
+      });
+    const { fetch, calls } = mockFetch(
+      on("GET", "/repos/acme/old-name", moved("")),
+      on("GET", "/repos/acme/old-name/commits/main", moved("/commits/main")),
+      on("GET", "/repos/acme/old-name/git/trees/t-root", moved("/git/trees/t-root")),
+      on("GET", "/repositories/42", () => json({ default_branch: "main", private: false })),
+      on("GET", "/repositories/42/commits/main", () =>
+        json({ sha: "c".repeat(40), commit: { tree: { sha: "t-root" } } }),
+      ),
+      on("GET", "/repositories/42/git/trees/t-root", () =>
+        json({
+          truncated: false,
+          tree: [{ path: "README.md", mode: "100644", type: "blob", sha: sha("r"), size: 10 }],
+        }),
+      ),
+    );
+    const c = createGithubConnector("github_public", { fetch });
+    await c.validate(ctx({ repo: "acme/old-name" }, null));
+    const page = await c.list(ctx({ repo: "acme/old-name" }, null), null);
+    expect(page.documents.map((d) => d.path)).toEqual(["README.md"]);
+    expect(calls.every((call) => call.url.hostname === "api.github.com")).toBe(true);
+
+    const elsewhere = mockFetch(
+      on(
+        "GET",
+        REPO,
+        () => new Response(null, { status: 301, headers: { location: "https://evil.example/x" } }),
+      ),
+    );
+    await expect(
+      createGithubConnector("github_public", { fetch: elsewhere.fetch }).validate(
+        ctx({ repo: "acme/docs" }, null),
+      ),
+    ).rejects.toThrow(/redirected the request to evil\.example/);
+  });
+
   it("refuses a private repository as a public library", async () => {
     const { fetch } = mockFetch(
       on("GET", REPO, () => json({ default_branch: "main", private: true })),

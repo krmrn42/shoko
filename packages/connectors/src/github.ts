@@ -163,8 +163,10 @@ export function createGithubConnector(
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
       rateLimitWait: githubRateLimitWait,
-      // The tarball endpoint answers with a redirect to GitHub's download host.
-      allowRedirect: (u) => u.hostname === "codeload.github.com",
+      // The tarball endpoint answers with a redirect to GitHub's download host, and a renamed
+      // or transferred repository answers 301 to `/repositories/<id>/…` on the API host, which
+      // GitHub asks clients to follow. Nothing else: the token never leaves GitHub's hosts.
+      allowRedirect: (u) => u.hostname === "codeload.github.com" || u.hostname === "api.github.com",
     });
   }
 
