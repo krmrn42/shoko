@@ -673,7 +673,7 @@ export async function replaceCredential(ctx: DashboardContext, libraryId: string
   await requireManage(ctx, "library.manage");
   const library = await loadForWrite(ctx, libraryId);
   if (library.status === "deleting") throw new ActionError("This library is being deleted.");
-  if (!library.hasCredential && !sourceDefinition(library.sourceType)?.credential) {
+  if (!sourceDefinition(library.sourceType)?.credential) {
     // Public GitHub, and GitHub through the Shoko app (D24): no token to replace.
     throw new ActionError("This source does not use a token.");
   }

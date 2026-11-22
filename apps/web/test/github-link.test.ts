@@ -13,6 +13,7 @@ import { parseConfig } from "@shoko/config";
 import { pkceChallenge } from "@shoko/connectors";
 import { schema } from "@shoko/db";
 import type { DashboardContext } from "../lib/dashboard/context";
+import { replaceCredential } from "../lib/dashboard/libraries";
 import {
   completeGithubLink,
   createGithubLibrary,
@@ -51,6 +52,8 @@ interface GithubView {
     id: number;
     account: string;
     suspended?: boolean;
+    /** GitHub answers 403 to listing its repositories (SAML SSO not authorized). */
+    forbidden?: boolean;
     repositories: Array<{ id: number; full_name: string; private?: boolean }>;
   }>;
 }
@@ -93,6 +96,7 @@ function github(view: GithubView) {
     if (m) {
       const inst = view.installations.find((i) => i.id === Number(m[1]));
       if (!inst) return ok({ message: "Not Found" }, 404);
+      if (inst.forbidden) return ok({ message: "Resource protected by SAML" }, 403);
       return ok({
         total_count: inst.repositories.length,
         repositories: inst.repositories.map((r) => ({
@@ -296,6 +300,54 @@ describe("the link flow", () => {
     await expect(
       createGithubLibrary(ctx, { flowId, installationId: "11", repositoryId: "501" }),
     ).rejects.toMatchObject({ fieldErrors: { installationId: expect.any(String) } });
+  });
+
+  it("skips an installation whose repositories the person cannot list, keeping the others", async () => {
+    const alice = await person("AliceSso");
+    const ctx = ctxOf(
+      alice,
+      github({
+        ...ACME,
+        installations: [
+          ...ACME.installations,
+          {
+            id: 12,
+            account: "sso-org",
+            forbidden: true,
+            repositories: [{ id: 900, full_name: "sso-org/x" }],
+          },
+        ],
+      }),
+    );
+    const flowId = await link(ctx);
+    const choices = (await githubChoices(ctx, flowId))!;
+    expect(choices.installations.map((i) => [i.id, i.repositories.length])).toEqual([
+      [11, 2],
+      [12, 0],
+    ]);
+    await expect(
+      createGithubLibrary(ctx, { flowId, installationId: "12", repositoryId: "900" }),
+    ).rejects.toMatchObject({ fieldErrors: { repositoryId: expect.any(String) } });
+  });
+
+  it("has no token to replace on a GitHub library, even one added with a token before the app", async () => {
+    const alice = await person("AliceLegacy");
+    const [legacy] = await h.db
+      .insert(schema.libraries)
+      .values({
+        organizationId: alice.organizationId,
+        name: "legacy",
+        sourceType: "github",
+        sourceConfig: { repo: "acme/old" },
+        credentialCiphertext: Buffer.alloc(40, 1),
+        credentialKeyId: "k1",
+        embeddingProvider: "fake",
+        embeddingModel: "fake",
+      })
+      .returning();
+    await expect(
+      replaceCredential(ctxOf(alice, github(ACME)), legacy!.id, "github_pat_new"),
+    ).rejects.toThrow(/does not use a token/);
   });
 
   it("shows a flow's result only to the person, session and organization that started it", async () => {

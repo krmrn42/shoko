@@ -188,9 +188,16 @@ export async function completeGithubLink(
     const me = await github.user();
     const installations: LinkedInstallation[] = [];
     for (const installation of await github.installations()) {
+      // One installation the person cannot list (SAML SSO not authorized, access just
+      // removed) is left without repositories instead of failing the whole callback.
       const { repositories, truncated } = installation.suspended
         ? { repositories: [], truncated: false }
-        : await github.repositories(installation.id);
+        : await github.repositories(installation.id).catch((error: unknown) => {
+            if (error instanceof GithubUserFlowError && error.reason === "not_your_installation") {
+              return { repositories: [], truncated: false };
+            }
+            throw error;
+          });
       installations.push({
         id: installation.id,
         account: { login: installation.account.login, type: installation.account.type },
@@ -321,13 +328,23 @@ export async function createGithubLibrary(
       installationId: installation.id,
       repositoryId: repository.id,
       link: async (tx) => {
-        // One link per organization and installation; a new proof refreshes it.
-        const [existing] = await tx
-          .select({ id: G.id })
-          .from(G)
-          .where(and(eq(G.organizationId, orgId), eq(G.installationId, installation.id)))
-          .limit(1);
-        if (existing) {
+        // One link per organization and installation (unique), race-free: insert, or
+        // refresh the existing link with this new proof.
+        const inserted = await tx
+          .insert(G)
+          .values({
+            organizationId: orgId,
+            installationId: installation.id,
+            accountLogin: installation.account.login,
+            accountType: installation.account.type,
+            linkedByUserId: ctx.actor.userId,
+            linkedByGithubLogin: choices.githubLogin,
+            linkedAt: now,
+            verifiedAt: now,
+          })
+          .onConflictDoNothing({ target: [G.installationId, G.organizationId] })
+          .returning({ id: G.id });
+        if (inserted.length === 0) {
           await tx
             .update(G)
             .set({
@@ -337,19 +354,9 @@ export async function createGithubLibrary(
               removedAt: null,
               suspendedAt: null,
             })
-            .where(eq(G.id, existing.id));
+            .where(and(eq(G.organizationId, orgId), eq(G.installationId, installation.id)));
           return;
         }
-        await tx.insert(G).values({
-          organizationId: orgId,
-          installationId: installation.id,
-          accountLogin: installation.account.login,
-          accountType: installation.account.type,
-          linkedByUserId: ctx.actor.userId,
-          linkedByGithubLogin: choices.githubLogin,
-          linkedAt: now,
-          verifiedAt: now,
-        });
         await audit(
           tx,
           ctx.actor,
