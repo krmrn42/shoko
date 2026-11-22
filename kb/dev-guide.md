@@ -62,3 +62,53 @@ Internal packages are TypeScript source (`exports` point at `src/*.ts`); Next tr
 - `pnpm test` runs every `apps/*/test` and `packages/*/test` file against the `shoko_test` database. Files run one at a time and truncate tables between tests.
 - `@shoko/db/testing` gives `setupTestDatabase()` and `fixtures(db)` for users, organizations, members, agents, libraries, groups and grants.
 - Better Auth seeds the MCP resource row once per instance: truncate before `createAuth()` in a test, as `oauth-flow.test.ts` does.
+- `SHOKO_LIVE_GITHUB=1 pnpm vitest run apps/worker/test/live-github.test.ts` syncs a real public repository (default `chalk/chalk`, or `SHOKO_LIVE_GITHUB_REPO`) through the real connector into the in-memory index. It is skipped otherwise.
+
+## Adding a connector
+
+1. Add the source type to the `source_type` enum (migration) and to `SourceType` in `@shoko/connectors`.
+2. Describe the form in `packages/connectors/src/sources.ts`. Keys and types there are a contract with the dashboard.
+3. Write `packages/connectors/src/<source>.ts` with a `create<Source>Connector(options)` factory and register it in `registry.ts`. Use `HttpClient` from `http.ts` for every request: it retries 429 and 5xx, honours `Retry-After`, spaces requests (`minIntervalMs`), follows no redirect unless you allow its host, and never logs. A user-supplied host must pass an allow-pattern first (see `site-url.ts`).
+4. Rules every connector follows:
+   - `validate` throws `ConnectorError` with a message a non-engineer can act on (which token, where to get it, which key is unknown).
+   - `list(ctx, cursor)` returns one page and an opaque cursor. It must be deterministic for a given cursor, because the engine re-requests the same page when a slice resumes. Return every document, including ones over the per-file cap (set `bytes`); the engine skips and counts them.
+   - `sourceId` is stable for the life of the document (an id, not a title). `path` is unique within the library and glob-friendly (`pathSegment()`). `version` is the cheapest change signal the listing has (blob sha, `updatedAt`, version number); equal version and path means no fetch.
+   - `fetch` returns null for a document that is gone or turns out unindexable. Implement `fetchMany` when the source can return many documents in one request.
+5. Test against recorded HTTP with `mockFetch` from `packages/connectors/test/helpers.ts`: pagination, rate limiting, error messages, and conversion.
+
+## How a sync runs
+
+```mermaid
+sequenceDiagram
+  participant Q as Cloud Tasks (or direct call locally)
+  participant W as worker POST /sync
+  participant D as Postgres
+  participant C as Connector
+  participant I as LibraryIndex
+  Q->>W: {libraryId, syncRunId?, slice?}
+  W->>D: take the lease (libraries.locked_until)
+  W->>D: find or create the run, drop the delivery if that slice already ran
+  loop pages until the slice budget is used
+    W->>C: list(cursor)
+    W->>D: diff the page against documents (source_version, path, title, url)
+    W->>C: fetchMany / fetch what changed
+    W->>I: upsertDocuments (batches of 32 docs or 4 MB)
+    W->>D: upsert manifest rows (last_seen_run_id = run), heartbeat the lease
+  end
+  alt listing complete
+    W->>I: deleteDocuments(rows not seen by this run)
+    W->>D: run succeeded, library ready, totals, next_sync_at
+  else budget used
+    W->>D: save cursor, release lease
+    W->>Q: enqueue slice n+1
+  end
+```
+
+- The slice budget is `SYNC_SLICE_SECONDS` (default 900), under the worker's 20-minute request timeout. The lease lasts the budget plus 5 minutes.
+- A resumed slice re-lists the page it stopped in; documents already handled by the run compare equal and are skipped.
+- Outcomes: `succeeded`, `continued`, `failed` (with a user-facing `libraries.last_error`), `duplicate` (that slice or run already finished), `locked` (another slice holds the lease: 409 for a continuation so Cloud Tasks retries, 200 for a fresh request), `gone`. Unexpected errors (database, index) return 500, keep the run, and fail it after 5 in a row.
+- Caps: the free plan stops cleanly at 100 MB across the organization and syncs only its 3 oldest libraries; a paid plan with `spend_ceiling_cents` stops where the projected monthly cost would pass the ceiling. What fit stays indexed.
+- If a complete listing returns nothing while the index has documents, the run fails instead of deleting everything.
+- `POST /internal/tick` (Cloud Scheduler, every 5 minutes) enqueues due libraries (free plans at daily frequency), resumes runs whose task was lost, fails runs stuck for 6 hours, and writes today's `usage_days` row per organization (peak stored bytes and weighted GB-days; ingested bytes are added during sync).
+- `POST /internal/delete-library` deletes the namespace, then the library row (documents, runs and grants cascade). It only acts on a library already marked `deleting`.
+- The worker takes its `LibraryIndex` from `createLibraryIndex(config)` in `@shoko/search` when that export exists. Without it, development uses an in-memory index and production answers 503 to `/sync`.
