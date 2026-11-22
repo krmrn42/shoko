@@ -57,7 +57,8 @@ import {
   switchOrganization,
 } from "../lib/dashboard/organization";
 import { listConnections, revokeConnection } from "../lib/dashboard/connections";
-import { onboardingState, usageSummary } from "../lib/dashboard/overview";
+import { billingSummary } from "../lib/dashboard/billing";
+import { onboardingState } from "../lib/dashboard/overview";
 import { setupDashboardTest } from "./helpers";
 
 const h = await setupDashboardTest();
@@ -765,12 +766,13 @@ describe("connections and summaries", () => {
     const { id } = await createLibrary(t.asOwner, publicRepo());
     await db
       .update(schema.libraries)
-      .set({ storedBytes: 5 * 1024 * 1024, lastSyncedAt: new Date(), status: "ready" })
+      .set({ storedBytes: 5_000_000, lastSyncedAt: new Date(), status: "ready" })
       .where(eq(schema.libraries.id, id));
     state = await onboardingState(t.asOwner);
     expect(state).toMatchObject({ added: true, synced: true, connected: false });
-    const usage = await usageSummary(t.asMember);
+    const usage = await billingSummary(t.asMember);
     expect(usage.plan).toBe("free");
-    expect(usage.usage).toEqual({ libraries: 1, storedBytes: 5 * 1024 * 1024 });
+    expect(usage.usage).toEqual({ libraries: 1, storedBytes: 5_000_000 });
+    expect(usage.freeAllowance).toMatchObject({ libraries: 1, storedBytes: 5_000_000 });
   });
 });

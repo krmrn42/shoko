@@ -3,9 +3,13 @@ import {
   BYTES_PER_GB,
   FREE_TIER,
   MAX_FILE_BYTES,
+  MIN_BILLABLE_BYTES,
+  MIN_BILLABLE_BYTES_HOURLY,
+  MIN_BILLABLE_BYTES_LIVE,
   METER_UNIT_PRICE_CENTS_DECIMAL,
   MINIMUM_UNITS,
   addDays,
+  billableBytes,
   billingWindow,
   calendarMonthWindow,
   ceilingAllowanceBytes,
@@ -61,6 +65,35 @@ describe("weights and GB-days", () => {
       ]),
     ).toBeCloseTo(2.2);
     expect(dailyUnits(250_000_000, "hourly")).toBeCloseTo(0.4);
+  });
+});
+
+describe("billable-size floor for frequent syncs", () => {
+  it("bills hourly libraries for at least 10 MB and 5-minute ones for 20 MB; daily has none", () => {
+    expect(MIN_BILLABLE_BYTES_HOURLY).toBe(10_000_000);
+    expect(MIN_BILLABLE_BYTES_LIVE).toBe(20_000_000);
+    expect(MIN_BILLABLE_BYTES.daily).toBe(0);
+    expect(billableBytes(1_000, "daily")).toBe(1_000);
+    expect(billableBytes(1_000, "hourly")).toBe(10_000_000);
+    expect(billableBytes(0, "live")).toBe(20_000_000);
+    expect(billableBytes(50_000_000, "hourly")).toBe(50_000_000);
+  });
+
+  it("applies the floor in daily units and weighted GB-days", () => {
+    // 1 MB hourly is billed as 10 MB: 0.01 GB x 1.6.
+    expect(dailyUnits(1_000_000, "hourly")).toBeCloseTo(0.016, 9);
+    // An empty 5-minute library still costs 0.02 GB x 2.4 a day.
+    expect(dailyUnits(0, "live")).toBeCloseTo(0.048, 9);
+    expect(dailyUnits(1_000_000, "daily")).toBeCloseTo(0.001, 9);
+    expect(
+      weightedGbDays([
+        { storedBytes: 1_000_000, syncFrequency: "hourly" },
+        { storedBytes: 0, syncFrequency: "live" },
+        { storedBytes: 0, syncFrequency: "daily" },
+      ]),
+    ).toBeCloseTo(0.064, 9);
+    // Above the floor nothing changes.
+    expect(dailyUnits(GB, "hourly")).toBeCloseTo(1.6, 9);
   });
 });
 

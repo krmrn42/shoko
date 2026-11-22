@@ -278,10 +278,14 @@ describe("spending limit", () => {
       .insert(schema.usageDays)
       .values({ organizationId: t.orgId, day: yesterday, weightedGbDays: "5.4" });
 
-    const s = await billingSummary(t.asMember, now);
+    const s = await billingSummary(t.asOwner, now);
     expect(s.plan).toBe("paid");
+    // A plain member without a grant sees the totals but no library names (L4).
+    const m = await billingSummary(t.asMember, now);
+    expect(m.libraries).toEqual([]);
+    expect(m.accruedCents).toBeCloseTo(90, 4);
     const docs = s.libraries.find((l) => l.name === "docs")!;
-    expect(docs).toMatchObject({ frequency: "hourly", deleted: false });
+    expect(docs).toMatchObject({ frequency: "hourly", deleted: false, billedBytes: 3_000_000_000 });
     expect(docs.costSoFarCents).toBeCloseTo(80, 4); // 4.8 GB-days x $5/30
     expect(docs.monthlyCents).toBeCloseTo(2400, 6); // 3 GB x $8
     expect(s.libraries.find((l) => l.name === "old wiki")).toMatchObject({ deleted: true });

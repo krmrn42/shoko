@@ -1,9 +1,7 @@
 import { and, eq, isNotNull, ne, sql } from "drizzle-orm";
-import { FREE_TIER, PRICE_CENTS_PER_GB_MONTH } from "@shoko/billing";
 import { schema } from "@shoko/db";
 import type { DashboardContext } from "./context";
 import { viewerLibraryScope } from "./groups";
-import { planFor, usageFor } from "./plan";
 import { requireMember } from "./roles";
 
 /**
@@ -47,37 +45,6 @@ export async function onboardingState(ctx: DashboardContext) {
     done: added && synced && connected,
     firstLibrary: first,
     canManage: me.isAdmin,
-  };
-}
-
-/** Billing page: read-only usage against the plan (D5, D6). Stripe comes later. */
-export async function usageSummary(ctx: DashboardContext) {
-  const scope = await viewerLibraryScope(ctx);
-  const orgId = ctx.actor.organizationId;
-  const [plan, usage, libraries] = await Promise.all([
-    planFor(ctx.db, orgId),
-    usageFor(ctx.db, orgId),
-    ctx.db
-      .select({
-        id: schema.libraries.id,
-        name: schema.libraries.name,
-        storedBytes: schema.libraries.storedBytes,
-        syncFrequency: schema.libraries.syncFrequency,
-        documentCount: schema.libraries.documentCount,
-      })
-      .from(schema.libraries)
-      .where(
-        and(eq(schema.libraries.organizationId, orgId), ne(schema.libraries.status, "deleting")),
-      )
-      .orderBy(sql`${schema.libraries.storedBytes} desc`),
-  ]);
-  return {
-    plan,
-    usage,
-    // Plain members see only the libraries they can read by name (L4).
-    libraries: scope ? libraries.filter((l) => scope.has(l.id)) : libraries,
-    limits: FREE_TIER,
-    prices: PRICE_CENTS_PER_GB_MONTH,
   };
 }
 

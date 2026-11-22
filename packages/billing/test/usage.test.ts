@@ -102,6 +102,33 @@ describe("storage snapshot", () => {
     expect(r.weightedGbDays).toBeCloseTo(0.05);
   });
 
+  it("bills small hourly and 5-minute libraries at their floor, never free ones", async () => {
+    const org = await fixtures(t.db).organization();
+    await paid(org.id);
+    const hourly = await library(org.id, 1_000_000, "hourly");
+    await library(org.id, 0, "live");
+    await library(org.id, 1_000_000, "daily");
+    const r = await recordStorageSnapshot(t.db, org.id, {
+      at: new Date("2026-11-21T10:00:00Z"),
+      effectiveFrequency: (f) => f,
+    });
+    // 10 MB x 1.6 + 20 MB x 2.4 + 1 MB x 1, in GB.
+    expect(r.weightedGbDays).toBeCloseTo(0.016 + 0.048 + 0.001, 6);
+    const [row] = await t.db
+      .select()
+      .from(schema.libraryUsageDays)
+      .where(eq(schema.libraryUsageDays.libraryId, hourly.id));
+    expect(row).toMatchObject({ storedBytes: 1_000_000, weightedGbDays: "0.016000" });
+
+    const free = await fixtures(t.db).organization();
+    await library(free.id, 1_000_000, "hourly");
+    const f = await recordStorageSnapshot(t.db, free.id, {
+      at: new Date("2026-11-21T10:00:00Z"),
+      effectiveFrequency: () => "daily",
+    });
+    expect(f.weightedGbDays).toBeCloseTo(0.001, 6);
+  });
+
   it("never changes a day already reported to Stripe", async () => {
     const org = await fixtures(t.db).organization();
     await library(org.id, GB);

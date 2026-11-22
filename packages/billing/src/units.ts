@@ -56,17 +56,39 @@ export const SYNC_INTERVAL_MS: Record<SyncFrequency, number> = {
   live: 5 * 60_000,
 };
 
+/**
+ * Smallest size an hourly or every-5-minutes library is billed at (decided 2026-11-22).
+ * Each changes-only sync between the daily full syncs costs a fixed amount whatever the
+ * library's size (kb/unit-economics.md, "with deltas"), so a tiny frequent library would
+ * otherwise cost more than it pays. Daily libraries have no floor.
+ */
+export const MIN_BILLABLE_BYTES_HOURLY = 10 * BYTES_PER_MB;
+export const MIN_BILLABLE_BYTES_LIVE = 20 * BYTES_PER_MB;
+export const MIN_BILLABLE_BYTES: Record<SyncFrequency, number> = {
+  daily: 0,
+  hourly: MIN_BILLABLE_BYTES_HOURLY,
+  live: MIN_BILLABLE_BYTES_LIVE,
+};
+
+/** The size a library is billed at: its stored bytes, or its frequency's floor if larger. */
+export function billableBytes(storedBytes: number, frequency: SyncFrequency): number {
+  return Math.max(storedBytes, MIN_BILLABLE_BYTES[frequency]);
+}
+
 /** Weight relative to daily, used for weighted GB-days (`usage_days.weighted_gb_days`). */
 export function frequencyWeight(frequency: SyncFrequency): number {
   return PRICE_CENTS_PER_GB_MONTH[frequency] / PRICE_CENTS_PER_GB_MONTH.daily;
 }
 
-/** Weighted GB-days for one day of storage across libraries. */
+/** Weighted GB-days for one day of storage across libraries (billable sizes). */
 export function weightedGbDays(
   libraries: Array<{ storedBytes: number; syncFrequency: SyncFrequency }>,
 ): number {
   return libraries.reduce(
-    (sum, l) => sum + (l.storedBytes / BYTES_PER_GB) * frequencyWeight(l.syncFrequency),
+    (sum, l) =>
+      sum +
+      (billableBytes(l.storedBytes, l.syncFrequency) / BYTES_PER_GB) *
+        frequencyWeight(l.syncFrequency),
     0,
   );
 }

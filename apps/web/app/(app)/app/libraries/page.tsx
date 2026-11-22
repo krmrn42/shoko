@@ -12,10 +12,10 @@ import {
   Tr,
   buttonClass,
 } from "@shoko/ui";
-import { FREE_TIER } from "@shoko/billing";
+import { FREE_TIER, freePoolUsage } from "@shoko/billing";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { listLibraries } from "@/lib/dashboard/libraries";
-import { addLibraryBlocker, planFor, usageFor } from "@/lib/dashboard/plan";
+import { addLibraryBlocker, planFor } from "@/lib/dashboard/plan";
 import { requireMember } from "@/lib/dashboard/roles";
 import { sourceShortLabel } from "@/lib/dashboard/sources";
 import { FREQUENCY_LABEL, formatBytes, formatRelative } from "@/lib/format";
@@ -35,7 +35,8 @@ export default async function LibrariesPage({
   const [libraries, plan, usage, blocker] = await Promise.all([
     listLibraries(ctx),
     planFor(ctx.db, ctx.actor.organizationId),
-    usageFor(ctx.db, ctx.actor.organizationId),
+    // The free allowance is shared by the creator's free organizations (H2).
+    freePoolUsage(ctx.db, ctx.actor.organizationId),
     addLibraryBlocker(ctx.db, ctx.actor.organizationId),
   ]);
   const canManage = me.can("library.manage");

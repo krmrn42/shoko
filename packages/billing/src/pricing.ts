@@ -21,6 +21,7 @@ import {
   BYTES_PER_GB,
   PAID_MINIMUM_CENTS,
   PRICE_CENTS_PER_GB_MONTH,
+  billableBytes,
   frequencyWeight,
   type SyncFrequency,
 } from "./units";
@@ -40,9 +41,12 @@ export function roundUnits(units: number): number {
   return Math.round(units * 1e6) / 1e6;
 }
 
-/** One day of a library at its size and frequency, in weighted GB-days. */
+/**
+ * One day of a library at its size and frequency, in weighted GB-days. Hourly and
+ * every-5-minutes libraries count at least their billable floor (MIN_BILLABLE_BYTES).
+ */
 export function dailyUnits(storedBytes: number, frequency: SyncFrequency): number {
-  return (storedBytes / BYTES_PER_GB) * frequencyWeight(frequency);
+  return (billableBytes(storedBytes, frequency) / BYTES_PER_GB) * frequencyWeight(frequency);
 }
 
 /** What a period's invoice line comes to for `units`, in cents: the graduated Stripe price. */

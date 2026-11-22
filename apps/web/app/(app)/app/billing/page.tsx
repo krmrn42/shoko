@@ -14,6 +14,7 @@ import {
 } from "@shoko/ui";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { billingSummary, confirmCheckout } from "@/lib/dashboard/billing";
+import { MIN_BILLABLE_BYTES } from "@shoko/billing";
 import { FREQUENCY_LABEL, formatBytes, formatCents, formatDate } from "@/lib/format";
 import { AutoRefresh } from "../_components/auto-refresh";
 import { PortalButton, SpendCeilingForm, UpgradeButton } from "./billing-forms";
@@ -83,6 +84,14 @@ export default async function BillingPage({
             },
             { label: "Stored text", value: formatBytes(b.usage.storedBytes) },
             { label: "Libraries", value: b.usage.libraries },
+            ...(b.freeAllowance && b.freeAllowance.organizations > 1
+              ? [
+                  {
+                    label: "Free allowance",
+                    value: `Shared by ${b.freeAllowance.organizations} organizations`,
+                  },
+                ]
+              : []),
             ...(free
               ? []
               : [
@@ -130,21 +139,21 @@ export default async function BillingPage({
         {free ? (
           <Section
             id="limits"
-            title="Free plan limits"
-            description="Reaching a limit stops new content from being indexed. Search keeps working."
+            title="Free allowance"
+            description="It belongs to the person who created this organization and is shared by every free organization they created. At a limit, nothing new is indexed. Search keeps working."
           >
             <div className="max-w-xl space-y-6">
               <Meter
                 label="Stored text"
-                value={b.usage.storedBytes}
+                value={b.freeAllowance?.storedBytes ?? b.usage.storedBytes}
                 max={b.limits.maxStoredBytes}
-                detail={`${formatBytes(b.usage.storedBytes)} of ${formatBytes(b.limits.maxStoredBytes)}`}
+                detail={`${formatBytes(b.freeAllowance?.storedBytes ?? b.usage.storedBytes)} of ${formatBytes(b.limits.maxStoredBytes)}`}
               />
               <Meter
                 label="Libraries"
-                value={b.usage.libraries}
+                value={b.freeAllowance?.libraries ?? b.usage.libraries}
                 max={b.limits.maxLibraries}
-                detail={`${b.usage.libraries} of ${b.limits.maxLibraries}`}
+                detail={`${b.freeAllowance?.libraries ?? b.usage.libraries} of ${b.limits.maxLibraries}`}
               />
               <p className="text-sm text-muted">Sync runs once a day on the free plan.</p>
             </div>
@@ -210,6 +219,11 @@ export default async function BillingPage({
                     </Td>
                     <Td className="text-right whitespace-nowrap tabular-nums">
                       {l.deleted ? "—" : formatBytes(l.storedBytes)}
+                      {!free && !l.deleted && l.billedBytes > l.storedBytes ? (
+                        <span className="block text-xs text-muted">
+                          billed as {formatBytes(l.billedBytes)}
+                        </span>
+                      ) : null}
                     </Td>
                     {free ? null : (
                       <>
@@ -229,7 +243,7 @@ export default async function BillingPage({
         <Section
           id="prices"
           title="Prices"
-          description={`Per GB of stored text, per month. 1 GB is 1,000,000,000 bytes. $${b.minimumCents / 100} minimum on the paid plan; it includes the first GB at daily sync.`}
+          description={`Per GB of stored text, per month. 1 GB is 1,000,000,000 bytes. $${b.minimumCents / 100} minimum on the paid plan; it includes the first GB at daily sync. Hourly libraries are billed as at least ${formatBytes(MIN_BILLABLE_BYTES.hourly)}, every-5-minutes libraries as at least ${formatBytes(MIN_BILLABLE_BYTES.live)}.`}
         >
           <div className="max-w-md">
             <Table>
@@ -254,7 +268,8 @@ export default async function BillingPage({
         <Section id="at-limits" title="At a limit">
           <ul className="max-w-prose list-disc space-y-2 pl-5 text-sm">
             <li>
-              Free plan full: Shoko indexes what fits and stops. What is indexed stays searchable.
+              Free allowance full: syncs keep applying deletions and changes that fit, nothing new
+              is added, and the library shows Limit reached. What is indexed stays searchable.
             </li>
             <li>Spending limit reached: the same. Raise the limit to index the rest.</li>
             <li>
@@ -263,7 +278,9 @@ export default async function BillingPage({
             </li>
             <li>
               Cancelled: the paid plan runs to the end of the period, then the free plan applies.
-              Nothing is deleted. Libraries over its limits stay searchable but do not sync.
+              Nothing is deleted. Only the {b.limits.maxLibraries} oldest libraries keep syncing,
+              and nothing new is added while they hold more than{" "}
+              {formatBytes(b.limits.maxStoredBytes)}.
             </li>
           </ul>
         </Section>

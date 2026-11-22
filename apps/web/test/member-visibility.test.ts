@@ -13,7 +13,8 @@ import {
   listGroups,
 } from "../lib/dashboard/groups";
 import { createLibrary, libraryGroups, readersOf } from "../lib/dashboard/libraries";
-import { onboardingState, usageSummary } from "../lib/dashboard/overview";
+import { billingSummary } from "../lib/dashboard/billing";
+import { onboardingState } from "../lib/dashboard/overview";
 import { setupDashboardTest } from "./helpers";
 
 let h: Awaited<ReturnType<typeof setupDashboardTest>>;
@@ -65,7 +66,7 @@ describe("what a member without a grant sees (L4)", () => {
     await expect(readersOf(asMember, open.id)).resolves.toBeDefined();
 
     // Billing and the home page.
-    const usage = await usageSummary(asMember);
+    const usage = await billingSummary(asMember);
     expect(usage.libraries.map((l) => l.name)).toEqual(["Handbook"]);
     const home = await onboardingState(asMember);
     expect(home.firstLibrary).toBeNull(); // the oldest library is the secret one
@@ -73,6 +74,6 @@ describe("what a member without a grant sees (L4)", () => {
     // Owners still see everything.
     expect((await getGroupDetail(asOwner, execs.id))!.libraries).toHaveLength(2);
     expect(await librariesReadableBy(asOwner, { type: "agent", id: bot.id })).toHaveLength(2);
-    expect((await usageSummary(asOwner)).libraries).toHaveLength(2);
+    expect((await billingSummary(asOwner)).libraries).toHaveLength(2);
   });
 });

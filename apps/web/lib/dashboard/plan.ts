@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import {
   FREE_TIER,
   formatBytes,
@@ -23,23 +23,6 @@ export async function planFor(db: Executor, organizationId: string): Promise<Pla
 
 export function allowedFrequencies(plan: PlanName): readonly SyncFrequency[] {
   return plan === "paid" ? ["daily", "hourly", "live"] : FREE_TIER.allowedFrequencies;
-}
-
-/** Library count and stored bytes, ignoring libraries that are being deleted. */
-export async function usageFor(db: Executor, organizationId: string) {
-  const [row] = await db
-    .select({
-      libraries: sql<number>`count(*)::int`,
-      storedBytes: sql<number>`coalesce(sum(${schema.libraries.storedBytes}), 0)::bigint`,
-    })
-    .from(schema.libraries)
-    .where(
-      and(
-        eq(schema.libraries.organizationId, organizationId),
-        ne(schema.libraries.status, "deleting"),
-      ),
-    );
-  return { libraries: Number(row?.libraries ?? 0), storedBytes: Number(row?.storedBytes ?? 0) };
 }
 
 /** Why a new library cannot be added on this plan, or null when it can (D6). */

@@ -6,6 +6,7 @@
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import { schema } from "@shoko/db";
+import { billingSummary } from "../../web/lib/dashboard/billing";
 import { createLibrary } from "../../web/lib/dashboard/libraries";
 import { createOrganization, deleteOrganization } from "../../web/lib/dashboard/organization";
 import { loadLimits } from "../src/sync/limits";
@@ -89,6 +90,11 @@ describe("the free allowance is per person (H2)", () => {
       otherLibrariesBytes: 90 * MB,
     });
     expect(limits.capMessage(1)).toMatch(/created by the same person/);
+
+    // The Billing page shows the same pool, not this organization alone.
+    const bill = await billingSummary(h.ctxFor(u, side));
+    expect(bill.usage).toEqual({ libraries: 1, storedBytes: 0 });
+    expect(bill.freeAllowance).toEqual({ libraries: 2, storedBytes: 90 * MB, organizations: 2 });
 
     // A fourth library slipped in some other way is blocked by the worker.
     const rows = await h.db

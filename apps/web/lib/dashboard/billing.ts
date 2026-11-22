@@ -1,4 +1,4 @@
-import { and, eq, gte, like, lte, ne, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, like, lte, ne, sql } from "drizzle-orm";
 import {
   DEFAULT_SPEND_CEILING_CENTS,
   FREE_TIER,
@@ -9,11 +9,13 @@ import {
   SUSPENDED_MESSAGE,
   accruedUnits,
   applyCheckout,
+  billableBytes,
   calendarMonthWindow,
   closedDays,
   dailyUnits,
   effectiveFrequency,
   formatBytes,
+  freePoolUsage,
   loadBillingState,
   projectWindow,
   remainingDays,
@@ -25,6 +27,7 @@ import {
 import { billingAvailable } from "@shoko/config";
 import { schema } from "@shoko/db";
 import { ActionError, ValidationError, type DashboardContext } from "./context";
+import { viewerLibraryScope } from "./groups";
 import { requireManage, requireMember } from "./roles";
 
 /**
@@ -38,6 +41,8 @@ export interface LibraryBill {
   name: string;
   deleted: boolean;
   storedBytes: number;
+  /** The size it is billed at: hourly and 5-minute libraries have a floor (MIN_BILLABLE_BYTES). */
+  billedBytes: number;
   /** The frequency it is billed at (free plans: daily). */
   frequency: SyncFrequency;
   /** Closed days this period, in cents, before the minimum. */
@@ -60,6 +65,9 @@ function gb(bytes: number) {
 
 export async function billingSummary(ctx: DashboardContext, now = new Date()) {
   const me = await requireMember(ctx);
+  // A plain member is not shown the names of libraries they cannot read (L4).
+  const scope = await viewerLibraryScope(ctx);
+  const visible = (id: string) => !scope || scope.has(id);
   const orgId = ctx.actor.organizationId;
   const available = billingAvailable(ctx.config) && Boolean(ctx.billing);
   const state = await loadBillingState(ctx.db, orgId, now);
@@ -97,9 +105,11 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
       name: l.name,
       deleted: false,
       storedBytes: l.storedBytes,
+      billedBytes: billableBytes(l.storedBytes, frequency),
       frequency,
       costSoFarCents: usageCents(accruedByLibrary.get(l.id) ?? 0),
-      monthlyCents: gb(l.storedBytes) * PRICE_CENTS_PER_GB_MONTH[frequency],
+      monthlyCents:
+        gb(billableBytes(l.storedBytes, frequency)) * PRICE_CENTS_PER_GB_MONTH[frequency],
     };
   });
   const live = new Set(libs.map((l) => l.id));
@@ -110,6 +120,7 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
       name: h.name,
       deleted: true,
       storedBytes: 0,
+      billedBytes: 0,
       frequency: "daily",
       costSoFarCents: usageCents(Number(h.units)),
       monthlyCents: 0,
@@ -117,6 +128,9 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
   }
 
   const storedBytes = libs.reduce((s, l) => s + l.storedBytes, 0);
+  // Free: the allowance is the person's, shared by every free organization they created
+  // (security review H2), so the meters show that pool, not this organization alone.
+  const pool = paid ? null : await freePoolUsage(ctx.db, orgId);
   const todayUnits = libs.reduce(
     (s, l) => s + dailyUnits(l.storedBytes, effectiveFrequency(paid, l.syncFrequency)),
     0,
@@ -135,15 +149,22 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     plan: state.plan,
     state,
     window,
-    libraries,
+    libraries: libraries.filter((l) => visible(l.id)),
     usage: { storedBytes, libraries: libs.length },
+    /** Free plan only: the allowance's usage across the creator's free organizations. */
+    freeAllowance: pool,
     accruedCents: usageCents(accrued),
     projection,
     ceilingCents,
     minimumCents: PAID_MINIMUM_CENTS,
     limits: FREE_TIER,
     prices: PRICE_CENTS_PER_GB_MONTH,
-    notices: billingNotices({ state, storedBytes, projectedCents: projection.cents, ceilingCents }),
+    notices: billingNotices({
+      state,
+      storedBytes: pool?.storedBytes ?? storedBytes,
+      projectedCents: projection.cents,
+      ceilingCents,
+    }),
   };
 }
 
@@ -164,8 +185,8 @@ export function billingNotices(input: {
     if (input.storedBytes > FREE_TIER.maxStoredBytes) {
       notices.push({
         tone: "error",
-        title: `Over the free plan's ${free}. Libraries do not sync.`,
-        body: `Everything indexed stays searchable. Upgrade, or delete libraries until the total is under ${free}.`,
+        title: `Over the free plan's ${free}. Nothing new is indexed.`,
+        body: `Everything indexed stays searchable, and deletions at the source are still applied. Upgrade, or delete libraries until the total is under ${free}.`,
       });
     }
     return notices;
@@ -203,7 +224,7 @@ export function billingNotices(input: {
     notices.push({
       tone: "info",
       title: `The paid plan ends on ${date(cancelAt)}.`,
-      body: `Then the free plan applies: ${free}, ${FREE_TIER.maxLibraries} libraries, daily sync. Nothing is deleted; libraries over the limits stay searchable but stop syncing.`,
+      body: `Then the free plan applies: ${free}, ${FREE_TIER.maxLibraries} libraries, daily sync. Nothing is deleted and everything stays searchable. Only the ${FREE_TIER.maxLibraries} oldest libraries keep syncing, and nothing new is added while they hold more than ${free}.`,
     });
   }
   return notices;
@@ -303,14 +324,14 @@ export async function setSpendCeiling(ctx: DashboardContext, dollarsText: string
     .insert(S)
     .values({ organizationId: ctx.actor.organizationId, spendCeilingCents: cents })
     .onConflictDoUpdate({ target: S.organizationId, set: { spendCeilingCents: cents } });
-  // Libraries stopped by the old limit try again on the next tick.
+  // Libraries held back by the old limit try again on the next tick.
   await ctx.db
     .update(schema.libraries)
     .set({ nextSyncAt: new Date() })
     .where(
       and(
         eq(schema.libraries.organizationId, ctx.actor.organizationId),
-        eq(schema.libraries.status, "error"),
+        inArray(schema.libraries.status, ["limit_reached", "error"]),
         like(schema.libraries.lastError, "%monthly spending limit%"),
       ),
     );
