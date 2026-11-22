@@ -93,9 +93,9 @@ export async function listGroups(ctx: DashboardContext) {
       id: schema.groups.id,
       name: schema.groups.name,
       description: schema.groups.description,
-      people: sql<number>`(select count(*)::int from ${schema.groupMembers} gm where gm.group_id = ${schema.groups.id} and gm.principal_type = 'user')`,
-      agents: sql<number>`(select count(*)::int from ${schema.groupMembers} gm where gm.group_id = ${schema.groups.id} and gm.principal_type = 'agent')`,
-      libraries: sql<number>`(select count(*)::int from ${schema.libraryGrants} lg where lg.group_id = ${schema.groups.id})`,
+      people: sql<number>`(select count(*)::int from ${schema.groupMembers} gm where gm.group_id = "groups"."id" and gm.principal_type = 'user')`,
+      agents: sql<number>`(select count(*)::int from ${schema.groupMembers} gm where gm.group_id = "groups"."id" and gm.principal_type = 'agent')`,
+      libraries: sql<number>`(select count(*)::int from ${schema.libraryGrants} lg where lg.group_id = "groups"."id")`,
     })
     .from(schema.groups)
     .where(eq(schema.groups.organizationId, orgId))

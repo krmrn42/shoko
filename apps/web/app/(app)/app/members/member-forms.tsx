@@ -53,7 +53,7 @@ export function InviteForm({
                 {canInviteOwner ? <option value="owner">Owner</option> : null}
               </Select>
             </Field>
-            <div className="sm:pt-7">
+            <div className="order-1 sm:order-none sm:pt-7">
               <SubmitButton pending={pending} pendingLabel="Inviting" className="w-full sm:w-auto">
                 Invite
               </SubmitButton>

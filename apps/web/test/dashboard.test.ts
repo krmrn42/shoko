@@ -14,6 +14,7 @@ import {
   createLibrary,
   deleteLibrary,
   getLibrary,
+  libraryGroups,
   listLibraries,
   readersOf,
   replaceCredential,
@@ -28,6 +29,7 @@ import {
   EVERYONE,
   getGroupDetail,
   grantLibrary,
+  listGroups,
   removeGroupMember,
   renameGroup,
   revokeLibrary,
@@ -37,6 +39,7 @@ import {
   createApiKey,
   deleteAgent,
   getAgent,
+  listAgents,
   revokeApiKey,
   setAgentStatus,
 } from "../lib/dashboard/agents";
@@ -364,6 +367,17 @@ describe("groups", () => {
     await renameGroup(t.asAdmin, group.id, "Support team");
     await addGroupMember(t.asAdmin, group.id, { type: "user", id: t.member.userId });
     await grantLibrary(t.asAdmin, group.id, lib.id);
+    const agent = await createAgent(t.asAdmin, { name: "helper" });
+    await createApiKey(t.asAdmin, agent.id);
+    await addGroupMember(t.asAdmin, group.id, { type: "agent", id: agent.id });
+    expect(await listGroups(t.asMember)).toMatchObject([
+      { name: "Support team", people: 1, agents: 1, libraries: 1 },
+    ]);
+    expect(await listAgents(t.asMember)).toMatchObject([{ name: "helper", activeKeys: 1 }]);
+    expect(await libraryGroups(t.asAdmin, lib.id)).toMatchObject({
+      granted: [{ id: group.id }],
+      available: [],
+    });
     let detail = await getGroupDetail(t.asAdmin, group.id);
     expect(detail!.group.name).toBe("Support team");
     expect(detail!.people.map((p) => p.userId)).toEqual([t.member.userId]);

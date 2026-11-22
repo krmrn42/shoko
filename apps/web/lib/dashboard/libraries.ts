@@ -243,7 +243,7 @@ export async function libraryGroups(ctx: DashboardContext, libraryId: string) {
     .select({
       id: schema.groups.id,
       name: schema.groups.name,
-      granted: sql<boolean>`exists (select 1 from ${schema.libraryGrants} lg where lg.group_id = ${schema.groups.id} and lg.library_id = ${libraryId})`,
+      granted: sql<boolean>`exists (select 1 from ${schema.libraryGrants} lg where lg.group_id = "groups"."id" and lg.library_id = ${libraryId})`,
     })
     .from(schema.groups)
     .where(eq(schema.groups.organizationId, ctx.actor.organizationId))

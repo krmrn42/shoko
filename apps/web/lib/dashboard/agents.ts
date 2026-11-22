@@ -45,7 +45,7 @@ export async function listAgents(ctx: DashboardContext) {
       status: A.status,
       lastUsedAt: A.lastUsedAt,
       createdAt: A.createdAt,
-      activeKeys: sql<number>`(select count(*)::int from ${K} k where k.agent_identity_id = ${A.id} and k.revoked_at is null)`,
+      activeKeys: sql<number>`(select count(*)::int from ${K} k where k.agent_identity_id = "agent_identities"."id" and k.revoked_at is null)`,
     })
     .from(A)
     .where(eq(A.organizationId, ctx.actor.organizationId))
