@@ -2,13 +2,15 @@
 # Gated by var.deploy_services (default true since the first deploy on 2026-11-22;
 # setting it to false DESTROYS the services).
 #
-# Env var names match packages/config/src/index.ts. Every service parses the SAME
-# schema (getConfig), so a service must receive everything that schema requires in
-# production, even values it never uses:
-#   - BETTER_AUTH_SECRET is required by the schema       -> web, mcp, worker
-#   - NODE_ENV=production requires TOKEN_ENCRYPTION_KEY  -> web, mcp, worker
-#   - EMBEDDING_PROVIDER=voyage requires VOYAGE_API_KEY  -> web, mcp, worker
-# (kb/infra.md "Config reconciliation" lists which of these each service really uses.)
+# Env var names match packages/config/src/index.ts. Each image sets SHOKO_SERVICE
+# (web, mcp, worker) and the config then requires only what that service uses, so
+# each service mounts only its own secrets (kb/infra.md "Secrets"):
+#   web    BETTER_AUTH_SECRET, API_KEY_PEPPER (creates shk_ keys), TOKEN_ENCRYPTION_KEY
+#          (encrypts pasted source tokens), RESEND_API_KEY, GITHUB_TOKEN (validates
+#          public repos when a library is added). Records the embedding model, never calls it.
+#   mcp    API_KEY_PEPPER (checks shk_ keys), TURBOPUFFER_API_KEY, VOYAGE_API_KEY (queries).
+#   worker TOKEN_ENCRYPTION_KEY (decrypts), TURBOPUFFER_API_KEY, VOYAGE_API_KEY,
+#          GITHUB_TOKEN (reads public repos).
 #
 # All three services: min instances 0, max 3, request-based billing
 # (cpu_idle = true), startup CPU boost. No VPC connector, no load balancer.
@@ -25,17 +27,42 @@ locals {
   web_public_url = var.web_public_url != "" ? var.web_public_url : local.run_url["web"]
   mcp_public_url = var.mcp_public_url != "" ? var.mcp_public_url : local.run_url["mcp"]
 
-  plain_env = {
+  common_env = {
     EMBEDDING_PROVIDER = var.embedding_provider
-    TURBOPUFFER_REGION = var.turbopuffer_region
     WEB_PUBLIC_URL     = local.web_public_url
     MCP_PUBLIC_URL     = local.mcp_public_url
-    WORKER_URL         = local.run_url["worker"]
-    GCP_PROJECT_ID     = var.project_id
-    TASKS_QUEUE        = google_cloud_tasks_queue.sync.name
-    TASKS_LOCATION     = var.region
-    TASKS_INVOKER_SA   = local.sa_email["tasks-invoker"]
-    EMAIL_FROM         = var.email_from
+  }
+
+  # Client-side Voyage limits while the account is capped (no payment method). Only the
+  # worker reads them (document embeddings); mcp embeds one short query per semantic
+  # search and does not pace itself. null removes the variable (kb/owner-actions.md).
+  voyage_limits = {
+    for k, v in {
+      VOYAGE_REQUESTS_PER_MINUTE = var.voyage_requests_per_minute
+      VOYAGE_TOKENS_PER_MINUTE   = var.voyage_tokens_per_minute
+    } : k => tostring(v) if v != null
+  }
+
+  # Cloud Tasks: web enqueues syncs and deletions, the worker continuations and the
+  # tick's re-sent deletions.
+  tasks_env = {
+    WORKER_URL       = local.run_url["worker"]
+    GCP_PROJECT_ID   = var.project_id
+    TASKS_QUEUE      = google_cloud_tasks_queue.sync.name
+    TASKS_LOCATION   = var.region
+    TASKS_INVOKER_SA = local.sa_email["tasks-invoker"]
+  }
+
+  plain_env = {
+    web = merge(local.common_env, local.tasks_env, {
+      EMAIL_FROM = var.email_from
+    })
+    mcp = merge(local.common_env, {
+      TURBOPUFFER_REGION = var.turbopuffer_region
+    })
+    worker = merge(local.common_env, local.tasks_env, local.voyage_limits, {
+      TURBOPUFFER_REGION = var.turbopuffer_region
+    })
   }
 
   # ENV_VAR_NAME => secret id, per service. secrets.tf derives the secret readers
@@ -46,25 +73,23 @@ locals {
       BETTER_AUTH_SECRET    = "better-auth-secret"
       API_KEY_PEPPER        = "api-key-pepper"
       TOKEN_ENCRYPTION_KEY  = "token-encryption-key"
-      VOYAGE_API_KEY        = "voyage-api-key"
       RESEND_API_KEY        = "resend-api-key"
+      GITHUB_TOKEN          = "github-token"
       STRIPE_SECRET_KEY     = "stripe-secret-key"
       STRIPE_WEBHOOK_SECRET = "stripe-webhook-secret"
     }
     mcp = {
-      DATABASE_URL         = "database-url"
-      BETTER_AUTH_SECRET   = "better-auth-secret"
-      API_KEY_PEPPER       = "api-key-pepper"
-      TOKEN_ENCRYPTION_KEY = "token-encryption-key"
-      TURBOPUFFER_API_KEY  = "turbopuffer-api-key"
-      VOYAGE_API_KEY       = "voyage-api-key"
+      DATABASE_URL        = "database-url"
+      API_KEY_PEPPER      = "api-key-pepper"
+      TURBOPUFFER_API_KEY = "turbopuffer-api-key"
+      VOYAGE_API_KEY      = "voyage-api-key"
     }
     worker = {
       DATABASE_URL         = "database-url"
-      BETTER_AUTH_SECRET   = "better-auth-secret"
       TOKEN_ENCRYPTION_KEY = "token-encryption-key"
       TURBOPUFFER_API_KEY  = "turbopuffer-api-key"
       VOYAGE_API_KEY       = "voyage-api-key"
+      GITHUB_TOKEN         = "github-token"
       STRIPE_SECRET_KEY    = "stripe-secret-key"
     }
   }
@@ -76,6 +101,7 @@ locals {
     "turbopuffer-api-key",
     "voyage-api-key",
     "resend-api-key",
+    "github-token",
     "stripe-secret-key",
     "stripe-webhook-secret",
   ]
@@ -120,7 +146,7 @@ resource "google_cloud_run_v2_service" "svc" {
       }
 
       dynamic "env" {
-        for_each = local.plain_env
+        for_each = local.plain_env[each.key]
         content {
           name  = env.key
           value = env.value
@@ -185,8 +211,8 @@ resource "google_cloud_run_v2_service_iam_member" "worker_invoker" {
   member   = "serviceAccount:${local.sa_email["tasks-invoker"]}"
 }
 
-# The single tick that enqueues libraries that are due (D14). Created paused while
-# the worker has no tick endpoint (var.worker_tick_paused).
+# The single tick that enqueues libraries that are due (D14), resumes lost runs and
+# re-sends refused deletions (var.worker_tick_paused stops it).
 resource "google_cloud_scheduler_job" "tick" {
   count     = var.deploy_services ? 1 : 0
   name      = "worker-tick"

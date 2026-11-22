@@ -5,7 +5,10 @@
 #   infra/deploy.sh --plan           terraform plan against the tags running now (drift check)
 #
 # Steps for a deploy:
-#   1. Resolve REF to a commit; the image tag is its 12-character SHA.
+#   1. Resolve REF to a commit; the image tag is its 12-character SHA. The web image
+#      also bakes in the public URLs (prerendered canonical and Open Graph URLs), read
+#      from Terraform (web_public_url / mcp_public_url), so its tag is
+#      <sha>-<6 hex of those URLs>: changing the URLs rebuilds web.
 #   2. Build apps/{web,mcp,worker}/Dockerfile from `git archive REF` (exactly the
 #      committed tree: no .env, no local changes) and push to Artifact Registry.
 #      Tags that already exist are reused, so a redeploy of the same ref is a no-op.
@@ -65,15 +68,37 @@ if ! git -C "$ROOT" diff --quiet "$SHA" -- 2>/dev/null; then
   echo "note: the working tree differs from $TAG; the images are built from the commit, not the working tree."
 fi
 
+tf_init
+
+# The URLs the apps advertise, as Terraform will configure them (variables + defaults).
+tf_local() {
+  echo "local.$1" | terraform -chdir="$INFRA" console \
+    -var web_image_tag=x -var mcp_image_tag=x -var worker_image_tag=x | tr -d '"'
+}
+WEB_URL="$(tf_local web_public_url)"
+MCP_URL="$(tf_local mcp_public_url)"
+[[ $WEB_URL == https://* && $MCP_URL == https://* ]] || {
+  echo "could not read the public URLs from Terraform (got '$WEB_URL', '$MCP_URL')" >&2
+  exit 1
+}
+WEB_TAG="${TAG}-$(printf '%s %s' "$WEB_URL" "$MCP_URL" | sha256sum | cut -c1-6)"
+echo "public URLs: web $WEB_URL, mcp $MCP_URL (web image $WEB_TAG)"
+
 # ---- 2. Build and push ---------------------------------------------------------
 gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet >/dev/null 2>&1
 CTX="$(mktemp -d)"
 trap 'rm -rf "$CTX"' EXIT
 CONTEXT_TAR=""
 for app in "${APPS[@]}"; do
-  image="${REGISTRY}/${app}:${TAG}"
+  tag="$TAG"
+  build_args=()
+  if [[ $app == web ]]; then
+    tag="$WEB_TAG"
+    build_args=(--build-arg "WEB_PUBLIC_URL=$WEB_URL" --build-arg "MCP_PUBLIC_URL=$MCP_URL")
+  fi
+  image="${REGISTRY}/${app}:${tag}"
   if gc artifacts docker images describe "$image" >/dev/null 2>&1; then
-    log "$app: $TAG already in Artifact Registry, reusing it"
+    log "$app: $tag already in Artifact Registry, reusing it"
     continue
   fi
   if [[ -z $CONTEXT_TAR ]]; then
@@ -81,14 +106,13 @@ for app in "${APPS[@]}"; do
     git -C "$ROOT" archive --format=tar "$SHA" >"$CONTEXT_TAR"
   fi
   log "$app: building $image"
-  docker build --platform linux/amd64 \
+  docker build --platform linux/amd64 "${build_args[@]}" \
     --label "org.opencontainers.image.revision=$SHA" \
     -f "apps/${app}/Dockerfile" -t "$image" - <"$CONTEXT_TAR"
   docker push --quiet "$image"
 done
 
-TF_VARS=(-var "web_image_tag=$TAG" -var "mcp_image_tag=$TAG" -var "worker_image_tag=$TAG")
-tf_init
+TF_VARS=(-var "web_image_tag=$WEB_TAG" -var "mcp_image_tag=$TAG" -var "worker_image_tag=$TAG")
 
 confirm() {
   [[ $YES == 1 ]] && return 0

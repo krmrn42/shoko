@@ -96,9 +96,26 @@ variable "worker_tick_path" {
 }
 
 variable "worker_tick_paused" {
-  description = "Keep the Scheduler tick paused. true until the worker serves worker_tick_path (phase 3a)."
+  description = "Pause the Scheduler tick (scheduled syncs, lost-run recovery, re-sent deletions)."
   type        = bool
-  default     = true
+  default     = false
+}
+
+# The Voyage account has no payment method yet, so Voyage allows 3 requests and 10,000
+# tokens per minute. The worker paces its document embeddings to this. Once a payment method
+# is added, set both to null (kb/owner-actions.md).
+variable "voyage_requests_per_minute" {
+  description = "VOYAGE_REQUESTS_PER_MINUTE on the worker; null = no client-side limit."
+  type        = number
+  default     = 3
+  nullable    = true
+}
+
+variable "voyage_tokens_per_minute" {
+  description = "VOYAGE_TOKENS_PER_MINUTE on the worker; null = no client-side limit."
+  type        = number
+  default     = 10000
+  nullable    = true
 }
 
 variable "secret_generation" {

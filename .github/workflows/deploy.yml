@@ -38,30 +38,46 @@ jobs:
 
       - run: gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
 
-      - name: Build and push images (tag = 12-character commit SHA)
-        run: |
-          TAG="${GITHUB_SHA::12}"
-          for app in web mcp worker; do
-            docker build --platform linux/amd64 \
-              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-              -f "apps/${app}/Dockerfile" -t "${REGISTRY}/${app}:${TAG}" .
-            docker push --quiet "${REGISTRY}/${app}:${TAG}"
-          done
-          echo "TAG=${TAG}" >> "$GITHUB_ENV"
-
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.15.9
+          terraform_wrapper: false
+
+      # Same tags as infra/deploy.sh: the web image bakes in the public URLs, so its tag
+      # carries a hash of them.
+      - name: Build and push images (tag = 12-character commit SHA)
+        run: |
+          terraform -chdir=infra init -input=false >/dev/null
+          tf_local() {
+            echo "local.$1" | terraform -chdir=infra console \
+              -var web_image_tag=x -var mcp_image_tag=x -var worker_image_tag=x | tr -d '"'
+          }
+          WEB_URL="$(tf_local web_public_url)"
+          MCP_URL="$(tf_local mcp_public_url)"
+          TAG="${GITHUB_SHA::12}"
+          WEB_TAG="${TAG}-$(printf '%s %s' "$WEB_URL" "$MCP_URL" | sha256sum | cut -c1-6)"
+          for app in web mcp worker; do
+            tag="$TAG"; args=()
+            if [ "$app" = web ]; then
+              tag="$WEB_TAG"
+              args=(--build-arg "WEB_PUBLIC_URL=$WEB_URL" --build-arg "MCP_PUBLIC_URL=$MCP_URL")
+            fi
+            docker build --platform linux/amd64 "${args[@]}" \
+              --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+              -f "apps/${app}/Dockerfile" -t "${REGISTRY}/${app}:${tag}" .
+            docker push --quiet "${REGISTRY}/${app}:${tag}"
+          done
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "WEB_TAG=${WEB_TAG}" >> "$GITHUB_ENV"
 
       # Targeted applies with -refresh=false: the deployer may only change Cloud Run
       # revisions and jobs. Everything else must already match the state.
       - name: Point the migrate job at the new worker image
         working-directory: infra
         run: |
-          terraform init -input=false
           terraform apply -input=false -auto-approve -refresh=false \
             -target=google_cloud_run_v2_job.migrate \
-            -var "web_image_tag=${TAG}" -var "mcp_image_tag=${TAG}" -var "worker_image_tag=${TAG}"
+            -var "web_image_tag=${WEB_TAG}" -var "mcp_image_tag=${TAG}" -var "worker_image_tag=${TAG}"
 
       - name: Run migrations
         run: gcloud run jobs execute migrate --project "${{ vars.GCP_PROJECT_ID }}" --region "${{ vars.GCP_REGION }}" --wait
@@ -71,7 +87,7 @@ jobs:
         run: |
           terraform apply -input=false -auto-approve -refresh=false \
             -target=google_cloud_run_v2_service.svc \
-            -var "web_image_tag=${TAG}" -var "mcp_image_tag=${TAG}" -var "worker_image_tag=${TAG}"
+            -var "web_image_tag=${WEB_TAG}" -var "mcp_image_tag=${TAG}" -var "worker_image_tag=${TAG}"
 
       - name: Health
         run: |

@@ -12,6 +12,7 @@ locals {
     "turbopuffer-api-key",
     "voyage-api-key",
     "resend-api-key",
+    "github-token", # optional: Shoko's read-only token for public repos (kb/owner-actions.md)
     "stripe-secret-key",
     "stripe-webhook-secret",
     "worker-shared-secret", # local dev / CI only; not mounted in production (Cloud Run IAM fronts the worker)
