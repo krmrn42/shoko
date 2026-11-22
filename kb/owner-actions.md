@@ -6,7 +6,7 @@ Things only the owner can do. The build does not wait for these; each one unlock
 |---|---|---|---|
 | 1 | Buy `stillshoko.com` | ✅ Done 2026-11-22 (owner, Route 53; DNS is a Route 53 hosted zone) | The domain |
 | 1b | Give an AWS profile that can edit the `stillshoko.com` hosted zone, or add the DNS records by hand when asked | ❌ Not started — records are listed below ("Custom domain: DNS records") | Pointing the domain at Cloud Run |
-| 1c | Verify `stillshoko.com` for the Google account that runs Terraform (`shavkat.aynurin@gmail.com`); see step 1 below | ❌ Not started | Cloud Run domain mappings (D19) |
+| 1c | Verify `stillshoko.com` for the Google account that runs Terraform (`shavkat.aynurin@gmail.com`); see step 1 below | ❌ Not started — re-checked 2026-11-22 13:00 UTC: `gcloud domains list-user-verified` lists only slipstreamai.dev and streetrace.ai; public DNS has no A, AAAA or CNAME for the apex, `www` or `mcp` yet | Cloud Run domain mappings (D19); everything else for the domain waits on this |
 | 2 | Check the turbopuffer dashboard: is the plan Launch at $16/month? (Older listings say $64.) | ❌ Not started | Confirms the monthly budget holds |
 | 3 | Neon account and project | ✅ Done — `NEON_API_KEY`, `NEON_ORG_ID` in the repo `.env`; project `damp-shape-40885855` (aws-us-east-2) is Shoko's | Production database |
 | 4 | Voyage AI key | ✅ Done — `VOYAGEAI_API_KEY`, verified with `voyage-4-lite` at 512 dimensions | Embeddings |
@@ -30,7 +30,7 @@ From the billing build (D18) and the launch merge. Test mode was exercised on 20
 4. Store the secrets without echoing them: `gcloud secrets versions add stripe-secret-key --project stillshoko --data-file=-` (paste the live restricted key) and `gcloud secrets versions add stripe-webhook-secret --project stillshoko --data-file=<the secret file>` (the file holds `STRIPE_WEBHOOK_SECRET=…`; store only the value after `=`). Delete the secret file.
 5. In `infra/variables.tf`: add `"stripe-secret-key"` and `"stripe-webhook-secret"` to `optional_secrets_ready`; set `stripe_price_id` and `stripe_portal_configuration_id` to the printed ids; bump `secret_generation`. Commit, `infra/deploy.sh <ref>`. web then mounts the key and webhook secret (checkout, portal, webhooks) and the worker the key (daily usage to the meter).
 6. Check: Billing shows **Upgrade**; a real card upgrade on a throwaway organization reaches Checkout, returns "You are on the paid plan", the webhook delivery in the Stripe Dashboard shows 200, and the next day's tick reports usage (Dashboard → Billing → Meters). Cancel it in **Manage billing** afterwards.
-7. Test mode leftovers from 2026-11-22: a test webhook endpoint `we_1UeZdLD6tyGJigzUATlJJJst` pointing at `https://example.com/api/stripe/webhook` and a test Checkout session; delete the endpoint in the test Dashboard if you like.
+7. Test mode leftovers from 2026-11-22: the test webhook endpoint `we_1UeZdLD6tyGJigzUATlJJJst` (pointing at `https://example.com/api/stripe/webhook`) was deleted with the test key on 2026-11-22; no test webhook endpoint remains. An expired test Checkout session remains (harmless).
 
 ## Custom domain: DNS records (D19)
 
