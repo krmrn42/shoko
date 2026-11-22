@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { CLIENT_IP_HEADER, clientIpFromForwardedFor } from "@shoko/auth/client-ip";
 import { getConfig } from "@shoko/config";
 import { createNonce, securityHeaders } from "./lib/security-headers";
 
@@ -19,6 +20,14 @@ export function proxy(request: NextRequest) {
 
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-nonce", nonce);
+  // Security review L6: the one client address Better Auth's rate limiter may use. Always
+  // overwritten, so a client cannot supply it.
+  requestHeaders.delete(CLIENT_IP_HEADER);
+  const ip = clientIpFromForwardedFor(
+    request.headers.get("x-forwarded-for"),
+    config.web.trustedProxyHops,
+  );
+  if (ip) requestHeaders.set(CLIENT_IP_HEADER, ip);
   requestHeaders.set("Content-Security-Policy", headers["Content-Security-Policy"]!);
 
   const response = NextResponse.next({ request: { headers: requestHeaders } });

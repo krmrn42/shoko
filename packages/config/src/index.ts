@@ -48,6 +48,15 @@ const envSchema = z
     DATABASE_POOL_MAX: z.coerce.number().int().positive().default(5),
 
     WEB_PUBLIC_URL: url.default("http://localhost:3100"),
+    /**
+     * L6: how many proxies append to X-Forwarded-For after the hop that saw the client.
+     * 0: Cloud Run reached directly (Google appends the client address last); 1 behind one
+     * load balancer. The rate limiter keys on that entry, never on client-supplied ones.
+     */
+    TRUSTED_PROXY_HOPS: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(0).max(5).default(0),
+    ),
     MCP_PUBLIC_URL: url.default("http://localhost:3101"),
 
     BETTER_AUTH_SECRET: z.preprocess(
@@ -200,7 +209,11 @@ export interface Config {
   isProduction: boolean;
   logLevel: Env["LOG_LEVEL"];
   database: { url: string; poolMax: number };
-  web: { publicUrl: string };
+  web: {
+    publicUrl: string;
+    /** Entries after the client address in X-Forwarded-For (L6). */
+    trustedProxyHops: number;
+  };
   mcp: {
     publicUrl: string;
     /** The OAuth protected resource identifier (RFC 8707 audience): `<mcp public url>/mcp`. */
@@ -325,7 +338,7 @@ export function parseConfig(source: Record<string, string | undefined>): Config 
     isProduction: e.NODE_ENV === "production",
     logLevel: e.LOG_LEVEL,
     database: { url: e.DATABASE_URL, poolMax: e.DATABASE_POOL_MAX },
-    web: { publicUrl: e.WEB_PUBLIC_URL },
+    web: { publicUrl: e.WEB_PUBLIC_URL, trustedProxyHops: e.TRUSTED_PROXY_HOPS },
     mcp: {
       publicUrl: e.MCP_PUBLIC_URL,
       resource: `${e.MCP_PUBLIC_URL}/mcp`,

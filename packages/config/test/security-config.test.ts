@@ -16,6 +16,15 @@ const production = {
   TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
 };
 
+describe("L6: trusted proxy hops", () => {
+  it("defaults to 0 (Cloud Run reached directly) and accepts 0 to 5", () => {
+    expect(parseConfig(base).web.trustedProxyHops).toBe(0);
+    expect(parseConfig({ ...base, TRUSTED_PROXY_HOPS: "1" }).web.trustedProxyHops).toBe(1);
+    expect(() => parseConfig({ ...base, TRUSTED_PROXY_HOPS: "-1" })).toThrow(ConfigError);
+    expect(() => parseConfig({ ...base, TRUSTED_PROXY_HOPS: "9" })).toThrow(ConfigError);
+  });
+});
+
 describe("I5: turbopuffer namespace prefix", () => {
   it("keeps production's lib_ and gives every other environment dev_lib_", () => {
     expect(parseConfig(production).turbopuffer?.namespacePrefix).toBe("lib_");

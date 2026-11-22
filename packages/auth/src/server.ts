@@ -11,6 +11,7 @@ import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
 import { and, eq, isNull } from "drizzle-orm";
+import { CLIENT_IP_HEADER } from "./client-ip";
 import { sendEmail } from "./email";
 import { LIBRARIES_READ_SCOPE, OAUTH_SCOPES } from "./constants";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
@@ -95,6 +96,8 @@ export function createAuth({
     },
     advanced: {
       useSecureCookies: webUrl.startsWith("https://"),
+      // L6: only the address apps/web/proxy.ts derived from Google's X-Forwarded-For entry.
+      ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
     },
     databaseHooks: {
       user: {

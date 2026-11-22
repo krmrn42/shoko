@@ -8,7 +8,8 @@
     "./client": "./src/client.ts",
     "./verify": "./src/verify.ts",
     "./constants": "./src/constants.ts",
-    "./api-keys": "./src/api-keys.ts"
+    "./api-keys": "./src/api-keys.ts",
+    "./client-ip": "./src/client-ip.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
