@@ -1,4 +1,5 @@
-import type { Database } from "@shoko/db";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { schema, type Database } from "@shoko/db";
 import { consumeCounter } from "@shoko/db/counters";
 
 /**
@@ -20,4 +21,21 @@ export async function underEmailLimit(db: Database, email: string): Promise<bool
     max: EMAILS_PER_ADDRESS_PER_HOUR,
   });
   return allowed;
+}
+
+/** How many organizations one person may create (that are not being deleted). */
+export const MAX_ORGANIZATIONS_PER_USER = 3;
+
+/** Organizations `userId` created that still exist and are not being deleted. */
+export async function organizationsCreatedBy(db: Database, userId: string): Promise<number> {
+  const rows = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(schema.organizationStates)
+    .where(
+      and(
+        eq(schema.organizationStates.createdByUserId, userId),
+        isNull(schema.organizationStates.deletionRequestedAt),
+      ),
+    );
+  return Number(rows[0]?.n ?? 0);
 }

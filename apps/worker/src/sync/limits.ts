@@ -1,5 +1,10 @@
 import { and, asc, eq, ne } from "drizzle-orm";
-import { FREE_TIER, PRICE_CENTS_PER_GB_MONTH, type SyncFrequency } from "@shoko/billing";
+import {
+  FREE_TIER,
+  freePoolLibraries,
+  PRICE_CENTS_PER_GB_MONTH,
+  type SyncFrequency,
+} from "@shoko/billing";
 import { schema, type Database } from "@shoko/db";
 
 const GB = 1024 ** 3;
@@ -67,16 +72,23 @@ export async function loadLimits(
   const otherLibrariesBytes = others.reduce((s, l) => s + l.storedBytes, 0);
 
   if (!paid) {
-    const position = libs.findIndex((l) => l.id === libraryId);
+    // Security review H2: the free allowance is shared by every free organization the same
+    // person created, so position and bytes are counted across that pool.
+    const pool = await freePoolLibraries(db, organizationId);
+    const position = pool.findIndex((l) => l.id === libraryId);
+    const poolOthersBytes = pool
+      .filter((l) => l.id !== libraryId)
+      .reduce((s, l) => s + l.storedBytes, 0);
+    const shared = new Set(pool.map((l) => l.organizationId)).size > 1;
     const blocked =
       position >= FREE_TIER.maxLibraries
-        ? `The free plan includes ${FREE_TIER.maxLibraries} libraries, and this is library number ${position + 1}. Upgrade, or delete a library, to sync it.`
+        ? `The free plan includes ${FREE_TIER.maxLibraries} libraries${shared ? " across the free organizations created by the same person" : ""}, and this is library number ${position + 1}. Upgrade, or delete a library, to sync it.`
         : null;
     return {
       plan: "free",
       maxOrgBytes: FREE_TIER.maxStoredBytes,
-      otherLibrariesBytes,
-      capMessage: `Your organization reached the free plan's ${FREE_TIER.maxStoredBytes / 1024 / 1024} MB of indexed text. Shoko indexed what fit and stopped. Upgrade, or remove libraries, to index the rest.`,
+      otherLibrariesBytes: poolOthersBytes,
+      capMessage: `${shared ? "The free organizations created by the same person" : "Your organization"} reached the free plan's ${FREE_TIER.maxStoredBytes / 1024 / 1024} MB of indexed text. Shoko indexed what fit and stopped. Upgrade, or remove libraries, to index the rest.`,
       blocked,
     };
   }

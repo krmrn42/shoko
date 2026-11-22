@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { readableLibraryIds } from "@shoko/access";
-import { SYNC_INTERVAL_MS, type SyncFrequency } from "@shoko/billing";
+import { freePoolKey, SYNC_INTERVAL_MS, type SyncFrequency } from "@shoko/billing";
 import { ConnectorError, encryptCredential, type SourceType } from "@shoko/connectors";
 import { schema } from "@shoko/db";
 import { audit } from "./audit";
@@ -312,8 +312,10 @@ export async function createLibrary(ctx: DashboardContext, input: CreateLibraryI
 
   try {
     await ctx.db.transaction(async (tx) => {
-      // Serialise creates per organization so two tabs cannot both pass the free limit.
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`library-create:${orgId}`}))`);
+      // Serialise creates per free allowance (its creator, H2) so two tabs, or two of the
+      // same person's organizations, cannot both pass the free limit.
+      const lockKey = await freePoolKey(tx, orgId);
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`library-create:${lockKey}`}))`);
       const blocker = await addLibraryBlocker(tx, orgId);
       if (blocker) throw new ActionError(blocker);
 

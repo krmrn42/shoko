@@ -50,3 +50,4 @@ export function weightedGbDays(
 }
 
 export * from "./usage";
+export * from "./free-allowance";

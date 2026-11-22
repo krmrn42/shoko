@@ -12,7 +12,7 @@ import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
 import { and, eq, isNull } from "drizzle-orm";
 import { CLIENT_IP_HEADER } from "./client-ip";
-import { underEmailLimit } from "./limits";
+import { MAX_ORGANIZATIONS_PER_USER, organizationsCreatedBy, underEmailLimit } from "./limits";
 import { sendEmail, type EmailMessage } from "./email";
 import { LIBRARIES_READ_SCOPE, OAUTH_SCOPES } from "./constants";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
@@ -230,6 +230,10 @@ export function createAuth(options: CreateAuthOptions = {}) {
         disableOrganizationDeletion: true,
         // H2: only an account whose email is verified (and matches) can accept or reject.
         requireEmailVerificationOnInvitation: true,
+        // H2: at most 3 organizations created per person (the personal one included), on
+        // every path that creates one: sign-up, the dashboard and POST /organization/create.
+        organizationLimit: async (user) =>
+          (await organizationsCreatedBy(db, user.id)) >= MAX_ORGANIZATIONS_PER_USER,
         invitationExpiresIn: 7 * 24 * 60 * 60,
         cancelPendingInvitationsOnReInvite: true,
         sendInvitationEmail: async ({ email, id, organization: org, inviter }) => {
@@ -244,8 +248,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // Every organization starts with an Everyone group holding its creator. This
           // covers the personal organization made at sign-up (it goes through
           // createOrganization too).
-          afterCreateOrganization: async ({ organization: org }) => {
+          afterCreateOrganization: async ({ organization: org, user }) => {
             await ensureEveryoneGroup(db, org.id, null);
+            // H2: who created it; the free allowance and the organization limit count this.
+            await db
+              .insert(schema.organizationStates)
+              .values({ organizationId: org.id, createdByUserId: user.id })
+              .onConflictDoNothing();
           },
           // Joining an organization puts the person in Everyone. Only these two paths
           // add members: accepting an invitation, and the server-only addMember API
