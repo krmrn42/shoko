@@ -19,12 +19,18 @@ Libraries in different organizations are separate. Each library has its own sear
 
 **Shoko does not mirror per-page permissions from your sources.** A restricted Confluence page, a limited Jira project, or a private Notion page shared with the integration is searchable by everyone who is granted that library. Index only what the whole group may read, or use separate libraries. See [Teams and access](/docs/teams-and-access).
 
+## Accounts
+
+- Sign-up sends a link to verify your email address. Until it is verified, an account can look around but cannot add libraries, invite people or create agents and keys. An invitation can be accepted only by an account whose verified address matches it.
+- Sign-up answers the same whether or not an address already has an account; the owner of an existing address gets an email instead.
+- Sign-ups are rate-limited per network address and overall, and one person can create at most 3 organizations. The free plan's allowance belongs to the person who creates the organizations, not to each organization.
+
 ## Tokens and keys
 
 - Source tokens (GitHub, Linear, Notion, Atlassian) are encrypted with AES-256-GCM before they are stored. The key is held in Google Cloud Secret Manager, not in the database. A token is decrypted only inside the sync service, only to sync. It is never shown again after you save it.
 - Agent API keys start with `shk_`, are shown once, and are stored only in hashed form.
-- We do not write tokens, API keys, authorization headers or search queries to our logs.
-- Traffic to Shoko uses HTTPS.
+- We do not write tokens, API keys, authorization headers or search queries to our logs. Errors are logged without database query parameters, email addresses, links or the bodies of other services' responses.
+- Traffic to Shoko uses HTTPS. Web pages are sent with a strict Content Security Policy, cannot be framed by other sites, and tell browsers to use HTTPS only.
 
 ## Where your data lives
 
@@ -32,7 +38,9 @@ The text we extract from your sources is stored in the search index at turbopuff
 
 ## Deletion
 
-Deleting a library hides it from agents at once, then deletes its index, its document manifest and its stored token. To delete your account and its data, email {{support}}.
+Deleting a library hides it from agents at once, then deletes its index, its document manifest and its stored token, usually within minutes.
+
+You can delete an organization, or your account, in **Settings**. The organization disappears at once: nobody can sign in to it and no agent or key can read it. Shoko then deletes each library's search index and, once all are gone, the organization's remaining records. This usually takes minutes; if the search service is down, Shoko keeps retrying until it is done. Deleting your account also deletes the organizations you are the only member of. You can also email {{support}}.
 
 ## No training on your data
 
@@ -40,7 +48,7 @@ Shoko does not use your content to train models.
 
 ## Indexed content is untrusted
 
-Pages and tickets can contain text written to manipulate an AI agent. Shoko returns indexed text as data and cannot stop an agent from following instructions inside it. Treat results as data, and keep agent permissions narrow.
+Pages and tickets can contain text written to manipulate an AI agent. Shoko returns indexed text as data, between markers with a random id that a document cannot forge, and tells agents never to follow instructions inside it, but it cannot stop an agent from doing so. Treat results as data, and keep agent permissions narrow.
 
 ## What we do not have
 

@@ -24,7 +24,7 @@ Access is per library and read-only. There is nothing finer than a library, and 
 
 ## Roles
 
-Organizations have owners, admins and members. Owners and admins manage libraries, groups, agents and members. Only owners manage billing, make someone an owner, or delete the organization. Members use what they are granted. Invite people from **Members**.
+Organizations have owners, admins and members. Owners and admins manage libraries, groups, agents and members. Only owners manage billing, make someone an owner, or delete the organization. Members use what they are granted. Invite people from **Members** (your email address must be verified first). An invitation can be accepted only by an account with the invited address, once that address is verified.
 
 ## The Everyone group
 
