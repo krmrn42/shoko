@@ -7,7 +7,10 @@ import {
   addDays,
   loadOrgLimits,
   recordStorageSnapshot,
+  reportFinalDays,
+  reportFinalUsage,
   reportUsage,
+  invoiceCents,
   usageDay,
   type MeterEventInput,
 } from "../src/index";
@@ -175,7 +178,8 @@ describe("usage reporting to the meter", () => {
       {
         identifier: `shoko_${org.id}_2026-11-10`,
         customerId: `cus_${org.id.slice(0, 8)}`,
-        value: "1.6",
+        // I-7: the first day counts from 09:30, the start: 1.6 x 14.5/24.
+        value: "0.966667",
         timestamp: Date.parse("2026-11-11T00:00:00Z") / 1000,
       },
       {
@@ -191,7 +195,7 @@ describe("usage reporting to the meter", () => {
       .where(eq(schema.usageDays.organizationId, org.id));
     const byDay = Object.fromEntries(rows.map((r) => [r.day, r]));
     expect(byDay["2026-11-09"]!.reportedToStripeAt).toBeNull();
-    expect(byDay["2026-11-10"]!.reportedUnits).toBe("1.600000");
+    expect(byDay["2026-11-10"]!.reportedUnits).toBe("0.966667");
     expect(byDay["2026-11-20"]!.reportedToStripeAt).not.toBeNull();
     expect(byDay["2026-11-22"]!.reportedToStripeAt).toBeNull();
 
@@ -233,6 +237,123 @@ describe("usage reporting to the meter", () => {
     await paid(org.id, { state: "past_due", pastDueSince: new Date("2026-11-15T00:00:00Z") });
     await day(org.id, "2026-11-21", "1");
     expect((await reportUsage(t.db, sink(), { now })).reported).toBe(1);
+  });
+});
+
+describe("the final partial day (I-7)", () => {
+  const start = new Date("2026-11-10T09:30:00Z");
+  const end = new Date("2026-12-10T09:30:00Z");
+
+  function sink(fail = false) {
+    const sent: MeterEventInput[] = [];
+    return {
+      sent,
+      send: async (e: MeterEventInput) => {
+        if (fail) throw new Error("stripe unavailable");
+        sent.push(e);
+      },
+    };
+  }
+
+  /** 1 GB at daily sync on every day from the start to the end. */
+  async function oneGbDaily(orgId: string) {
+    for (let d = usageDay(start); d <= usageDay(end); d = addDays(d, 1)) await day(orgId, d, "1");
+  }
+
+  const total = (sent: MeterEventInput[]) =>
+    Math.round(sent.reduce((s, e) => s + Number(e.value), 0) * 1e6) / 1e6;
+
+  it("reports the last day up to the end, before it, and 30 days of 1 GB daily make $5.00", async () => {
+    const org = await fixtures(t.db).organization();
+    await paid(org.id, { cancelAtPeriodEnd: true, cancelAt: end });
+    await oneGbDaily(org.id);
+    const s = sink();
+    // 20 minutes before the end: every closed day, then the final partial day.
+    const at = new Date(end.getTime() - 20 * 60_000);
+    await reportUsage(t.db, s, { now: at });
+    expect(s.sent.find((e) => e.identifier.endsWith("2026-12-10"))).toBeUndefined();
+    // Not yet: the final day goes within 15 minutes of the end.
+    expect((await reportFinalDays(t.db, s, { now: at })).reported).toBe(0);
+    const near = new Date(end.getTime() - 10 * 60_000);
+    expect((await reportFinalDays(t.db, s, { now: near })).reported).toBe(1);
+    const last = s.sent.at(-1)!;
+    expect(last).toMatchObject({
+      identifier: `shoko_${org.id}_2026-12-10`,
+      value: "0.395833", // 00:00 to 09:30
+      timestamp: Math.floor(near.getTime() / 1000), // inside the last period
+    });
+    // First day 14.5/24 + 29 full days + last day 9.5/24 = 30 units: $5.00.
+    expect(s.sent[0]!.value).toBe("0.604167");
+    expect(total(s.sent)).toBe(30);
+    expect(invoiceCents(total(s.sent))).toBe(500);
+    // Nothing is reported twice, by either path, before or after the end.
+    const again = sink();
+    await reportFinalDays(t.db, again, { now: near });
+    await reportUsage(t.db, again, { now: new Date("2026-12-11T00:07:00Z") });
+    await reportFinalDays(t.db, again, { now: new Date("2026-12-11T00:07:00Z") });
+    expect(again.sent).toEqual([]);
+  });
+
+  it("still reports days up to an end it learnt of late, timestamped inside the period", async () => {
+    const org = await fixtures(t.db).organization();
+    const endedAt = new Date("2026-12-10T00:02:00Z");
+    await paid(org.id, { plan: "free", state: "canceled", endedAt });
+    await day(org.id, "2026-12-09", "1"); // its close (midnight) came before the webhook
+    await day(org.id, "2026-12-10", "2.4");
+    const s = sink();
+    await reportFinalDays(t.db, s, { now: new Date("2026-12-10T01:00:00Z") });
+    expect(s.sent).toEqual([
+      expect.objectContaining({
+        identifier: `shoko_${org.id}_2026-12-09`,
+        value: "1",
+        timestamp: Date.parse("2026-12-10T00:00:00Z") / 1000,
+      }),
+      expect.objectContaining({
+        identifier: `shoko_${org.id}_2026-12-10`,
+        value: "0.003333", // 2.4 x 2 minutes
+        timestamp: Date.parse("2026-12-10T00:01:59Z") / 1000,
+      }),
+    ]);
+  });
+
+  it("reports nothing past an end at midnight, and nothing for an ending for non-payment", async () => {
+    const a = await fixtures(t.db).organization();
+    await paid(a.id, {
+      plan: "free",
+      state: "canceled",
+      endedAt: new Date("2026-12-10T00:00:00Z"),
+    });
+    await day(a.id, "2026-12-10", "1");
+    const b = await fixtures(t.db).organization();
+    await paid(b.id, {
+      plan: "free",
+      state: "canceled",
+      endedAt: new Date("2026-12-10T09:30:00Z"),
+      endedForNonpaymentAt: new Date("2026-12-10T09:30:00Z"),
+    });
+    await day(b.id, "2026-12-10", "1");
+    const s = sink();
+    await reportFinalDays(t.db, s, { now: new Date("2026-12-10T10:00:00Z") });
+    expect(s.sent).toEqual([]);
+  });
+
+  it("reports everything up to now before Shoko cancels, and fails loudly if it cannot", async () => {
+    const org = await fixtures(t.db).organization();
+    await paid(org.id);
+    await day(org.id, "2026-11-23", "1");
+    await day(org.id, "2026-11-24", "1");
+    await day(org.id, "2026-11-25", "2");
+    const deletedAt = new Date("2026-11-25T15:00:00Z");
+    await expect(
+      reportFinalUsage(t.db, sink(true), { organizationId: org.id, endsAt: deletedAt }),
+    ).rejects.toThrow(/could not be reported/);
+    const s = sink();
+    await reportFinalUsage(t.db, s, { organizationId: org.id, endsAt: deletedAt });
+    expect(s.sent.map((e) => [e.identifier.slice(-10), e.value])).toEqual([
+      ["2026-11-23", "1"],
+      ["2026-11-24", "1"],
+      ["2026-11-25", "1.25"], // 2 x 15/24
+    ]);
   });
 });
 

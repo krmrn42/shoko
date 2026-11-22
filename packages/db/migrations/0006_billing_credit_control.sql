@@ -9,6 +9,7 @@ CREATE TABLE "billing_paid_invoices" (
 );
 --> statement-breakpoint
 ALTER TABLE "libraries" ADD COLUMN "withheld_for_nonpayment_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "subscriptions" ADD COLUMN "ended_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "subscriptions" ADD COLUMN "payment_failed_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "subscriptions" ADD COLUMN "ended_for_nonpayment_at" timestamp with time zone;--> statement-breakpoint
 ALTER TABLE "subscriptions" ADD COLUMN "nonpayment_notice_sent_at" timestamp with time zone;--> statement-breakpoint

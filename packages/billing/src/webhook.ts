@@ -259,6 +259,7 @@ export async function syncSubscription(
         : new Date(sub.start_date * 1000),
     cancelAtPeriodEnd: paid && cancelAt !== null,
     cancelAt: paid ? cancelAt : null,
+    endedAt: sub.ended_at ? new Date(sub.ended_at * 1000) : null,
     pastDueSince: mapped.state === "past_due" ? (row?.pastDueSince ?? now) : null,
     paymentFailedAt:
       mapped.state === "past_due"

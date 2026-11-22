@@ -467,6 +467,11 @@ export const subscriptions = pgTable(
     /** The subscription ends at `cancel_at` and the organization returns to free. */
     cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
     cancelAt: timestamp("cancel_at", { withTimezone: true }),
+    /**
+     * Security review I-7: when the subscription ended (Stripe's `ended_at`), so the final
+     * partial day can still be reported after the row has gone back to free.
+     */
+    endedAt: timestamp("ended_at", { withTimezone: true }),
     /** When the subscription went past due; syncing stops after the grace period. */
     pastDueSince: timestamp("past_due_since", { withTimezone: true }),
     /**

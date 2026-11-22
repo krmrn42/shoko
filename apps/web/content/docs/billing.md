@@ -31,7 +31,7 @@ Hourly libraries are billed as at least {{minHourlyMb}} MB, and every-5-minutes 
 
 Shoko measures each library's size every 5 minutes, and each day counts that library's largest size that day. A day is that size in GB times the frequency's weight: 1 for daily, 1.6 for hourly, 2.4 for every 5 minutes. One such GB-day costs ${{rateDaily}} ÷ 30.
 
-So 1 GB with daily sync costs ${{rateDaily}} for a 30-day month. Billing months follow the day you upgraded and run 28 to 31 days, so the same GB is $5.17 in a 31-day month, and the ${{minimum}} minimum applies in a short one. Adding or removing a library changes the bill only for the days affected.
+So 1 GB with daily sync costs ${{rateDaily}} for a 30-day month. Billing months follow the day you upgraded and run 28 to 31 days, so the same GB is $5.17 in a 31-day month, and the ${{minimum}} minimum applies in a short one. The day you upgrade and the day the paid plan ends count only the hours the paid plan covered. Adding or removing a library changes the bill only for the days affected.
 
 You pay by card. The ${{minimum}} minimum is charged when you upgrade and at the start of each month after that. Usage above what it includes is billed after the month, on the same invoice as the next month's minimum, so the minimum is never charged twice. **Billing** in the dashboard shows the month so far, by library, and the projected total.
 
@@ -43,7 +43,7 @@ A paid organization has a monthly spending limit, $50 to start. The owner change
 
 - **Upgrade**: the owner presses **Upgrade** in Billing and enters a card on Stripe's page. The plan changes as soon as Stripe confirms.
 - **Manage billing** opens Stripe's page for the card, billing details and invoices.
-- **Cancel** there too. The paid plan runs to the end of the month already started, which is billed as usual. Then the free plan applies. Nothing is deleted: libraries keep what they have indexed and stay searchable. Only the {{freeLibraries}} oldest libraries keep syncing, daily. While they hold more than {{freeMb}} MB, their syncs still apply deletions and changes that do not grow a document, but add nothing new. Delete libraries, or upgrade again.
+- **Cancel** there too. The paid plan runs to the end of the month already started. Its usage, up to the moment it ends, is billed after it; no new minimum is charged. Then the free plan applies. Nothing is deleted: libraries keep what they have indexed and stay searchable. Only the {{freeLibraries}} oldest libraries keep syncing, daily. While they hold more than {{freeMb}} MB, their syncs still apply deletions and changes that do not grow a document, but add nothing new. Delete libraries, or upgrade again.
 
 Only the organization's owner can upgrade, change the limit or manage billing. Admins and members can see Billing.
 
