@@ -470,7 +470,9 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       // 4. Full or delta (D14a), decided once per run by its first slice. A run started by
       // an older worker (slices done, no kind recorded) carries on as the full sync it was.
       if (!state.kind) {
-        state.runStartedAt = new Date(startedAt).toISOString();
+        // The run's first start (a slice retried after a crash keeps it), so no change made
+        // while this run was going can fall between it and the next delta.
+        state.runStartedAt = (run.startedAt ?? new Date(startedAt)).toISOString();
         state.fingerprint = fingerprint(library);
         if (run.slices > 0) {
           state.kind = "full";
