@@ -1,0 +1,317 @@
+import { ConnectorError } from "./errors";
+import { HttpClient, readJson, unexpectedStatus, type HttpDeps } from "./http";
+import type {
+  Connector,
+  ConnectorContext,
+  FetchResult,
+  SourceDocument,
+  SourceDocumentRef,
+} from "./index";
+import { chunks, keyList, metadataHeader, pathSegment, requireCredential } from "./util";
+
+/**
+ * Linear (D4) over GraphQL with a personal API key. Lists issues, then projects, then
+ * documents (light fields only, 250 per page), and fetches changed ones in batches of 50
+ * with `id: { in: [...] }`. `teamKeys` narrows all three.
+ *
+ * Paths: `ENG/ENG-123.md`, `projects/<name>-<slugId>.md`, `docs/<title>-<slugId>.md`.
+ * `sourceId` is `issue:<uuid>` / `project:<uuid>` / `document:<uuid>`; `version` is
+ * `updatedAt`.
+ */
+const ENDPOINT = "https://api.linear.app/graphql";
+const LIST_PAGE = 250;
+const FETCH_BATCH = 50;
+
+type Phase = "issues" | "projects" | "documents";
+const PHASES: Phase[] = ["issues", "projects", "documents"];
+
+interface LinearCursor extends Record<string, unknown> {
+  phase: Phase;
+  after: string | null;
+}
+
+interface Connection<T> {
+  nodes: T[];
+  pageInfo: { hasNextPage: boolean; endCursor: string | null };
+}
+
+type GraphQLError = { message?: string; extensions?: { code?: string; type?: string } };
+
+export function createLinearConnector(options: HttpDeps = {}): Connector {
+  function client(ctx: ConnectorContext) {
+    const key = requireCredential(ctx.credential, "Linear API key").replace(/^Bearer\s+/i, "");
+    return new HttpClient({
+      ...options,
+      service: "Linear",
+      headers: {
+        // Personal API keys go bare; OAuth tokens need Bearer.
+        authorization: key.startsWith("lin_oauth") ? `Bearer ${key}` : key,
+        "user-agent": "Shoko (stillshoko.com)",
+      },
+    });
+  }
+
+  async function gql<T>(ctx: ConnectorContext, query: string, variables: Record<string, unknown>) {
+    const http = client(ctx);
+    const res = await http.request(ENDPOINT, {
+      method: "POST",
+      body: { query, variables },
+      signal: ctx.signal,
+    });
+    const body = await readJson<{ data?: T; errors?: GraphQLError[] }>(res);
+    const codes = (body?.errors ?? []).map((e) => e.extensions?.code ?? e.extensions?.type ?? "");
+    if (res.status === 401 || codes.some((c) => /AUTHENTICATION/i.test(c))) {
+      throw new ConnectorError(
+        "auth",
+        "Linear did not accept the API key. It may be mistyped or revoked. Create a new key in Linear → Settings → Security & access and paste it again.",
+      );
+    }
+    if (res.status === 403 || codes.some((c) => /FORBIDDEN/i.test(c))) {
+      throw new ConnectorError(
+        "forbidden",
+        "Linear refused access with this key. A workspace admin may have disabled API keys for members.",
+      );
+    }
+    if (!res.ok && !body?.data) throw unexpectedStatus("Linear", res, "/graphql");
+    if (!body?.data) {
+      throw new ConnectorError(
+        "unavailable",
+        "Linear returned an error. Shoko will try again on the next sync.",
+        {
+          detail: body?.errors
+            ?.map((e) => e.message)
+            .join("; ")
+            .slice(0, 300),
+        },
+      );
+    }
+    return body.data;
+  }
+
+  function teamKeys(ctx: ConnectorContext) {
+    return keyList(ctx.config, "teamKeys", "team");
+  }
+
+  function filterFor(phase: Phase, keys: string[], ids?: string[]) {
+    const filter: Record<string, unknown> = {};
+    if (ids) filter.id = { in: ids };
+    if (keys.length) {
+      const teams = { some: { key: { in: keys } } };
+      if (phase === "issues") filter.team = { key: { in: keys } };
+      else if (phase === "projects") filter.accessibleTeams = teams;
+      else filter.or = [{ team: { key: { in: keys } } }, { project: { accessibleTeams: teams } }];
+    }
+    return Object.keys(filter).length ? filter : null;
+  }
+
+  const LIST_FIELDS: Record<Phase, string> = {
+    issues: "id identifier title url updatedAt team { key }",
+    projects: "id name slugId url updatedAt",
+    documents: "id title slugId url updatedAt",
+  };
+
+  const FULL_FIELDS: Record<Phase, string> = {
+    issues: `id identifier title url updatedAt createdAt description priorityLabel
+      team { key name } state { name } assignee { name displayName } creator { name displayName }
+      project { name } cycle { name number } labels(first: 20) { nodes { name } }
+      comments(first: 50) { nodes { body createdAt user { name displayName } } }`,
+    projects: `id name slugId url updatedAt description content status { name }
+      lead { name displayName } targetDate`,
+    documents:
+      "id title slugId url updatedAt content project { name } creator { name displayName }",
+  };
+
+  type Node = Record<string, unknown> & { id: string; updatedAt: string; url?: string };
+
+  function toRef(phase: Phase, n: Node): SourceDocumentRef {
+    const base = { url: n.url, version: n.updatedAt, updatedAt: new Date(n.updatedAt) };
+    if (phase === "issues") {
+      const team = (n.team as { key: string } | null)?.key ?? "LINEAR";
+      return {
+        ...base,
+        sourceId: `issue:${n.id}`,
+        path: `${pathSegment(team)}/${pathSegment(n.identifier as string)}.md`,
+        title: `${n.identifier} ${n.title as string}`,
+      };
+    }
+    if (phase === "projects") {
+      return {
+        ...base,
+        sourceId: `project:${n.id}`,
+        path: `projects/${pathSegment(n.name as string)}-${n.slugId as string}.md`,
+        title: n.name as string,
+      };
+    }
+    return {
+      ...base,
+      sourceId: `document:${n.id}`,
+      path: `docs/${pathSegment(n.title as string)}-${n.slugId as string}.md`,
+      title: n.title as string,
+    };
+  }
+
+  const who = (u: unknown) => {
+    const user = u as { displayName?: string; name?: string } | null;
+    return user ? (user.displayName ?? user.name ?? null) : null;
+  };
+
+  function render(phase: Phase, ref: SourceDocumentRef, n: Node): SourceDocument {
+    const fresh = toRef(phase, n);
+    let content: string;
+    if (phase === "issues") {
+      const labels = ((n.labels as Connection<{ name: string }> | null)?.nodes ?? []).map(
+        (l) => l.name,
+      );
+      const cycle = n.cycle as { name?: string; number?: number } | null;
+      const header = metadataHeader(fresh.title!, [
+        ["Team", (n.team as { name?: string } | null)?.name],
+        ["Status", (n.state as { name?: string } | null)?.name],
+        ["Priority", n.priorityLabel as string],
+        ["Assignee", who(n.assignee)],
+        ["Creator", who(n.creator)],
+        ["Project", (n.project as { name?: string } | null)?.name],
+        ["Cycle", cycle ? (cycle.name ?? `Cycle ${cycle.number}`) : null],
+        ["Labels", labels],
+        ["Created", (n.createdAt as string)?.slice(0, 10)],
+        ["Updated", n.updatedAt.slice(0, 10)],
+        ["URL", n.url],
+      ]);
+      const comments =
+        (n.comments as Connection<{ body: string; createdAt: string; user: unknown }> | null)
+          ?.nodes ?? [];
+      const parts = [header, (n.description as string | null)?.trim() ?? ""];
+      if (comments.length) {
+        parts.push(
+          "## Comments",
+          ...[...comments]
+            .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+            .map(
+              (c) =>
+                `**${who(c.user) ?? "Someone"}** (${c.createdAt.slice(0, 10)}):\n\n${c.body.trim()}`,
+            ),
+        );
+      }
+      content = parts.filter(Boolean).join("\n\n");
+    } else if (phase === "projects") {
+      const header = metadataHeader(fresh.title!, [
+        ["Status", (n.status as { name?: string } | null)?.name],
+        ["Lead", who(n.lead)],
+        ["Target date", n.targetDate as string | null],
+        ["Updated", n.updatedAt.slice(0, 10)],
+        ["URL", n.url],
+      ]);
+      content = [header, (n.description as string)?.trim(), (n.content as string | null)?.trim()]
+        .filter(Boolean)
+        .join("\n\n");
+    } else {
+      const header = metadataHeader(fresh.title!, [
+        ["Project", (n.project as { name?: string } | null)?.name],
+        ["Creator", who(n.creator)],
+        ["Updated", n.updatedAt.slice(0, 10)],
+        ["URL", n.url],
+      ]);
+      content = [header, (n.content as string | null)?.trim()].filter(Boolean).join("\n\n");
+    }
+    return { ...ref, ...fresh, content };
+  }
+
+  const phaseOf = (ref: SourceDocumentRef): Phase =>
+    ref.sourceId.startsWith("issue:")
+      ? "issues"
+      : ref.sourceId.startsWith("project:")
+        ? "projects"
+        : "documents";
+  const idOf = (ref: SourceDocumentRef) => ref.sourceId.slice(ref.sourceId.indexOf(":") + 1);
+
+  async function* fetchBatch(
+    ctx: ConnectorContext,
+    refs: SourceDocumentRef[],
+  ): AsyncGenerator<FetchResult> {
+    const keys: string[] = [];
+    for (const phase of PHASES) {
+      const group = refs.filter((r) => phaseOf(r) === phase);
+      for (const batch of chunks(group, FETCH_BATCH)) {
+        const ids = batch.map(idOf);
+        const data = await gql<Record<Phase, { nodes: Node[] }>>(
+          ctx,
+          `query Fetch($filter: ${FILTER_TYPE[phase]}, $first: Int!) {
+            ${phase}(first: $first, filter: $filter, includeArchived: false) { nodes { ${FULL_FIELDS[phase]} } }
+          }`,
+          { filter: filterFor(phase, keys, ids), first: FETCH_BATCH },
+        );
+        const byId = new Map(data[phase].nodes.map((n) => [n.id, n]));
+        for (const ref of batch) {
+          const n = byId.get(idOf(ref));
+          yield { ref, document: n ? render(phase, ref, n) : null };
+        }
+      }
+    }
+  }
+
+  return {
+    type: "linear",
+
+    async validate(ctx) {
+      const keys = teamKeys(ctx);
+      const data = await gql<{ viewer: { id: string }; teams: { nodes: Array<{ key: string }> } }>(
+        ctx,
+        `query Validate($filter: TeamFilter) { viewer { id } teams(first: 250, filter: $filter) { nodes { key } } }`,
+        { filter: keys.length ? { key: { in: keys } } : null },
+      );
+      const found = new Set(data.teams.nodes.map((t) => t.key.toUpperCase()));
+      const missing = keys.filter((k) => !found.has(k));
+      if (missing.length) {
+        throw new ConnectorError(
+          "not_found",
+          `Linear has no team with the key ${missing.join(", ")} that this key can see. Team keys are the prefix of issue ids, like ENG in ENG-123.`,
+        );
+      }
+      if (found.size === 0) {
+        throw new ConnectorError("not_found", "This Linear key cannot see any teams.");
+      }
+    },
+
+    async list(ctx, cursor) {
+      const state: LinearCursor = (cursor as LinearCursor | null) ?? {
+        phase: "issues",
+        after: null,
+      };
+      const keys = teamKeys(ctx);
+      const data = await gql<Record<Phase, Connection<Node>>>(
+        ctx,
+        `query List($filter: ${FILTER_TYPE[state.phase]}, $after: String, $first: Int!) {
+          ${state.phase}(first: $first, after: $after, filter: $filter, includeArchived: false, orderBy: createdAt) {
+            nodes { ${LIST_FIELDS[state.phase]} }
+            pageInfo { hasNextPage endCursor }
+          }
+        }`,
+        { filter: filterFor(state.phase, keys), after: state.after, first: LIST_PAGE },
+      );
+      const conn = data[state.phase];
+      const documents = conn.nodes.map((n) => toRef(state.phase, n));
+      let next: LinearCursor | null;
+      if (conn.pageInfo.hasNextPage && conn.pageInfo.endCursor) {
+        next = { phase: state.phase, after: conn.pageInfo.endCursor };
+      } else {
+        const following = PHASES[PHASES.indexOf(state.phase) + 1];
+        next = following ? { phase: following, after: null } : null;
+      }
+      return { documents, cursor: next };
+    },
+
+    async fetch(ctx, ref) {
+      for await (const r of fetchBatch(ctx, [ref])) return r.document;
+      return null;
+    },
+
+    fetchMany(ctx, refs) {
+      return fetchBatch(ctx, refs);
+    },
+  };
+}
+
+const FILTER_TYPE: Record<Phase, string> = {
+  issues: "IssueFilter",
+  projects: "ProjectFilter",
+  documents: "DocumentFilter",
+};

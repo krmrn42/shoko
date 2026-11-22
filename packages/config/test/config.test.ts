@@ -24,6 +24,16 @@ describe("parseConfig", () => {
     expect(c.auth.apiKeyPepper).toHaveLength(44);
   });
 
+  it("defaults the sync slice budget and the GitHub token, and reads them when set", () => {
+    const d = parseConfig({ ...base, SYNC_SLICE_SECONDS: "", GITHUB_TOKEN: "" });
+    expect(d.worker.sliceBudgetMs).toBe(900_000);
+    expect(d.githubToken).toBeNull();
+    const c = parseConfig({ ...base, SYNC_SLICE_SECONDS: "120", GITHUB_TOKEN: "github_pat_x" });
+    expect(c.worker.sliceBudgetMs).toBe(120_000);
+    expect(c.githubToken).toBe("github_pat_x");
+    expect(() => parseConfig({ ...base, SYNC_SLICE_SECONDS: "5" })).toThrow(ConfigError);
+  });
+
   it("strips trailing slashes from public URLs and builds the resource from the MCP URL", () => {
     const c = parseConfig({
       ...base,

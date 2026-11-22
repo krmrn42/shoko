@@ -88,6 +88,17 @@ const envSchema = z
     TASKS_INVOKER_SA: optionalString,
     /** Expected OIDC audience on worker requests (defaults to WORKER_URL). */
     WORKER_OIDC_AUDIENCE: optionalUrl,
+    /** Soft time budget of one sync slice (D14). Keep it well under the worker timeout. */
+    SYNC_SLICE_SECONDS: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(10).max(3000).default(900),
+    ),
+
+    /**
+     * Shoko-owned read-only GitHub token for public repositories (research 1.6). Optional:
+     * without it, public repositories are read unauthenticated (60 requests/hour per IP).
+     */
+    GITHUB_TOKEN: optionalString,
 
     RESEND_API_KEY: optionalString,
     EMAIL_FROM: z.preprocess(emptyToUndefined, z.string().default("Shoko <hello@stillshoko.com>")),
@@ -179,7 +190,11 @@ export interface Config {
     url: string;
     sharedSecret: string | null;
     oidcAudience: string;
+    /** Soft time budget of one sync slice, in milliseconds. */
+    sliceBudgetMs: number;
   };
+  /** Shoko-owned token for public GitHub repositories, or null (unauthenticated). */
+  githubToken: string | null;
   cloudTasks: { project: string; location: string; queue: string; serviceAccount: string } | null;
   email: { resendApiKey: string; from: string } | null;
   emailFrom: string;
@@ -292,7 +307,9 @@ export function parseConfig(source: Record<string, string | undefined>): Config 
       url: e.WORKER_URL,
       sharedSecret: e.WORKER_SHARED_SECRET ?? null,
       oidcAudience: e.WORKER_OIDC_AUDIENCE ?? e.WORKER_URL,
+      sliceBudgetMs: e.SYNC_SLICE_SECONDS * 1000,
     },
+    githubToken: e.GITHUB_TOKEN ?? null,
     cloudTasks:
       e.GCP_PROJECT_ID && e.TASKS_QUEUE && e.TASKS_INVOKER_SA
         ? {
