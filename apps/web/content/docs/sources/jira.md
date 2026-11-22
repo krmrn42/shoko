@@ -22,11 +22,11 @@ In Shoko you can list project keys such as `ENG, OPS` to index only those projec
 
 ## What gets indexed
 
-Issues, with their descriptions and comments.
+Issues, with their description, up to 500 comments, and a header with type, status, resolution, priority, assignee, reporter, parent, labels, components, fix versions and dates. Each issue is indexed as `PROJ/PROJ-123.md`.
 
 ## What is skipped
 
-Attachments, and anything the account cannot read.
+Attachments and images. Comments after the first 500 on an issue. Anything the account cannot read.
 
 ## Permissions
 

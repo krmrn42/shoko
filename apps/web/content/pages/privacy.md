@@ -44,7 +44,7 @@ Hosting is on Google Cloud in us-central1, in the United States. Other subproces
 
 ## How long we keep it
 
-Source content and tokens are deleted when you disconnect the source or delete the library. Account data is kept while your account is open and deleted when you ask us to close it, except records we must keep by law, such as invoices. Database backups kept by our provider expire on their own schedule.
+Source content and tokens are deleted when you delete the library. Account data is kept while your account is open and deleted when you ask us to close it, except records we must keep by law, such as invoices. Database backups kept by our provider expire on their own schedule.
 
 ## Your rights
 

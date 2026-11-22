@@ -13,7 +13,7 @@ Shoko never writes to your sources. You give it read-only credentials, and you s
 
 ## Access
 
-Access is per library, through groups. Owners and admins read every library in their organization. Members and agent identities read only what their groups are granted. A single check decides which libraries a caller may read, and every tool call goes through it. A library you may not read looks the same as one that does not exist.
+Access is per library, through groups. Owners and admins read every library in their organization. Members and agent identities read only what their groups are granted. A new library is granted to the Everyone group unless you untick it when you add it. A single check decides which libraries a caller may read, and every tool call goes through it. A library you may not read looks the same as one that does not exist.
 
 Libraries in different organizations are separate. Each library has its own search index, and its name is derived from a library that passed the access check, never from anything the caller sends.
 
@@ -28,11 +28,11 @@ Libraries in different organizations are separate. Each library has its own sear
 
 ## Where your data lives
 
-The text we extract from your sources is stored in the search index at turbopuffer. It is sent to Voyage AI to compute embeddings. Hosting is on Google Cloud in the United States. The database (Neon) holds account data and a manifest of document paths, hashes and sizes, not document text. See [subprocessors](/subprocessors).
+The text we extract from your sources is stored in the search index at turbopuffer. It is sent to Voyage AI to compute embeddings, and so is the query of a semantic or hybrid search. Hosting is on Google Cloud in the United States. The database (Neon) holds account data and a manifest of document paths, titles, links, hashes and sizes, not document text. See [subprocessors](/subprocessors).
 
 ## Deletion
 
-Disconnecting a source or deleting a library deletes its index and its stored token. To delete your account and its data, email {{support}}.
+Deleting a library hides it from agents at once, then deletes its index, its document manifest and its stored token. To delete your account and its data, email {{support}}.
 
 ## No training on your data
 

@@ -37,7 +37,7 @@ We will give notice before changing prices, and a change applies to you from you
 
 ## Cancelling and deleting
 
-You may stop using Shoko at any time. Disconnecting a source or deleting a library deletes its index and stored token. To close your account and delete its data, email {{support}}. Fees already paid for a period are not refunded, except where we made a mistake.
+You may stop using Shoko at any time. Deleting a library deletes its index and stored token. To close your account and delete its data, email {{support}}. Fees already paid for a period are not refunded, except where we made a mistake.
 
 ## Availability and warranty
 

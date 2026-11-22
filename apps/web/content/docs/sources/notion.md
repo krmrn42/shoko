@@ -25,11 +25,11 @@ Do this for each top-level page or database you want indexed. Pages nested under
 
 ## What gets indexed
 
-Shared pages and the databases among them, converted to plain text.
+Every page the integration can reach, including database rows, converted to markdown. Each page starts with a header of its properties. The path follows the page hierarchy and ends with the last 12 characters of the page id, so two pages with the same title stay apart: `Engineering/Runbooks/Deploys 1a2b3c4d5e6f.md`.
 
 ## What is skipped
 
-Pages that are not shared with the integration. Files, images and embeds, which are not text.
+Pages that are not shared with the integration. Archived and deleted pages. Files, images and embeds, which are not text. For a very long page Notion returns only the first part; the text then ends with a note saying so.
 
 ## Permissions
 

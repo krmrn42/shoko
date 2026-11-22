@@ -25,7 +25,9 @@ For your own content, pick a source and follow its page:
 - [Jira](/docs/sources/jira)
 - [Confluence](/docs/sources/confluence)
 
-The library syncs once, then on its schedule. You can search it while it is still indexing, but results are incomplete until the first sync finishes.
+Under **Who can read it**, **Everyone** is ticked by default: every person in the organization can read the library. Untick it and pick groups to narrow it. Owners and admins can always read every library.
+
+The first sync starts right away, then the library syncs on its schedule (daily on the free plan). You can search it while it is still indexing, but results are incomplete until the first sync finishes. The free plan holds {{freeLibraries}} libraries and {{freeMb}} MB of text.
 
 ## 3. Connect your agent
 

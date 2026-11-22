@@ -15,15 +15,15 @@ export const metadata = pageMetadata({
 const faqs: { q: string; a: string }[] = [
   {
     q: "What counts toward the size?",
-    a: "The text Shoko extracts from your source and keeps in a library: pages, issue bodies and comments, and code files. Not vectors, not file sizes on disk. Binary files, lockfiles, vendored and minified files are skipped, and files over 1 MB of text are skipped. The dashboard shows the size of each library.",
+    a: "The text Shoko extracts from your source and keeps in a library: pages, issue bodies and comments, and code files. Not vectors, not file sizes on disk. Binary files, lockfiles, vendored, generated and minified files are skipped, and so are files over 1 MB of text. The dashboard shows the size of each library.",
   },
   {
     q: "How is a month billed?",
-    a: "Size is measured once a day, so you pay for what was stored on each day. Add and remove libraries whenever you like.",
+    a: "Size is measured through the day and each day counts its highest value, so you pay for what was stored on each day. Add and remove libraries whenever you like.",
   },
   {
     q: "What happens at the free limit?",
-    a: `The free plan holds ${pricing.freeMegabytes} MB in ${pricing.freeLibraries} libraries with daily sync. When it is full, new content is not indexed. What is already indexed stays searchable.`,
+    a: `The free plan holds ${pricing.freeMegabytes} MB in ${pricing.freeLibraries} libraries with daily sync. When it is full, Shoko indexes what fits and stops; new and changed content is not indexed until there is room. What is already indexed stays searchable.`,
   },
   {
     q: "Are there seat fees?",
@@ -31,7 +31,7 @@ const faqs: { q: string; a: string }[] = [
   },
   {
     q: "Can I cancel or delete my data?",
-    a: "Yes. Disconnecting a source or deleting a library removes its index and the stored token. To delete everything, email support.",
+    a: "Yes. Deleting a library removes its index and the stored token. To delete everything, email support.",
   },
 ];
 

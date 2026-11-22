@@ -18,15 +18,15 @@ Use the plain token, not a token with scopes. Shoko calls your site address dire
 
 The token has the same access as the account that created it, so it stops working if that account is removed. A dedicated account that can read the spaces you want is a good choice.
 
-In Shoko you can list space keys such as `DOCS, ENG` to index only those spaces. Leave it empty for every space the account can see.
+In Shoko you can list space keys such as `DOCS, ENG` to index only those spaces. Leave it empty for every current (not archived) space the account can see.
 
 ## What gets indexed
 
-Pages, converted to plain text, kept under their space and page hierarchy.
+Current pages, converted to markdown, under their space key and page hierarchy, for example `DOCS/Engineering/Deploys.md`. Folders are part of the path. Each page starts with a header of its space, version and date.
 
 ## What is skipped
 
-Attachments and embedded images. Content produced by macros, such as included pages or Jira macros, may be missing from the text. Anything the account cannot read.
+Blog posts, comments, archived and draft pages, attachments and images. Content produced by macros, such as included pages or Jira macros, may be missing from the text. Anything the account cannot read.
 
 ## Permissions
 

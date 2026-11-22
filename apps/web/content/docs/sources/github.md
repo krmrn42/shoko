@@ -30,18 +30,21 @@ Give the token no write permissions. Shoko never writes to GitHub.
 
 ## What gets indexed
 
-Text files in the repository: documentation, configuration and source code. Each file is indexed under its path in the repository.
+Text files in the repository: documentation, configuration and source code, at the head of the branch. Each file is indexed under its path in the repository, for example `docs/setup.md`, with a link to the file on GitHub.
 
 ## What is skipped
 
-- Binary files.
-- Lockfiles, vendored directories (such as `node_modules`) and minified or generated files.
-- Files larger than 1 MB of text.
-- Git submodule contents and Git LFS file contents (only the pointer text exists in the repository).
+- Binary files: by extension (images, audio, video, archives, fonts, PDFs, Office files, compiled code, databases, model weights) and by content.
+- Files in dependency, vendored and build directories: `node_modules`, `vendor`, `bower_components`, `jspm_packages`, `Pods`, `Carthage`, `.yarn`, `.pnpm-store`, `.venv`, `venv`, `site-packages`, `__pycache__`, `.tox`, `.bundle`, `elm-stuff`, `.terraform`, `dist`, `build`, `out`, `target`, `obj`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.parcel-cache`, `.cache`, `.gradle`, `coverage`, `.nyc_output`, `DerivedData`, `__snapshots__`, and `.git`, `.hg`, `.svn`, `.idea`. A directory with one of these names is skipped wherever it is in the tree.
+- Lockfiles, such as `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `Cargo.lock`, `poetry.lock` and `go.sum`, and `.DS_Store`.
+- Generated files: names ending in `.min.js`, `.min.mjs`, `.min.css`, `.bundle.js`, `.chunk.js`, `.map`, `.snap`, `.pb.go`, `_pb2.py` or `.designer.cs`, and JavaScript or CSS files whose lines average over 300 characters.
+- Files larger than 1 MB, and empty files.
+- Files that are not valid UTF-8.
+- Symbolic links, submodules, and Git LFS files (only the pointer is in the repository).
 
-Issues, pull requests and discussions are not indexed.
+Issues, pull requests, discussions and wikis are not indexed.
 
-The library page lists what was skipped.
+The library page shows how many files each sync skipped for size or content. Files skipped by their path are not counted.
 
 ## Permissions
 

@@ -31,7 +31,7 @@ We process your content only on your instructions as given by your use of the se
 
 ## Deletion and return
 
-Deleting a library or disconnecting a source deletes its index and stored token. On request we delete your account and remaining data. On request we can provide the extracted text of a library as a plain archive.
+Deleting a library deletes its index, its document manifest and its stored token. On request we delete your account and remaining data. On request we can provide the extracted text of a library as a plain archive.
 
 ## Incidents
 

@@ -27,11 +27,11 @@ Per GB of extracted text per month, multiplied only by how often it syncs:
 
 ## How a month is measured
 
-Stored size is measured once a day and you pay for what was stored on each day, so adding or removing libraries mid-month changes the bill only for the days affected.
+Stored size is measured every 5 minutes and each day counts its highest value, so adding or removing libraries mid-month changes the bill only for the days affected.
 
 ## Cancel and delete
 
-You can disconnect a source or delete a library at any time. To delete your account and its data, email [{{support}}](mailto:{{support}}).
+You can delete a library at any time. To delete your account and its data, email [{{support}}](mailto:{{support}}).
 
 Payments are handled by Stripe. Shoko does not store card numbers.
 

@@ -17,7 +17,7 @@ You have not been granted a library. Owners and admins see every library in thei
 
 ## A tool says the library is not accessible
 
-Shoko gives the same error for a library that does not exist and one you may not read. Run `list_libraries` and use an id from it.
+The error is `Library not found or not accessible`. Shoko gives it for a library that does not exist, one you may not read, and one being deleted. Run `list_libraries` and use an id or name from it.
 
 ## A library is stuck or failed to sync
 
@@ -27,13 +27,22 @@ Open the library in the dashboard and read the last error. The usual causes:
 - The token does not cover the content: a fine-grained GitHub token without the repository selected, or a Notion integration that pages were never shared with.
 - Atlassian: the site address is wrong, or the email is not the account that created the token.
 - The organization requires approval for the token and it is still pending.
+- The free plan is full, or the organization has more libraries than the free plan holds. See [Sync and limits](/docs/sync-and-limits).
+- The source returned no documents, so Shoko kept the existing index. Check the token's access.
+
+Fix the cause, then press **Sync now** on the library's page. Replacing a token starts a sync by itself. Until a sync succeeds, agents can still search what was indexed before.
 
 ## Search does not find something I know is there
 
 - It may be newer than the last sync. Check `last_synced_at`.
-- It may have been skipped: binaries, lockfiles, vendored files and files over 1 MB of text are not indexed. See the source page.
-- Try `grep` for exact strings, or `glob` to see whether the path is there.
-- On the free plan, content beyond the size limit is not indexed.
+- It may have been skipped: binaries, lockfiles, vendored, build and generated files, and documents over 1 MB of text are not indexed. See the source page.
+- Try `grep` for exact strings, or `glob` to see whether the path is there. Paths are case-sensitive.
+- `semantic` mode can miss exact names. Use `hybrid` (the default) or `keyword`.
+- On the free plan, content beyond the size limit is not indexed, and once the limit is reached later changes and deletions may not be picked up.
+
+## A tool says it was rate limited
+
+`Rate limit reached. Retry in N s.` Each person or agent gets about 60 tool calls in a burst, then one per second. Wait and retry.
 
 ## ChatGPT or Claude does not show the option to add a server
 
