@@ -293,25 +293,36 @@ describe("embedding rate limit", () => {
     const org = await makeOrg(db);
     const lib = await makeLibrary(db, org);
     const source = new FakeSource();
-    source.pageSize = 10;
-    for (const id of ["a", "b", "c", "d", "e"]) source.put(id, `small ${id}`);
-    source.put("svg", "HUGE path data");
-    source.put("f", "small f");
-    // Any batch of more than one document is refused, as is the big one alone.
-    const index = new LimitedIndex(1);
+    source.pageSize = 20;
+    for (const id of ["a", "b", "c", "d"]) source.put(id, `small ${id}`);
+    source.put("d.svg", "HUGE path data");
+    for (const id of ["e", "f", "g", "h", "i", "j", "k", "l", "m"]) source.put(id, `small ${id}`);
+    // Any batch holding the big document is refused, also the big one alone.
+    const index = new LimitedIndex(100);
     const deps = engineDeps(db, source, { index, batchDocs: 8 });
 
     const outcomes: string[] = [];
+    const sizes: number[] = [];
+    const upsert = index.upsertDocuments.bind(index);
+    index.upsertDocuments = async (l, docs) => {
+      sizes.push(docs.length);
+      return upsert(l, docs);
+    };
     let job: SyncRequest | undefined = req(lib);
     for (let slice = 0; job && slice < 10; slice++) {
       const outcome = await runSyncSlice(deps, job);
       outcomes.push(outcome.outcome);
       job = outcome.outcome === "continued" ? deps.jobs.shift() : undefined;
     }
-    // 7 -> 3 -> 1 document per batch, then everything but the big one goes in.
-    expect(outcomes).toEqual(["continued", "continued", "failed"]);
-    expect([...(await manifest(lib.id)).keys()].sort()).toEqual(["a", "b", "c", "d", "e", "f"]);
-    expect(await library(lib.id)).toMatchObject({ status: "error", documentCount: 6 });
+    expect(outcomes.at(-1)).toBe("failed");
+    expect(outcomes.length).toBeLessThanOrEqual(6);
+    expect([...(await manifest(lib.id)).keys()].sort()).toEqual(
+      ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"].sort(),
+    );
+    expect(await library(lib.id)).toMatchObject({ status: "error", documentCount: 13 });
+    // Halved down to the big document alone (deferred), then doubled again after it: the
+    // last batch is the two documents left on the page.
+    expect(sizes).toEqual([8, 4, 8, 4, 2, 1, 1, 2, 4, 2]);
   });
 });
 

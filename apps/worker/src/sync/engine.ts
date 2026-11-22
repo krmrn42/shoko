@@ -176,15 +176,19 @@ interface EngineCursor {
   /** The last `deltaCursor` a page reported; saved for the next delta on success. */
   deltaCursor?: Record<string, unknown> | null;
   /**
-   * Most documents per batch for the rest of this run. Halved whenever a batch of several
-   * documents hit the embedding provider's rate limit: such a batch is not written, and the
-   * next slice would otherwise build the same batch and hit the same limit forever (seen in
-   * production on 2026-11-22: a public repository whose first batch held an SVG never
-   * progressed under Voyage's 10K tokens a minute). It shrinks to single documents, which
-   * are indexed or deferred.
+   * Most documents per batch, while lowered. Halved whenever a batch of several documents
+   * hit the embedding provider's rate limit: such a batch is not written, and the next slice
+   * would otherwise build the same batch and hit the same limit forever (seen in production
+   * on 2026-11-22: a public repository whose first batch held an SVG never progressed under
+   * Voyage's 10K tokens a minute). It shrinks down to single documents, which are indexed or
+   * deferred, and doubles again after every batch that goes in, so one hard document does
+   * not slow the rest of the run.
    */
   batchDocs?: number;
 }
+
+/** Documents per upsert batch unless SyncDeps.batchDocs says otherwise. */
+const DEFAULT_BATCH_DOCS = 32;
 
 /** Keep the cursor small: remember at most this many deferred ids. */
 const MAX_DEFERRED_IDS = 1000;
@@ -544,6 +548,12 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       shrinkBatches: (size) => {
         state.batchDocs = Math.max(1, Math.min(state.batchDocs ?? size, Math.floor(size / 2)));
       },
+      growBatches: () => {
+        if (state.batchDocs === undefined) return;
+        const next = state.batchDocs * 2;
+        if (next >= (deps.batchDocs ?? DEFAULT_BATCH_DOCS)) delete state.batchDocs;
+        else state.batchDocs = next;
+      },
     };
 
     /** Turn this run into a full one (decided, or a delta the connector could not do). */
@@ -882,10 +892,12 @@ interface PageContext {
    * Called right before every index write.
    */
   heartbeat: () => Promise<void>;
-  /** Most documents per batch for the rest of the run (EngineCursor.batchDocs), or null. */
+  /** The lowered batch size (EngineCursor.batchDocs), or null. */
   batchDocs: () => number | null;
-  /** A batch of `size` documents was rate limited: halve batches for the rest of the run. */
+  /** A batch of `size` documents was rate limited: halve the batch size (EngineCursor). */
   shrinkBatches: (size: number) => void;
+  /** A batch went in: double a lowered batch size again, up to the default. */
+  growBatches: () => void;
 }
 
 interface Pending {
@@ -982,7 +994,8 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
 
   let batch: Pending[] = [];
   let batchBytes = 0;
-  const maxDocs = Math.min(p.deps.batchDocs ?? 32, p.batchDocs() ?? Infinity);
+  /** Read per document: a rate-limited batch lowers it, and every batch that goes in raises it. */
+  const maxDocs = () => Math.min(p.deps.batchDocs ?? DEFAULT_BATCH_DOCS, p.batchDocs() ?? Infinity);
   const maxBytes = p.deps.batchBytes ?? 4 * 1024 * 1024;
   const hashOnly: Array<{ sourceId: string; version: string | null; firstSeen: boolean }> = [];
 
@@ -1043,7 +1056,7 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
       yielded.add(ref.sourceId);
       handle(ref, document);
       if (
-        batch.length >= maxDocs ||
+        batch.length >= maxDocs() ||
         batchBytes >= maxBytes ||
         hashOnly.length >= 500 ||
         overFetchBudget() ||
@@ -1354,6 +1367,7 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
     }
     p.counters.bytesIngested += ingested;
     await recordIngestedBytes(p.deps.db, p.library.organizationId, ingested, new Date(p.now()));
+    p.growBatches();
   }
   await settleCapped();
 }
