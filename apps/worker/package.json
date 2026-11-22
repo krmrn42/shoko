@@ -11,8 +11,13 @@
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",
+    "@shoko/billing": "workspace:*",
     "@shoko/config": "workspace:*",
+    "@shoko/connectors": "workspace:*",
     "@shoko/db": "workspace:*",
+    "@shoko/jobs": "workspace:*",
+    "@shoko/search": "workspace:*",
+    "drizzle-orm": "0.45.4",
     "hono": "4.13.20",
     "jose": "6.2.18",
     "zod": "4.6.7"

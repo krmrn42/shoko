@@ -1,0 +1,719 @@
+import { createHash } from "node:crypto";
+import { and, count, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { MAX_FILE_BYTES, recordIngestedBytes, SYNC_INTERVAL_MS } from "@shoko/billing";
+import type { Logger } from "@shoko/config/logger";
+import {
+  ConnectorError,
+  decryptCredential,
+  type Connector,
+  type ConnectorContext,
+  type EncryptionKey,
+  type SourceDocument,
+  type SourceDocumentRef,
+  type SourceType,
+} from "@shoko/connectors";
+import { schema, type Database } from "@shoko/db";
+import type { SyncJob } from "@shoko/jobs";
+import type { IndexableDocument, LibraryIndex } from "@shoko/search";
+import { fetchAll } from "./fetch-all";
+import { effectiveFrequency, loadLimits, type OrgLimits } from "./limits";
+
+/**
+ * One sync slice (D14). Pure logic over injected dependencies; the Hono handler only maps
+ * the outcome to an HTTP status.
+ *
+ *   lease the library -> find or create the run -> list pages from the saved cursor ->
+ *   diff each page against the manifest -> fetch what changed -> upsert in batches ->
+ *   when the listing is complete, delete what was not seen -> mark the run succeeded.
+ *
+ * When the time budget runs out the cursor is saved, the lease released and the next slice
+ * enqueued. Safe under retries and duplicate deliveries:
+ * - a lease (`libraries.locked_until`) stops two slices of one library running at once;
+ * - a continuation names its slice number, and a slice already completed is not re-run;
+ * - every step is idempotent: re-listing a page re-diffs it, and documents handled earlier
+ *   in the run compare equal and are skipped.
+ */
+
+export interface SyncRequest {
+  organizationId: string;
+  libraryId: string;
+  trigger: "initial" | "scheduled" | "manual";
+  syncRunId?: string | undefined;
+  slice?: number | undefined;
+}
+
+export interface SyncDeps {
+  db: Database;
+  logger: Logger;
+  index: LibraryIndex;
+  connectorFor: (type: SourceType) => Connector;
+  enqueue: (job: SyncJob) => Promise<void>;
+  encryptionKeys: EncryptionKey[];
+  /** Soft budget: no new work starts after it. */
+  sliceBudgetMs: number;
+  maxFileBytes?: number;
+  fetchConcurrency?: number;
+  /** Upsert batch bounds. */
+  batchDocs?: number;
+  batchBytes?: number;
+  now?: () => number;
+}
+
+export type SliceOutcome =
+  | { outcome: "succeeded"; runId: string }
+  | { outcome: "continued"; runId: string; nextSlice: number }
+  | { outcome: "failed"; runId: string; error: string }
+  /** Another slice holds the lease. */
+  | { outcome: "locked" }
+  /** This slice (or the whole run) already finished. */
+  | { outcome: "duplicate"; runId?: string }
+  /** The library or run no longer exists, or is being deleted. */
+  | { outcome: "gone" };
+
+/** Saved in `sync_runs.cursor`. */
+interface EngineCursor {
+  /** The connector cursor of the page being processed (null = first page). */
+  listCursor: Record<string, unknown> | null;
+  listDone: boolean;
+  /** Consecutive unexpected failures; the run fails for good after MAX_FAILURES. */
+  failures: number;
+}
+
+const MAX_FAILURES = 5;
+const MAX_SLICES = 500;
+const LEASE_EXTRA_MS = 5 * 60_000;
+const RETRY_AFTER_TRANSIENT_MS = 15 * 60_000;
+
+type Library = typeof schema.libraries.$inferSelect;
+type Run = typeof schema.syncRuns.$inferSelect;
+
+interface ManifestRow {
+  sourceId: string;
+  path: string;
+  title: string | null;
+  url: string | null;
+  contentHash: string;
+  sourceVersion: string | null;
+  lastSeenRunId: string | null;
+  bytes: number;
+}
+
+interface Counters {
+  seen: number;
+  added: number;
+  updated: number;
+  deleted: number;
+  skipped: number;
+  bytesIngested: number;
+}
+
+class StopSlice extends Error {
+  constructor(readonly reason: "budget" | "cap" | "gone" | "lease_lost") {
+    super(reason);
+  }
+}
+
+const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+
+export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<SliceOutcome> {
+  const now = deps.now ?? Date.now;
+  const startedAt = now();
+  const leaseMs = deps.sliceBudgetMs + LEASE_EXTRA_MS;
+  const { db } = deps;
+  const L = schema.libraries;
+
+  // 1. Lease.
+  let leaseUntil = new Date(startedAt + leaseMs);
+  const [library] = await db
+    .update(L)
+    .set({ lockedUntil: leaseUntil })
+    .where(
+      and(
+        eq(L.id, req.libraryId),
+        eq(L.organizationId, req.organizationId),
+        ne(L.status, "deleting"),
+        or(isNull(L.lockedUntil), lt(L.lockedUntil, new Date(startedAt))),
+      ),
+    )
+    .returning();
+  if (!library) {
+    const [exists] = await db
+      .select({ status: L.status })
+      .from(L)
+      .where(and(eq(L.id, req.libraryId), eq(L.organizationId, req.organizationId)));
+    if (!exists || exists.status === "deleting") return { outcome: "gone" };
+    return { outcome: "locked" };
+  }
+
+  const release = async (set: Partial<typeof L.$inferInsert> = {}) => {
+    await db
+      .update(L)
+      .set({ ...set, lockedUntil: null })
+      .where(and(eq(L.id, library.id), eq(L.lockedUntil, leaseUntil)));
+  };
+
+  // 2. Run.
+  let run: Run | undefined;
+  try {
+    run = await findOrCreateRun(db, library, req);
+  } catch (error) {
+    await release();
+    throw error;
+  }
+  if (!run) {
+    await release();
+    return req.syncRunId ? { outcome: "gone" } : { outcome: "duplicate" };
+  }
+  if (run.status !== "queued" && run.status !== "running") {
+    await release();
+    return { outcome: "duplicate", runId: run.id };
+  }
+  if (req.slice !== undefined && run.slices >= req.slice) {
+    await release();
+    return { outcome: "duplicate", runId: run.id };
+  }
+
+  const log = deps.logger.child({
+    libraryId: library.id,
+    organizationId: library.organizationId,
+    syncRunId: run.id,
+    slice: run.slices + 1,
+  });
+  const state: EngineCursor = {
+    listCursor: null,
+    listDone: false,
+    failures: 0,
+    ...(run.cursor as Partial<EngineCursor> | null),
+  };
+  const counters: Counters = {
+    seen: 0,
+    added: 0,
+    updated: 0,
+    deleted: 0,
+    skipped: 0,
+    bytesIngested: 0,
+  };
+  let limits: OrgLimits | undefined;
+  const runId = run.id;
+
+  await db
+    .update(schema.syncRuns)
+    .set({
+      status: "running",
+      startedAt: run.startedAt ?? new Date(startedAt),
+      error: null,
+    })
+    .where(eq(schema.syncRuns.id, runId));
+  if (library.status !== "syncing") {
+    await db.update(L).set({ status: "syncing" }).where(eq(L.id, library.id));
+  }
+
+  /** Persist counters and cursor; mark the slice as completed. */
+  const checkpoint = async (
+    extra: Partial<typeof schema.syncRuns.$inferInsert> = {},
+    sliceDone = true,
+  ) => {
+    const r = schema.syncRuns;
+    await db
+      .update(r)
+      .set({
+        cursor: state as unknown as Record<string, unknown>,
+        slices: sliceDone ? sql`${r.slices} + 1` : r.slices,
+        documentsSeen: sql`${r.documentsSeen} + ${counters.seen}`,
+        documentsAdded: sql`${r.documentsAdded} + ${counters.added}`,
+        documentsUpdated: sql`${r.documentsUpdated} + ${counters.updated}`,
+        documentsDeleted: sql`${r.documentsDeleted} + ${counters.deleted}`,
+        documentsSkipped: sql`${r.documentsSkipped} + ${counters.skipped}`,
+        bytesIngested: sql`${r.bytesIngested} + ${counters.bytesIngested}`,
+        ...extra,
+      })
+      .where(eq(r.id, runId));
+    Object.assign(counters, {
+      seen: 0,
+      added: 0,
+      updated: 0,
+      deleted: 0,
+      skipped: 0,
+      bytesIngested: 0,
+    });
+  };
+
+  const nextSyncAt = (paid: boolean, delayMs?: number) => {
+    const interval = SYNC_INTERVAL_MS[effectiveFrequency(paid, library.syncFrequency)];
+    return new Date(now() + Math.min(interval, delayMs ?? interval));
+  };
+
+  const fail = async (message: string, retry?: { at?: Date }) => {
+    log.warn("sync failed", { error: message, retryable: Boolean(retry) });
+    await checkpoint({ status: "failed", error: message, finishedAt: new Date(now()) });
+    const delay = retry
+      ? Math.max(RETRY_AFTER_TRANSIENT_MS, (retry.at?.getTime() ?? 0) - now())
+      : undefined;
+    await release({
+      status: "error",
+      lastError: message,
+      nextSyncAt: nextSyncAt(limits?.plan === "paid", delay),
+      ...(await totals(db, library.id)),
+    });
+    return { outcome: "failed" as const, runId, error: message };
+  };
+
+  try {
+    // 3. Limits, credential, connector.
+    limits = await loadLimits(db, library.organizationId, library.id);
+    if (limits.blocked) return await fail(limits.blocked);
+    if (run.slices >= MAX_SLICES) {
+      return await fail(
+        "This library is too large to sync. Narrow it down (fewer projects, spaces or teams) and try again.",
+      );
+    }
+
+    let credential: string | null = null;
+    if (library.credentialCiphertext && library.credentialKeyId) {
+      try {
+        credential = decryptCredential(
+          library.credentialCiphertext,
+          library.id,
+          library.credentialKeyId,
+          deps.encryptionKeys,
+        );
+      } catch {
+        return await fail(
+          "Shoko could not read the saved token. Paste the token again in the library settings.",
+        );
+      }
+    }
+    const connector = deps.connectorFor(library.sourceType);
+    const hardStop = new AbortController();
+    const hardTimer = setTimeout(
+      () => hardStop.abort(new Error("slice hard deadline")),
+      deps.sliceBudgetMs + LEASE_EXTRA_MS / 2,
+    );
+    const ctx: ConnectorContext = {
+      config: library.sourceConfig,
+      credential,
+      signal: hardStop.signal,
+    };
+
+    const pageCtx: PageContext = {
+      deps,
+      library,
+      runId,
+      counters,
+      limits,
+      ctx,
+      connector,
+      libStored: (await totals(db, library.id)).storedBytes,
+      deadline: startedAt + deps.sliceBudgetMs,
+      now,
+      heartbeat: async () => {
+        const next = new Date(now() + leaseMs);
+        const [row] = await db
+          .update(L)
+          .set({ lockedUntil: next })
+          .where(and(eq(L.id, library.id), eq(L.lockedUntil, leaseUntil)))
+          .returning({ status: L.status });
+        if (!row) throw new StopSlice("lease_lost");
+        leaseUntil = next;
+        if (row.status === "deleting") throw new StopSlice("gone");
+      },
+    };
+
+    try {
+      // 4. Listing pages.
+      while (!state.listDone) {
+        if (now() >= pageCtx.deadline) throw new StopSlice("budget");
+        const page = await connector.list(ctx, state.listCursor);
+        await processPage(pageCtx, page.documents);
+        state.listCursor = page.cursor;
+        state.listDone = page.cursor === null;
+        state.failures = 0;
+        await checkpoint({}, false);
+        await pageCtx.heartbeat();
+      }
+
+      // 5. Deletions: whatever the complete listing did not see.
+      const [{ seen } = { seen: 0 }] = await db
+        .select({ seen: schema.syncRuns.documentsSeen })
+        .from(schema.syncRuns)
+        .where(eq(schema.syncRuns.id, runId));
+      const stale = await db
+        .select({ sourceId: schema.documents.sourceId })
+        .from(schema.documents)
+        .where(
+          and(
+            eq(schema.documents.libraryId, library.id),
+            or(isNull(schema.documents.lastSeenRunId), ne(schema.documents.lastSeenRunId, runId)),
+          ),
+        );
+      const [{ total } = { total: 0 }] = await db
+        .select({ total: count() })
+        .from(schema.documents)
+        .where(eq(schema.documents.libraryId, library.id));
+      if (seen === 0 && total > 0 && stale.length === total) {
+        return await fail(
+          "The source returned no documents this time, so Shoko kept the existing index. Check that the token still has access to the content. To empty the library on purpose, delete it.",
+        );
+      }
+      for (let i = 0; i < stale.length; i += 500) {
+        const ids = stale.slice(i, i + 500).map((s) => s.sourceId);
+        await deps.index.deleteDocuments(library.id, ids);
+        await db
+          .delete(schema.documents)
+          .where(
+            and(
+              eq(schema.documents.libraryId, library.id),
+              inArray(schema.documents.sourceId, ids),
+            ),
+          );
+        counters.deleted += ids.length;
+      }
+    } finally {
+      clearTimeout(hardTimer);
+    }
+
+    // 6. Done.
+    await checkpoint({ status: "succeeded", finishedAt: new Date(now()), cursor: null });
+    await release({
+      status: "ready",
+      lastError: null,
+      lastSyncedAt: new Date(now()),
+      nextSyncAt: nextSyncAt(limits.plan === "paid"),
+      ...(await totals(db, library.id)),
+    });
+    log.info("sync succeeded");
+    return { outcome: "succeeded", runId };
+  } catch (error) {
+    if (error instanceof StopSlice) {
+      if (error.reason === "cap") return await fail(limits!.capMessage);
+      if (error.reason === "gone" || error.reason === "lease_lost") {
+        await checkpoint({}, false);
+        log.info("slice stopped", { reason: error.reason });
+        return error.reason === "gone" ? { outcome: "gone" } : { outcome: "locked" };
+      }
+      // Budget used: save, release, hand off.
+      await checkpoint();
+      await release(await totals(db, library.id));
+      const nextSlice = run.slices + 2;
+      try {
+        await deps.enqueue({
+          organizationId: library.organizationId,
+          libraryId: library.id,
+          trigger: run.trigger,
+          syncRunId: runId,
+          slice: nextSlice,
+        });
+      } catch (enqueueError) {
+        // The tick's reaper resumes runs that stopped without a successor.
+        log.error("could not enqueue the next slice", { error: enqueueError });
+      }
+      log.info("slice handed off", { nextSlice });
+      return { outcome: "continued", runId, nextSlice };
+    }
+    if (error instanceof ConnectorError) {
+      if (error.retryable) {
+        return await fail(error.message, error.retryAt ? { at: error.retryAt } : {});
+      }
+      return await fail(error.message);
+    }
+    // Unexpected (database, index, bug): keep the run alive for a retry, up to a limit.
+    state.failures += 1;
+    log.error("slice failed unexpectedly", { error, failures: state.failures });
+    if (state.failures >= MAX_FAILURES) {
+      return await fail(
+        "Syncing failed repeatedly because of an error at Shoko. We have been notified; the next scheduled sync will try again.",
+        {},
+      );
+    }
+    await checkpoint({ error: "Retrying after an internal error." }, false).catch(() => undefined);
+    await release().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function findOrCreateRun(
+  db: Database,
+  library: Library,
+  req: SyncRequest,
+): Promise<Run | undefined> {
+  const r = schema.syncRuns;
+  if (req.syncRunId) {
+    const [run] = await db
+      .select()
+      .from(r)
+      .where(and(eq(r.id, req.syncRunId), eq(r.libraryId, library.id)));
+    return run;
+  }
+  const [active] = await db
+    .select()
+    .from(r)
+    .where(and(eq(r.libraryId, library.id), inArray(r.status, ["queued", "running"])));
+  if (active) return active;
+  const [created] = await db
+    .insert(r)
+    .values({
+      organizationId: library.organizationId,
+      libraryId: library.id,
+      trigger: req.trigger,
+      status: "running",
+      startedAt: new Date(),
+    })
+    .onConflictDoNothing()
+    .returning();
+  if (created) return created;
+  const [raced] = await db
+    .select()
+    .from(r)
+    .where(and(eq(r.libraryId, library.id), inArray(r.status, ["queued", "running"])));
+  return raced;
+}
+
+async function totals(db: Database, libraryId: string) {
+  const [row] = await db
+    .select({
+      storedBytes: sql<string>`COALESCE(SUM(${schema.documents.bytes}), 0)`,
+      documentCount: count(),
+    })
+    .from(schema.documents)
+    .where(eq(schema.documents.libraryId, libraryId));
+  return { storedBytes: Number(row?.storedBytes ?? 0), documentCount: row?.documentCount ?? 0 };
+}
+
+// ---------------------------------------------------------------------------
+// One listing page
+// ---------------------------------------------------------------------------
+
+interface PageContext {
+  deps: SyncDeps;
+  library: Library;
+  runId: string;
+  counters: Counters;
+  limits: OrgLimits;
+  ctx: ConnectorContext;
+  connector: Connector;
+  libStored: number;
+  deadline: number;
+  now: () => number;
+  heartbeat: () => Promise<void>;
+}
+
+interface Pending {
+  doc: SourceDocument;
+  bytes: number;
+  previous: ManifestRow | undefined;
+}
+
+async function loadManifest(
+  db: Database,
+  libraryId: string,
+  sourceIds: string[],
+): Promise<Map<string, ManifestRow>> {
+  const d = schema.documents;
+  const out = new Map<string, ManifestRow>();
+  for (let i = 0; i < sourceIds.length; i += 1000) {
+    const rows = await db
+      .select({
+        sourceId: d.sourceId,
+        path: d.path,
+        title: d.title,
+        url: d.url,
+        contentHash: d.contentHash,
+        sourceVersion: d.sourceVersion,
+        lastSeenRunId: d.lastSeenRunId,
+        bytes: d.bytes,
+      })
+      .from(d)
+      .where(and(eq(d.libraryId, libraryId), inArray(d.sourceId, sourceIds.slice(i, i + 1000))));
+    for (const row of rows) out.set(row.sourceId, row);
+  }
+  return out;
+}
+
+const sameMeta = (m: ManifestRow, ref: SourceDocumentRef) =>
+  m.path === ref.path && (m.title ?? undefined) === ref.title && (m.url ?? undefined) === ref.url;
+
+export async function processPage(p: PageContext, listed: SourceDocumentRef[]): Promise<void> {
+  const { db } = p.deps;
+  const maxFileBytes = p.deps.maxFileBytes ?? MAX_FILE_BYTES;
+
+  // Dedupe within the page (a connector should not repeat ids, but be safe).
+  const refs = [...new Map(listed.map((r) => [r.sourceId, r])).values()];
+  const manifest = await loadManifest(
+    db,
+    p.library.id,
+    refs.map((r) => r.sourceId),
+  );
+
+  const unchanged: string[] = [];
+  const toFetch: SourceDocumentRef[] = [];
+  for (const ref of refs) {
+    const m = manifest.get(ref.sourceId);
+    // Handled earlier in this run (a resumed page): nothing to do or count.
+    if (m && m.lastSeenRunId === p.runId && (!ref.version || m.sourceVersion === ref.version)) {
+      continue;
+    }
+    p.counters.seen++;
+    if (ref.bytes !== undefined && ref.bytes > maxFileBytes) {
+      p.counters.skipped++;
+      continue;
+    }
+    if (m && ref.version && m.sourceVersion === ref.version && sameMeta(m, ref)) {
+      unchanged.push(ref.sourceId);
+    } else {
+      toFetch.push(ref);
+    }
+  }
+  await markSeen(db, p.library.id, p.runId, unchanged);
+  if (toFetch.length === 0) return;
+
+  let batch: Pending[] = [];
+  let batchBytes = 0;
+  const maxDocs = p.deps.batchDocs ?? 32;
+  const maxBytes = p.deps.batchBytes ?? 4 * 1024 * 1024;
+  const hashOnly: Array<{ sourceId: string; version: string | null }> = [];
+
+  const flush = async () => {
+    if (hashOnly.length) {
+      await markSeenWithVersions(db, p.library.id, p.runId, hashOnly.splice(0));
+    }
+    if (batch.length) {
+      const current = batch;
+      batch = [];
+      batchBytes = 0;
+      await upsertBatch(p, current);
+    }
+    await p.heartbeat();
+    if (p.now() >= p.deadline) throw new StopSlice("budget");
+  };
+
+  for await (const { ref, document } of fetchAll(
+    p.connector,
+    p.ctx,
+    toFetch,
+    p.deps.fetchConcurrency ?? 4,
+  )) {
+    if (!document) {
+      p.counters.skipped++;
+    } else {
+      const bytes = Buffer.byteLength(document.content, "utf8");
+      const m = manifest.get(ref.sourceId);
+      if (bytes > maxFileBytes || document.content.trim() === "") {
+        p.counters.skipped++;
+      } else if (m && m.contentHash === sha256(document.content) && sameMeta(m, document)) {
+        hashOnly.push({ sourceId: ref.sourceId, version: document.version ?? null });
+      } else {
+        batch.push({ doc: document, bytes, previous: m });
+        batchBytes += bytes;
+      }
+    }
+    if (batch.length >= maxDocs || batchBytes >= maxBytes || hashOnly.length >= 500) await flush();
+  }
+  await flush();
+}
+
+async function markSeen(db: Database, libraryId: string, runId: string, sourceIds: string[]) {
+  const d = schema.documents;
+  for (let i = 0; i < sourceIds.length; i += 1000) {
+    await db
+      .update(d)
+      .set({ lastSeenRunId: runId })
+      .where(and(eq(d.libraryId, libraryId), inArray(d.sourceId, sourceIds.slice(i, i + 1000))));
+  }
+}
+
+async function markSeenWithVersions(
+  db: Database,
+  libraryId: string,
+  runId: string,
+  rows: Array<{ sourceId: string; version: string | null }>,
+) {
+  await db.$client.query(
+    `UPDATE documents SET last_seen_run_id = $1, source_version = v.version, updated_at = now()
+       FROM unnest($3::text[], $4::text[]) AS v(source_id, version)
+      WHERE documents.library_id = $2 AND documents.source_id = v.source_id`,
+    [runId, libraryId, rows.map((r) => r.sourceId), rows.map((r) => r.version)],
+  );
+}
+
+async function upsertBatch(p: PageContext, pending: Pending[]) {
+  // Storage cap: index what fits, then stop the run cleanly.
+  let accepted = pending;
+  let capped = false;
+  if (p.limits.maxOrgBytes !== null) {
+    accepted = [];
+    let projected = p.limits.otherLibrariesBytes + p.libStored;
+    for (const item of pending) {
+      const delta = item.bytes - (item.previous?.bytes ?? 0);
+      if (projected + delta > p.limits.maxOrgBytes) {
+        capped = true;
+        continue;
+      }
+      projected += delta;
+      accepted.push(item);
+    }
+  }
+
+  if (accepted.length) {
+    const docs: IndexableDocument[] = accepted.map(({ doc }) => ({
+      sourceId: doc.sourceId,
+      path: doc.path,
+      content: doc.content,
+      ...(doc.title === undefined ? {} : { title: doc.title }),
+      ...(doc.url === undefined ? {} : { url: doc.url }),
+      ...(doc.updatedAt === undefined ? {} : { updatedAt: doc.updatedAt }),
+    }));
+    const results = new Map(
+      (await p.deps.index.upsertDocuments(p.library.id, docs)).map((r) => [r.sourceId, r]),
+    );
+    const indexedAt = new Date(p.now());
+    const rows = accepted.map(({ doc, bytes }) => {
+      const r = results.get(doc.sourceId);
+      return {
+        organizationId: p.library.organizationId,
+        libraryId: p.library.id,
+        sourceId: doc.sourceId,
+        path: doc.path,
+        title: doc.title ?? null,
+        url: doc.url ?? null,
+        contentHash: r?.contentHash ?? sha256(doc.content),
+        sourceVersion: doc.version ?? null,
+        lastSeenRunId: p.runId,
+        bytes: r?.bytes ?? bytes,
+        chunkCount: r?.chunkCount ?? 0,
+        sourceUpdatedAt: doc.updatedAt ?? null,
+        indexedAt,
+      };
+    });
+    const d = schema.documents;
+    await p.deps.db
+      .insert(d)
+      .values(rows)
+      .onConflictDoUpdate({
+        target: [d.libraryId, d.sourceId],
+        set: {
+          path: sql`excluded.path`,
+          title: sql`excluded.title`,
+          url: sql`excluded.url`,
+          contentHash: sql`excluded.content_hash`,
+          sourceVersion: sql`excluded.source_version`,
+          lastSeenRunId: sql`excluded.last_seen_run_id`,
+          bytes: sql`excluded.bytes`,
+          chunkCount: sql`excluded.chunk_count`,
+          sourceUpdatedAt: sql`excluded.source_updated_at`,
+          indexedAt: sql`excluded.indexed_at`,
+          updatedAt: indexedAt,
+        },
+      });
+    let ingested = 0;
+    for (const [i, item] of accepted.entries()) {
+      const stored = rows[i]!.bytes;
+      ingested += stored;
+      p.libStored += stored - (item.previous?.bytes ?? 0);
+      if (item.previous) p.counters.updated++;
+      else p.counters.added++;
+    }
+    p.counters.bytesIngested += ingested;
+    await recordIngestedBytes(p.deps.db, p.library.organizationId, ingested, new Date(p.now()));
+  }
+  if (capped) throw new StopSlice("cap");
+}

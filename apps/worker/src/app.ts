@@ -1,27 +1,56 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import type { JWTVerifyGetKey } from "jose";
 import { z } from "zod";
+import { MAX_FILE_BYTES } from "@shoko/billing";
 import type { Config } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
+import { createConnector, type Connector, type SourceType } from "@shoko/connectors";
 import type { Database } from "@shoko/db";
+import { createJobs, type SyncJob } from "@shoko/jobs";
+import type { LibraryIndex } from "@shoko/search";
 import { isAuthorizedWorkerCall } from "./auth";
+import { deleteLibrary } from "./delete-library";
+import { runSyncSlice, type SliceOutcome } from "./sync/engine";
+import { runTick } from "./tick";
 
-/** One sync slice request (D14). Enqueued by the web app (Cloud Tasks) or the tick. */
+/** One sync slice request (D14). Enqueued by the web app, the tick, or the previous slice. */
 export const syncRequestSchema = z.object({
   organizationId: z.string().min(1),
   libraryId: z.string().uuid(),
   syncRunId: z.string().uuid().optional(),
+  slice: z.number().int().positive().optional(),
   trigger: z.enum(["initial", "scheduled", "manual"]).default("manual"),
 });
 export type SyncRequest = z.infer<typeof syncRequestSchema>;
+
+const deleteRequestSchema = z.object({
+  organizationId: z.string().min(1),
+  libraryId: z.string().uuid(),
+});
 
 export interface WorkerAppDeps {
   config: Config;
   db: Database;
   logger: Logger;
+  /** Null when no search backend is configured: sync and delete answer 503. */
+  index: LibraryIndex | null;
+  connectorFor?: (type: SourceType) => Connector;
+  enqueue?: (job: SyncJob) => Promise<void>;
+  /** OIDC signing keys (tests). */
+  oidcKeys?: JWTVerifyGetKey;
+  now?: () => number;
 }
 
-export function createWorkerApp({ config, logger }: WorkerAppDeps) {
+/** `x-shoko-async: 1` (local direct calls): answer 202 at once, work in the background. */
+const ASYNC_HEADER = "x-shoko-async";
+
+export function createWorkerApp(deps: WorkerAppDeps) {
+  const { config, db, logger, index } = deps;
   const app = new Hono();
+  const connectorFor =
+    deps.connectorFor ??
+    ((type: SourceType) => createConnector(type, { githubToken: config.githubToken }));
+  const enqueue = deps.enqueue ?? createJobs({ config }).enqueueSync;
 
   app.use("*", async (c, next) => {
     const started = performance.now();
@@ -38,29 +67,93 @@ export function createWorkerApp({ config, logger }: WorkerAppDeps) {
 
   app.get("/health", (c) => c.json({ status: "ok", service: "worker" }));
 
-  app.use("/sync", async (c, next) => {
-    if (!(await isAuthorizedWorkerCall(config, c.req.header("authorization")))) {
+  const requireCaller = async (c: Context, next: () => Promise<void>) => {
+    if (!(await isAuthorizedWorkerCall(config, c.req.header("authorization"), deps.oidcKeys))) {
       return c.json({ error: "unauthorized" }, 401);
     }
     await next();
-  });
+  };
+  app.use("/sync", requireCaller);
+  app.use("/internal/*", requireCaller);
 
-  /**
-   * STUB. The search+ingestion agent replaces the body: load the library and cursor, run
-   * one slice (fetch, chunk, embed, index), save the cursor, re-enqueue if not finished.
-   */
+  /** Runs `work` inline, or in the background when the caller asked for async. */
+  const run = async <T>(
+    c: Context,
+    label: string,
+    work: () => Promise<T>,
+    respond: (r: T) => Response,
+  ) => {
+    if (c.req.header(ASYNC_HEADER) === "1") {
+      void work().catch((error: unknown) =>
+        logger.error(`${label} failed in background`, { error }),
+      );
+      return c.json({ accepted: true }, 202);
+    }
+    return respond(await work());
+  };
+
   app.post("/sync", async (c) => {
-    const body = await c.req.json().catch(() => undefined);
-    const parsed = syncRequestSchema.safeParse(body);
+    const parsed = syncRequestSchema.safeParse(await c.req.json().catch(() => undefined));
     if (!parsed.success) {
       return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
     }
-    logger.info("sync accepted (stub)", {
-      libraryId: parsed.data.libraryId,
-      organizationId: parsed.data.organizationId,
-      trigger: parsed.data.trigger,
+    if (!index) return c.json({ error: "search_index_not_configured" }, 503);
+    const req = parsed.data;
+    return run(
+      c,
+      "sync",
+      () =>
+        runSyncSlice(
+          {
+            db,
+            logger,
+            index,
+            connectorFor,
+            enqueue,
+            encryptionKeys: config.tokenEncryption ? [config.tokenEncryption] : [],
+            sliceBudgetMs: config.worker.sliceBudgetMs,
+            maxFileBytes: MAX_FILE_BYTES,
+            ...(deps.now ? { now: deps.now } : {}),
+          },
+          req,
+        ),
+      (outcome: SliceOutcome) => {
+        // A continuation that finds the lease taken is retried by Cloud Tasks; a fresh
+        // request is satisfied by the sync already running.
+        const status = outcome.outcome === "locked" && req.syncRunId ? 409 : 200;
+        return c.json(outcome, status);
+      },
+    );
+  });
+
+  app.post("/internal/tick", async (c) => {
+    const result = await runTick({
+      db,
+      logger,
+      enqueue,
+      sliceBudgetMs: config.worker.sliceBudgetMs,
+      ...(deps.now ? { now: deps.now } : {}),
     });
-    return c.json({ accepted: true, libraryId: parsed.data.libraryId }, 202);
+    logger.info("tick", { ...result });
+    return c.json(result);
+  });
+
+  app.post("/internal/delete-library", async (c) => {
+    const parsed = deleteRequestSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) {
+      return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    }
+    if (!index) return c.json({ error: "search_index_not_configured" }, 503);
+    return run(
+      c,
+      "delete-library",
+      () => deleteLibrary({ db, index, ...(deps.now ? { now: deps.now } : {}) }, parsed.data),
+      (outcome) => {
+        // `locked`: a sync slice is finishing; Cloud Tasks retries. `not_marked`: refused.
+        const status = outcome === "locked" || outcome === "not_marked" ? 409 : 200;
+        return c.json({ outcome }, status);
+      },
+    );
   });
 
   app.onError((error, c) => {

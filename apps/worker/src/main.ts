@@ -3,10 +3,16 @@ import { getConfig } from "@shoko/config";
 import { createLogger } from "@shoko/config/logger";
 import { closeDb, getDb } from "@shoko/db";
 import { createWorkerApp } from "./app";
+import { resolveLibraryIndex } from "./library-index";
 
 const config = getConfig();
 const logger = createLogger("worker", config.logLevel);
-const app = createWorkerApp({ config, db: getDb(), logger });
+const app = createWorkerApp({
+  config,
+  db: getDb(),
+  logger,
+  index: resolveLibraryIndex(config, logger),
+});
 const port = Number(process.env.PORT ?? 3102);
 
 const server = serve({ fetch: app.fetch, port, hostname: "0.0.0.0" }, (info) => {

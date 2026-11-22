@@ -295,6 +295,17 @@ export const documents = pgTable(
     title: text("title"),
     url: text("url"),
     contentHash: text("content_hash").notNull(),
+    /**
+     * The source's cheap change detector from the listing (GitHub blob sha, `updatedAt`,
+     * page version). Equal version and path means the document is skipped without fetching.
+     */
+    sourceVersion: text("source_version"),
+    /**
+     * The sync run whose listing last saw this document. After a complete listing, rows
+     * with another value were deleted in the source (D14 full id-diff). No foreign key:
+     * runs may be pruned.
+     */
+    lastSeenRunId: text("last_seen_run_id"),
     bytes: bytes("bytes"),
     chunkCount: integer("chunk_count").notNull().default(0),
     sourceUpdatedAt: timestamp("source_updated_at", { withTimezone: true }),
