@@ -13,6 +13,7 @@
     "./email": "./src/email.ts",
     "./limits": "./src/limits.ts",
     "./signup-source": "./src/signup-source.ts",
+    "./accounts": "./src/accounts.ts",
     "./email-delivery": "./src/email-delivery.ts"
   },
   "scripts": {
