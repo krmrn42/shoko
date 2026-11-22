@@ -1,27 +1,37 @@
 # Plan
 
-Overall status: **NOT COMPLETE** — production runs `build/launch` (deployed and verified on the run.app URLs on 2026-11-22, `5258fc6`; billing without Stripe, everyone on the free plan). Still open: the custom domain (waits on owner action 1c), Stripe live mode (owner actions 6, 12), legal pages (owner action 8), the GitHub deploy workflow (owner action 13), the GitHub token and Voyage payment method (owner actions 10, 11), launch listings, and merging `build/launch` to `main`.
+Overall status: **NOT COMPLETE.** Production runs `build/launch` with both security reviews' fixes (deployed and verified on the run.app URLs on 2026-11-22, `cb96f5d3ac0a`; billing without Stripe, everyone on the free plan). The pull request "Shoko MVP" (`build/launch` into `main`) waits for the owner. Launch requirements still open, in the order they block (the runbook is [launch-checklist.md](launch-checklist.md)):
+
+1. Custom domain: verify `stillshoko.com` for the Terraform account, DNS records, certificates, URL switch. Owner (actions 1c, 1b), then the switch (owner or an agent with the owner's go-ahead).
+2. GitHub token for public repositories. Owner (action 10).
+3. Voyage payment method, then remove the client-side cap. Owner (action 11). Until then a mid-sized repository takes an hour or more and large or dense documents are deferred.
+4. GitHub `production` environment and branch protection on `main` (security review N12). Owner (action 13).
+5. Merge "Shoko MVP" into `main`, close PRs #1 to #15; the deploy workflow then runs for the first time. Owner.
+6. Legal entity, address and contact on the terms and privacy pages; subprocessor terms. Owner (action 8).
+7. Mailboxes `hello@`, `support@`, `security@stillshoko.com`. Owner.
+8. Stripe live mode. Owner (actions 6, 12).
+9. Launch listings (official MCP registry first). Owner, after the domain.
 
 Labels: ✅ Done, 🚧 In progress, ❌ Not started.
 
 | # | Phase | Status | Notes |
 |---|---|---|---|
 | 0 | Research and decisions | ✅ Done | `research/`, `decisions.md` |
-| 1 | Foundation: monorepo, config, database schema, auth with orgs, design system, local dev, CI | ✅ Done | PR #3. Verified locally: sign-up, orgs, OAuth flow, `list_libraries` over MCP, access tests |
+| 1 | Foundation: monorepo, config, database schema, auth with orgs, design system, local dev, CI | ✅ Done | PR #3 |
 | 2 | Cloud bootstrap: GCP project, Terraform state, registry, service accounts, deploy identity, budget alert | ✅ Done | PR #2. Project `stillshoko` |
-| 3a | Search and ingestion: turbopuffer layer, chunking, embeddings, connectors, worker | ✅ Done | PRs #5, #6. Changes-only syncs between daily full syncs (D14a, PR #13) merged into `build/launch`. Connectors other than public GitHub are verified only against recorded HTTP |
-| 3b | MCP service: token and key verification, tools, OAuth metadata, client connect test | ✅ Done | Verified in production on `build/launch` (2026-11-22): every tool with an API key and OAuth, Claude Code 2.1.330 connect, disconnect and logout; `GET`/`DELETE` 405, no listen stream, no request held, no "Truncated response body" |
-| 3c | Dashboard: libraries, members, groups, agent identities, connect page | ✅ Done | Clicked through in production on `build/launch` on 2026-11-22 (sign-up with verification, libraries, Sync now, groups, agents, keys, invitations, connect, billing, settings, deletion), no CSP violation |
-| 3d | Marketing site, docs for humans and agents, legal pages | 🚧 In progress | ✅ Docs, pricing, terms, privacy and security pages match `build/launch` (one consistency pass on 2026-11-22). ❌ Legal pages are drafts: entity, address and contact are owner action 8 |
-| 3e | Password reset | ✅ Done | Deployed with `build/launch`; round trip verified in production on 2026-11-22 (email delivered, new password works, old refused, link single-use) |
-| 4 | Billing: plans, limits, usage metering, Stripe | 🚧 In progress | ✅ Deployed without Stripe (2026-11-22): free plan, pooled free allowance and the 3-organization limit verified in production; pricing and Billing say paid plans cannot be bought yet. ✅ Built: cap rule, spending limit, payment grace, Checkout, portal, webhooks, meter reporting (test mode only). ❌ Stripe live mode not set up (owner actions 6, 12); paid paths never ran in production |
-| 5 | Deploy: images, Cloud Run services, tasks, scheduler, secrets | 🚧 In progress | ✅ `build/launch` deployed 2026-11-22 (`5258fc6`, migrations 0000 to 0006, logging exclusion; plan clean). ❌ Not done: custom domain (owner actions 1b, 1c; the domain is still not verified for the Terraform account), GitHub deploy workflow never run (owner action 13 and the file on `main`), GitHub token (owner action 10), Voyage payment method (owner action 11) |
-| 6 | Verification: end-to-end test, security review, real MCP client connect | 🚧 In progress | ✅ Production verification of `build/launch` on 2026-11-22 on the run.app URLs (`infra.md`, "Verified on 2026-11-22 (launch)"); three defects found and fixed there (renamed GitHub repositories, a signing key that would never rotate, tokens in Cloud Run's request log). ✅ Security findings fixed and most now verified on the deployment ([security-review.md](security-review.md)). ❌ Not verified: the custom domain, Stripe live, connectors other than public GitHub against real services, an independent re-review of the deployment |
+| 3a | Search and ingestion: turbopuffer layer, chunking, embeddings, connectors, worker | ✅ Done | Verified in production with public GitHub repositories (normal, renamed, large under the Voyage cap). Two sync defects found and fixed on 2026-11-22 (`bcc6f02`, `7ad9bb2`: a rate-limited batch stalled a run forever). Connectors other than public GitHub are verified only against recorded HTTP |
+| 3b | MCP service: token and key verification, tools, OAuth metadata, client connect test | ✅ Done | Verified in production again on 2026-11-22 after the second review: every tool, OAuth and API keys, Claude Code 2.1.330 connect, answer with citations, disconnect, logout |
+| 3c | Dashboard: libraries, members, groups, agent identities, connect page | ✅ Done | Clicked through in production on 2026-11-22, 0 CSP violations on 31 pages; deleting an account with no organization left was impossible and is fixed (`cb96f5d`, checked in production) |
+| 3d | Marketing site, docs for humans and agents, legal pages | 🚧 In progress | ✅ Docs, pricing, terms, privacy and security pages match the product. ❌ Legal pages are drafts (owner action 8); the subprocessors page still carries a `[TODO owner]` note |
+| 3e | Password reset | ✅ Done | Round trip with "Disconnect all agents and revoke keys" verified in production on 2026-11-22 |
+| 4 | Billing: plans, limits, usage metering, Stripe | 🚧 In progress | ✅ Free plan with per-person allowance, 3-organization limit and 10 libraries a day verified in production. ✅ Built and tested: paid plan, $5 minimum up front, spending-limit tiers, non-payment timeline (second review N7 to N9, I-7). ❌ Stripe not configured in production (owner actions 6, 12); no paid path has run against Stripe beyond the setup script in test mode |
+| 5 | Deploy: images, Cloud Run services, tasks, scheduler, secrets | 🚧 In progress | ✅ Deployed 2026-11-22 (`cb96f5d3ac0a`, migrations 0000 to 0009, worker ingress internal, WIF pinned to the repository id, Vertex role removed; plan clean). ❌ Custom domain (owner actions 1b, 1c), GitHub deploy workflow never run (owner action 13 and the merge to `main`), GitHub token (owner action 10), Voyage payment method (owner action 11) |
+| 6 | Verification: end-to-end test, security review, real MCP client connect | 🚧 In progress | ✅ Production verification of the second review's fixes on 2026-11-22 ([infra.md](infra.md), "Verified on 2026-11-22 (security review 2)"; [security-review.md](security-review.md) per finding). ❌ Not verified on a deployment: Stripe (N7, N8, N9, I-7), the custom domain, connectors other than public GitHub, an independent re-review of the deployment |
 | 7 | Domain, email, launch listings | ❌ Not started | Email (Resend) works in production; domain and listings need owner actions |
 
 Definition of ready to launch:
 
-1. A new person can sign up, add a public GitHub repo, connect Claude with one URL, and get a correct search result.
-2. A second person in the same organization without a grant cannot read that library; a person in another organization cannot either. Both are covered by automated tests.
-3. Idle monthly cost is under $20, measured.
-4. Docs, pricing, terms and privacy pages exist and match what the product does.
+1. A new person can sign up, add a public GitHub repo, connect Claude with one URL, and get a correct search result. (Shown on the run.app URLs; not yet on the final domain.)
+2. A second person in the same organization without a grant cannot read that library; a person in another organization cannot either. Both are covered by automated tests. (Shown in production on 2026-11-22.)
+3. Idle monthly cost is under $20, measured. (Estimated at about $18 with turbopuffer's minimum, which is unconfirmed: owner action 2. No billing data in the CLI.)
+4. Docs, pricing, terms and privacy pages exist and match what the product does. (Legal identity missing: owner action 8.)

@@ -1,26 +1,27 @@
 # Owner actions
 
-Things only the owner can do. The build does not wait for these; each one unlocks the item in the last column.
+Things only the owner can do, ordered by what blocks the launch first (re-checked 2026-11-22 15:00 UTC). The numbers are stable ids, not the order. The step-by-step runbook is [launch-checklist.md](launch-checklist.md).
 
-| # | Action | Status | Unlocks |
-|---|---|---|---|
-| 1 | Buy `stillshoko.com` | ✅ Done 2026-11-22 (owner, Route 53; DNS is a Route 53 hosted zone) | The domain |
-| 1b | Give an AWS profile that can edit the `stillshoko.com` hosted zone, or add the DNS records by hand when asked | ❌ Not started — records are listed below ("Custom domain: DNS records") | Pointing the domain at Cloud Run |
-| 1c | Verify `stillshoko.com` for the Google account that runs Terraform (`shavkat.aynurin@gmail.com`); see step 1 below | ❌ Not started — re-checked 2026-11-22 13:00 UTC: `gcloud domains list-user-verified` lists only slipstreamai.dev and streetrace.ai; public DNS has no A, AAAA or CNAME for the apex, `www` or `mcp` yet | Cloud Run domain mappings (D19); everything else for the domain waits on this |
-| 2 | Check the turbopuffer dashboard: is the plan Launch at $16/month? (Older listings say $64.) | ❌ Not started | Confirms the monthly budget holds |
-| 3 | Neon account and project | ✅ Done — `NEON_API_KEY`, `NEON_ORG_ID` in the repo `.env`; project `damp-shape-40885855` (aws-us-east-2) is Shoko's | Production database |
-| 4 | Voyage AI key | ✅ Done — `VOYAGEAI_API_KEY`, verified with `voyage-4-lite` at 512 dimensions | Embeddings |
-| 5 | Resend account, key and domain | ✅ Done — full-access key; `stillshoko.com` verified | Verification, invitation and reset emails |
-| 6 | Stripe account and keys | 🚧 In progress — test keys (`STRIPE_SK`, `STRIPE_PK`) and a live restricted key (`STRIPE_SK_LIVE`) present; details submitted, but Stripe has not enabled charges yet. Stripe Tax choice still open | Paid plans |
-| 7 | Create a Cloudflare account if we choose it for DNS and TLS (D19) | ❌ Not started | Custom domain in front of Cloud Run |
-| 8 | Legal entity name, address and contact email for the terms and privacy pages | ❌ Not started | Final legal pages |
-| 9 | Optional: Google and GitHub OAuth apps for sign-in | ❌ Not started | One-click sign-in |
-| 10 | Create a GitHub token for reading public repositories and store it (steps below, "GitHub token for public repositories") | ❌ Not started | 5,000 GitHub API calls an hour instead of 60 per Cloud Run IP; public-repo libraries larger than a few hundred files sync reliably |
-| 11 | Add a payment method to the Voyage AI account, then remove the client-side cap (steps below, "Voyage payment method") | ❌ Not started | Embedding at full speed: today the worker paces itself to Voyage's 3 requests and 10,000 tokens a minute, so a first sync of a mid-sized repository takes hours |
-| 12 | Stripe go-live (steps below, "Stripe go-live") | ❌ Not started — needs action 6 (charges enabled) first; the code runs without Stripe and keeps everyone on free | Paid plans in production |
-| 13 | Create the `production` GitHub Environment in the repository settings with yourself as required reviewer | ❌ Not started | The deploy workflow (`.github/workflows/deploy.yml` runs only in that environment, and Workload Identity Federation accepts only it) |
-| 13b | Protect `main` (Settings > Branches: require a pull request and no force pushes; or a ruleset) | ❌ Not started — second security review N12 | Only reviewed code reaches the deploy identity, which accepts any `main` push in `production` |
-| 13c | After the next `terraform apply`: check that the 5-minute tick still answers 200 and a sync still runs (worker ingress is now internal, I-4) | ❌ Not started | Confirms Cloud Tasks and Scheduler reach internal ingress |
+| Order | # | Action | Status | Unlocks |
+|---|---|---|---|---|
+| 1 | 1c | Verify `stillshoko.com` for the Google account that runs Terraform (`shavkat.aynurin@gmail.com`); see step 1 below | ❌ Not started — re-checked 2026-11-22 15:00 UTC: `gcloud domains list-user-verified` lists only slipstreamai.dev and streetrace.ai; public DNS has no A, AAAA or CNAME for the apex, `www` or `mcp`; the apex TXT holds SPF and a `google-site-verification` value for a different account | Cloud Run domain mappings (D19); everything else for the domain waits on this |
+| 2 | 1b | Add the DNS records in Route 53 (or give an AWS profile that may edit the `stillshoko.com` hosted zone) | ❌ Not started — records below ("Custom domain: DNS records") | Certificates, then the URL switch (kb/infra.md) |
+| 3 | 10 | Create a GitHub token for reading public repositories and store it (steps below, "GitHub token for public repositories") | ❌ Not started | 5,000 GitHub API calls an hour instead of 60 per Cloud Run address shared by everyone |
+| 4 | 11 | Add a payment method to the Voyage AI account, then remove the client-side cap (steps below, "Voyage payment method") | ❌ Not started | Embedding at full speed. Under today's 3 requests and 10K tokens a minute a mid-sized repository takes an hour or more, and documents needing more than about two minutes of that budget (prose over about 60 KB, SVG, base64 or CSV over about 20 KB) are deferred, so their library ends in error (seen 2026-11-22 with `kenwheeler/slick` and `getify/You-Dont-Know-JS`) |
+| 5 | 13 | Create the `production` GitHub Environment (yourself as required reviewer, deployment branch `main`) and protect `main` (pull request required, no force push) — security review N12 | ❌ Not started | The deploy workflow (it runs only in that environment, and Workload Identity Federation accepts only it); closes N12 |
+| 6 | — | Merge the "Shoko MVP" pull request (`build/launch` into `main`), then close PRs #1 to #15, which it supersedes | ❌ Not started — opened 2026-11-22 | `main` holds what production runs; the deploy workflow becomes dispatchable |
+| 7 | 8 | Legal entity name, type, postal address and contact for the terms and privacy pages (`apps/web/app/(marketing)/_lib/site.ts`, `legal`); confirm Voyage's and Resend's processing region and retention on the subprocessors page | ❌ Not started | Final legal pages (the pages show a draft marker until then) |
+| 8 | — | Mailboxes `hello@`, `support@` and `security@stillshoko.com` in Google Workspace (users or aliases) | ❌ Not checked — MX points to Google; the addresses appear on every page, in `security.txt` and in Shoko's From line | People can reach you |
+| 9 | 6 | Stripe account and keys | 🚧 In progress — test keys (`STRIPE_SK`, `STRIPE_PK`) and a live restricted key (`STRIPE_SK_LIVE`) present; details submitted, but Stripe has not enabled charges yet. Stripe Tax choice still open | Paid plans |
+| 10 | 12 | Stripe go-live (steps below, "Stripe go-live") | ❌ Not started — needs action 6 first; the code runs without Stripe and keeps everyone on free | Paid plans in production |
+| 11 | — | First listings: official MCP registry, Anthropic Connectors Directory, Smithery, mcp.so (kb/research/go-to-market.md) | ❌ Not started — needs the domain | Discovery |
+| 12 | 2 | Check the turbopuffer dashboard: is the plan Launch at $16/month? (Older listings say $64.) | ❌ Not started | Confirms the monthly budget holds (kb/spend.md) |
+| — | 7 | Create a Cloudflare account if we choose it for DNS and TLS (D19) | ❌ Not needed unless Cloud Run domain mappings fall short | Custom domain in front of Cloud Run |
+| — | 9 | Optional: Google and GitHub OAuth apps for sign-in | ❌ Not started | One-click sign-in |
+| — | 1 | Buy `stillshoko.com` | ✅ Done 2026-11-22 (owner, Route 53; DNS is a Route 53 hosted zone) | The domain |
+| — | 3 | Neon account and project | ✅ Done — `NEON_API_KEY`, `NEON_ORG_ID` in the repo `.env`; project `damp-shape-40885855` (aws-us-east-2) is Shoko's | Production database |
+| — | 4 | Voyage AI key | ✅ Done — `VOYAGEAI_API_KEY`, verified with `voyage-4-lite` at 512 dimensions | Embeddings |
+| — | 5 | Resend account, key and domain | ✅ Done — full-access key; `stillshoko.com` verified | Verification, invitation and reset emails |
 
 ## Stripe go-live
 

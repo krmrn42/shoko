@@ -8,7 +8,7 @@ Caps: $30 to launch, $20 a month while there are no visitors.
 |---|---|---|---|
 | 2026-11-22 | Domain `stillshoko.com` (Route 53), bought by the owner | about $15 (exact figure to confirm) | ✅ Done |
 
-Total spent so far: **about $15**.
+Total spent so far: **about $15** (the domain; every Google Cloud, Voyage, turbopuffer and Resend use so far is inside free tiers or the turbopuffer minimum, which has not been billed or confirmed yet). Against the $30 launch cap: about $15 left.
 
 ## Monthly run rate (expected at idle)
 
@@ -17,9 +17,9 @@ Total spent so far: **about $15**.
 | turbopuffer Launch plan minimum | 16.00 | From research; plan not yet confirmed on the dashboard |
 | Domain, spread over the year | 1.25 | |
 | Route 53 hosted zone | 0.50 | Created with the registration |
-| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.25 | Estimate with arithmetic in the 2026-11-22 log entry; no billing data yet |
+| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.25 | Estimate with arithmetic in the 2026-11-22 log entries; no billing data in the CLI yet, and the $5 budget has sent no alert |
 | Neon, Cloudflare, Resend free tiers | 0.00 | |
-| **Total** | **about 18.00** | |
+| **Total** | **about 18.00** | Against the $20 a month cap: about $2 of headroom, most of it depending on turbopuffer's plan (owner action 2) |
 
 Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) and research usage on the existing turbopuffer account (a few test writes and queries on 2026-11-21, well under a cent).
 
@@ -56,3 +56,11 @@ Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) 
   - Claude Code for the client test: two `claude -p` runs, $1.01 of model usage at list price as reported by the CLI ($0.59 for the search question, $0.41 for the call after the disconnect), on the owner's Claude account, not Shoko's bill.
   - Stripe: nothing in live mode; the leftover test-mode webhook endpoint was deleted ($0).
   - Run rate unchanged: about $0.25 a month on Google Cloud (8 enabled secret versions: 2 above the free 6 = $0.12; Scheduler at most $0.10; registry within the free 0.5 GB) plus turbopuffer's minimum once confirmed (owner action 2). No billing data in the CLI yet; the $5 budget has sent no alert.
+- 2026-11-22 — Deploy of the second security review's fixes (`0863cc6`, then `bcc6f02`, `e08bca3`, `7ad9bb2`, `cb96f5d`) and their production verification. Changed: worker ingress to internal, the WIF condition, two IAM bindings removed; nothing with a standing cost (no new service, queue, secret version, load balancer, NAT, connector or min instance; Neon stays on the free plan). Artifact Registry: 0.27 GB after five more releases (layers shared; the policy keeps 5 versions; free to 0.5 GB). What the verification cost, measured or bounded:
+  - Voyage: about 420 KB of public repositories indexed (escape-string-regexp, ansi-regex, parts of ky, slick and You-Dont-Know-JS), the requests spent on batches and documents that were then deferred (the free-budget counter reserved 4.85 MB in all, counted before embedding), a few dozen query embeddings and seven calibration requests (about 25K tokens) to measure the token estimate: bounded at well under 2M tokens, inside the free allowance (200M), $0.00.
+  - turbopuffer: six namespaces written, queried and deleted: under $0.01, inside the plan minimum.
+  - Resend: 13 emails, all delivered to `@resend.dev` test addresses (6 verification, 4 invitations, 2 resets, 1 "someone tried to create an account"): free tier, $0.00.
+  - Cloud Run, Cloud Tasks, Scheduler, Cloud Logging: a few thousand requests and a few CPU-minutes, inside the free tiers; images built locally (no Cloud Build): $0.00.
+  - GitHub: unauthenticated API calls from Cloud Run only (no token), no rate-limit error seen: $0.00.
+  - Claude Code for the client test: one `claude -p` run, $0.60 of model usage at list price as reported by the CLI, on the owner's Claude account, not Shoko's bill.
+  - Run rate unchanged: about $0.25 a month on Google Cloud plus turbopuffer's minimum once confirmed (owner action 2), domain and hosted zone: about $18 a month against the $20 cap. Total spent so far about $15 against the $30 launch cap.

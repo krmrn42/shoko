@@ -7,8 +7,10 @@ Shoko (stillshoko.com) gives AI agents read-only search over a team's data sourc
 | [decisions.md](decisions.md) | Every decision made so far, with the reason. Read this first. |
 | [architecture.md](architecture.md) | System diagrams, repo layout, data model, request flows. |
 | [plan.md](plan.md) | Build phases and their status. |
-| [security-review.md](security-review.md) | The 2026-11-22 security review: findings, fixes, what was not covered. |
-| [owner-actions.md](owner-actions.md) | Things only the owner can do (accounts, keys, purchases). |
+| [security-review.md](security-review.md) | Both 2026-11-22 security reviews: findings, fixes, what was verified in production, what was not covered. |
+| [infra.md](infra.md) | Production: what runs where, deploy, roll back, logs, and every production verification with its results. |
+| [owner-actions.md](owner-actions.md) | Things only the owner can do (accounts, keys, purchases), ordered by what blocks the launch. |
+| [launch-checklist.md](launch-checklist.md) | The owner's ordered runbook from today's state to public launch. |
 | [spend.md](spend.md) | Money spent and the monthly run rate. |
 | [research/](research/) | Cited research behind the decisions. |
 
