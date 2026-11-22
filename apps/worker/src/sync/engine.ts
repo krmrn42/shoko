@@ -672,7 +672,7 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
     if (p.now() >= p.deadline) throw new StopSlice("budget");
   };
 
-  for await (const { ref, document } of fetchAll(
+  for await (const { document } of fetchAll(
     p.connector,
     p.ctx,
     toFetch,
