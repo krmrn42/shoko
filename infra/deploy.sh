@@ -15,7 +15,7 @@
 #   3. Point the `migrate` Cloud Run job at the new worker image and run it
 #      (migrations run before any new code serves traffic).
 #   4. terraform plan + apply everything with the new tags.
-#   5. Check /health on web and mcp.
+#   5. Check /health on web and mcp at their public URLs.
 #
 # Needs: git, docker, gcloud (logged in as a project owner), ADC for Terraform
 # (gcloud auth application-default login), terraform >= 1.9. Never changes the
@@ -146,12 +146,11 @@ fi
 
 # ---- 5. Smoke check ------------------------------------------------------------
 log "Health"
-for app in web mcp; do
-  url="$(gc run services describe "$app" --region="$REGION" --format='value(status.url)')"
-  path=/health
-  [[ $app == web ]] && path=/api/health
-  printf '%s %s -> ' "$app" "$url$path"
-  curl -fsS --max-time 30 "$url$path"
+# On the public URLs (other hosts answer 308 except on these two paths).
+for check in "web $WEB_URL/api/health" "mcp $MCP_URL/health"; do
+  read -r app url <<<"$check"
+  printf '%s %s -> ' "$app" "$url"
+  curl -fsS --max-time 30 "$url"
   echo
 done
 log "Deployed $TAG"

@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import type { Config } from "@shoko/config";
+import { canonicalRedirectTarget } from "@shoko/config/canonical-host";
 import type { Logger } from "@shoko/config/logger";
 import type { Database } from "@shoko/db";
 import { LIBRARIES_READ_SCOPE } from "@shoko/auth/constants";
@@ -98,6 +99,21 @@ export function createMcpApp({
     c.header("X-Frame-Options", "DENY");
     c.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
     if (https) c.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains");
+  });
+
+  // One public host (D19): on any other host (the run.app URLs) every path but /health
+  // answers 308 to the same path on MCP_PUBLIC_URL, so the run.app URL never accepts a
+  // token for the public resource and serves no metadata of its own. https only.
+  app.use("*", async (c, next) => {
+    const url = new URL(c.req.url);
+    const target = canonicalRedirectTarget(
+      c.req.header("host"),
+      url.pathname + url.search,
+      config.mcp.publicUrl,
+      { exemptPaths: ["/health"] },
+    );
+    if (target) return c.redirect(target, 308);
+    await next();
   });
 
   // Origin lock for Cloudflare in front of Cloud Run (hosting doc 4.4), when configured.

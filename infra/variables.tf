@@ -61,15 +61,15 @@ variable "worker_image_tag" {
 }
 
 variable "web_public_url" {
-  description = "Empty = the deterministic run.app URL. Custom domain: https://stillshoko.com (breaking change for connected clients, see kb/infra.md)."
+  description = "Empty = the deterministic run.app URL. Since 2026-11-22 the custom domain, https://stillshoko.com (breaking change for connected clients, see kb/infra.md)."
   type        = string
-  default     = ""
+  default     = "https://stillshoko.com"
 }
 
 variable "mcp_public_url" {
-  description = "Empty = the deterministic run.app URL. Custom domain: https://mcp.stillshoko.com (changes the token audience, see kb/infra.md)."
+  description = "Empty = the deterministic run.app URL. Since 2026-11-22 the custom domain, https://mcp.stillshoko.com (changes the token audience, see kb/infra.md)."
   type        = string
-  default     = ""
+  default     = "https://mcp.stillshoko.com"
 }
 
 variable "optional_secrets_ready" {
