@@ -34,6 +34,8 @@ The text we extract from your sources is stored in the search index at turbopuff
 
 Deleting a library hides it from agents at once, then deletes its index, its document manifest and its stored token. To delete your account and its data, email {{support}}.
 
+A document deleted in the source, or one the token can no longer read, leaves the index at the next sync for GitHub, and at the latest with the daily full sync, within a day, for other sources. See [Sync and limits](/docs/sync-and-limits).
+
 ## No training on your data
 
 Shoko does not use your content to train models.

@@ -22,6 +22,10 @@ const faqs: { q: string; a: string }[] = [
     a: "Size is measured through the day and each day counts its highest value, so you pay for what was stored on each day. Add and remove libraries whenever you like.",
   },
   {
+    q: "What does a faster sync pick up?",
+    a: "Every library gets one full sync a day. Hourly and every-5-minutes libraries also ask the source for what changed since the last sync, which brings in new and edited documents quickly. From GitHub, deleted files go at the next sync too. Other sources do not always report deletions, so a deleted page or issue can stay searchable for up to a day, until the daily full sync.",
+  },
+  {
     q: "What happens at the free limit?",
     a: `The free plan holds ${pricing.freeMegabytes} MB in ${pricing.freeLibraries} libraries with daily sync. When it is full, Shoko indexes what fits and stops; new and changed content is not indexed until there is room. What is already indexed stays searchable.`,
   },

@@ -51,6 +51,12 @@ const RUN_LABEL: Record<string, string> = {
   cancelled: "Cancelled",
 };
 
+/** D14a: a full sync reads the whole source; a delta only what changed. */
+const KIND_LABEL: Record<string, string> = {
+  full: "Full",
+  delta: "Changes only",
+};
+
 export default async function LibraryPage({
   params,
   searchParams,
@@ -196,7 +202,10 @@ export default async function LibraryPage({
                       </span>
                       {r.error ? <span className="block text-xs text-muted">{r.error}</span> : null}
                     </Td>
-                    <Td className="hidden capitalize sm:table-cell">{r.trigger}</Td>
+                    <Td className="hidden sm:table-cell">
+                      {KIND_LABEL[r.kind] ?? r.kind}
+                      <span className="block text-xs capitalize text-muted">{r.trigger}</span>
+                    </Td>
                     <Td className="text-right tabular-nums">{r.documentsAdded}</Td>
                     <Td className="text-right tabular-nums">{r.documentsUpdated}</Td>
                     <Td className="text-right tabular-nums">{r.documentsDeleted}</Td>

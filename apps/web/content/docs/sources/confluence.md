@@ -28,6 +28,10 @@ Current pages, converted to markdown, under their space key and page hierarchy, 
 
 Blog posts, comments, archived and draft pages, attachments and images. Content produced by macros, such as included pages or Jira macros, may be missing from the text. Anything the account cannot read.
 
+## How syncing works
+
+Once a day Shoko reads every current page in the selected spaces. Hourly and every-5-minutes libraries also ask Confluence in between for pages modified since the last sync. That picks up new and edited pages, and usually pages that were archived or moved to the trash. Pages deleted for good, pages moved to a space you did not select, pages the account can no longer read, and the new paths of pages under a renamed or moved page are updated at the next daily full sync, within a day. See [Sync and limits](/docs/sync-and-limits).
+
 ## Permissions
 
 This is the part to read twice. Confluence lets you restrict individual pages. Shoko does not copy those restrictions. Anyone you grant this library to can search every page Shoko indexed, including pages that are restricted in Confluence.

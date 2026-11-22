@@ -15,6 +15,7 @@ Per GB of extracted text per month:
 | Hourly          | ${{rateHourly}}        |
 | Every 5 minutes | ${{rateLive}}          |
 
+- Every library gets one full sync a day. Hourly and every-5-minutes libraries pick up changes in between; deletions that a source does not report (all but GitHub, in part) leave search within a day.
 - Free: {{freeMb}} MB and {{freeLibraries}} libraries, with daily sync.
 - Paid plans have a ${{minimum}} monthly minimum.
 - No seat pricing. Searches are not metered; fair-use rate limits apply.

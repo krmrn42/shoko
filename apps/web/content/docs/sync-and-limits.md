@@ -21,7 +21,26 @@ The free plan syncs daily. Hourly and every 5 minutes need a paid plan; without 
 
 The first sync starts as soon as you add a library. The library is searchable while it runs, and agents see a note that results may be incomplete until it finishes. Large libraries sync in slices, so the first sync can take a while.
 
-A sync reads the source, compares it with what is stored, and updates what changed. Documents deleted at the source are removed when a sync finishes reading the whole source.
+## Full syncs and changes-only syncs
+
+There are two kinds of sync:
+
+- A **full sync** reads the whole source, compares it with what is stored, updates what changed and removes what is gone. Every library gets one full sync a day.
+- A **changes-only sync** asks the source only for what changed since the last sync. It is fast and cheap, so hourly and every-5-minutes libraries run one between their daily full syncs. **Sync now** also runs one.
+
+A changes-only sync picks up new and edited documents. Whether it also picks up deletions depends on the source:
+
+| Source     | Deleted at the source, removed from search                                                                                |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------- |
+| GitHub     | At the next sync. A changes-only sync sees every deleted, moved and renamed file.                                         |
+| Linear     | Archived and deleted (trashed) issues at the next sync; archived projects and documents usually too. Others within a day. |
+| Notion     | Pages moved to the trash or archived at the next sync. Pages you stop sharing with the integration within a day.          |
+| Confluence | Pages archived or moved to the trash usually at the next sync. Others within a day.                                       |
+| Jira       | Within a day. Jira does not tell Shoko about deleted issues, so only the daily full sync removes them.                    |
+
+"Within a day" means: the deleted document stays searchable until the next full sync, at most 24 hours later. The same applies when someone loses access in the source, and to the new paths of pages under a page that was renamed or moved. The library's page shows the kind of each sync: **Full** or **Changes only**.
+
+A full sync also runs at once when you add a library, replace its token, or press **Sync now** on a library that shows **Limit reached**.
 
 Each library shows when it last synced, and `list_libraries` returns the same time to your agent as `last_synced_at`.
 
@@ -54,7 +73,7 @@ When a sync would take the organization over {{freeMb}} MB, Shoko keeps syncing 
 - Changes that keep a document the same size or make it smaller are indexed.
 - New documents, and changes that make a document larger, are indexed while they fit. The rest are left out, and a document whose change was left out keeps its last indexed version.
 
-The sync finishes normally and the library shows **Limit reached** with a message saying how many new or grown documents were not added. Everything that is indexed stays searchable, and agents see `limit_reached` in `list_libraries` and a note under their results. The library keeps syncing daily, so deletions and changes that fit keep being applied, and each sync tries the left-out documents again. To make room, delete a library, narrow this one to fewer repositories, projects, spaces or teams, or upgrade. The next sync after that adds what fits, and the library shows **Ready** again once nothing is left out.
+The sync finishes normally and the library shows **Limit reached** with a message saying how many new or grown documents were not added. Everything that is indexed stays searchable, and agents see `limit_reached` in `list_libraries` and a note under their results. The library keeps syncing, so deletions and changes that fit keep being applied. The daily full sync tries the left-out documents again (a changes-only sync tries one again only if it changed). To make room, delete a library, narrow this one to fewer repositories, projects, spaces or teams, or upgrade. Then press **Sync now**: on a library at its limit it runs a full sync, which adds what fits, and the library shows **Ready** again once nothing is left out.
 
 A paid plan with a monthly spending limit behaves the same way when a sync would pass the limit, with a message pointing to Billing to raise it.
 

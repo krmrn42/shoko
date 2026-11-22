@@ -31,6 +31,10 @@ Every page the integration can reach, including database rows, converted to mark
 
 Pages that are not shared with the integration. Archived and deleted pages. Files, images and embeds, which are not text. For a very long page Notion returns only the first part; the text then ends with a note saying so.
 
+## How syncing works
+
+Once a day Shoko reads every page the integration can reach. Hourly and every-5-minutes libraries also ask Notion in between for pages edited since the last sync, and for pages moved to the trash. Notion's search takes a few minutes to catch up with edits; Shoko allows for that. Pages you stop sharing with the integration, pages deleted for good, and the new paths of pages under a renamed or moved page are updated at the next daily full sync, within a day. See [Sync and limits](/docs/sync-and-limits).
+
 ## Permissions
 
 Anyone you grant this library to can search every page you shared with the integration. Shoko does not look at who can open a page in Notion. See [Teams and access](/docs/teams-and-access).
