@@ -9,6 +9,23 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ["pg"],
   poweredByHeader: false,
   typedRoutes: false,
+  // Markdown content is read from disk by the raw-markdown route at request time.
+  outputFileTracingIncludes: { "/**": ["./content/**/*"] },
+  async rewrites() {
+    return {
+      // Every docs page and every trust page is also served as raw markdown at the same
+      // path plus ".md" (research mcp-and-auth 6.2). /connect.md is the agent setup page.
+      beforeFiles: [
+        { source: "/docs/:path+.md", destination: "/md/docs/:path+" },
+        {
+          source: "/:page(terms|privacy|subprocessors|security|data-processing|pricing|connect).md",
+          destination: "/md/pages/:page",
+        },
+      ],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
 };
 
 export default nextConfig;

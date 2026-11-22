@@ -4,6 +4,12 @@ FROM node:24-slim AS build
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH CI=1 NEXT_TELEMETRY_DISABLED=1
 RUN npm install -g corepack@0.35.0 && corepack enable
 WORKDIR /repo
+# Public pages are prerendered, so canonical and Open Graph URLs are fixed at build time.
+# Pass --build-arg WEB_PUBLIC_URL=https://stillshoko.com (and MCP_PUBLIC_URL) per environment.
+# Text endpoints (sitemap, robots, llms.txt, connect.md) read the runtime values instead.
+ARG WEB_PUBLIC_URL
+ARG MCP_PUBLIC_URL
+ENV WEB_PUBLIC_URL=$WEB_PUBLIC_URL MCP_PUBLIC_URL=$MCP_PUBLIC_URL
 COPY pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm fetch
 COPY . .

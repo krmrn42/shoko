@@ -16,6 +16,7 @@
 @import "@fontsource/ibm-plex-mono/latin-500.css";
 
 @import "tailwindcss";
+@import "./prose.css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
