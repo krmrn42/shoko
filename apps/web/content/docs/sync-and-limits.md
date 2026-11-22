@@ -38,7 +38,7 @@ A changes-only sync picks up new and edited documents. Whether it also picks up 
 | Confluence | Pages archived or moved to the trash usually at the next sync. Others within a day.                                       |
 | Jira       | Within a day. Jira does not tell Shoko about deleted issues, so only the daily full sync removes them.                    |
 
-"Within a day" means: the deleted document stays searchable until the next full sync, at most 24 hours later. The same applies when someone loses access in the source, and to the new paths of pages under a page that was renamed or moved. The library's page shows the kind of each sync: **Full** or **Changes only**.
+"Within a day" means: the deleted document stays searchable until the next full sync, at most 24 hours later, as long as syncs succeed. A library whose sync fails, is paused or is blocked keeps its last index, searchable, until it syncs again or you delete it. The same applies when someone loses access in the source, and to the new paths of pages under a page that was renamed or moved. The library's page shows the kind of each sync: **Full** or **Changes only**.
 
 A full sync also runs at once when you add a library, replace its token, or press **Sync now** on a library that shows **Limit reached**.
 

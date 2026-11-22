@@ -21,7 +21,7 @@ Per GB of extracted text per month:
 - Hourly libraries are billed as at least {{minHourlyMb}} MB and every-5-minutes libraries as at least {{minLiveMb}} MB.
 - A monthly spending limit ($50 to start) stops new indexing, not search or deletions, when the projected bill reaches it.
 - Cancel any time: the paid plan runs to the end of the period, then the free plan applies and nothing is deleted. If a payment fails, libraries keep syncing for 7 days, then pause until it goes through.
-- Every library gets one full sync a day. Hourly and every-5-minutes libraries pick up changes in between; deletions that a source does not report (all but GitHub, in part) leave search within a day.
+- Every library gets one full sync a day. Hourly and every-5-minutes libraries pick up changes in between; deletions that a source does not report (all but GitHub, in part) leave search within a day, as long as the library's syncs succeed. A library whose sync failed, is paused or is blocked (plan limits, payment) keeps its last index, searchable, until it syncs again or you delete it.
 - No seat pricing. Searches are not metered; fair-use rate limits apply.
 - 1 GB is 1,000,000,000 bytes of extracted source text kept in your libraries; 1 MB is 1,000,000 bytes.
 
