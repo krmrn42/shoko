@@ -149,19 +149,27 @@ describe("console email fallback", () => {
     text: "Open https://stillshoko.com/api/auth/verify-email?token=secret-token",
   };
 
-  it("never logs the recipient, body or link in production", async () => {
+  it("in production, web refuses to start without email, and sending without it fails silently for no one", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
-    const config = parseConfig({
+    const prod = {
       ...base,
       NODE_ENV: "production",
+      WEB_PUBLIC_URL: "https://stillshoko.com",
       EMBEDDING_PROVIDER: "voyage",
       VOYAGE_API_KEY: "pa-x",
       TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
-    });
-    await sendEmail(config, message);
+    };
+    expect(() => parseConfig(prod)).toThrow(/RESEND_API_KEY/);
+    // Should a configuration without email reach sendEmail anyway, it throws: nothing is
+    // pretended sent, and nothing of the message is logged.
+    const config = {
+      ...parseConfig({ ...prod, RESEND_API_KEY: "re_x" }),
+      email: null,
+      emailConsoleFallback: false,
+    };
+    await expect(sendEmail(config, message)).rejects.toThrow(/not configured/);
     const logged = JSON.stringify([...warn.mock.calls, ...info.mock.calls]);
-    expect(logged).toContain("email not sent");
     expect(logged).not.toContain("alice");
     expect(logged).not.toContain("secret-token");
   });

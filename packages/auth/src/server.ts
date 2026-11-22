@@ -11,14 +11,24 @@ import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
 import { and, eq, isNull } from "drizzle-orm";
+import {
+  EMAIL_API_METHODS,
+  EMAIL_PATHS,
+  createDelivery,
+  currentRequestState,
+  emailNotSent,
+  inEmailOutage,
+  withEmailState,
+} from "./email-delivery";
 import { CLIENT_IP_HEADER } from "./client-ip";
 import {
   MAX_ORGANIZATIONS_PER_USER,
   organizationsCreatedBy,
   signUpRefusal,
   underEmailLimit,
+  underResetLimit,
 } from "./limits";
-import { sendEmail, type EmailMessage } from "./email";
+import { canSendEmail, sendEmail, type EmailMessage } from "./email";
 import {
   JWT_KEY_GRACE_S,
   JWT_KEY_ROTATION_S,
@@ -28,6 +38,9 @@ import {
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
 import { revokeToken } from "./revocation";
 import { createTokenVerifier } from "./verify";
+
+/** A password-reset link works this long, and once (Better Auth consumes the token). */
+export const RESET_PASSWORD_TOKEN_TTL_S = 60 * 60;
 
 /** Drop a person's group memberships in an organization they no longer belong to. */
 async function removeFromAllGroups(
@@ -77,6 +90,8 @@ export function createAuth(options: CreateAuthOptions = {}) {
   });
   const authLogger = logger ?? createLogger("auth", config.logLevel);
   const send = options.sendEmail ?? ((message: EmailMessage) => sendEmail(config, message));
+  // Gap C: a failed send is logged without the address and answered with a retry message.
+  const deliver = createDelivery({ db, logger: authLogger, send });
 
   const auth = betterAuth({
     appName: "Shoko",
@@ -108,23 +123,47 @@ export function createAuth(options: CreateAuthOptions = {}) {
       autoSignIn: false,
       onExistingUserSignUp: async ({ user }) => {
         if (!(await underEmailLimit(db, user.email))) return;
-        await send({
+        await deliver("existing-account", {
           to: user.email,
           subject: "Someone tried to create a Shoko account with your email",
           text: `Someone tried to create a Shoko account with this email address, which already has one.\n\nIf it was you, sign in at ${webUrl}/sign-in. If you forgot your password, reset it from there.\nIf it was not you, you can ignore this email.`,
         });
       },
-      // D20: password reset needs email. Without Resend the endpoint is effectively off.
+      // Password reset (D20: needs email; off when email can be neither sent nor logged, which
+      // production configuration refuses anyway). The link goes straight to the web page with
+      // the token, which calls POST /reset-password; Better Auth's GET
+      // /reset-password/:token redirect is not used. The token is single-use and expires.
+      resetPasswordTokenExpiresIn: RESET_PASSWORD_TOKEN_TTL_S,
+      // Signs the account out everywhere (every session row is deleted in the same
+      // transaction as the new password). OAuth grants are not sessions and stay (MCP refresh
+      // tokens carry offline_access, so they outlive sessions), except below.
+      revokeSessionsOnPasswordReset: true,
       sendResetPassword:
-        config.email || options.sendEmail
-          ? async ({ user, url }) => {
-              await send({
+        options.sendEmail || canSendEmail(config)
+          ? async ({ user, token }) => {
+              const link = `${webUrl}/reset-password?token=${encodeURIComponent(token)}`;
+              await deliver("password-reset", {
                 to: user.email,
                 subject: "Reset your Shoko password",
-                text: `Reset your password: ${url}`,
+                text: `Open this link to choose a new password for Shoko:\n\n${link}\n\nThe link works for 1 hour, once. If you did not ask for it, ignore this email; your password stays as it is.`,
               });
             }
           : undefined,
+      // Opening the reset link proves control of the inbox, as the verification link does,
+      // so the address counts as verified. An account that was not verified may have been
+      // registered by someone else (a squatter); whatever OAuth clients it approved before
+      // the address was proven are disconnected, so the new owner inherits none of them.
+      onPasswordReset: async ({ user }) => {
+        if (!user.emailVerified) {
+          const disconnected = await disconnectOAuthClients(db, user.id);
+          const state = currentRequestState();
+          if (state && disconnected) state.agentsDisconnected = true;
+        }
+        await db
+          .update(schema.users)
+          .set({ emailVerified: true, updatedAt: new Date() })
+          .where(eq(schema.users.id, user.id));
+      },
     },
     emailVerification: {
       sendOnSignUp: true,
@@ -132,7 +171,7 @@ export function createAuth(options: CreateAuthOptions = {}) {
       autoSignInAfterVerification: true,
       expiresIn: 24 * 60 * 60,
       sendVerificationEmail: async ({ user, url }) => {
-        await send({
+        await deliver("verification", {
           to: user.email,
           subject: "Verify your email for Shoko",
           text: `Open this link to verify your email address and sign in to Shoko:\n\n${url}\n\nThe link works for 24 hours. If you did not create a Shoko account, ignore this email.`,
@@ -190,6 +229,9 @@ export function createAuth(options: CreateAuthOptions = {}) {
     },
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        // Gap C: while email is down, every email-sending request answers the same retry
+        // message before anything is looked up or created (see email-delivery.ts).
+        if (EMAIL_PATHS.has(ctx.path) && (await inEmailOutage(db))) throw emailNotSent();
         // RFC 7009 revocation for public MCP clients; see revocation.ts for why Better
         // Auth's own endpoint is not used.
         if (ctx.path === "/oauth2/revoke") {
@@ -247,8 +289,25 @@ export function createAuth(options: CreateAuthOptions = {}) {
             });
           }
         }
+        // Better Auth limits reset requests per client address (3 a minute, production
+        // only); this limits them per address, counted whether or not it has an account.
+        if (ctx.path === "/request-password-reset") {
+          const email = (ctx.body as { email?: unknown } | undefined)?.email;
+          if (typeof email === "string" && !(await underResetLimit(db, email))) {
+            throw new APIError("TOO_MANY_REQUESTS", {
+              code: "TOO_MANY_EMAILS",
+              message: "Too many requests for this address. Try again in an hour.",
+            });
+          }
+        }
       }),
       after: createAuthMiddleware(async (ctx) => {
+        // Gap C: Better Auth swallows most send failures and answers 200; answer the retry
+        // message instead. The same answer for every address (see email-delivery.ts).
+        if (EMAIL_PATHS.has(ctx.path) && currentRequestState()?.emailFailed) throw emailNotSent();
+        if (ctx.path === "/reset-password" && currentRequestState()?.agentsDisconnected) {
+          return ctx.json({ status: true, agentsDisconnected: true });
+        }
         // Better Auth's leave endpoint runs no organization hook, so a member who left
         // would keep their group rows and get them back if invited again.
         if (ctx.path === "/organization/leave") {
@@ -281,7 +340,7 @@ export function createAuth(options: CreateAuthOptions = {}) {
         cancelPendingInvitationsOnReInvite: true,
         sendInvitationEmail: async ({ email, id, organization: org, inviter }) => {
           const link = `${webUrl}/accept-invitation/${id}`;
-          await send({
+          await deliver("invitation", {
             to: email,
             subject: `Join ${org.name} on Shoko`,
             text: `${inviter.user.name} invited you to ${org.name} on Shoko.\n\nAccept: ${link}`,
@@ -361,7 +420,47 @@ export function createAuth(options: CreateAuthOptions = {}) {
     ],
   });
 
+  // Every request, and every server-side call of an email-sending endpoint, gets its own
+  // email state (email-delivery.ts). The router and auth.api reach the same endpoints by
+  // different wrappers, so both are covered.
+  const handler = auth.handler;
+  auth.handler = (request: Request) => withEmailState(() => handler(request));
+  const api = auth.api as unknown as Record<string, (...args: unknown[]) => unknown>;
+  for (const name of EMAIL_API_METHODS) {
+    const endpoint = api[name];
+    if (typeof endpoint !== "function") throw new Error(`Better Auth has no api.${name}`);
+    api[name] = Object.assign(
+      (...args: unknown[]) => withEmailState(() => endpoint(...args)),
+      endpoint,
+    );
+  }
+
   return auth;
+}
+
+/**
+ * Disconnect every OAuth client a user approved, as the Connect page does one at a time:
+ * the consent goes (the MCP verifier then refuses its access tokens) and its refresh tokens
+ * are revoked. Returns whether there was anything to disconnect.
+ */
+async function disconnectOAuthClients(db: Database, userId: string): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const consents = await tx
+      .delete(schema.oauthConsents)
+      .where(eq(schema.oauthConsents.userId, userId))
+      .returning({ id: schema.oauthConsents.id });
+    const tokens = await tx
+      .update(schema.oauthRefreshTokens)
+      .set({ revoked: new Date() })
+      .where(
+        and(
+          eq(schema.oauthRefreshTokens.userId, userId),
+          isNull(schema.oauthRefreshTokens.revoked),
+        ),
+      )
+      .returning({ id: schema.oauthRefreshTokens.id });
+    return consents.length + tokens.length > 0;
+  });
 }
 
 export type Auth = ReturnType<typeof createAuth>;

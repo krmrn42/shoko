@@ -25,6 +25,9 @@ export default async function SignInPage({
       }
     >
       <SignInForm next={next} />
+      <p className="text-sm">
+        <Link href="/forgot-password">Forgot password?</Link>
+      </p>
     </AuthFrame>
   );
 }

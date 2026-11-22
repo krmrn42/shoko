@@ -23,6 +23,24 @@ export async function underEmailLimit(db: Database, email: string): Promise<bool
   return allowed;
 }
 
+/** Password-reset requests for one address per hour, whether or not it has an account. */
+export const RESET_REQUESTS_PER_ADDRESS_PER_HOUR = 3;
+
+/**
+ * Takes one from the address's hourly reset budget; false when it is used up. Counted for
+ * every request, before Better Auth looks the address up, so the refusal says nothing about
+ * whether an account exists. A budget of its own, so sign-up notices sent to an address do
+ * not use up its owner's resets.
+ */
+export async function underResetLimit(db: Database, email: string): Promise<boolean> {
+  const { allowed } = await consumeCounter(db, {
+    key: `reset-email:${email.trim().toLowerCase()}`,
+    windowMs: HOUR,
+    max: RESET_REQUESTS_PER_ADDRESS_PER_HOUR,
+  });
+  return allowed;
+}
+
 /** Sign-ups from one client address per hour (L6 decides which address that is). */
 export const SIGNUPS_PER_IP_PER_HOUR = 5;
 /** Sign-ups from everyone together per hour: a brake on scripted account farms. */
