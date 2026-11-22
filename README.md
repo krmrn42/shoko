@@ -108,6 +108,16 @@ docker run -d --name shoko-worker "${ENV[@]}" -p 3102:8080 shoko-worker
 
 The images run with `NODE_ENV=production`, which refuses the fake embedder and requires `TOKEN_ENCRYPTION_KEY`. For a local smoke test add `-e EMBEDDING_PROVIDER=voyage -e VOYAGE_API_KEY=unused` (nothing calls Voyage yet).
 
+## Deploy
+
+Production runs on Cloud Run in the GCP project `stillshoko` with Neon Postgres. One command builds, pushes, migrates and applies Terraform for a git ref:
+
+```sh
+infra/deploy.sh <git-ref>         # infra/deploy.sh --plan checks for drift
+```
+
+URLs, secrets, rollback, logs, secret rotation and the custom-domain switch are in [`kb/infra.md`](kb/infra.md).
+
 ## Database
 
 ```sh

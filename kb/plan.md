@@ -14,7 +14,7 @@ Labels: ✅ Done, 🚧 In progress, ❌ Not started.
 | 3c | Dashboard: libraries, members, groups, agent identities, connect page | ✅ Done | PR #7, integrated. Server operations verified end to end; the UI itself was not clicked through in the integration run |
 | 3d | Marketing site, docs for humans and agents, legal pages | ✅ Done | PR #4; docs corrected to match the code in `build/integration`. Legal pages are drafts awaiting the owner |
 | 4 | Billing: plans, limits, usage metering, Stripe | 🚧 In progress | Free-tier limits, usage snapshots and spend ceiling enforced by the worker; Stripe checkout, portal and meter reporting not built |
-| 5 | Deploy: images, Cloud Run services, tasks, scheduler, secrets | 🚧 In progress | Three images build from `build/integration`; `build/deploy` not merged yet. Set `VOYAGE_REQUESTS_PER_MINUTE` / `VOYAGE_TOKENS_PER_MINUTE` while the Voyage account is capped |
+| 5 | Deploy: images, Cloud Run services, tasks, scheduler, secrets | 🚧 In progress | 2026-11-22: the foundation is live on run.app URLs (Neon, secrets, migrate job, `infra/deploy.sh`; see `infra.md`). `build/integration` and `build/deploy` are merged on `build/release`; the full product is not deployed yet. Not done: custom domain (owner DNS + verification), GitHub deploy workflow never run |
 | 6 | Verification: end-to-end test, security review, real MCP client connect | 🚧 In progress | Local end-to-end run done (`scripts/e2e-local.sh`, fake and Voyage passes). Security review, a real MCP client against a deployed URL, and an end-to-end run on the deployment are not done |
 | 7 | Domain, email, launch listings | ❌ Not started | Needs owner actions |
 
