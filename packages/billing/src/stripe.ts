@@ -17,7 +17,18 @@ export const STRIPE_API_VERSION = Stripe.API_VERSION;
 export const STRIPE_IDS = {
   /** Custom product id: Stripe allows choosing it, which makes setup idempotent. */
   productId: "shoko_index",
-  priceLookupKey: "shoko_weighted_gb_days_v1",
+  /** The monthly minimum's own product, so invoices name it plainly (N7). */
+  minimumProductId: "shoko_minimum",
+  /**
+   * The metered usage price (STRIPE_PRICE_ID): the first 30 weighted GB-days at $0 (the
+   * minimum pays for them), then $5/30 each, in arrears. v1 carried the $5 minimum as a
+   * flat first tier, billed after the month; it is archived by the setup script (N7).
+   */
+  priceLookupKey: "shoko_weighted_gb_days_v2",
+  /** The v1 usage price, archived by setup; existing subscriptions keep it. */
+  legacyPriceLookupKey: "shoko_weighted_gb_days_v1",
+  /** The $5 monthly minimum: licensed, billed in advance, so Checkout charges it at once (N7). */
+  minimumPriceLookupKey: "shoko_minimum_monthly_v1",
   defaultMeterEventName: "shoko_gb_days",
   /** Metadata marker on the portal configuration and webhook endpoint. */
   metadataKey: "shoko",
@@ -93,6 +104,7 @@ export function createBillingGateway(settings: StripeSettings, client?: Stripe):
 
     async createCheckoutSession({ customerId, organizationId, successUrl, cancelUrl }) {
       if (!settings.priceId) throw new Error("STRIPE_PRICE_ID is not set");
+      const { minimumPriceId, usagePriceId } = await checkoutPrices(stripe, settings.priceId);
       const tax = settings.automaticTax;
       const session = await stripe.checkout.sessions.create({
         mode: "subscription",
@@ -100,7 +112,9 @@ export function createBillingGateway(settings: StripeSettings, client?: Stripe):
         // refuses `payment_method_types` on this version. Keep only card there (owner action).
         customer: customerId,
         client_reference_id: organizationId,
-        line_items: [{ price: settings.priceId }],
+        // N7: the $5 minimum is licensed and billed in advance, so Checkout charges it at
+        // once; usage is metered and billed after each period, its first 30 GB-days at $0.
+        line_items: [{ price: minimumPriceId, quantity: 1 }, { price: usagePriceId }],
         metadata: { organization_id: organizationId },
         subscription_data: { metadata: { organization_id: organizationId } },
         success_url: successUrl,
@@ -162,6 +176,36 @@ export function createBillingGateway(settings: StripeSettings, client?: Stripe):
       };
     },
   };
+}
+
+/**
+ * The two prices a Checkout subscribes to, found by their lookup keys (setup.ts moves a
+ * key when a definition changes). STRIPE_PRICE_ID must be the current usage price: a
+ * deployment still configured with the v1 price (which carried the $5 minimum itself)
+ * would charge the minimum twice, so Checkout refuses instead.
+ */
+export async function checkoutPrices(
+  stripe: Stripe,
+  configuredUsagePriceId: string,
+): Promise<{ minimumPriceId: string; usagePriceId: string }> {
+  const { data } = await stripe.prices.list({
+    lookup_keys: [STRIPE_IDS.minimumPriceLookupKey, STRIPE_IDS.priceLookupKey],
+    active: true,
+    limit: 10,
+  });
+  const minimum = data.find((p) => p.lookup_key === STRIPE_IDS.minimumPriceLookupKey);
+  const usage = data.find((p) => p.lookup_key === STRIPE_IDS.priceLookupKey);
+  if (!minimum || !usage) {
+    throw new Error(
+      `Stripe has no active price with lookup key ${!minimum ? STRIPE_IDS.minimumPriceLookupKey : STRIPE_IDS.priceLookupKey}. Run pnpm stripe:setup.`,
+    );
+  }
+  if (usage.id !== configuredUsagePriceId) {
+    throw new Error(
+      `STRIPE_PRICE_ID is not the current usage price (lookup key ${STRIPE_IDS.priceLookupKey}). Set it to the id pnpm stripe:setup prints.`,
+    );
+  }
+  return { minimumPriceId: minimum.id, usagePriceId: usage.id };
 }
 
 /** Sends daily usage to the Billing Meter (report.ts decides what and when). */

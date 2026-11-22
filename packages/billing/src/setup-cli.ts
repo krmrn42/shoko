@@ -50,7 +50,7 @@ console.log(`  STRIPE_PRICE_ID=${result.priceId}`);
 console.log(`  STRIPE_METER_EVENT_NAME=${meterEventName}`);
 console.log(`  STRIPE_PORTAL_CONFIGURATION_ID=${result.portalConfigurationId}`);
 console.log(
-  `\nFor reference: product ${result.productId}, meter ${result.meterId}` +
+  `\nFor reference: products ${result.productId} and ${result.minimumProductId}, meter ${result.meterId}, minimum price ${result.minimumPriceId} (Checkout finds it by lookup key ${STRIPE_IDS.minimumPriceLookupKey})` +
     (result.webhookEndpointId ? `, webhook endpoint ${result.webhookEndpointId}` : "") +
     ".",
 );

@@ -33,7 +33,7 @@ Shoko measures each library's size every 5 minutes, and each day counts that lib
 
 So 1 GB with daily sync costs ${{rateDaily}} for a 30-day month. Billing months follow the day you upgraded and run 28 to 31 days, so the same GB is $5.17 in a 31-day month, and the ${{minimum}} minimum applies in a short one. Adding or removing a library changes the bill only for the days affected.
 
-You are billed monthly, after the month, by card. The invoice shows the minimum and the usage above it. **Billing** in the dashboard shows the month so far, by library, and the projected total.
+You pay by card. The ${{minimum}} minimum is charged when you upgrade and at the start of each month after that. Usage above what it includes is billed after the month, on the same invoice as the next month's minimum, so the minimum is never charged twice. **Billing** in the dashboard shows the month so far, by library, and the projected total.
 
 ## Spending limit
 

@@ -27,7 +27,10 @@ export const PRICE_CENTS_PER_GB_MONTH: Record<SyncFrequency, number> = {
  */
 export const BILLING_DAYS_PER_MONTH = 30;
 
-/** D5: $5 monthly minimum on paid plans. It covers the first 30 weighted GB-days. */
+/**
+ * D5: $5 monthly minimum on paid plans, charged at the start of each period (N7). It
+ * covers the first 30 weighted GB-days.
+ */
 export const PAID_MINIMUM_CENTS = 500;
 
 /** A new paid organization's monthly spending limit; the owner can change it. */
