@@ -8,6 +8,7 @@
  * every member, and a grant of the library to that group. Idempotent.
  */
 import { and, eq } from "drizzle-orm";
+import { loadLocalEnvFiles } from "@shoko/config";
 import { createDb } from "./client";
 import {
   groupMembers,
@@ -18,6 +19,7 @@ import {
   organizations,
 } from "./schema/index";
 
+loadLocalEnvFiles();
 const url = process.env.DATABASE_URL;
 if (!url) {
   console.error("DATABASE_URL is not set");

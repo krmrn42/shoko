@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { loadLocalEnvFiles } from "@shoko/config";
 import { createDb } from "./client";
 
 export const migrationsFolder = fileURLToPath(new URL("../migrations", import.meta.url));
@@ -15,6 +16,7 @@ export async function runMigrations(url: string): Promise<void> {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  loadLocalEnvFiles();
   const url = process.env.DATABASE_URL;
   if (!url) {
     console.error("DATABASE_URL is not set");

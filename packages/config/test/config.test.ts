@@ -1,0 +1,116 @@
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { ConfigError, loadLocalEnvFiles, parseConfig } from "../src/index";
+
+const base = {
+  DATABASE_URL: "postgres://u:p@localhost:5432/db",
+  BETTER_AUTH_SECRET: "x".repeat(40),
+  WORKER_SHARED_SECRET: "y".repeat(20),
+};
+
+describe("parseConfig", () => {
+  it("applies defaults and leaves optional integrations off", () => {
+    const c = parseConfig(base);
+    expect(c.web.publicUrl).toBe("http://localhost:3100");
+    expect(c.mcp.resource).toBe("http://localhost:3101/mcp");
+    expect(c.auth.issuer).toBe("http://localhost:3100");
+    expect(c.embedding.provider).toBe("fake");
+    expect(c.email).toBeNull();
+    expect(c.stripe).toBeNull();
+    expect(c.turbopuffer).toBeNull();
+    expect(c.cloudTasks).toBeNull();
+    expect(c.auth.apiKeyPepper).toHaveLength(44);
+  });
+
+  it("strips trailing slashes from public URLs and builds the resource from the MCP URL", () => {
+    const c = parseConfig({
+      ...base,
+      MCP_PUBLIC_URL: "https://mcp.stillshoko.com/",
+      WEB_PUBLIC_URL: "https://stillshoko.com/",
+    });
+    expect(c.mcp.resource).toBe("https://mcp.stillshoko.com/mcp");
+    expect(c.auth.issuer).toBe("https://stillshoko.com");
+  });
+
+  it("reports every missing required value in one error", () => {
+    try {
+      parseConfig({});
+      expect.unreachable();
+    } catch (e) {
+      expect(e).toBeInstanceOf(ConfigError);
+      const msg = (e as ConfigError).message;
+      expect(msg).toContain("DATABASE_URL");
+      expect(msg).toContain("BETTER_AUTH_SECRET");
+    }
+  });
+
+  it("accepts the owner's alias names, canonical names win", () => {
+    const c = parseConfig({
+      ...base,
+      STRIPE_SK: "sk_alias",
+      STRIPE_PK: "pk_alias",
+      VOYAGEAI_API_KEY: "va",
+      EMBEDDING_PROVIDER: "voyage",
+    });
+    expect(c.stripe?.secretKey).toBe("sk_alias");
+    expect(c.stripe?.publishableKey).toBe("pk_alias");
+    expect(c.embedding).toMatchObject({ provider: "voyage", apiKey: "va" });
+    expect(
+      parseConfig({ ...base, STRIPE_SECRET_KEY: "sk_canonical", STRIPE_SK: "sk_alias" }).stripe
+        ?.secretKey,
+    ).toBe("sk_canonical");
+  });
+
+  it("refuses fake embeddings and a missing encryption key in production", () => {
+    expect(() => parseConfig({ ...base, NODE_ENV: "production" })).toThrow(
+      /EMBEDDING_PROVIDER.*\n.*TOKEN_ENCRYPTION_KEY|TOKEN_ENCRYPTION_KEY/s,
+    );
+  });
+
+  it("needs all Cloud Tasks settings together, and then no shared secret", () => {
+    expect(() => parseConfig({ ...base, TASKS_QUEUE: "q" })).toThrow(/TASKS_QUEUE/);
+    const { WORKER_SHARED_SECRET: _omit, ...noSecret } = base;
+    const c = parseConfig({
+      ...noSecret,
+      GCP_PROJECT_ID: "p",
+      TASKS_QUEUE: "q",
+      TASKS_INVOKER_SA: "sa@p.iam.gserviceaccount.com",
+    });
+    expect(c.cloudTasks).toEqual({
+      project: "p",
+      location: "us-central1",
+      queue: "q",
+      serviceAccount: "sa@p.iam.gserviceaccount.com",
+    });
+    expect(c.worker.sharedSecret).toBeNull();
+  });
+
+  it("validates the token encryption key length", () => {
+    expect(() =>
+      parseConfig({ ...base, TOKEN_ENCRYPTION_KEY: Buffer.alloc(16).toString("base64") }),
+    ).toThrow(/32 bytes/);
+    const key = Buffer.alloc(32, 7).toString("base64");
+    expect(parseConfig({ ...base, TOKEN_ENCRYPTION_KEY: key }).tokenEncryption?.key.length).toBe(
+      32,
+    );
+  });
+});
+
+describe("loadLocalEnvFiles", () => {
+  it("precedence: existing env > .env.local > .env; blanks in .env.local mask .env", () => {
+    const root = mkdtempSync(join(tmpdir(), "shoko-env-"));
+    writeFileSync(join(root, "pnpm-workspace.yaml"), "packages: []\n");
+    writeFileSync(join(root, ".env"), "A=from-env\nB=from-env\nC=from-env\nMASKED=secret\n");
+    writeFileSync(join(root, ".env.local"), "B=from-local\nC=from-local\nMASKED=\n");
+    mkdirSync(join(root, "apps", "x"), { recursive: true });
+
+    const target: Record<string, string | undefined> = { C: "from-process" };
+    const used = loadLocalEnvFiles(join(root, "apps", "x"), target);
+
+    expect(used.map((f) => f.slice(root.length))).toEqual(["/.env.local", "/.env"]);
+    expect(target).toMatchObject({ A: "from-env", B: "from-local", C: "from-process", MASKED: "" });
+    expect(parseConfig({ ...base, RESEND_API_KEY: target.MASKED }).email).toBeNull();
+  });
+});

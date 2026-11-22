@@ -16,6 +16,8 @@ import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-
 export interface CreateAuthOptions {
   config?: Config;
   db?: Database;
+  /** Add Better Auth's Next.js cookie plugin (server actions). Off for non-Next hosts and tests. */
+  nextjs?: boolean;
 }
 
 /**
@@ -23,7 +25,11 @@ export interface CreateAuthOptions {
  * OAuth 2.1 authorization server for MCP clients. apps/mcp does NOT construct this; it
  * verifies tokens with `@shoko/auth/verify` straight from the database.
  */
-export function createAuth({ config = getConfig(), db = getDb() }: CreateAuthOptions = {}) {
+export function createAuth({
+  config = getConfig(),
+  db = getDb(),
+  nextjs = true,
+}: CreateAuthOptions = {}) {
   const webUrl = config.web.publicUrl;
 
   const auth = betterAuth({
@@ -176,7 +182,7 @@ export function createAuth({ config = getConfig(), db = getDb() }: CreateAuthOpt
         fetchClientMetadataResource,
         metadataProfile: "mcp-2026-07-28",
       }),
-      nextCookies(),
+      ...(nextjs ? [nextCookies()] : []),
     ],
   });
 

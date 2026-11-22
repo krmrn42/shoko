@@ -1,4 +1,7 @@
 import { defineConfig } from "drizzle-kit";
+import { loadLocalEnvFiles } from "@shoko/config";
+
+loadLocalEnvFiles();
 
 export default defineConfig({
   dialect: "postgresql",

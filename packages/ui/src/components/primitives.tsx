@@ -1,0 +1,343 @@
+import {
+  forwardRef,
+  type ButtonHTMLAttributes,
+  type HTMLAttributes,
+  type InputHTMLAttributes,
+  type LabelHTMLAttributes,
+  type ReactNode,
+  type SelectHTMLAttributes,
+  type TableHTMLAttributes,
+  type TdHTMLAttributes,
+  type TextareaHTMLAttributes,
+  type ThHTMLAttributes,
+} from "react";
+
+/** Join class names, skipping falsy values. */
+export function cn(...parts: Array<string | false | null | undefined>): string {
+  return parts.filter(Boolean).join(" ");
+}
+
+// ---------------------------------------------------------------------------
+// Button
+// ---------------------------------------------------------------------------
+
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
+export type ButtonSize = "sm" | "md";
+
+const buttonBase =
+  "inline-flex items-center justify-center gap-2 border font-medium whitespace-nowrap select-none " +
+  "transition-colors duration-100 disabled:cursor-not-allowed disabled:border-dashed disabled:opacity-60";
+
+const buttonVariants: Record<ButtonVariant, string> = {
+  // Solid fg: the one primary action on a screen.
+  primary: "border-fg bg-fg text-bg hover:bg-bg hover:text-fg",
+  secondary: "border-line bg-bg text-fg hover:bg-fg hover:text-bg",
+  ghost: "border-transparent bg-transparent text-fg underline-offset-4 hover:underline",
+  // Destructive: heavier border and an uppercase label, inverts on hover. No red.
+  danger: "border-2 border-fg bg-bg text-fg uppercase tracking-wide hover:bg-fg hover:text-bg",
+};
+
+const buttonSizes: Record<ButtonSize, string> = {
+  sm: "h-8 px-3 text-sm",
+  md: "h-10 px-4 text-sm",
+};
+
+export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: ButtonVariant;
+  size?: ButtonSize;
+}
+
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
+  { variant = "secondary", size = "md", className, type = "button", ...props },
+  ref,
+) {
+  return (
+    <button
+      ref={ref}
+      type={type}
+      className={cn(buttonBase, buttonVariants[variant], buttonSizes[size], className)}
+      {...props}
+    />
+  );
+});
+
+/** Class names for links that should look like buttons (`<Link className={buttonClass()}>`). */
+export function buttonClass(variant: ButtonVariant = "secondary", size: ButtonSize = "md") {
+  return cn(buttonBase, buttonVariants[variant], buttonSizes[size], "no-underline");
+}
+
+// ---------------------------------------------------------------------------
+// Form controls
+// ---------------------------------------------------------------------------
+
+const controlBase =
+  "block w-full border border-line bg-bg px-3 text-fg placeholder:text-muted " +
+  "aria-[invalid=true]:border-2 disabled:cursor-not-allowed disabled:border-dashed disabled:opacity-60";
+
+export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(
+  function Input({ className, ...props }, ref) {
+    return <input ref={ref} className={cn(controlBase, "h-10 text-sm", className)} {...props} />;
+  },
+);
+
+export const Textarea = forwardRef<
+  HTMLTextAreaElement,
+  TextareaHTMLAttributes<HTMLTextAreaElement>
+>(function Textarea({ className, rows = 4, ...props }, ref) {
+  return (
+    <textarea
+      ref={ref}
+      rows={rows}
+      className={cn(controlBase, "py-2 text-sm", className)}
+      {...props}
+    />
+  );
+});
+
+export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(
+  function Select({ className, children, ...props }, ref) {
+    return (
+      <div className="relative">
+        <select
+          ref={ref}
+          className={cn(controlBase, "h-10 appearance-none pr-9 text-sm", className)}
+          {...props}
+        >
+          {children}
+        </select>
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 12 12"
+          className="pointer-events-none absolute top-1/2 right-3 size-3 -translate-y-1/2"
+        >
+          <path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+      </div>
+    );
+  },
+);
+
+export const Checkbox = forwardRef<
+  HTMLInputElement,
+  Omit<InputHTMLAttributes<HTMLInputElement>, "type">
+>(function Checkbox({ className, ...props }, ref) {
+  return (
+    <span className={cn("relative inline-flex size-4 shrink-0 align-middle", className)}>
+      <input
+        ref={ref}
+        type="checkbox"
+        className="peer size-4 appearance-none border border-line bg-bg checked:bg-fg disabled:border-dashed disabled:opacity-60"
+        {...props}
+      />
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 16 16"
+        className="pointer-events-none absolute inset-0 hidden text-bg peer-checked:block"
+      >
+        <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2" />
+      </svg>
+    </span>
+  );
+});
+
+export function Label({ className, ...props }: LabelHTMLAttributes<HTMLLabelElement>) {
+  return <label className={cn("block text-sm font-medium", className)} {...props} />;
+}
+
+export interface FieldProps {
+  label: ReactNode;
+  htmlFor: string;
+  hint?: ReactNode;
+  /** An error message. Rendered in bold with an "Error:" prefix; never colour alone. */
+  error?: ReactNode;
+  children: ReactNode;
+}
+
+/** Label + control + hint + error, wired with ids for screen readers. */
+export function Field({ label, htmlFor, hint, error, children }: FieldProps) {
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={htmlFor}>{label}</Label>
+      {children}
+      {hint && !error ? (
+        <p id={`${htmlFor}-hint`} className="text-xs text-muted">
+          {hint}
+        </p>
+      ) : null}
+      {error ? (
+        <p id={`${htmlFor}-error`} role="alert" className="text-xs font-semibold">
+          Error: {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Surfaces
+// ---------------------------------------------------------------------------
+
+export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+  return <div className={cn("border border-line bg-bg p-6", className)} {...props} />;
+}
+
+export function CardTitle({ className, ...props }: HTMLAttributes<HTMLHeadingElement>) {
+  return <h2 className={cn("text-lg font-semibold", className)} {...props} />;
+}
+
+export type BadgeVariant = "outline" | "solid" | "muted";
+
+/**
+ * Small status label. `solid` (inverted) for the state that needs attention, `outline`
+ * for normal, `muted` (dashed) for inactive. Always pair with a word, not a dot.
+ */
+export function Badge({
+  variant = "outline",
+  className,
+  ...props
+}: HTMLAttributes<HTMLSpanElement> & { variant?: BadgeVariant }) {
+  const styles: Record<BadgeVariant, string> = {
+    outline: "border border-line",
+    solid: "border border-fg bg-fg text-bg",
+    muted: "border border-dashed border-line text-muted",
+  };
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center px-1.5 py-px font-mono text-xs uppercase",
+        styles[variant],
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Table
+// ---------------------------------------------------------------------------
+
+export function Table({ className, ...props }: TableHTMLAttributes<HTMLTableElement>) {
+  return (
+    <div className="w-full overflow-x-auto border border-line">
+      <table className={cn("w-full border-collapse text-left text-sm", className)} {...props} />
+    </div>
+  );
+}
+
+export function THead(props: HTMLAttributes<HTMLTableSectionElement>) {
+  return <thead {...props} />;
+}
+
+export function TBody(props: HTMLAttributes<HTMLTableSectionElement>) {
+  return <tbody {...props} />;
+}
+
+export function Tr({ className, ...props }: HTMLAttributes<HTMLTableRowElement>) {
+  return <tr className={cn("border-b border-line last:border-b-0", className)} {...props} />;
+}
+
+export function Th({ className, ...props }: ThHTMLAttributes<HTMLTableCellElement>) {
+  return (
+    <th
+      scope="col"
+      className={cn(
+        "border-b border-line px-4 py-2 text-xs font-medium tracking-wide text-muted uppercase",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export function Td({ className, ...props }: TdHTMLAttributes<HTMLTableCellElement>) {
+  return <td className={cn("px-4 py-3 align-top", className)} {...props} />;
+}
+
+// ---------------------------------------------------------------------------
+// Notices and empty states
+// ---------------------------------------------------------------------------
+
+export type NoticeTone = "info" | "success" | "error";
+
+const noticeLabel: Record<NoticeTone, string> = { info: "Note", success: "Done", error: "Error" };
+
+/**
+ * Inline notice. Tone is carried by words and weight: errors get a 2px border, bold
+ * text and `role="alert"`; info and success are 1px with a plain label.
+ */
+export function Notice({
+  tone = "info",
+  title,
+  children,
+  className,
+}: {
+  tone?: NoticeTone;
+  title?: ReactNode;
+  children?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div
+      role={tone === "error" ? "alert" : "status"}
+      className={cn(
+        "border-line px-4 py-3 text-sm",
+        tone === "error" ? "border-2" : "border",
+        className,
+      )}
+    >
+      <p className={cn(tone === "error" ? "font-semibold" : "font-medium")}>
+        <span className="font-mono text-xs uppercase">{noticeLabel[tone]}:</span> {title}
+      </p>
+      {children ? <div className="mt-1 text-muted">{children}</div> : null}
+    </div>
+  );
+}
+
+export function EmptyState({
+  title,
+  description,
+  action,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-start gap-3 border border-dashed border-line px-8 py-12">
+      <h3 className="text-lg font-semibold">{title}</h3>
+      {description ? <p className="max-w-prose text-sm text-muted">{description}</p> : null}
+      {action ? <div className="pt-2">{action}</div> : null}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Page pieces
+// ---------------------------------------------------------------------------
+
+export function PageHeader({
+  title,
+  description,
+  actions,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <header className="mb-10 flex flex-wrap items-end justify-between gap-4 border-b border-line pb-6">
+      <div className="space-y-2">
+        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+        {description ? <p className="max-w-prose text-sm text-muted">{description}</p> : null}
+      </div>
+      {actions ? <div className="flex gap-2">{actions}</div> : null}
+    </header>
+  );
+}
+
+export function Wordmark({ className }: { className?: string }) {
+  return (
+    <span className={cn("font-mono text-base font-medium tracking-tight", className)}>shoko</span>
+  );
+}

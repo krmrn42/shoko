@@ -1,0 +1,18 @@
+{
+  "name": "@shoko/mcp-tools",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "@shoko/access": "workspace:*",
+    "@shoko/db": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

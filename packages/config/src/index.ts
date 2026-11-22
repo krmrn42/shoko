@@ -1,4 +1,8 @@
+import { hkdfSync } from "node:crypto";
 import { z } from "zod";
+import { loadLocalEnvFiles } from "./env-files";
+
+export { loadLocalEnvFiles, ENV_FILES } from "./env-files";
 
 /**
  * Typed environment configuration shared by web, mcp and worker.
@@ -50,15 +54,16 @@ const envSchema = z
       emptyToUndefined,
       z.string().min(32, "must be at least 32 characters (openssl rand -base64 32)"),
     ),
-    /** Pepper for HMAC-hashing `shk_` API keys. Changing it invalidates every key. */
-    API_KEY_PEPPER: z.preprocess(emptyToUndefined, z.string().min(32)),
+    /**
+     * Pepper for HMAC-hashing `shk_` API keys. Optional: when unset it is derived from
+     * BETTER_AUTH_SECRET (HKDF), so rotating that secret then invalidates every key.
+     */
+    API_KEY_PEPPER: z.preprocess(emptyToUndefined, z.string().min(32).optional()),
     /** Extra origins allowed to call POST /mcp from a browser (comma-separated). */
     MCP_ALLOWED_ORIGINS: optionalString,
 
     TURBOPUFFER_API_KEY: optionalString,
     TURBOPUFFER_REGION: z.preprocess(emptyToUndefined, z.string().default("gcp-us-central1")),
-    /** Namespace prefix so dev, CI and prod never share namespaces in one account. */
-    TURBOPUFFER_NAMESPACE_PREFIX: z.preprocess(emptyToUndefined, z.string().default("dev")),
 
     EMBEDDING_PROVIDER: z.preprocess(emptyToUndefined, z.enum(embeddingProviders).default("fake")),
     VOYAGE_API_KEY: optionalString,
@@ -75,11 +80,12 @@ const envSchema = z
     /** Local dev and CI: web calls the worker with this bearer secret instead of Cloud Tasks. */
     WORKER_SHARED_SECRET: z.preprocess(emptyToUndefined, z.string().min(16).optional()),
 
-    CLOUD_TASKS_PROJECT: optionalString,
-    CLOUD_TASKS_LOCATION: z.preprocess(emptyToUndefined, z.string().default("us-central1")),
-    CLOUD_TASKS_QUEUE: optionalString,
+    /** The GCP project (Cloud Tasks; Vertex embeddings when VERTEX_PROJECT is unset). */
+    GCP_PROJECT_ID: optionalString,
+    TASKS_LOCATION: z.preprocess(emptyToUndefined, z.string().default("us-central1")),
+    TASKS_QUEUE: optionalString,
     /** Service account whose OIDC token Cloud Tasks attaches when calling the worker. */
-    CLOUD_TASKS_SERVICE_ACCOUNT: optionalString,
+    TASKS_INVOKER_SA: optionalString,
     /** Expected OIDC audience on worker requests (defaults to WORKER_URL). */
     WORKER_OIDC_AUDIENCE: optionalUrl,
 
@@ -87,6 +93,7 @@ const envSchema = z
     EMAIL_FROM: z.preprocess(emptyToUndefined, z.string().default("Shoko <hello@stillshoko.com>")),
 
     STRIPE_SECRET_KEY: optionalString,
+    STRIPE_PUBLISHABLE_KEY: optionalString,
     STRIPE_WEBHOOK_SECRET: optionalString,
     STRIPE_PRICE_ID: optionalString,
     STRIPE_METER_EVENT_NAME: z.preprocess(emptyToUndefined, z.string().default("shoko_gb_days")),
@@ -125,16 +132,15 @@ const envSchema = z
         });
       }
     }
-    const tasks = [env.CLOUD_TASKS_PROJECT, env.CLOUD_TASKS_QUEUE, env.CLOUD_TASKS_SERVICE_ACCOUNT];
-    if (tasks.some(Boolean) && !tasks.every(Boolean)) {
+    const tasks = [env.TASKS_QUEUE, env.TASKS_INVOKER_SA];
+    if (tasks.some(Boolean) && !(tasks.every(Boolean) && env.GCP_PROJECT_ID)) {
       ctx.addIssue({
         code: "custom",
-        path: ["CLOUD_TASKS_PROJECT"],
-        message:
-          "set CLOUD_TASKS_PROJECT, CLOUD_TASKS_QUEUE and CLOUD_TASKS_SERVICE_ACCOUNT together, or none",
+        path: ["TASKS_QUEUE"],
+        message: "Cloud Tasks needs GCP_PROJECT_ID, TASKS_QUEUE and TASKS_INVOKER_SA together",
       });
     }
-    if (!tasks.every(Boolean) && !env.WORKER_SHARED_SECRET) {
+    if (!(tasks.every(Boolean) && env.GCP_PROJECT_ID) && !env.WORKER_SHARED_SECRET) {
       ctx.addIssue({
         code: "custom",
         path: ["WORKER_SHARED_SECRET"],
@@ -163,7 +169,7 @@ export interface Config {
     issuer: string;
     apiKeyPepper: string;
   };
-  turbopuffer: { apiKey: string; region: string; namespacePrefix: string } | null;
+  turbopuffer: { apiKey: string; region: string } | null;
   embedding:
     | { provider: "voyage"; apiKey: string; model: string; dimensions: number }
     | { provider: "vertex"; project: string; location: string; model: string; dimensions: number }
@@ -179,6 +185,7 @@ export interface Config {
   emailFrom: string;
   stripe: {
     secretKey: string;
+    publishableKey: string | null;
     webhookSecret: string | null;
     priceId: string | null;
     meterEventName: string;
@@ -193,8 +200,38 @@ export class ConfigError extends Error {
   }
 }
 
+/**
+ * Accepted alternative names, mapped to the canonical name. An alias is used only when the
+ * canonical variable is unset or empty. (The owner's key file uses these spellings.)
+ */
+export const ENV_ALIASES: Record<string, string[]> = {
+  VOYAGE_API_KEY: ["VOYAGEAI_API_KEY"],
+  STRIPE_SECRET_KEY: ["STRIPE_SK"],
+  STRIPE_PUBLISHABLE_KEY: ["STRIPE_PK"],
+  VERTEX_PROJECT: ["GCP_PROJECT_ID"],
+};
+
+function applyAliases(
+  source: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  const out = { ...source };
+  for (const [canonical, aliases] of Object.entries(ENV_ALIASES)) {
+    if (out[canonical]?.trim()) continue;
+    const alias = aliases.find((a) => out[a]?.trim());
+    if (alias) out[canonical] = out[alias];
+  }
+  return out;
+}
+
+/** HKDF-derived pepper, used when API_KEY_PEPPER is not set. */
+function derivePepper(secret: string): string {
+  return Buffer.from(hkdfSync("sha256", secret, "shoko", "shoko-api-key-pepper-v1", 32)).toString(
+    "base64",
+  );
+}
+
 export function parseConfig(source: Record<string, string | undefined>): Config {
-  const parsed = envSchema.safeParse(source);
+  const parsed = envSchema.safeParse(applyAliases(source));
   if (!parsed.success) {
     throw new ConfigError(
       parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`),
@@ -239,13 +276,12 @@ export function parseConfig(source: Record<string, string | undefined>): Config 
     auth: {
       secret: e.BETTER_AUTH_SECRET,
       issuer: e.WEB_PUBLIC_URL,
-      apiKeyPepper: e.API_KEY_PEPPER,
+      apiKeyPepper: e.API_KEY_PEPPER ?? derivePepper(e.BETTER_AUTH_SECRET),
     },
     turbopuffer: e.TURBOPUFFER_API_KEY
       ? {
           apiKey: e.TURBOPUFFER_API_KEY,
           region: e.TURBOPUFFER_REGION,
-          namespacePrefix: e.TURBOPUFFER_NAMESPACE_PREFIX,
         }
       : null,
     embedding,
@@ -258,12 +294,12 @@ export function parseConfig(source: Record<string, string | undefined>): Config 
       oidcAudience: e.WORKER_OIDC_AUDIENCE ?? e.WORKER_URL,
     },
     cloudTasks:
-      e.CLOUD_TASKS_PROJECT && e.CLOUD_TASKS_QUEUE && e.CLOUD_TASKS_SERVICE_ACCOUNT
+      e.GCP_PROJECT_ID && e.TASKS_QUEUE && e.TASKS_INVOKER_SA
         ? {
-            project: e.CLOUD_TASKS_PROJECT,
-            location: e.CLOUD_TASKS_LOCATION,
-            queue: e.CLOUD_TASKS_QUEUE,
-            serviceAccount: e.CLOUD_TASKS_SERVICE_ACCOUNT,
+            project: e.GCP_PROJECT_ID,
+            location: e.TASKS_LOCATION,
+            queue: e.TASKS_QUEUE,
+            serviceAccount: e.TASKS_INVOKER_SA,
           }
         : null,
     email: e.RESEND_API_KEY ? { resendApiKey: e.RESEND_API_KEY, from: e.EMAIL_FROM } : null,
@@ -271,6 +307,7 @@ export function parseConfig(source: Record<string, string | undefined>): Config 
     stripe: e.STRIPE_SECRET_KEY
       ? {
           secretKey: e.STRIPE_SECRET_KEY,
+          publishableKey: e.STRIPE_PUBLISHABLE_KEY ?? null,
           webhookSecret: e.STRIPE_WEBHOOK_SECRET ?? null,
           priceId: e.STRIPE_PRICE_ID ?? null,
           meterEventName: e.STRIPE_METER_EVENT_NAME,
@@ -283,11 +320,13 @@ export function parseConfig(source: Record<string, string | undefined>): Config 
 let cached: Config | undefined;
 
 /**
- * Lazily parse `process.env` once per process. Call it inside request handlers or
+ * Lazily parse `process.env` once per process (after loading `.env.local`, then `.env`,
+ * from the repo root when present; see env-files.ts). Call it inside request handlers or
  * factories, never at module top level, so `next build` and Docker builds do not need
  * runtime secrets.
  */
 export function getConfig(): Config {
+  if (!cached) loadLocalEnvFiles();
   cached ??= parseConfig(process.env);
   return cached;
 }
