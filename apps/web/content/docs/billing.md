@@ -64,7 +64,7 @@ Prices exclude taxes where taxes apply.
 
 ## Delete
 
-You can delete a library at any time. The owner deletes an organization in **Settings**, and you delete your account there too; access ends at once and the indexes are gone within minutes. See [Sync and limits](/docs/sync-and-limits#deleting-an-organization-or-your-account).
+You can delete a library at any time. The owner deletes an organization in **Settings**, and you delete your account there too; access ends at once and the indexes are gone within minutes. Deleting an organization on the paid plan (directly, or with your account) first cancels its paid plan with Stripe: usage up to that moment goes on a final invoice, and the minimum already paid for the month is not refunded. If Stripe cannot be reached, nothing is deleted; try again a few minutes later. See [Sync and limits](/docs/sync-and-limits#deleting-an-organization-or-your-account).
 
 Payments are handled by Stripe. Shoko does not store card numbers.
 

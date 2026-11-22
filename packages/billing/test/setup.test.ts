@@ -152,6 +152,30 @@ describe("Checkout (N7)", () => {
     expect(s.calls.some((c) => c.method === "checkout.create")).toBe(false);
   });
 
+  it("cancels for a deletion now, invoicing usage, with no proration credit (N8)", async () => {
+    const s = fakeStripeClient();
+    s.subscriptions.set("sub_live", { id: "sub_live", status: "active" });
+    s.subscriptions.set("sub_done", { id: "sub_done", status: "canceled" });
+    const gw = createBillingGateway(settings("price_x"), s.client);
+    await gw.cancelSubscriptionNow("sub_live");
+    await gw.cancelSubscriptionNow("sub_done");
+    const cancels = s.calls.filter((c) => c.method === "subscriptions.cancel");
+    expect(cancels).toEqual([
+      {
+        method: "subscriptions.cancel",
+        args: [
+          "sub_live",
+          {
+            invoice_now: true,
+            prorate: false,
+            cancellation_details: { comment: "Organization deleted in Shoko" },
+          },
+        ],
+      },
+    ]);
+    await expect(gw.cancelSubscriptionNow("sub_missing")).rejects.toThrow(/No such/);
+  });
+
   it("refuses when setup has not created the prices", async () => {
     const s = fakeStripeClient();
     const gw = createBillingGateway(settings("price_x"), s.client);

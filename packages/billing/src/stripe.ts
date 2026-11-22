@@ -85,6 +85,15 @@ export interface BillingGateway {
   /** Verifies the `Stripe-Signature` header against the raw body; throws if it does not match. */
   verifyWebhook(rawBody: string, signature: string): Promise<Stripe.Event>;
   webhookDeps(logger?: Logger): WebhookDeps;
+  /** The Billing Meter, for reporting the final usage before a cancellation (I-7, N8). */
+  meterSink(): MeterSink;
+  /**
+   * Security review N8: cancel a subscription now because its organization is being
+   * deleted, invoicing the usage not yet invoiced (`invoice_now`) and without a credit for
+   * the rest of the period (`prorate: false`: the $5 minimum is per period started and was
+   * paid in advance). Already ended is fine. Throws when Stripe refuses or cannot be reached.
+   */
+  cancelSubscriptionNow(subscriptionId: string): Promise<void>;
 }
 
 const idOf = (v: string | { id: string } | null | undefined) =>
@@ -180,6 +189,21 @@ export function createBillingGateway(settings: StripeSettings, client?: Stripe):
         },
         ...(logger ? { logger } : {}),
       };
+    },
+
+    meterSink() {
+      return stripeMeterSink(stripe, settings.meterEventName);
+    },
+
+    async cancelSubscriptionNow(subscriptionId) {
+      const sub = await stripe.subscriptions.retrieve(subscriptionId);
+      if (sub.status === "canceled" || sub.status === "incomplete_expired") return;
+      // A retried deletion finds it cancelled above and stops there.
+      await stripe.subscriptions.cancel(subscriptionId, {
+        invoice_now: true,
+        prorate: false,
+        cancellation_details: { comment: "Organization deleted in Shoko" },
+      });
     },
   };
 }

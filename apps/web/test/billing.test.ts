@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { ForbiddenError } from "@shoko/access";
-import type { WebhookDeps } from "@shoko/billing";
+import type { MeterEventInput, WebhookDeps } from "@shoko/billing";
 import { Stripe, createBillingGateway, type BillingGateway } from "@shoko/billing/stripe";
 import { billingAvailable, parseConfig, type Config } from "@shoko/config";
 import { createLogger } from "@shoko/config/logger";
@@ -14,6 +14,7 @@ import {
   startCheckout,
 } from "../lib/dashboard/billing";
 import { ActionError, ValidationError, type DashboardContext } from "../lib/dashboard/context";
+import { deleteAccount, deleteOrganization } from "../lib/dashboard/organization";
 import { sendNonPaymentNotices } from "../lib/nonpayment-email";
 import { handleWebhookRequest } from "../lib/stripe-webhook";
 import { setupDashboardTest } from "./helpers";
@@ -44,6 +45,7 @@ function fakeGateway() {
     { organizationId: string; customerId: string; subscriptionId: string; complete: boolean }
   >();
   const prefix = Math.random().toString(36).slice(2, 8);
+  const meterEvents: MeterEventInput[] = [];
   let customers = 0;
   const deps: WebhookDeps = {
     retrieveSubscription: async (id) => {
@@ -64,8 +66,14 @@ function fakeGateway() {
     }),
     verifyWebhook: vi.fn(),
     webhookDeps: () => deps,
+    meterSink: () => ({
+      send: async (e: MeterEventInput) => {
+        meterEvents.push(e);
+      },
+    }),
+    cancelSubscriptionNow: vi.fn(async (_id: string) => {}),
   } satisfies BillingGateway;
-  return { gateway, subscriptions, sessions, deps };
+  return { gateway, subscriptions, sessions, deps, meterEvents };
 }
 
 function subscription(
@@ -623,6 +631,119 @@ describe("a paid plan that ends for non-payment (N7)", () => {
     const s = await billingSummary(t.asOwner, new Date(failedAt.getTime() + 2 * DAY));
     expect(s.notices.find((n) => n.title === "Payment failed.")!.body).toMatch(
       /If it stays unpaid and the paid plan ends, libraries over the free plan stop being searchable on 24 December and are deleted on 9 January\./,
+    );
+  });
+});
+
+describe("deleting a paid organization or account cancels the subscription (N8)", () => {
+  async function paidTeam(status: Stripe.Subscription.Status = "active") {
+    const t = await team();
+    const subId = `sub_del_${t.orgId.slice(0, 8)}`;
+    await db.insert(schema.subscriptions).values({
+      organizationId: t.orgId,
+      plan: status === "active" ? "paid" : "free",
+      state: status === "active" ? "active" : "canceled",
+      stripeStatus: status,
+      stripeCustomerId: `cus_del_${t.orgId.slice(0, 8)}`,
+      stripeSubscriptionId: subId,
+      paidSince: new Date(Date.now() - 3 * DAY),
+      currentPeriodStart: new Date(Date.now() - 3 * DAY),
+      currentPeriodEnd: new Date(Date.now() + 27 * DAY),
+    });
+    await db.insert(schema.libraries).values({
+      organizationId: t.orgId,
+      name: "docs",
+      sourceType: "github_public",
+      sourceConfig: { repo: "a/b" },
+      embeddingProvider: "fake",
+      embeddingModel: "fake",
+      storedBytes: 2_000_000_000,
+    });
+    return { ...t, subId };
+  }
+
+  const deletionRequested = async (orgId: string) => {
+    const [s] = await db
+      .select({ at: schema.organizationStates.deletionRequestedAt })
+      .from(schema.organizationStates)
+      .where(eq(schema.organizationStates.organizationId, orgId));
+    return s?.at ?? null;
+  };
+  const libraryStatuses = async (orgId: string) =>
+    (
+      await db
+        .select({ status: schema.libraries.status })
+        .from(schema.libraries)
+        .where(eq(schema.libraries.organizationId, orgId))
+    ).map((l) => l.status);
+
+  it("cancels now, after reporting the usage so far, then deletes", async () => {
+    const t = await paidTeam();
+    await deleteOrganization(t.asOwner, "Owner");
+    expect(t.stripe.gateway.cancelSubscriptionNow).toHaveBeenCalledWith(t.subId);
+    // Today's usage up to the deletion went to the meter first (I-7): 2 GB, part of a day.
+    const today = t.stripe.meterEvents.find((e) =>
+      e.identifier.endsWith(new Date().toISOString().slice(0, 10)),
+    );
+    expect(today?.customerId).toBe(`cus_del_${t.orgId.slice(0, 8)}`);
+    expect(Number(today!.value)).toBeGreaterThan(0);
+    expect(Number(today!.value)).toBeLessThanOrEqual(2);
+    expect(await deletionRequested(t.orgId)).not.toBeNull();
+    expect(await libraryStatuses(t.orgId)).toEqual(["deleting"]);
+  });
+
+  it("refuses with a clear message and changes nothing when Stripe fails", async () => {
+    const t = await paidTeam();
+    t.stripe.gateway.cancelSubscriptionNow.mockRejectedValueOnce(new Error("stripe is down"));
+    await expect(deleteOrganization(t.asOwner, "Owner")).rejects.toThrow(
+      "Stripe could not cancel the paid plan of Owner, so nothing was deleted. Try again in a few minutes.",
+    );
+    expect(await deletionRequested(t.orgId)).toBeNull();
+    expect((await libraryStatuses(t.orgId)).includes("deleting")).toBe(false);
+    expect(
+      await db.select().from(schema.members).where(eq(schema.members.organizationId, t.orgId)),
+    ).toHaveLength(3);
+    // Without Stripe configured at all, a paid organization cannot be deleted either.
+    await expect(deleteOrganization(t.plain.owner, "Owner")).rejects.toThrow(
+      /Stripe could not cancel the paid plan/,
+    );
+    expect(await deletionRequested(t.orgId)).toBeNull();
+  });
+
+  it("does not call Stripe for a free organization or a subscription that already ended", async () => {
+    const free = await team();
+    await deleteOrganization(free.asOwner, "Owner");
+    expect(free.stripe.gateway.cancelSubscriptionNow).not.toHaveBeenCalled();
+    const ended = await paidTeam("canceled");
+    await deleteOrganization(ended.asOwner, "Owner");
+    expect(ended.stripe.gateway.cancelSubscriptionNow).not.toHaveBeenCalled();
+    expect(await deletionRequested(ended.orgId)).not.toBeNull();
+  });
+
+  it("cancels before deleting an account, and deletes nothing when it cannot", async () => {
+    const solo = await signUp("Solo");
+    const stripe = fakeGateway();
+    const subId = `sub_acct_${solo.organizationId.slice(0, 8)}`;
+    await db.insert(schema.subscriptions).values({
+      organizationId: solo.organizationId,
+      plan: "paid",
+      state: "active",
+      stripeStatus: "active",
+      stripeCustomerId: `cus_acct_${solo.organizationId.slice(0, 8)}`,
+      stripeSubscriptionId: subId,
+      paidSince: new Date(Date.now() - DAY),
+    });
+    const ctx = { ...ctxFor(solo), config: stripeConfig, billing: stripe.gateway };
+    stripe.gateway.cancelSubscriptionNow.mockRejectedValueOnce(new Error("timeout"));
+    await expect(deleteAccount(ctx, solo.email)).rejects.toThrow(/nothing was deleted/);
+    expect(
+      await db.select().from(schema.users).where(eq(schema.users.id, solo.userId)),
+    ).toHaveLength(1);
+    expect(await deletionRequested(solo.organizationId)).toBeNull();
+    await deleteAccount(ctx, solo.email);
+    expect(stripe.gateway.cancelSubscriptionNow).toHaveBeenLastCalledWith(subId);
+    expect(await db.select().from(schema.users).where(eq(schema.users.id, solo.userId))).toEqual(
+      [],
     );
   });
 });
