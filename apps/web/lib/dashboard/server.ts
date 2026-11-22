@@ -2,7 +2,7 @@ import "server-only";
 import { headers } from "next/headers";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { refresh } from "next/cache";
-import { ForbiddenError } from "@shoko/access";
+import { ForbiddenError, getMemberRoles } from "@shoko/access";
 import { getAuth } from "@shoko/auth";
 import { getConfig } from "@shoko/config";
 import { getDb } from "@shoko/db";
@@ -43,9 +43,16 @@ async function contextFor(returnTo: string, needOrganization: boolean): Promise<
   }
   const organizationId = session.session.activeOrganizationId ?? "";
   if (!organizationId && needOrganization) redirect("/no-organization");
+  const db = getDb();
+  // The session can outlive the membership (removed by an admin, organization deleted). Send
+  // it to choose an organization before any page or action runs, rather than letting a page
+  // throw "not a member" while the layout redirects (logged as an uncaught error otherwise).
+  if (needOrganization && !(await getMemberRoles(db, session.user.id, organizationId))) {
+    redirect("/no-organization");
+  }
   const config = getConfig();
   return {
-    db: getDb(),
+    db,
     config,
     billing: getBillingGateway(config),
     auth,
