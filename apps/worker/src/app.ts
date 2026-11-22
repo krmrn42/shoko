@@ -91,7 +91,11 @@ export function createWorkerApp(deps: WorkerAppDeps) {
         ...job,
         plan: job.plan ?? ((await isPaid(db, job.organizationId)) ? "paid" : "free"),
       }));
-  const reserveFreeEmbedBytes = freeEmbedBudget(db, config.freeDailyEmbedBytes, deps.now);
+  const reserveFreeEmbedBytes = freeEmbedBudget(
+    db,
+    { dailyBytes: config.freeDailyEmbedBytes },
+    deps.now,
+  );
   const enqueueDeletion = deps.enqueueDeletion ?? jobs.enqueueLibraryDeletion;
   const embedding = deps.embedding ?? embeddingPolicy(config);
   const batchBytes = syncBatchBytes(config);

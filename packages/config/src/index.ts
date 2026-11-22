@@ -47,6 +47,21 @@ export type EmbeddingProvider = (typeof embeddingProviders)[number];
 /** D13: every library is embedded at this many dimensions, whichever provider. */
 export const EMBEDDING_DIMENSIONS = 512;
 
+/**
+ * Second security review N3: what one person may take from the free daily embedding budget
+ * (FREE_DAILY_EMBED_BYTES). The person is the free allowance's owner (the creator of the
+ * free organizations); bytes embedded stay counted for the UTC day whatever is deleted.
+ */
+export const FREE_PERSON_DAILY_EMBED_BYTES = 150_000_000;
+/**
+ * Of FREE_DAILY_EMBED_BYTES, this much is kept for people who have embedded little today
+ * (at most FREE_RESERVE_PER_PERSON_BYTES, counted with the batch): it is used only once
+ * the rest of the budget is gone.
+ */
+export const FREE_EMBED_RESERVE_BYTES = 25_000_000;
+/** How much of their day one person may have embedded and still draw on the reserve. */
+export const FREE_RESERVE_PER_PERSON_BYTES = 5_000_000;
+
 const envObject = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   /** Which deployable this process is; decides what is required (see above). */
@@ -343,6 +358,13 @@ function envSchemaFor(forced?: Service) {
             "required in production: sign-up needs email verification, so web refuses to start without email",
           );
       }
+      // N3: one person's allowance must leave room for others in the unreserved part of
+      // the budget, so no single person can pause free indexing for everyone.
+      if (env.FREE_DAILY_EMBED_BYTES <= FREE_PERSON_DAILY_EMBED_BYTES + FREE_EMBED_RESERVE_BYTES)
+        issue(
+          "FREE_DAILY_EMBED_BYTES",
+          `must be more than ${FREE_PERSON_DAILY_EMBED_BYTES + FREE_EMBED_RESERVE_BYTES} (one person's daily allowance plus the reserve for first syncs)`,
+        );
       if (env.NODE_ENV !== "production" && env.TURBOPUFFER_NAMESPACE_PREFIX === "lib_")
         issue(
           "TURBOPUFFER_NAMESPACE_PREFIX",

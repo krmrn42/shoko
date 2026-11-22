@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { and, count, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
-import { freePoolKey, MAX_FILE_BYTES, recordIngestedBytes, SYNC_INTERVAL_MS } from "@shoko/billing";
+import {
+  formatBytes,
+  freePoolKey,
+  MAX_FILE_BYTES,
+  recordIngestedBytes,
+  SYNC_INTERVAL_MS,
+} from "@shoko/billing";
+import { FREE_PERSON_DAILY_EMBED_BYTES } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
 import {
   ConnectorError,
@@ -92,10 +99,19 @@ export interface SyncDeps {
   maxFileBytes?: number;
   fetchConcurrency?: number;
   /**
-   * Security review H2: take `bytes` from the global daily budget for free-plan embedding
-   * before a free-plan batch is embedded. Refused: the sync pauses until `resumeAt`.
+   * Security review H2, second review N3: take `bytes` from the person's daily allowance
+   * and the global daily budget for free-plan embedding before a free-plan batch is
+   * embedded (`owner`: the free allowance's key, `freePoolKey`). Refused: the sync pauses
+   * until `resumeAt`; `reason` says whose budget refused.
    */
-  reserveFreeEmbedBytes?: (bytes: number) => Promise<{ allowed: boolean; resumeAt: Date }>;
+  reserveFreeEmbedBytes?: (
+    bytes: number,
+    owner: string,
+  ) => Promise<{ allowed: boolean; resumeAt: Date; reason?: "person" | "global" }>;
+  /** Free-plan slices end after this long (default FREE_SLICE_MS, capped by sliceBudgetMs). */
+  freeSliceMs?: number;
+  /** Free-plan slices end after fetching this much text (default FREE_SLICE_FETCH_BYTES). */
+  freeSliceFetchBytes?: number;
   /** Upsert batch bounds. */
   batchDocs?: number;
   batchBytes?: number;
@@ -167,6 +183,22 @@ const MAX_KEY_BYTES = 4000;
 export const FREE_BUDGET_PAUSED =
   "Free-plan indexing is paused until 00:00 UTC: today's shared capacity for free accounts is used up. What is already indexed stays searchable, and the sync resumes by itself after midnight UTC. Paid plans are not affected.";
 
+/** Library status when the person's own free daily allowance is used up (N3). */
+export const FREE_PERSON_PAUSED = `Indexing is paused until 00:00 UTC: the free plan indexes up to ${formatBytes(FREE_PERSON_DAILY_EMBED_BYTES)} of text a day per person, across the free organizations you created, and today's is used (deleting a library does not give it back). What is already indexed stays searchable, and the sync resumes by itself after midnight UTC. Paid plans have no daily limit.`;
+
+/**
+ * Second security review N3: free-plan syncs share one queue slot (`TASKS_QUEUE_FREE`,
+ * one at a time), so a free slice is short: it ends after this long or after fetching
+ * FREE_SLICE_FETCH_BYTES of text, whichever comes first, and its continuation is queued
+ * behind the free syncs already waiting. A paid slice may run SYNC_SLICE_SECONDS (900 s).
+ * Three minutes and 25 MB are enough to make progress on any source (at least one listing
+ * page or one batch per slice) while a queue of free libraries moves every few minutes.
+ * Work already in flight finishes (one batch of at most 4 MB, plus up to 2 minutes of
+ * waiting on the embedding provider's rate limit).
+ */
+export const FREE_SLICE_MS = 3 * 60_000;
+export const FREE_SLICE_FETCH_BYTES = 25_000_000;
+
 const MAX_FAILURES = 5;
 const MAX_SLICES = 500;
 const LEASE_EXTRA_MS = 5 * 60_000;
@@ -201,6 +233,8 @@ class StopSlice extends Error {
   constructor(
     readonly reason: "budget" | "gone" | "lease_lost" | "rate_limited" | "free_budget",
     readonly retryAfterMs = 0,
+    /** For `free_budget`: the status shown on the library. */
+    readonly userMessage?: string,
   ) {
     super(reason);
   }
@@ -457,6 +491,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       }
     }
     const connector = deps.connectorFor(library.sourceType);
+    const free = limits.plan === "free";
     const hardStop = new AbortController();
     const hardTimer = setTimeout(
       () => hardStop.abort(new Error("slice hard deadline")),
@@ -480,7 +515,16 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       ctx,
       connector,
       libStored: (await totals(db, library.id)).storedBytes,
-      deadline: startedAt + deps.sliceBudgetMs,
+      // N3: a free slice is short, so the free queue's one slot moves on.
+      deadline:
+        startedAt +
+        (free
+          ? Math.min(deps.sliceBudgetMs, deps.freeSliceMs ?? FREE_SLICE_MS)
+          : deps.sliceBudgetMs),
+      fetchedBytes: 0,
+      maxFetchBytes: free ? (deps.freeSliceFetchBytes ?? FREE_SLICE_FETCH_BYTES) : null,
+      freeOwner: free ? await freePoolKey(db, library.organizationId) : null,
+      cappedSoFar: () => (state.capped ?? 0) + counters.capped,
       now,
       isDelta: () => state.kind === "delta",
       heartbeat: guard,
@@ -670,7 +714,9 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
   } catch (error) {
     if (error instanceof StopSlice) {
       if (error.reason === "free_budget") {
-        return await fail(FREE_BUDGET_PAUSED, { at: new Date(now() + error.retryAfterMs) });
+        return await fail(error.userMessage ?? FREE_BUDGET_PAUSED, {
+          at: new Date(now() + error.retryAfterMs),
+        });
       }
       if (error.reason === "gone") {
         // Being deleted: end the run and let go of the lease at once so the deletion can
@@ -803,7 +849,15 @@ interface PageContext {
   ctx: ConnectorContext;
   connector: Connector;
   libStored: number;
+  /** No new work starts after this instant. */
   deadline: number;
+  /** Text fetched by this slice; free slices stop at `maxFetchBytes` (N3). */
+  fetchedBytes: number;
+  maxFetchBytes: number | null;
+  /** Free plan: whose daily embedding allowance this library draws on (`freePoolKey`). */
+  freeOwner: string | null;
+  /** New or grown documents this run has left out for the storage cap so far. */
+  cappedSoFar: () => number;
   now: () => number;
   /** True while the run is a delta (D14a). */
   isDelta: () => boolean;
@@ -926,20 +980,75 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
       await upsertBatch(p, current);
     }
     await p.heartbeat();
-    if (p.now() >= p.deadline) throw new StopSlice("budget");
+    if (p.now() >= p.deadline || overFetchBudget()) throw new StopSlice("budget");
+  };
+  /** N3: a free slice has fetched its share; it hands off at the next batch boundary. */
+  const overFetchBudget = () => p.maxFetchBytes !== null && p.fetchedBytes >= p.maxFetchBytes;
+
+  // N3: under a storage cap, documents already indexed are fetched first (their changes are
+  // applied even at the cap), then new ones; and new ones are not fetched at all once this
+  // run cannot add anything more: the cap already left a document out, or no room is left.
+  // So a capped run over a large source lists, diffs and deletes without downloading what
+  // could never be indexed.
+  const underCap = p.limits.maxOrgBytes !== null;
+  const known = underCap ? toFetch.filter((r) => manifest.has(r.sourceId)) : toFetch;
+  const fresh = underCap ? toFetch.filter((r) => !manifest.has(r.sourceId)) : [];
+  const capFull = () => {
+    const max = p.limits.maxOrgBytes;
+    if (max === null) return false;
+    return p.cappedSoFar() > 0 || p.limits.otherLibrariesBytes + p.libStored >= max;
+  };
+  const mayOverflow = () => {
+    const max = p.limits.maxOrgBytes;
+    return max !== null && p.limits.otherLibrariesBytes + p.libStored + batchBytes > max;
+  };
+  /** New documents left out for the cap without being fetched, counted as capped ones. */
+  const leaveOut = (refs: SourceDocumentRef[]) => {
+    for (const ref of refs) {
+      p.counters.seen++;
+      p.counters.skipped++;
+      p.counters.capped++;
+      p.pageSkipped.add(ref.sourceId);
+    }
   };
 
-  for await (const { ref, document } of fetchAll(
-    p.connector,
-    p.ctx,
-    toFetch,
-    p.deps.fetchConcurrency ?? 4,
-  )) {
+  const fetchAndIndex = async (refs: SourceDocumentRef[], stopWhenCapFull: boolean) => {
+    const yielded = new Set<string>();
+    for await (const { ref, document } of fetchAll(
+      p.connector,
+      p.ctx,
+      refs,
+      p.deps.fetchConcurrency ?? 4,
+    )) {
+      yielded.add(ref.sourceId);
+      handle(ref, document);
+      if (
+        batch.length >= maxDocs ||
+        batchBytes >= maxBytes ||
+        hashOnly.length >= 500 ||
+        overFetchBudget() ||
+        // The batch may no longer fit: settle it now, so the cap is known before more of
+        // the source is downloaded.
+        (stopWhenCapFull && mayOverflow())
+      ) {
+        await flush();
+      }
+      if (stopWhenCapFull && capFull()) {
+        // Stop downloading (closing the stream); what was not delivered is left out.
+        await flush();
+        leaveOut(refs.filter((r) => !yielded.has(r.sourceId)));
+        return;
+      }
+    }
+  };
+
+  const handle = (ref: SourceDocumentRef, document: SourceDocument | null) => {
     if (!document) {
       skip(ref.sourceId);
     } else {
       // Same definitions as the index's IndexedDocumentResult, so manifest and index agree.
       const bytes = contentBytes(document.content);
+      p.fetchedBytes += bytes;
       const m = manifest.get(document.sourceId);
       const invalid = invalidDocument(document);
       if (invalid) {
@@ -970,7 +1079,12 @@ export async function processPage(p: PageContext, listed: SourceDocumentRef[]): 
         batchBytes += bytes;
       }
     }
-    if (batch.length >= maxDocs || batchBytes >= maxBytes || hashOnly.length >= 500) await flush();
+  };
+
+  await fetchAndIndex(known, false);
+  if (fresh.length) {
+    if (capFull()) leaveOut(fresh);
+    else await fetchAndIndex(fresh, true);
   }
   await flush();
 }
@@ -1119,8 +1233,15 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
 
   if (accepted.length && p.limits.plan === "free" && p.deps.reserveFreeEmbedBytes) {
     const bytes = accepted.reduce((s, a) => s + a.bytes, 0);
-    const budget = await p.deps.reserveFreeEmbedBytes(bytes);
-    if (!budget.allowed) throw new StopSlice("free_budget", budget.resumeAt.getTime() - p.now());
+    const owner = p.freeOwner ?? (await freePoolKey(p.deps.db, p.library.organizationId));
+    const budget = await p.deps.reserveFreeEmbedBytes(bytes, owner);
+    if (!budget.allowed) {
+      throw new StopSlice(
+        "free_budget",
+        budget.resumeAt.getTime() - p.now(),
+        budget.reason === "person" ? FREE_PERSON_PAUSED : FREE_BUDGET_PAUSED,
+      );
+    }
   }
 
   if (accepted.length) {

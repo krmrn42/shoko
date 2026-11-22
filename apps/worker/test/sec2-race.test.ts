@@ -13,7 +13,8 @@ import { schema, type Database } from "@shoko/db";
 import { fixtures, setupTestDatabase } from "@shoko/db/testing";
 import { deleteLibrary } from "../src/delete-library";
 import { MemoryLibraryIndex } from "../src/memory-index";
-import { runSyncSlice } from "../src/sync/engine";
+import { freeEmbedBudget } from "../src/free-budget";
+import { FREE_BUDGET_PAUSED, FREE_PERSON_PAUSED, runSyncSlice } from "../src/sync/engine";
 import { runTick } from "../src/tick";
 import { engineDeps, FakeSource, makeLibrary, makeOrg, silentLogger } from "./support";
 
@@ -250,5 +251,96 @@ describe("a slice that outlives its lease (I-5)", () => {
       "retry",
     );
     expect(await lib(l2.id)).toMatchObject({ lockedUntil: null, status: "deleting" });
+  });
+});
+
+describe("global free budget: one free account cannot pause everyone (N3)", () => {
+  // The reviewer's proof of concept, scaled down: shared budget 2000 bytes (200 MB in
+  // production), of which 250 reserved (25 MB); 1500 per person (150 MB); the reserve
+  // serves a person's first 100 bytes of the day (5 MB). Before the fix the attacker's
+  // rewrite used up the day and the victim's first sync failed with FREE_BUDGET_PAUSED.
+  const scaled = {
+    dailyBytes: 2000,
+    personBytes: 1500,
+    reserveBytes: 250,
+    reservePerPersonBytes: 100,
+  };
+
+  it("the attacker's syncs stop at their own allowance; the victim's sync runs", async () => {
+    const reserve = freeEmbedBudget(db, scaled);
+    const attackerOrg = await makeOrg(db, "attacker");
+    const victimOrg = await makeOrg(db, "victim");
+    const a = await makeLibrary(db, attackerOrg);
+    const v = await makeLibrary(db, victimOrg);
+    const big = new FakeSource();
+    for (let i = 0; i < 20; i++) big.put(`f${i}`, `x${i}`.padEnd(49, "y") + "\n");
+    const da = engineDeps(db, big, { reserveFreeEmbedBytes: reserve });
+    let o = await runSyncSlice(da, {
+      organizationId: attackerOrg,
+      libraryId: a.id,
+      trigger: "initial",
+    });
+    while (da.jobs.length) o = await runSyncSlice(da, da.jobs.shift()!);
+    expect(o.outcome).toBe("succeeded");
+    // Rewrites the content (same size: never blocked by the storage cap) and syncs again.
+    for (let i = 0; i < 20; i++) big.put(`f${i}`, `z${i}`.padEnd(49, "w") + "\n", "v2");
+    const da2 = engineDeps(db, big, { reserveFreeEmbedBytes: reserve, index: da.index });
+    o = await runSyncSlice(da2, {
+      organizationId: attackerOrg,
+      libraryId: a.id,
+      trigger: "manual",
+      full: true,
+    });
+    while (da2.jobs.length) o = await runSyncSlice(da2, da2.jobs.shift()!);
+    expect(o).toMatchObject({ outcome: "failed", error: FREE_PERSON_PAUSED });
+
+    // Deleting the library and adding it again does not give the attacker a fresh day.
+    await db.delete(schema.libraries).where(eq(schema.libraries.id, a.id));
+    const a2 = await makeLibrary(db, attackerOrg);
+    const da3 = engineDeps(db, big, { reserveFreeEmbedBytes: reserve });
+    o = await runSyncSlice(da3, {
+      organizationId: attackerOrg,
+      libraryId: a2.id,
+      trigger: "initial",
+    });
+    expect(o).toMatchObject({ outcome: "failed", error: FREE_PERSON_PAUSED });
+
+    const small = new FakeSource();
+    small.put("v", "victim doc\n");
+    const dv = engineDeps(db, small, { reserveFreeEmbedBytes: reserve });
+    const ov = await runSyncSlice(dv, {
+      organizationId: victimOrg,
+      libraryId: v.id,
+      trigger: "initial",
+    });
+    expect(ov).toMatchObject({ outcome: "succeeded" });
+    expect(dv.index.documents(v.id)).toHaveLength(1);
+  });
+
+  it("only several people together can use up the shared budget, and the reserve still serves first syncs", async () => {
+    const reserve = freeEmbedBudget(db, scaled);
+    const sync = async (org: string, docs: number, size: number) => {
+      const l = await makeLibrary(db, org);
+      const s = new FakeSource();
+      for (let i = 0; i < docs; i++) s.put(`d${i}`, "q".repeat(size - 1) + "\n");
+      const deps = engineDeps(db, s, { reserveFreeEmbedBytes: reserve });
+      let o = await runSyncSlice(deps, {
+        organizationId: org,
+        libraryId: l.id,
+        trigger: "initial",
+      });
+      while (deps.jobs.length) o = await runSyncSlice(deps, deps.jobs.shift()!);
+      return o;
+    };
+    // Two people take 1500 and 250 of the unreserved 1750.
+    expect(await sync(await makeOrg(db), 15, 100)).toMatchObject({ outcome: "succeeded" });
+    expect(await sync(await makeOrg(db), 5, 50)).toMatchObject({ outcome: "succeeded" });
+    // A third person's large first sync pauses on the shared budget...
+    expect(await sync(await makeOrg(db), 5, 100)).toMatchObject({
+      outcome: "failed",
+      error: FREE_BUDGET_PAUSED,
+    });
+    // ...while a small first sync of the day is served from the reserve.
+    expect(await sync(await makeOrg(db), 2, 40)).toMatchObject({ outcome: "succeeded" });
   });
 });

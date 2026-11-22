@@ -1,8 +1,14 @@
 import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { readableLibraryIds } from "@shoko/access";
-import { freePoolKey, SYNC_INTERVAL_MS, type SyncFrequency } from "@shoko/billing";
+import {
+  FREE_LIBRARY_CREATIONS_PER_DAY,
+  freePoolKey,
+  SYNC_INTERVAL_MS,
+  type SyncFrequency,
+} from "@shoko/billing";
 import { ConnectorError, encryptCredential, type SourceType } from "@shoko/connectors";
 import { schema } from "@shoko/db";
+import { consumeCounter } from "@shoko/db/counters";
 import { audit } from "./audit";
 import { ActionError, NotFoundError, ValidationError, type DashboardContext } from "./context";
 import { assertGroupsInOrg, ensureEveryoneGroup } from "./groups";
@@ -333,6 +339,23 @@ export async function createLibrary(ctx: DashboardContext, input: CreateLibraryI
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`library-create:${lockKey}`}))`);
       const blocker = await addLibraryBlocker(tx, orgId);
       if (blocker) throw new ActionError(blocker);
+      if (plan === "free") {
+        // N3: at most 10 new libraries per person per UTC day on the free plan. Counted in
+        // this transaction, so a create that fails gives it back; a deletion does not.
+        const now = new Date();
+        const day = now.toISOString().slice(0, 10);
+        const { allowed } = await consumeCounter(tx, {
+          key: `library-creates:${day}:${lockKey}`,
+          windowMs: 26 * 60 * 60_000,
+          max: FREE_LIBRARY_CREATIONS_PER_DAY,
+          now,
+        });
+        if (!allowed) {
+          throw new ActionError(
+            `The free plan adds up to ${FREE_LIBRARY_CREATIONS_PER_DAY} libraries a day, and you have added that many today (deleted ones count too). Try again after 00:00 UTC.`,
+          );
+        }
+      }
 
       await tx.insert(L).values({
         id: libraryId,

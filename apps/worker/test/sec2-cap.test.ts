@@ -53,7 +53,18 @@ it("three free libraries syncing at once stay within the 100 MB free cap togethe
     s.pageSize = 100;
     for (let i = 0; i < 60; i++) s.put(`d${i}`, body);
     const deps = engineDeps(db, s, { index, sliceBudgetMs: 600_000 });
-    runs.push(runSyncSlice(deps, { organizationId: org, libraryId: l.id, trigger: "initial" }));
+    runs.push(
+      (async () => {
+        // Free slices hand off after 25 MB fetched (N3): run every continuation.
+        let o = await runSyncSlice(deps, {
+          organizationId: org,
+          libraryId: l.id,
+          trigger: "initial",
+        });
+        while (deps.jobs.length) o = await runSyncSlice(deps, deps.jobs.shift()!);
+        return o;
+      })(),
+    );
   }
   const outcomes = await Promise.all(runs);
   expect(outcomes.every((o) => (o as { outcome: string }).outcome === "succeeded")).toBe(true);
