@@ -61,6 +61,17 @@ export const MAX_BILLING_THRESHOLD_CENTS = 50_000;
 /** A failed payment keeps libraries syncing for this long, then syncing stops. */
 export const PAST_DUE_GRACE_DAYS = 7;
 
+/**
+ * Security review N7: after a paid plan ends for non-payment, libraries over the free
+ * allowance stop being searchable this many days after the first failed payment, and are
+ * deleted after `NONPAYMENT_DELETE_DAYS`. Deletion never comes sooner than
+ * `NONPAYMENT_MIN_NOTICE_DAYS` after the ending (and its email), and nothing is hidden
+ * before the plan has actually ended.
+ */
+export const NONPAYMENT_HIDE_DAYS = 14;
+export const NONPAYMENT_DELETE_DAYS = 30;
+export const NONPAYMENT_MIN_NOTICE_DAYS = 7;
+
 /** D6: free tier. */
 export const FREE_TIER = {
   maxStoredBytes: 100 * BYTES_PER_MB,

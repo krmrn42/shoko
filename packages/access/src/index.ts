@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
 import { isOrganizationGone } from "./organizations";
 
@@ -61,8 +61,15 @@ export async function getMemberRoles(
 
 const isAdminRole = (roles: OrgRole[]) => roles.includes("owner") || roles.includes("admin");
 
-/** Libraries that exist for agents: everything except those being deleted. */
-const visibleLibrary = ne(schema.libraries.status, "deleting");
+/**
+ * Security review N7: a library withheld because the paid plan ended for non-payment and
+ * it is over the free allowance (`libraries.withheld_for_nonpayment_at`, set by the
+ * worker's tick) is not readable by anyone until the organization pays again.
+ */
+const notWithheldForNonPayment = isNull(schema.libraries.withheldForNonpaymentAt);
+
+/** Libraries that exist for agents: everything except those being deleted or withheld. */
+const visibleLibrary = and(ne(schema.libraries.status, "deleting"), notWithheldForNonPayment);
 
 /**
  * The set of library ids `principal` may read in its organization, sorted.

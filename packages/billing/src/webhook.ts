@@ -1,4 +1,4 @@
-import { and, eq, notInArray, sql } from "drizzle-orm";
+import { and, eq, isNotNull, notInArray, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
@@ -231,6 +231,9 @@ export async function syncSubscription(
   }
 
   const now = deps.now?.() ?? new Date();
+  const same = row?.stripeSubscriptionId === sub.id;
+  // N7: an ending for non-payment starts the 14/30-day steps (limits.ts).
+  const nonPayment = endedForNonPayment(sub);
   const item = sub.items?.data?.[0];
   const periodStart = item?.current_period_start
     ? new Date(item.current_period_start * 1000)
@@ -257,6 +260,17 @@ export async function syncSubscription(
     cancelAtPeriodEnd: paid && cancelAt !== null,
     cancelAt: paid ? cancelAt : null,
     pastDueSince: mapped.state === "past_due" ? (row?.pastDueSince ?? now) : null,
+    paymentFailedAt:
+      mapped.state === "past_due"
+        ? ((same ? row?.paymentFailedAt : null) ?? now)
+        : nonPayment && same
+          ? (row?.paymentFailedAt ?? row?.pastDueSince ?? null)
+          : null,
+    endedForNonpaymentAt: nonPayment
+      ? ((same ? row?.endedForNonpaymentAt : null) ??
+        (sub.ended_at ? new Date(sub.ended_at * 1000) : now))
+      : null,
+    nonpaymentNoticeSentAt: nonPayment && same ? (row?.nonpaymentNoticeSentAt ?? null) : null,
     spendCeilingCents: row
       ? (row.spendCeilingCents ?? (paid ? DEFAULT_SPEND_CEILING_CENTS : null))
       : paid
@@ -287,6 +301,19 @@ export async function syncSubscription(
         });
       }
     }
+  }
+
+  // Paying again ends the non-payment steps: withheld libraries are searchable at once.
+  if (!nonPayment) {
+    await tx
+      .update(schema.libraries)
+      .set({ withheldForNonpaymentAt: null })
+      .where(
+        and(
+          eq(schema.libraries.organizationId, organizationId),
+          isNotNull(schema.libraries.withheldForNonpaymentAt),
+        ),
+      );
   }
 
   // Upgrading takes effect at once: libraries held back by the free plan sync now.
@@ -334,7 +361,26 @@ async function recordPaidInvoice(
     .onConflictDoNothing();
 }
 
-/** Stripe's subscription status to Shoko's plan and state. */
+/**
+ * Security review N7: the subscription ended because it was not paid. Stripe either
+ * cancels it after the last retry (`cancellation_details.reason` `payment_failed`, or
+ * `payment_disputed` after a chargeback) or leaves it `unpaid`, depending on the owner's
+ * Dashboard setting (D18); both count. A voluntary cancellation does not.
+ */
+export function endedForNonPayment(
+  sub: Pick<Stripe.Subscription, "status" | "cancellation_details">,
+): boolean {
+  if (sub.status === "unpaid") return true;
+  if (sub.status !== "canceled" && sub.status !== "incomplete_expired") return false;
+  const reason = sub.cancellation_details?.reason;
+  return reason === "payment_failed" || reason === "payment_disputed";
+}
+
+/**
+ * Stripe's subscription status to Shoko's plan and state. `unpaid` (Stripe stopped
+ * retrying and left it open) is the end of the paid plan, like a cancellation for
+ * non-payment (N7); paying the open invoice makes it `active` again.
+ */
 export function mapStatus(status: Stripe.Subscription.Status): {
   plan: "free" | "paid";
   state: SubscriptionRow["state"];
@@ -344,12 +390,12 @@ export function mapStatus(status: Stripe.Subscription.Status): {
     case "trialing":
       return { plan: "paid", state: "active" };
     case "past_due":
-    case "unpaid":
       return { plan: "paid", state: "past_due" };
     case "incomplete":
       return { plan: "free", state: "incomplete" };
     default:
-      // canceled, incomplete_expired, paused: back to free. Nothing is deleted.
+      // canceled, incomplete_expired, paused, unpaid: back to free. Nothing is deleted, except
+      // after an ending for non-payment (N7: endedForNonPayment, limits.ts).
       return { plan: "free", state: "canceled" };
   }
 }

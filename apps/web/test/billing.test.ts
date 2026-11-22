@@ -14,6 +14,7 @@ import {
   startCheckout,
 } from "../lib/dashboard/billing";
 import { ActionError, ValidationError, type DashboardContext } from "../lib/dashboard/context";
+import { sendNonPaymentNotices } from "../lib/nonpayment-email";
 import { handleWebhookRequest } from "../lib/stripe-webhook";
 import { setupDashboardTest } from "./helpers";
 
@@ -468,5 +469,160 @@ describe("webhook endpoint", () => {
     });
     const res = await endpoint(deps)(event, { "stripe-signature": await signed(event) });
     expect(await res.json()).toEqual({ received: true, outcome: "ignored" });
+  });
+});
+
+describe("a paid plan that ends for non-payment (N7)", () => {
+  const failedAt = new Date("2026-12-10T10:00:00Z");
+  const endedAt = new Date(failedAt.getTime() + 12 * DAY);
+
+  async function endedUnpaid() {
+    const t = await team();
+    for (const [name, bytes] of [
+      ["handbook", 60_000_000],
+      ["wiki", 90_000_000],
+    ] as const) {
+      await db.insert(schema.libraries).values({
+        organizationId: t.orgId,
+        name,
+        sourceType: "github_public",
+        sourceConfig: { repo: "a/b" },
+        embeddingProvider: "fake",
+        embeddingModel: "fake",
+        storedBytes: bytes,
+        createdAt: new Date(failedAt.getTime() - (name === "handbook" ? 20 : 19) * DAY),
+      });
+    }
+    await db.insert(schema.subscriptions).values({
+      organizationId: t.orgId,
+      plan: "free",
+      state: "canceled",
+      stripeCustomerId: `cus_np_${t.orgId.slice(0, 8)}`,
+      stripeSubscriptionId: `sub_np_${t.orgId.slice(0, 8)}`,
+      paymentFailedAt: failedAt,
+      endedForNonpaymentAt: endedAt,
+    });
+    return t;
+  }
+
+  it("emails each owner once, with the libraries over the free plan and the dates", async () => {
+    const t = await endedUnpaid();
+    const sent: Array<{ to: string; subject: string; text: string }> = [];
+    const send = async (m: { to: string; subject: string; text: string }) => {
+      sent.push(m);
+    };
+    await sendNonPaymentNotices(db, { send, webUrl: "http://web.test" });
+    const mine = sent.filter((m) => m.to === t.owner.email);
+    expect(mine).toHaveLength(1);
+    // Only owners: the admin and the member of the organization get nothing.
+    const [org] = await db
+      .select({ name: schema.organizations.name })
+      .from(schema.organizations)
+      .where(eq(schema.organizations.id, t.orgId));
+    expect(sent.filter((m) => m.subject.includes(org!.name)).map((m) => m.to)).toEqual([
+      t.owner.email,
+    ]);
+    expect(mine[0]!.subject).toMatch(/ended because payment failed/);
+    expect(mine[0]!.text).toContain("- wiki");
+    expect(mine[0]!.text).not.toContain("- handbook");
+    expect(mine[0]!.text).toContain(
+      "They stop being searchable on 24 December 2026 and are deleted on 9 January 2027.",
+    );
+    expect(mine[0]!.text).toContain("http://web.test/app/billing");
+    // Once.
+    sent.length = 0;
+    await sendNonPaymentNotices(db, { send, webUrl: "http://web.test" });
+    expect(sent.filter((m) => m.to === t.owner.email)).toEqual([]);
+  });
+
+  it("answers 500 when the email cannot go out, and sends it on Stripe's retry", async () => {
+    const t = await endedUnpaid();
+    const { deps } = fakeGateway();
+    const gw = createBillingGateway({
+      secretKey: "sk_test_fixture",
+      priceId: "price_fixture",
+      webhookSecret: WEBHOOK_SECRET,
+      meterEventName: "shoko_gb_days",
+      portalConfigurationId: null,
+      automaticTax: false,
+      mode: "test",
+    });
+    let failing = true;
+    const sent: string[] = [];
+    const post = (body: string, signature: string) =>
+      handleWebhookRequest(
+        new Request("http://web.test/api/stripe/webhook", {
+          method: "POST",
+          body,
+          headers: { "stripe-signature": signature },
+        }),
+        {
+          db,
+          verify: (b, s) => gw.verifyWebhook(b, s),
+          deps,
+          logger: silent,
+          afterEvent: async () => {
+            await sendNonPaymentNotices(db, {
+              send: async (m) => {
+                if (failing) throw new Error("resend is down");
+                sent.push(m.to);
+              },
+              webUrl: "http://web.test",
+            });
+          },
+        },
+      );
+    const event = JSON.stringify({
+      id: `evt_np_${t.orgId.slice(0, 8)}`,
+      object: "event",
+      type: "charge.failed",
+      livemode: false,
+      created: Math.floor(Date.now() / 1000),
+      data: { object: { id: "ch_np" } },
+    });
+    const sig = await Stripe.webhooks.generateTestHeaderStringAsync({
+      payload: event,
+      secret: WEBHOOK_SECRET,
+    });
+    expect((await post(event, sig)).status).toBe(500);
+    expect((await row(t.orgId))!.nonpaymentNoticeSentAt).toBeNull();
+    failing = false;
+    const retry = await post(event, sig);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({ received: true, outcome: "duplicate_event" });
+    expect(sent).toContain(t.owner.email);
+    expect((await row(t.orgId))!.nonpaymentNoticeSentAt).not.toBeNull();
+  });
+
+  it("shows the dates on Billing and as a banner, before and after they pass", async () => {
+    const t = await endedUnpaid();
+    const before = await billingSummary(t.asMember, new Date(failedAt.getTime() + 13 * DAY));
+    const notice = before.notices.find((n) => n.title.includes("payment failed"))!;
+    expect(notice.tone).toBe("error");
+    // The member has no grant: the count, but no names (L4).
+    expect(notice.body).toBe(
+      "1 library over the free plan stops being searchable on 24 December and is deleted on 9 January. Upgrade again before then to keep it, or delete libraries until the rest fits in the free plan.",
+    );
+    const after = await billingSummary(t.asOwner, new Date(failedAt.getTime() + 15 * DAY));
+    expect(after.notices.find((n) => n.title.includes("payment failed"))!.body).toMatch(
+      /^1 library over the free plan \(wiki\) is no longer searchable and is deleted on 9 January\./,
+    );
+  });
+
+  it("warns about the steps while a payment is only failing", async () => {
+    const t = await team();
+    await db.insert(schema.subscriptions).values({
+      organizationId: t.orgId,
+      plan: "paid",
+      state: "past_due",
+      stripeCustomerId: `cus_pd_${t.orgId.slice(0, 8)}`,
+      stripeSubscriptionId: `sub_pd_${t.orgId.slice(0, 8)}`,
+      pastDueSince: failedAt,
+      paymentFailedAt: failedAt,
+    });
+    const s = await billingSummary(t.asOwner, new Date(failedAt.getTime() + 2 * DAY));
+    expect(s.notices.find((n) => n.title === "Payment failed.")!.body).toMatch(
+      /If it stays unpaid and the paid plan ends, libraries over the free plan stop being searchable on 24 December and are deleted on 9 January\./,
+    );
   });
 });

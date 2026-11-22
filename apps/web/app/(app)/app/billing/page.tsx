@@ -285,6 +285,11 @@ export default async function BillingPage({
               Search keeps working.
             </li>
             <li>
+              Not paid in the end: when Stripe gives up and the paid plan ends, the owners get an
+              email. Libraries over the free plan stop being searchable 14 days after the failed
+              payment and are deleted after 30. Upgrade again before then to keep them.
+            </li>
+            <li>
               Cancelled: the paid plan runs to the end of the period, then the free plan applies.
               Nothing is deleted. Only the {b.limits.maxLibraries} oldest libraries keep syncing,
               and nothing new is added while they hold more than{" "}

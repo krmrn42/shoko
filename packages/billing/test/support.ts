@@ -12,6 +12,9 @@ export function fakeSubscription(input: {
   periodEnd?: Date;
   cancelAtPeriodEnd?: boolean;
   cancelAt?: Date | null;
+  /** `cancellation_details.reason` (N7: `payment_failed` is a non-payment ending). */
+  cancellationReason?: Stripe.Subscription.CancellationDetails.Reason | null;
+  endedAt?: Date | null;
 }): Stripe.Subscription {
   const start = input.start ?? new Date("2026-11-10T09:30:00Z");
   const periodStart = input.periodStart ?? start;
@@ -25,6 +28,12 @@ export function fakeSubscription(input: {
     start_date: s(start),
     cancel_at: input.cancelAt ? s(input.cancelAt) : null,
     cancel_at_period_end: input.cancelAtPeriodEnd ?? false,
+    cancellation_details: {
+      comment: null,
+      feedback: null,
+      reason: input.cancellationReason ?? null,
+    },
+    ended_at: input.endedAt ? s(input.endedAt) : null,
     metadata: input.organizationId ? { organization_id: input.organizationId } : {},
     items: {
       object: "list",

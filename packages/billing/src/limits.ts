@@ -5,6 +5,9 @@ import {
   FREE_TIER,
   MAX_BILLING_THRESHOLD_CENTS,
   MAX_SPEND_CEILING_CENTS,
+  NONPAYMENT_DELETE_DAYS,
+  NONPAYMENT_HIDE_DAYS,
+  NONPAYMENT_MIN_NOTICE_DAYS,
   PAST_DUE_GRACE_DAYS,
   SPEND_CEILING_TIERS,
   effectiveFrequency,
@@ -35,6 +38,59 @@ export interface BillingState {
   syncSuspended: boolean;
   /** When syncing stops if the failed payment is not fixed (past due only). */
   graceEndsAt: Date | null;
+  /**
+   * N7: the non-payment steps. Past due: what happens if Stripe ends the subscription
+   * unpaid (`ended` false). Ended for non-payment: the steps in force (`ended` true).
+   */
+  nonPayment: NonPaymentSchedule | null;
+}
+
+export interface NonPaymentSchedule {
+  ended: boolean;
+  /** Libraries over the free allowance stop being searchable. */
+  hideAt: Date;
+  /** ... and are deleted. */
+  deleteAt: Date;
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+const later = (a: Date, b: Date) => (a > b ? a : b);
+
+/**
+ * Security review N7. After a paid plan ends for non-payment, libraries over the free
+ * allowance stop being searchable 14 days after the first failed payment and are deleted
+ * after 30, but never before the plan ended, and deletion never less than 7 days after it
+ * (the owners are emailed when it ends). While payment is only failing, the same dates are
+ * what the dashboard warns about.
+ */
+export function nonPaymentSchedule(
+  row: Pick<
+    SubscriptionRow,
+    "plan" | "state" | "pastDueSince" | "paymentFailedAt" | "endedForNonpaymentAt"
+  > | null,
+): NonPaymentSchedule | null {
+  if (!row) return null;
+  if (row.endedForNonpaymentAt && row.plan === "free") {
+    const ended = row.endedForNonpaymentAt;
+    const base = row.paymentFailedAt ?? ended;
+    return {
+      ended: true,
+      hideAt: later(new Date(base.getTime() + NONPAYMENT_HIDE_DAYS * DAY_MS), ended),
+      deleteAt: later(
+        new Date(base.getTime() + NONPAYMENT_DELETE_DAYS * DAY_MS),
+        new Date(ended.getTime() + NONPAYMENT_MIN_NOTICE_DAYS * DAY_MS),
+      ),
+    };
+  }
+  const failed = row.paymentFailedAt ?? row.pastDueSince;
+  if (isPaidRow(row) && row.state === "past_due" && failed) {
+    return {
+      ended: false,
+      hideAt: new Date(failed.getTime() + NONPAYMENT_HIDE_DAYS * DAY_MS),
+      deleteAt: new Date(failed.getTime() + NONPAYMENT_DELETE_DAYS * DAY_MS),
+    };
+  }
+  return null;
 }
 
 const GRACE_MS = PAST_DUE_GRACE_DAYS * 24 * 60 * 60_000;
@@ -54,6 +110,7 @@ export function billingStateFromRow(row: SubscriptionRow | null, now: Date): Bil
     row,
     syncSuspended: graceEndsAt !== null && graceEndsAt <= now,
     graceEndsAt,
+    nonPayment: nonPaymentSchedule(row),
   };
 }
 
@@ -197,6 +254,9 @@ export function freeCapMessage(notAddedCount: number, shared = false): string {
   return `The free plan's ${formatBytes(FREE_TIER.maxStoredBytes)} of indexed text is full ${shared ? "across the free organizations created by the same person" : "for your organization"}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} To make room, delete a library or narrow this one to fewer repositories, projects, spaces or teams, or upgrade to a paid plan. The next sync adds what fits.`;
 }
 
+export const WITHHELD_MESSAGE =
+  "The paid plan ended because payment failed, and this library is over the free plan, so it is not searchable and does not sync. Upgrade again in Billing to keep it, before it is deleted.";
+
 export const SUSPENDED_MESSAGE = `Payment failed more than ${PAST_DUE_GRACE_DAYS} days ago, so libraries do not sync. Everything indexed stays searchable. Update the card in Billing to sync again.`;
 
 export function ceilingMessage(
@@ -225,8 +285,14 @@ export async function loadOrgLimits(
     const pool = await freePoolLibraries(db, organizationId);
     const position = pool.findIndex((l) => l.id === libraryId);
     const shared = new Set(pool.map((l) => l.organizationId)).size > 1;
-    const blocked =
-      position >= FREE_TIER.maxLibraries
+    // N7: a library withheld after a non-payment ending does not sync either.
+    const [self] = await db
+      .select({ withheld: schema.libraries.withheldForNonpaymentAt })
+      .from(schema.libraries)
+      .where(eq(schema.libraries.id, libraryId));
+    const blocked = self?.withheld
+      ? WITHHELD_MESSAGE
+      : position >= FREE_TIER.maxLibraries
         ? `The free plan includes ${FREE_TIER.maxLibraries} libraries${shared ? " across the free organizations created by the same person" : ""}, and this is library number ${position + 1}. Upgrade, or delete a library, to sync it.`
         : null;
     return {

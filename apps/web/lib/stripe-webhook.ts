@@ -8,6 +8,11 @@ export interface WebhookRequestDeps {
   verify: (rawBody: string, signature: string) => Promise<Stripe.Event>;
   deps: WebhookDeps;
   logger: Logger;
+  /**
+   * Runs after every handled (or duplicate) event: sends the non-payment emails (N7). If
+   * it fails the answer is 500, so Stripe retries and the retry sends them.
+   */
+  afterEvent?: () => Promise<void>;
 }
 
 /**
@@ -46,6 +51,14 @@ export async function handleWebhookRequest(
       error: error instanceof Error ? error.message : String(error),
     });
     return Response.json({ error: "handler_failed" }, { status: 500 });
+  }
+  if (w.afterEvent) {
+    try {
+      await w.afterEvent();
+    } catch (error) {
+      w.logger.error("stripe webhook follow-up failed", { eventId: event.id, error });
+      return Response.json({ error: "follow_up_failed" }, { status: 500 });
+    }
   }
   return Response.json({ received: true, outcome: result.outcome });
 }

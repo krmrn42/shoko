@@ -1,5 +1,5 @@
 {
-  "id": "c80d7574-1787-4860-8d5f-e875412aa960",
+  "id": "34b2f48a-e56b-40de-8629-cfcf1dca8161",
   "prevId": "3da6c097-71fd-4d7a-9a45-0617898eebe5",
   "version": "7",
   "dialect": "postgresql",
@@ -3026,6 +3026,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "withheld_for_nonpayment_at": {
+          "name": "withheld_for_nonpayment_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_by_user_id": {
           "name": "created_by_user_id",
           "type": "text",
@@ -3665,6 +3671,24 @@
         },
         "past_due_since": {
           "name": "past_due_since",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "payment_failed_at": {
+          "name": "payment_failed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ended_for_nonpayment_at": {
+          "name": "ended_for_nonpayment_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "nonpayment_notice_sent_at": {
+          "name": "nonpayment_notice_sent_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false

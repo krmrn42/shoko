@@ -131,6 +131,7 @@ One rule set for full syncs and deltas (`loadOrgLimits` in `@shoko/billing`, enf
 | Paid, spending limit reached (projected period bill; the limit in force is the owner's, at most $50 until one usage invoice is paid and $500 until three, N7) | yes | only what fits | applied | `limit_reached`, points to Billing | same |
 | Paid, payment failed, within 7 days | yes | indexed | applied | `ready` | same |
 | Paid, payment failed for more than 7 days | no | none | none | `error`, "Payment failed" | same |
+| Ended for non-payment, library over the free allowance, 14 days after the failed payment (N7) | no; not searchable; deleted by the tick at 30 days | none | none | `error`, "payment failed" | as free |
 
 Billing: hourly libraries count at least 10 MB and every-5-minutes libraries at least 20 MB (`MIN_BILLABLE_BYTES`); daily ones count their size. Sync now on a `limit_reached` library is a full sync (it offers the left-out documents again).
 

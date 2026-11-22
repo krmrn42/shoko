@@ -258,6 +258,13 @@ export const libraries = pgTable(
     lockedUntil: timestamp("locked_until", { withTimezone: true }),
     /** When the last manual sync ("Sync now") was accepted; the cooldown counts from it. */
     manualSyncAt: timestamp("manual_sync_at", { withTimezone: true }),
+    /**
+     * Security review N7: not searchable since then, because the paid plan ended for
+     * non-payment and this library is over the free allowance (set and cleared by the
+     * worker's tick; cleared when the organization pays again). `@shoko/access` leaves it
+     * out of every read; the tick deletes it at the 30-day step.
+     */
+    withheldForNonpaymentAt: timestamp("withheld_for_nonpayment_at", { withTimezone: true }),
     createdByUserId: text("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -462,6 +469,20 @@ export const subscriptions = pgTable(
     cancelAt: timestamp("cancel_at", { withTimezone: true }),
     /** When the subscription went past due; syncing stops after the grace period. */
     pastDueSince: timestamp("past_due_since", { withTimezone: true }),
+    /**
+     * Security review N7: the first failed payment of the current delinquency. Unlike
+     * `past_due_since` it survives a cancellation for non-payment, because the 14- and
+     * 30-day steps count from it. Cleared once the subscription is active again.
+     */
+    paymentFailedAt: timestamp("payment_failed_at", { withTimezone: true }),
+    /**
+     * N7: the subscription ended because it was not paid (Stripe cancelled it after failed
+     * payments or a dispute, or left it `unpaid`). Libraries over the free allowance then
+     * stop being searchable and are later deleted. Null for a voluntary cancellation.
+     */
+    endedForNonpaymentAt: timestamp("ended_for_nonpayment_at", { withTimezone: true }),
+    /** N7: the owners were emailed about that ending (once). */
+    nonpaymentNoticeSentAt: timestamp("nonpayment_notice_sent_at", { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

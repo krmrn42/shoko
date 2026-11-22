@@ -49,7 +49,14 @@ Only the organization's owner can upgrade, change the limit or manage billing. A
 
 ## If a payment fails
 
-Stripe retries the card and emails you. Libraries keep syncing for 7 days. After that they stop syncing until the payment goes through; search keeps working and nothing is deleted. Update the card in **Manage billing**.
+Stripe retries the card and emails you. Libraries keep syncing for 7 days. After that they stop syncing until the payment goes through; search keeps working. Update the card in **Manage billing**.
+
+If Stripe stops retrying and the paid plan ends because it was not paid, the owners get an email and the free plan applies. Libraries that fit in the free plan ({{freeMb}} MB and the {{freeLibraries}} oldest libraries) stay. The others:
+
+- stop being searchable 14 days after the failed payment;
+- are deleted 30 days after the failed payment.
+
+Neither happens before the plan has ended, and nothing is deleted sooner than 7 days after the email. **Billing** shows both dates as soon as a payment fails. To keep everything, upgrade again before then; or delete libraries until the rest fits in the free plan, and the others become searchable again. A cancellation you make yourself is different: nothing is withheld or deleted (see [Upgrade, manage, cancel](#upgrade-manage-cancel)).
 
 ## Taxes
 
