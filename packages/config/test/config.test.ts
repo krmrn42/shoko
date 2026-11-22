@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   ConfigError,
+  DEFAULT_KNOWN_PUBLISHERS,
   billingAvailable,
   billingAvailableFromEnv,
   loadLocalEnvFiles,
@@ -38,6 +39,32 @@ describe("parseConfig", () => {
     expect(c.worker.sliceBudgetMs).toBe(120_000);
     expect(c.githubToken).toBe("github_pat_x");
     expect(() => parseConfig({ ...base, SYNC_SLICE_SECONDS: "5" })).toThrow(ConfigError);
+  });
+
+  it("defaults the known OAuth publishers and reads a comma-separated list of hosts (N11)", () => {
+    const d = parseConfig({ ...base, OAUTH_KNOWN_PUBLISHERS: "" });
+    expect(d.auth.knownPublishers).toEqual([
+      "claude.ai",
+      "chatgpt.com",
+      "openai.com",
+      "vscode.dev",
+      "cursor.com",
+    ]);
+    expect(d.auth.knownPublishers).toEqual([...DEFAULT_KNOWN_PUBLISHERS]);
+    const c = parseConfig({ ...base, OAUTH_KNOWN_PUBLISHERS: " Claude.ai, docs.example.org ,," });
+    expect(c.auth.knownPublishers).toEqual(["claude.ai", "docs.example.org"]);
+    for (const bad of ["https://claude.ai", "claude.ai:443", "claude.ai/x", "localhost", "*.ai"]) {
+      expect(() => parseConfig({ ...base, OAUTH_KNOWN_PUBLISHERS: bad }), bad).toThrow(
+        /OAUTH_KNOWN_PUBLISHERS/,
+      );
+    }
+    // mcp and the worker do not read it (they get the default and never use it).
+    expect(
+      parseConfig(
+        { ...base, API_KEY_PEPPER: "p".repeat(40), OAUTH_KNOWN_PUBLISHERS: "docs.example.org" },
+        { service: "mcp" },
+      ).auth.knownPublishers,
+    ).toEqual([...DEFAULT_KNOWN_PUBLISHERS]);
   });
 
   it("strips trailing slashes from public URLs and builds the resource from the MCP URL", () => {

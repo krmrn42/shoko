@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { readableLibraries } from "@shoko/access";
 import { getAuth } from "@shoko/auth";
+import { getConfig } from "@shoko/config";
 import { getDb } from "@shoko/db";
 import { AuthFrame, Notice } from "@shoko/ui";
 import { requireSession } from "@/lib/auth";
@@ -12,14 +13,20 @@ import { OrganizationPicker } from "./organization-picker";
 
 export const metadata = { title: "Allow access" };
 
-const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+/** What a return target other than a web site means, for the person deciding. */
+const RETURN_NOTE: Record<"this-computer" | "app", string> = {
+  "this-computer": "A program on this computer. Allow only if you just started it.",
+  app: "An app on this device. Allow only if you just started it.",
+};
 
 /**
  * OAuth consent. Nothing is rendered from the query until Better Auth's signature on it is
  * verified (security review L5). Names who is asking: the verified publisher (host of a
- * CIMD client id), or else where it returns to, with a self-asserted name only as a
- * secondary, unverified label; where it returns, the organization the connection is bound to, and the libraries
- * it will be able to search. The connection is bound to the session's active organization
+ * CIMD client id), or else where it returns to. A self-asserted name leads only for a
+ * known publisher (OAUTH_KNOWN_PUBLISHERS, second review N11); otherwise it is a
+ * secondary, unverified label. Where it returns (prominently when that is not the
+ * publisher), the organization the connection is bound to, and the libraries it will be
+ * able to search. The connection is bound to the session's active organization
  * (consentReferenceId in @shoko/auth); switching organization here changes that before
  * Allow. Narrowing to a subset of libraries is not supported by the token format yet.
  */
@@ -59,8 +66,12 @@ export default async function ConsentPage({
     clientId,
     clientName: client.client_name,
     redirectUri: query.get("redirect_uri"),
+    knownPublishers: getConfig().auth.knownPublishers,
   });
-  const redirectHost = who.returnsTo;
+  const returnNote =
+    who.returnKind === "this-computer" || who.returnKind === "app"
+      ? RETURN_NOTE[who.returnKind]
+      : null;
   const scopes = describeScopes(query.get("scope") ?? undefined);
   const db = getDb();
   const orgs = await listMyOrganizations(db, session.user.id);
@@ -78,6 +89,11 @@ export default async function ConsentPage({
           <div>
             <dt className="text-muted">Published by</dt>
             <dd className="font-mono">{who.publisher}</dd>
+            {who.unverifiedName ? (
+              <dd className="mt-1 text-xs text-muted">
+                It calls itself “{who.unverifiedName}”. Shoko has not checked that name.
+              </dd>
+            ) : null}
           </div>
         ) : (
           <div>
@@ -90,15 +106,19 @@ export default async function ConsentPage({
             ) : null}
           </div>
         )}
-        {redirectHost ? (
+        {who.returnsTo && who.returnsElsewhere ? (
+          <div className="border-2 border-fg p-3">
+            <dt className="font-medium">Returns to</dt>
+            <dd className="font-mono text-base font-semibold break-all">{who.returnsTo}</dd>
+            <dd className="mt-1 text-xs">
+              Not {who.publisher}. {returnNote}
+            </dd>
+          </div>
+        ) : who.returnsTo ? (
           <div>
             <dt className="text-muted">Will return to</dt>
-            <dd className="font-mono">{redirectHost}</dd>
-            {LOOPBACK.test(redirectHost) ? (
-              <dd className="mt-1 text-xs text-muted">
-                A program on this computer. Allow only if you just started it.
-              </dd>
-            ) : null}
+            <dd className="font-mono break-all">{who.returnsTo}</dd>
+            {returnNote ? <dd className="mt-1 text-xs text-muted">{returnNote}</dd> : null}
           </div>
         ) : null}
         <div>
