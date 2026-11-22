@@ -62,6 +62,6 @@ createServer((req, res) => {
     const status = error instanceof FakeTurbopufferError ? error.status : 500;
     send(res, status, { status: "error", error: (error as Error).message });
   });
-}).listen(port, "127.0.0.1", () => {
+}).listen(port, process.env.HOST ?? "127.0.0.1", () => {
   console.log(JSON.stringify({ message: "fake turbopuffer listening", port }));
 });
