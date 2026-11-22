@@ -19,7 +19,12 @@ import {
   underEmailLimit,
 } from "./limits";
 import { sendEmail, type EmailMessage } from "./email";
-import { LIBRARIES_READ_SCOPE, OAUTH_SCOPES } from "./constants";
+import {
+  JWT_KEY_GRACE_S,
+  JWT_KEY_ROTATION_S,
+  LIBRARIES_READ_SCOPE,
+  OAUTH_SCOPES,
+} from "./constants";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
 
 /** Drop a person's group memberships in an organization they no longer belong to. */
@@ -289,7 +294,14 @@ export function createAuth(options: CreateAuthOptions = {}) {
       jwt({
         disableSettingJwtHeader: true,
         jwt: { issuer: config.auth.issuer },
-        jwks: { keyPairConfig: { alg: "EdDSA", crv: "Ed25519" } },
+        jwks: {
+          keyPairConfig: { alg: "EdDSA", crv: "Ed25519" },
+          // Security review I2: a new signing key every 90 days. The old one stays published
+          // (and accepted by @shoko/auth/verify) for the 30-day grace period, far longer
+          // than an access token lives (1 hour). See kb/security-review.md.
+          rotationInterval: JWT_KEY_ROTATION_S,
+          gracePeriod: JWT_KEY_GRACE_S,
+        },
       }),
       mcp({
         resource: config.mcp.resource,

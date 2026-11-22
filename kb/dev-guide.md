@@ -57,6 +57,12 @@ Internal packages are TypeScript source (`exports` point at `src/*.ts`); Next tr
 | A Better Auth plugin | `packages/auth/src/server.ts`, then `pnpm auth:schema` and `pnpm db:generate`. Never hand-edit `schema/auth.ts`.                                                                                                               |
 | An env variable     | `packages/config/src/index.ts` (schema + `Config`), `.env.example`, and a test in `packages/config/test`.                                                                                                                      |
 
+## Signing keys and secrets (security review I2)
+
+- **JWT signing key (MCP access tokens).** Better Auth's JWT plugin keeps Ed25519 keys in the `jwkss` table and rotates them itself: `jwks.rotationInterval` is 90 days (`JWT_KEY_ROTATION_S`), so the first token signed after a key's `expires_at` mints a new key and signs with it. Old keys stay in `/api/auth/jwks` and are accepted by `@shoko/auth/verify` for a 30-day grace period (`JWT_KEY_GRACE_S`; access tokens live 1 hour), and the verifier reloads keys when it sees an unknown `kid`. Clients notice nothing: their next refresh returns a token signed with the new key.
+- **Rotate the key now** (suspected leak): `UPDATE jwkss SET expires_at = now() - interval '30 days 1 minute';` in production. The next token mints a new key; tokens signed with the old one stop verifying within a minute (the verifier caches keys for up to 5 minutes, then reloads), so connected clients see one 401 and refresh (refresh tokens are opaque rows, not signed by the key). To keep old tokens working instead, set `expires_at = now()`: they then verify until their 1-hour expiry.
+- **Private keys are encrypted with `BETTER_AUTH_SECRET`.** Changing that secret makes existing private keys unreadable ("Failed to decrypt private key") and invalidates sessions. Rotate it with Better Auth's versioned `BETTER_AUTH_SECRETS` (`"2:<new>,1:<old>"`, newest first) rather than replacing the value, or expire every `jwkss` row in the same change so a new key is minted. `API_KEY_PEPPER` must be set separately so that `shk_` keys survive.
+
 ## Tests
 
 - `pnpm test` runs every `apps/*/test` and `packages/*/test` file against the `shoko_test` database. Files run one at a time and truncate tables between tests.

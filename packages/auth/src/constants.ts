@@ -12,3 +12,8 @@ export const OAUTH_SCOPES = [
 
 /** Every agent API key starts with this (D10). Enables secret scanning later. */
 export const API_KEY_PREFIX = "shk_";
+
+/** I2: Better Auth mints a new JWT signing key when the current one is this old. */
+export const JWT_KEY_ROTATION_S = 90 * 24 * 60 * 60;
+/** I2: a rotated key stays published and verifiable this long (verify.ts uses the same). */
+export const JWT_KEY_GRACE_S = 30 * 24 * 60 * 60;

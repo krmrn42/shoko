@@ -1,7 +1,6 @@
 import { headers } from "next/headers";
 import { readableLibraries } from "@shoko/access";
 import { getAuth } from "@shoko/auth";
-import { getConfig } from "@shoko/config";
 import { getDb } from "@shoko/db";
 import { AuthFrame, Notice } from "@shoko/ui";
 import { requireSession } from "@/lib/auth";
@@ -31,7 +30,8 @@ export default async function ConsentPage({
 }) {
   const params = await searchParams;
   const session = await requireSession(`/consent?${toQueryString(params)}`);
-  const query = await verifiedConsentQuery(params, getConfig().auth.secret);
+  // The secret Better Auth signs with (the newest of BETTER_AUTH_SECRETS, when that is used).
+  const query = await verifiedConsentQuery(params, (await getAuth().$context).secret);
   if (!query) {
     return (
       <AuthFrame title="This request has expired">
