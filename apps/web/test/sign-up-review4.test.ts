@@ -47,6 +47,7 @@ const linksTo = (email: string, marker: string) =>
 
 const ATTACKER = { "x-shoko-client-ip": "203.0.113.7" };
 const OWNER = { "x-shoko-client-ip": "198.51.100.9" };
+const OTHER_ATTACKER = { "x-shoko-client-ip": "203.0.113.99" };
 const OWNER_PASSWORD = "owners-own-password";
 
 /** The reviewer's attacker round: 3 sign-ups, 3 resends, 3 resets, 1 more sign-up. */
@@ -113,21 +114,11 @@ describe("R1: the owner always gets in with what is in the inbox", () => {
 
   it("a reset link sent while the attacker kept signing up verifies the owner's password", async () => {
     const victim = `reset-owner-${Date.now()}@corp.example`;
-    await post(
-      "/sign-up/email",
-      { name: "x", email: victim, password: "attacker-0-pass" },
-      ATTACKER,
-    );
-    await post(
-      "/request-password-reset",
-      { email: victim, redirectTo: "/reset-password" },
-      ATTACKER,
-    );
-    await post(
-      "/sign-up/email",
-      { name: "x", email: victim, password: "attacker-1-pass" },
-      ATTACKER,
-    );
+    const signUp = (password: string) =>
+      post("/sign-up/email", { name: "x", email: victim, password }, OTHER_ATTACKER);
+    expect((await signUp("attacker-0-pass")).status).toBe(200);
+    await post("/request-password-reset", { email: victim }, OTHER_ATTACKER);
+    expect((await signUp("attacker-1-pass")).status).toBe(200);
     const token = new URL(linksTo(victim, "/reset-password")[0]!).searchParams.get("token");
     const reset = await post("/reset-password", { token, newPassword: OWNER_PASSWORD }, OWNER);
     expect(reset.status).toBe(200);
