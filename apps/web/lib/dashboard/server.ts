@@ -49,7 +49,8 @@ let logger: ReturnType<typeof createLogger> | undefined;
 
 /**
  * Runs a server action body and turns known failures into a result the form can show.
- * Unexpected errors are logged (never with form values) and shown as a generic message.
+ * Unexpected errors are logged (sanitised, never with form values) and shown as a generic
+ * message.
  */
 export async function runAction<T>(
   name: string,
@@ -73,7 +74,8 @@ export async function runAction<T>(
     logger ??= createLogger("web", getConfig().logLevel);
     logger.error("dashboard action failed", {
       action: name,
-      error: error instanceof Error ? error.message : String(error),
+      // The Error itself: the logger keeps its stack and, in production, strips parameters.
+      error,
     });
     return { ok: false, error: "Something went wrong. Try again." };
   }

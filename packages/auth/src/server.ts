@@ -8,6 +8,7 @@ import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
+import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
 import { and, eq, isNull } from "drizzle-orm";
 import { sendEmail } from "./email";
@@ -35,6 +36,8 @@ export interface CreateAuthOptions {
   db?: Database;
   /** Add Better Auth's Next.js cookie plugin (server actions). Off for non-Next hosts and tests. */
   nextjs?: boolean;
+  /** Where Better Auth's own log lines go (default: a JSON logger for "auth"). */
+  logger?: Logger;
 }
 
 /**
@@ -46,8 +49,10 @@ export function createAuth({
   config = getConfig(),
   db = getDb(),
   nextjs = true,
+  logger,
 }: CreateAuthOptions = {}) {
   const webUrl = config.web.publicUrl;
+  const authLogger = logger ?? createLogger("auth", config.logLevel);
 
   const auth = betterAuth({
     appName: "Shoko",
@@ -56,6 +61,15 @@ export function createAuth({
     secret: config.auth.secret,
     trustedOrigins: [webUrl],
     telemetry: { enabled: false },
+    // Better Auth's own messages (e.g. "Sign-up attempt for existing email: ...") go
+    // through Shoko's logger, which redacts emails, links and errors in production (I7).
+    logger: {
+      level: config.logLevel,
+      log: (level, message, ...args) => {
+        const error = args.find((a): a is Error => a instanceof Error);
+        authLogger[level](message, error ? { error } : {});
+      },
+    },
     database: drizzleAdapter(db, { provider: "pg", schema: authSchema, usePlural: true }),
     // The JWT plugin's GET /token would hand out session JWTs; MCP access tokens come
     // only from /oauth2/token.

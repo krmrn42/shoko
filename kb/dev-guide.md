@@ -42,7 +42,7 @@ Internal packages are TypeScript source (`exports` point at `src/*.ts`); Next tr
 - **Every Shoko table carries `organization_id`** and references parents by `(id, organization_id)` so cross-tenant rows are impossible in Postgres.
 - **Group members** are written as `principal_type` + `principal_id`. The `user_id` / `agent_identity_id` columns are generated; never write them.
 - **Config** comes from `getConfig()` inside handlers or factories, never at module top level (Next builds without secrets).
-- **Logs** are JSON through `createLogger` from `@shoko/config/logger`. Never log tokens, keys, Authorization headers or query text.
+- **Logs** are JSON through `createLogger` from `@shoko/config/logger`. Never log tokens, keys, Authorization headers or query text. Log the `Error` itself (`{ error }`), not its message: in production the logger keeps only name, code, status, stack frames and a redacted message (no SQL parameters, emails, link paths; an HTTP error's body is replaced by its status). Better Auth logs through it too.
 - **UI** is black and white only. State is shown with weight, borders, inversion and words. Use `@shoko/ui` primitives; add new ones there, not in an app.
 
 ## Where to add things
