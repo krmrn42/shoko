@@ -1,15 +1,15 @@
 # Security review
 
-**Overall status: NOT COMPLETE.** Three reviews. The third review's fixes (below, F1–F6 and the re-check's R1–R5) are merged into `build/launch` (PRs #19 and #20, 2026-11-22) but ❌ not deployed and not checked in production.
+**Overall status: NOT COMPLETE.** Three reviews. The third review's fixes (F1–F6, review 4's R1–R5, review 5's A and B, review 6's F1–F3) run in production since 2026-11-22 18:25 UTC (`build/launch` at `81859e5`, migrations 0010 to 0012; since 19:27 at `872f2cd` with two logging fixes found by the check) and were checked there by doing the same evening ("On the deployment" below; steps, timings and evidence in [infra.md](infra.md), "Verified on 2026-11-22 (third security review, deploy `81859e5e311f`)").
 
-The first two rounds of fixes run in production since 2026-11-22 (`build/launch`, last deploy `cb96f5d3ac0a`) and were checked there by doing (column "On the deployment"; steps and timings in [infra.md](infra.md), "Verified on 2026-11-22 (security review 2)"). Still not done: N12 (owner action 13); the Stripe findings N7, N8, N9 and I-7 cannot be checked until Stripe is configured (owner actions 6, 12); N10, the stale-lease half of I-5, the JWKS half of I-9, the per-person byte allowance of N3 and the IPv6 grouping of N6 have tests only; an independent re-review of the deployment; the custom domain (not mapped). First review: L1 and I6 have regression tests only.
+The first two rounds of fixes were checked in production on 2026-11-22 (column "On the deployment" in their tables; [infra.md](infra.md), "Verified on 2026-11-22 (security review 2)") and still run. Still not done: N12 (owner action 13); the Stripe findings N7, N8, N9, I-7 and F5 cannot be checked in production until Stripe is configured (owner actions 6, 12; F5 was checked in Stripe test mode locally); N10, the stale-lease half of I-5, the JWKS half of I-9, the per-person byte allowance of N3, the IPv6 grouping of N6 and the races of R4 and review 5 B have tests only; an independent re-review of the deployment; the custom domain (not mapped). First review: L1 and I6 have regression tests only.
 
 ## Third review
 
 - **Date:** 2026-11-22
 - **Scope:** an independent re-check of the second round's fixes on `build/launch` (`2e0efb6`), with proof-of-concept tests against a local Postgres. Not a full review: the reviewer looked at N1, N3, N4 and member removal again.
 - **Fixes:** branch `build/security-fixes-3` (PR #19), migration `0011_signup_proofs`; review 5's fixes on `build/security-fixes-4` (PR #21), no migration; F5 on `build/stripe-e2e` (PR #20), migration `0012_billing_credit_reset`. All merged into `build/launch` after `build/activation` (PR #18, migration `0010_activation`): the journal runs 0010 → 0011 → 0012 after production's 0009.
-- **Status:** 🚧 fixed in code with tests, re-checked twice by fresh reviewers (R1–R5 and review 5 below, all fixed); ✅ merged into `build/launch`; ❌ not deployed, ❌ not checked on a deployment. Locally: full gate, `scripts/e2e-local.sh`, and a Chromium pass over sign-up, verification in the same and in another browser, sign-in and reset (results under "Re-check").
+- **Status:** ✅ fixed in code with tests, re-checked three times by fresh reviewers (review 4's R1–R5, review 5, review 6, all fixed); ✅ merged into `build/launch` (PR #22 last, 2026-11-22); ✅ deployed (`81859e5`, 18:25 UTC); ✅ checked in production for everything that can be staged from one machine (section "In production" below); ❌ not checked in production: the races (R4, review 5 B, review 6's concurrent sign-ups), F2's provider-rejection path and F3's send-failure answers (they need a failing email provider), F5 (needs Stripe).
 
 | Id | Severity | Finding | Status | Fix and where | Proof (reviewer's PoC before → after) |
 |---|---|---|---|---|---|
@@ -90,6 +90,34 @@ Gate on `build/security-fixes-5` after merging `build/launch` (`94ca230`):
 
 The shared local development database had `0011` and `0012` but not `0010`: 0010 had been skipped there because of its earlier `when`. I applied 0010 there by hand. Production never ran any of them out of order.
 
+### In production (2026-11-22, `81859e5`, then `2a38e83` and `872f2cd`)
+
+Deployed at 18:25 UTC with migrations 0010 to 0012 and checked on the run.app URLs by doing, 18:24 to 19:30 UTC (full table with evidence: [infra.md](infra.md), "Verified on 2026-11-22 (third security review, deploy `81859e5e311f`)").
+
+| Finding | In production |
+|---|---|
+| F1 cookie and links | ✅ `__Host-shoko-sign-up` HttpOnly, Secure, SameSite=Lax, Path=/, host-only, 7 days, set on every sign-up answer. Same browser: the link signs in. Another browser: `/choose-password` with `no-referrer`; the GET created nothing (no verification row, no session, hash unchanged); saving verified, signed in, and the sign-up's password then failed |
+| F1/R1 squatter | ✅ Attacker first, owner second: re-claimed in place (same user id); the owner's click on either email in the inbox signed the owner in; the attacker's password 401, the owner's 200. Attacker again after the owner: every link in the owner's inbox led to choosing a password; the owner got in; both attacker passwords 401 |
+| F1/F2 identical answers | ✅ Fresh, pending and verified addresses: sign-up 200 `token,user` with only `__Host-shoko-sign-up`, 1.11 to 1.17 s (1 s floor); sign-in 401 `INVALID_EMAIL_OR_PASSWORD`; resend 200 `status`; reset 200 `message,status`. An unverified account's right password answers like a wrong one, and the page offers "Send it again", which sends a new link |
+| R5 | ✅ No token minted on GET (above); every `token=` page `no-referrer`; 0 log entries with `token=` |
+| Review 5 A | ✅ Counters read from the database before and after: a foreign-Origin sign-up without a cookie 403 `INVALID_ORIGIN`, nothing counted, nothing re-claimed, no email; a resend carrying another account's session 400 `EMAIL_MISMATCH`, nothing counted, no email; the KELVIN SIGN spelling refused on sign-up, resend and reset, nothing counted, no account, no email |
+| Review 6 F1 | ✅ A 300-character address: 400 `INVALID_EMAIL` on sign-up, resend, reset and sign-in; no account, no email, no counter |
+| N6 / per-network limit | ✅ The 6th sign-up within the hour from one network 429 `TOO_MANY_SIGNUPS` |
+| F3 grep fairness | ✅ Two slow accepted greps from one organization (3.2 to 3.6 s each) and a normal grep from another 150 ms later: the normal one answered correctly in 0.50 to 0.53 s every round |
+| F4 free identity | ✅ Two plus-address accounts of one inbox: one `library-creates:<day>:id:<HMAC>` row, counting 1 then 2 |
+| F6 remove member | ✅ The dialog counted the member's 2 active keys with "Also revoke these keys" checked; after Remove the key answered 401 and both keys were revoked and audited |
+| Activation (PR #18) | ✅ `mcp_tool_days` counts exactly the successful calls per tool and principal type (`agent` for the key, `user` for OAuth), errors not counted, no query text; `signup_source` from `/?ref=test_source`; the fire-and-forget write was in the row within 1 s for 11 of 11 spaced calls, also on a new instance |
+| R4, review 5 B, review 6 concurrent sign-ups | ❌ Races, not staged in production (tests and PoCs only) |
+| Review 6 F2, F3 | ❌ Need a failing or refusing email provider; not staged (tests only) |
+| F5 | ❌ Needs Stripe (checked in Stripe test mode locally) |
+
+Found by this check and fixed the same evening (each with a test that fails on the old code, deployed and re-checked):
+
+- Better Auth logged every request it refuses for its Origin ("Invalid origin: https://evil.example") at ERROR, so anyone could write error-level lines. `2a38e83`: logged as warnings.
+- A session whose active organization was gone (member removed, organization deleted) made dashboard pages log an uncaught server error while the layout redirected. `872f2cd`: the dashboard context redirects to `/no-organization` first.
+
+Not covered in production: an independent re-review of the deployment; attacks from more than one network (every check ran from one machine, and the per-network counter was reset between groups of sign-ups, see infra.md).
+
 ### Choices worth knowing (third review)
 
 - **F1, the password page instead of a second email.** The required design sends a link opened elsewhere to the existing "choose your password" path, which asked for a reset email. That path depends on the reset budget (3 an hour per address, public), so a squatter could spend it and leave the owner stuck. Holding a verification link proves the inbox exactly as a reset link does, so the link itself is the authority: since R5 the page posts the link's token with the new password (the first version minted a reset token on GET, which R5 showed scanners could mint). Choosing the password signs the person in; so does a reset that verifies the address (Better Auth's reset does not, so `hooks.after` creates the session).
@@ -117,7 +145,7 @@ The shared local development database had `0011` and `0012` but not `0010`: 0010
 
 ### Not covered by the third reviewer
 
-The third reviewer re-checked N1, N3, N4 and member removal; the re-check (review 4) attacked the sign-up, verification and reset fixes and the probes above. Not looked at again: the Stripe findings (N7, N8, N9, I-7; F5 was fixed and checked in Stripe test mode separately), N2, N5, N6, N10, N11, the OAuth and MCP surfaces, the infrastructure, and the deployment itself. Nothing in this round was run against production.
+The third reviewer re-checked N1, N3, N4 and member removal; the re-check (review 4) attacked the sign-up, verification and reset fixes and the probes above. Not looked at again: the Stripe findings (N7, N8, N9, I-7; F5 was fixed and checked in Stripe test mode separately), N2, N5, N6, N10, N11, the OAuth and MCP surfaces, the infrastructure, and the deployment itself. The fixes were checked in production by the team on 2026-11-22 ("In production" above), which is not an independent review of the deployment.
 
 ## Second review
 
