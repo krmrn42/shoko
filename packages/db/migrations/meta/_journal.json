@@ -71,6 +71,13 @@
       "when": 1795354343116,
       "tag": "0009_no_unverified_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795364321308,
+      "tag": "0012_billing_credit_reset",
+      "breakpoints": true
     }
   ]
 }

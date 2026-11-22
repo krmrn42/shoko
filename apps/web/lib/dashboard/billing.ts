@@ -11,9 +11,8 @@ import {
   applyCheckout,
   billableBytes,
   calendarMonthWindow,
-  ceilingTier,
   closedDays,
-  countPaidUsageInvoices,
+  creditTier,
   dailyUnits,
   effectiveCeilingCents,
   effectiveFrequency,
@@ -147,9 +146,9 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     remainingDays: remainingDays(window, now),
   });
   // N7: the limit in force is the owner's, capped by the tier the payment history allows.
-  const tier = ceilingTier(await countPaidUsageInvoices(ctx.db, orgId));
+  const tier = await creditTier(ctx.db, orgId, row);
   const ownerCeilingCents = row?.spendCeilingCents ?? null;
-  const ceilingCents = paid ? effectiveCeilingCents(ownerCeilingCents, tier.paidInvoices) : null;
+  const ceilingCents = paid ? effectiveCeilingCents(ownerCeilingCents, tier) : null;
   // N7: after an ending for non-payment, which libraries are over the free plan (names
   // only of those this viewer may see, L4).
   const nonPaymentOver =
@@ -332,6 +331,17 @@ export async function startCheckout(ctx: DashboardContext): Promise<string> {
         },
       });
     customerId = (await subscriptionRow(ctx))!.stripeCustomerId!;
+  } else {
+    // Security review F5: a plan that ended unpaid is paid off before a new one starts, or a
+    // new card and $5 would bring back libraries and limits while the old invoices stay open.
+    const unpaid = await stripe.unpaidInvoices(customerId);
+    if (unpaid.length) {
+      const due = unpaid.reduce((s, i) => s + i.amountDueCents, 0);
+      const one = unpaid.length === 1;
+      throw new ActionError(
+        `This organization has ${one ? "an unpaid invoice" : `${unpaid.length} unpaid invoices`} of $${(due / 100).toFixed(2)} from its last paid plan. Pay ${one ? "it" : "them"} in Manage billing first, then upgrade.`,
+      );
+    }
   }
   const base = ctx.config.web.publicUrl;
   return stripe.createCheckoutSession({
@@ -367,11 +377,13 @@ export async function setSpendCeiling(ctx: DashboardContext, dollarsText: string
     });
   }
   const cents = dollars * 100;
-  // N7: a new paid organization's limit is capped until it has paid for usage.
-  const tier = ceilingTier(await countPaidUsageInvoices(ctx.db, ctx.actor.organizationId));
+  // N7: a new paid organization's limit is capped until it has paid for usage (F5: and at
+  // the first tier while a payment is failing).
+  const orgId = ctx.actor.organizationId;
+  const tier = await creditTier(ctx.db, orgId, (await loadBillingState(ctx.db, orgId)).row);
   if (cents > tier.maxCents) {
     throw new ValidationError({
-      ceiling: `The limit can be at most $${(tier.maxCents / 100).toLocaleString("en")} ${tierCondition(tier)}. Then you can raise it.`,
+      ceiling: `The limit can be at most $${(tier.maxCents / 100).toLocaleString("en")} ${tierCondition(tier)}. ${tier.pastDue ? "Update the card in Manage billing first." : "Then you can raise it."}`,
     });
   }
   const S = schema.subscriptions;

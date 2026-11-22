@@ -95,15 +95,35 @@ export function fakeInvoice(input: {
   status?: Stripe.Invoice.Status;
   billingReason?: Stripe.Invoice.BillingReason;
   amountPaid?: number;
+  amountRemaining?: number;
+  /** The usage line's amount (product `shoko_index`); 0 for a $5-only renewal. */
+  usageCents?: number;
+  paidAt?: Date;
 }): Stripe.Invoice {
+  const usage = input.usageCents ?? 734;
+  // As Stripe returns them (API 2026-10-28.endive): the minimum and the usage price are on
+  // their own products, named in `pricing.price_details`.
+  const line = (product: string, amount: number) => ({
+    object: "line_item",
+    amount,
+    pricing: { type: "price_details", price_details: { product, price: `price_${product}` } },
+  });
   return {
     id: input.id,
     object: "invoice",
     customer: input.customer,
     status: input.status ?? "paid",
     billing_reason: input.billingReason ?? "subscription_cycle",
-    amount_paid: input.amountPaid ?? 1234,
-    status_transitions: { paid_at: Math.floor(Date.now() / 1000) },
+    amount_paid: input.amountPaid ?? 500 + usage,
+    amount_remaining: input.amountRemaining ?? 0,
+    lines: {
+      object: "list",
+      has_more: false,
+      data: [line("shoko_minimum", 500), line("shoko_index", usage)],
+    },
+    status_transitions: {
+      paid_at: Math.floor((input.paidAt ?? new Date()).getTime() / 1000),
+    },
     parent: {
       type: "subscription_details",
       subscription_details: { subscription: input.subscription, metadata: {} },
