@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { readableLibraryIds } from "@shoko/access";
 import { freePoolKey, SYNC_INTERVAL_MS, type SyncFrequency } from "@shoko/billing";
 import { ConnectorError, encryptCredential, type SourceType } from "@shoko/connectors";
@@ -6,7 +6,7 @@ import { schema } from "@shoko/db";
 import { audit } from "./audit";
 import { ActionError, NotFoundError, ValidationError, type DashboardContext } from "./context";
 import { assertGroupsInOrg, ensureEveryoneGroup } from "./groups";
-import { addLibraryBlocker, allowedFrequencies, planFor } from "./plan";
+import { addLibraryBlocker, allowedFrequencies, planFor, type PlanName } from "./plan";
 import { requireManage, requireMember, requireVerifiedEmail } from "./roles";
 import { parseSourceForm } from "./sources";
 
@@ -30,6 +30,7 @@ export const libraryColumns = {
   nextSyncAt: L.nextSyncAt,
   lastSyncedAt: L.lastSyncedAt,
   lastError: L.lastError,
+  manualSyncAt: L.manualSyncAt,
   createdAt: L.createdAt,
   hasCredential: sql<boolean>`${L.credentialCiphertext} is not null`,
 };
@@ -146,6 +147,11 @@ export async function getLibrary(ctx: DashboardContext, libraryId: string) {
     library: { ...library, activeRun: (activeRun?.status as "queued" | "running") ?? null },
     runs,
     canManage: me.can("library.manage"),
+    /** When "Sync now" is allowed again (H2 cooldown), or null when it is allowed now. */
+    nextManualSyncAt: nextManualSyncAt(
+      library.manualSyncAt,
+      await planFor(ctx.db, ctx.actor.organizationId),
+    ),
   };
 }
 
@@ -442,9 +448,71 @@ export async function syncNow(ctx: DashboardContext, libraryId: string) {
   if (library.status === "deleting") throw new ActionError("This library is being deleted.");
   const runs = await activeRuns(ctx, [libraryId]);
   if (runs.has(libraryId)) throw new ActionError("A sync is already queued or running.");
+  const plan = await planFor(ctx.db, ctx.actor.organizationId);
+  const slot = await claimManualSync(ctx, libraryId, plan);
+  if (!slot.ok) {
+    const per = plan === "paid" ? "every 5 minutes" : "once an hour on the free plan";
+    throw new ActionError(
+      `A library can be synced by hand ${per}. Next possible at ${formatUtc(slot.nextAt)}.`,
+    );
+  }
   await audit(ctx.db, ctx.actor, "library.sync", { type: "library", id: libraryId });
   const queued = await queueSync(ctx, libraryId, "manual");
-  if (!queued) throw new ActionError(QUEUE_ERROR);
+  if (!queued) {
+    // Give the slot back: nothing was queued.
+    await ctx.db.update(L).set({ manualSyncAt: slot.previous }).where(inOrg(ctx, libraryId));
+    throw new ActionError(QUEUE_ERROR);
+  }
+}
+
+/** Security review H2: how often "Sync now" (or a new token) may start a sync. */
+export const MANUAL_SYNC_COOLDOWN_MS = { free: 60 * 60_000, paid: 5 * 60_000 } as const;
+
+/** When the next manual sync is allowed, or null when it is allowed now. */
+export function nextManualSyncAt(
+  manualSyncAt: Date | null,
+  plan: PlanName,
+  now = Date.now(),
+): Date | null {
+  if (!manualSyncAt) return null;
+  const next = manualSyncAt.getTime() + MANUAL_SYNC_COOLDOWN_MS[plan];
+  return next > now ? new Date(next) : null;
+}
+
+/**
+ * Take the library's manual-sync slot: one conditional update, so two clicks (or two
+ * instances) cannot both pass. Enforced on the server whatever the page shows.
+ */
+async function claimManualSync(
+  ctx: DashboardContext,
+  libraryId: string,
+  plan: PlanName,
+): Promise<{ ok: true; previous: Date | null } | { ok: false; nextAt: Date }> {
+  const now = new Date();
+  const [before] = await ctx.db.select({ at: L.manualSyncAt }).from(L).where(inOrg(ctx, libraryId));
+  const claimed = await ctx.db
+    .update(L)
+    .set({ manualSyncAt: now })
+    .where(
+      and(
+        inOrg(ctx, libraryId),
+        or(
+          isNull(L.manualSyncAt),
+          lt(L.manualSyncAt, new Date(now.getTime() - MANUAL_SYNC_COOLDOWN_MS[plan])),
+        ),
+      ),
+    )
+    .returning({ id: L.id });
+  if (claimed.length > 0) return { ok: true, previous: before?.at ?? null };
+  const [row] = await ctx.db.select({ at: L.manualSyncAt }).from(L).where(inOrg(ctx, libraryId));
+  return {
+    ok: false,
+    nextAt: nextManualSyncAt(row?.at ?? now, plan) ?? new Date(now.getTime() + 60_000),
+  };
+}
+
+function formatUtc(at: Date): string {
+  return `${at.toISOString().slice(11, 16)} UTC`;
 }
 
 export async function updateLibrary(
@@ -523,9 +591,14 @@ export async function replaceCredential(ctx: DashboardContext, libraryId: string
       .where(inOrg(ctx, libraryId));
     await audit(tx, ctx.actor, "library.credential_replace", { type: "library", id: libraryId });
   });
-  // Sync with the new token so a bad one shows up quickly.
+  // Sync with the new token so a bad one shows up quickly, unless a manual sync ran
+  // recently (the same cooldown as Sync now, H2); then the next scheduled sync uses it.
   const runs = await activeRuns(ctx, [libraryId]);
-  if (!runs.has(libraryId)) await queueSync(ctx, libraryId, "manual");
+  if (runs.has(libraryId)) return;
+  const plan = await planFor(ctx.db, ctx.actor.organizationId);
+  if ((await claimManualSync(ctx, libraryId, plan)).ok) {
+    await queueSync(ctx, libraryId, "manual");
+  }
 }
 
 /**

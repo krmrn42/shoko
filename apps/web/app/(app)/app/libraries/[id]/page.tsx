@@ -63,7 +63,7 @@ export default async function LibraryPage({
   const ctx = await getDashboardContext(`/app/libraries/${id}`);
   const detail = await getLibrary(ctx, id).catch(() => null);
   if (!detail) notFound();
-  const { library, runs, canManage } = detail;
+  const { library, runs, canManage, nextManualSyncAt } = detail;
   const def = sourceDefinition(library.sourceType);
   const deleting = library.status === "deleting";
   const busy =
@@ -121,14 +121,21 @@ export default async function LibraryPage({
         description={sourceLabel(library.sourceType)}
         actions={
           canManage && !deleting ? (
-            <ActionButton
-              action={syncNowAction.bind(null, id)}
-              variant="primary"
-              pendingLabel="Queueing"
-              disabled={!!library.activeRun}
-            >
-              Sync now
-            </ActionButton>
+            <div className="flex flex-col items-end gap-1">
+              <ActionButton
+                action={syncNowAction.bind(null, id)}
+                variant="primary"
+                pendingLabel="Queueing"
+                disabled={!!library.activeRun || !!nextManualSyncAt}
+              >
+                Sync now
+              </ActionButton>
+              {nextManualSyncAt && !library.activeRun ? (
+                <p className="text-xs text-muted">
+                  Next manual sync from {nextManualSyncAt.toISOString().slice(11, 16)} UTC
+                </p>
+              ) : null}
+            </div>
           ) : null
         }
       />
