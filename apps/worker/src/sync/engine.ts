@@ -3,6 +3,7 @@ import { and, count, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import {
   formatBytes,
   freePoolKey,
+  type FreeOwner,
   MAX_FILE_BYTES,
   recordIngestedBytes,
   SYNC_INTERVAL_MS,
@@ -104,13 +105,18 @@ export interface SyncDeps {
   /**
    * Security review H2, second review N3: take `bytes` from the person's daily allowance
    * and the global daily budget for free-plan embedding before a free-plan batch is
-   * embedded (`owner`: the free allowance's key, `freePoolKey`). Refused: the sync pauses
-   * until `resumeAt`; `reason` says whose budget refused.
+   * embedded (`owner`: from `freeOwnerFor`). Refused: the sync pauses until `resumeAt`;
+   * `reason` says whose budget refused.
    */
   reserveFreeEmbedBytes?: (
     bytes: number,
-    owner: string,
+    owner: FreeOwner | string,
   ) => Promise<{ allowed: boolean; resumeAt: Date; reason?: "person" | "global" }>;
+  /**
+   * Third review F4: whose per-person free budget an organization draws on (its creator's
+   * address identity, `freeOwnerOf`). Default: the free allowance's key (`freePoolKey`).
+   */
+  freeOwnerFor?: (organizationId: string) => Promise<FreeOwner | string>;
   /** Free-plan slices end after this long (default FREE_SLICE_MS, capped by sliceBudgetMs). */
   freeSliceMs?: number;
   /** Free-plan slices end after fetching this much text (default FREE_SLICE_FETCH_BYTES). */
@@ -539,7 +545,9 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
           : deps.sliceBudgetMs),
       fetchedBytes: 0,
       maxFetchBytes: free ? (deps.freeSliceFetchBytes ?? FREE_SLICE_FETCH_BYTES) : null,
-      freeOwner: free ? await freePoolKey(db, library.organizationId) : null,
+      freeOwner: free
+        ? await (deps.freeOwnerFor ?? ((org) => freePoolKey(db, org)))(library.organizationId)
+        : null,
       cappedSoFar: () => (state.capped ?? 0) + counters.capped,
       now,
       isDelta: () => state.kind === "delta",
@@ -880,8 +888,8 @@ interface PageContext {
   /** Text fetched by this slice; free slices stop at `maxFetchBytes` (N3). */
   fetchedBytes: number;
   maxFetchBytes: number | null;
-  /** Free plan: whose daily embedding allowance this library draws on (`freePoolKey`). */
-  freeOwner: string | null;
+  /** Free plan: whose daily embedding allowance this library draws on (`freeOwnerFor`). */
+  freeOwner: FreeOwner | string | null;
   /** New or grown documents this run has left out for the storage cap so far. */
   cappedSoFar: () => number;
   now: () => number;
@@ -1267,7 +1275,11 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
 
   if (accepted.length && p.limits.plan === "free" && p.deps.reserveFreeEmbedBytes) {
     const bytes = accepted.reduce((s, a) => s + a.bytes, 0);
-    const owner = p.freeOwner ?? (await freePoolKey(p.deps.db, p.library.organizationId));
+    const owner =
+      p.freeOwner ??
+      (await (p.deps.freeOwnerFor ?? ((org) => freePoolKey(p.deps.db, org)))(
+        p.library.organizationId,
+      ));
     const budget = await p.deps.reserveFreeEmbedBytes(bytes, owner);
     if (!budget.allowed) {
       throw new StopSlice(

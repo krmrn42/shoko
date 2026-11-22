@@ -2,6 +2,8 @@ import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { readableLibraryIds } from "@shoko/access";
 import {
   FREE_LIBRARY_CREATIONS_PER_DAY,
+  freeIdentityKey,
+  freeOwnerOf,
   freePoolKey,
   SYNC_INTERVAL_MS,
   type SyncFrequency,
@@ -342,10 +344,17 @@ export async function createLibrary(ctx: DashboardContext, input: CreateLibraryI
       if (plan === "free") {
         // N3: at most 10 new libraries per person per UTC day on the free plan. Counted in
         // this transaction, so a create that fails gives it back; a deletion does not.
+        // F4: "person" is the creator's address identity, so plus-addresses, Gmail dots and
+        // a deleted and re-created account share the count.
         const now = new Date();
         const day = now.toISOString().slice(0, 10);
+        const owner = await freeOwnerOf(
+          tx,
+          orgId,
+          freeIdentityKey(ctx.config.tokenEncryption?.key),
+        );
         const { allowed } = await consumeCounter(tx, {
-          key: `library-creates:${day}:${lockKey}`,
+          key: `library-creates:${day}:${owner.key}`,
           windowMs: 26 * 60 * 60_000,
           max: FREE_LIBRARY_CREATIONS_PER_DAY,
           now,
