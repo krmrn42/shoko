@@ -14,6 +14,13 @@ Each entry: the decision, then why. Research is in `research/`. Dated 2026-11-21
 
 **D5. Pricing:** per GB of extracted source text per month, multiplied only by sync frequency: daily $5, hourly $8, live $12. 100 MB free. $5 monthly minimum on paid. No seat pricing. Searches unmetered but rate-limited. Why: see `research/market-and-pricing.md`. "Live" ships as "every 5 minutes" until webhooks exist.
 
+**D5 details (decided 2026-11-22, billing build):**
+- **Units are decimal everywhere the customer sees or pays:** 1 GB = 1,000,000,000 bytes, 1 MB = 1,000,000 bytes. The free tier is 100,000,000 bytes and the per-file cap 1,000,000 bytes. Why: the pricing page already said 10^9; one definition for code, UI, docs and invoices.
+- **No free allowance on the paid plan.** The $5 minimum includes 30 weighted GB-days (1 GB at daily sync for 30 days); everything above is billed. Why: simplest to explain, and the minimum already covers the first GB.
+- **The minimum is the first tier of one graduated metered Stripe price:** first 30 units flat $5.00 (charged even at zero usage), then 16.666666666667 cents per weighted GB-day ($5/30 at Stripe's 12-decimal limit). One product, one meter, one price, one invoice line pair. Why: no second price or credit grant to keep in sync; verified in test mode that zero usage previews $5.00.
+- **A month in the price is 30 days.** Stripe periods are calendar months from the upgrade day (28 to 31 days); 1 GB daily costs $5.17 in a 31-day period. Each UTC day is reported once, timestamped at its close, so it is billed in the period containing that instant.
+- **Spending limit:** default $50 for a new paid organization, owner-editable, minimum $5. When the period's projected bill would pass it, growth stops like the free cap; search keeps working.
+
 **D6. Free-tier limits:** 100 MB total, daily sync only, 3 libraries. Per-file cap 1 MB of text; binary and vendored files skipped.
 
 ## Architecture
@@ -41,6 +48,12 @@ Each entry: the decision, then why. Research is in `research/`. Dated 2026-11-21
 **D17. Access model.** Principals are users and agent identities, both inside one organization. Groups hold principals. Grants link a group to a library. Owners and admins can read every library in the organization and manage everything; members read only what their groups grant. An OAuth-connected client acts as the user who approved it. An API key acts as its agent identity.
 
 **D18. Billing: Stripe, one usage meter (GB-days weighted by sync frequency), Checkout and the customer portal.** Built behind configuration so the product runs without Stripe keys (everyone is on the free tier until keys exist).
+
+**D18 details (decided 2026-11-22, billing build):**
+- **Cancel:** at the end of the period (portal setting, no proration). The organization then returns to free. Nothing is deleted. Libraries over the free limits stay searchable but do not sync: only the 3 oldest libraries may sync, and none sync while the organization holds more than 100 MB, until the owner deletes libraries or upgrades again. The partial last day of the period is not billed.
+- **Payment failure:** the subscription goes `past_due` and Stripe retries. Libraries keep syncing for a 7-day grace period, then stop syncing (search keeps working, nothing deleted) until a payment succeeds. Usage keeps being reported meanwhile. What Stripe does after its last retry (cancel or leave unpaid) is a dashboard setting the owner chooses; either way Shoko follows the subscription's state.
+- **Webhooks are triggers, not state:** the handler re-reads the subscription from the Stripe API under a per-subscription lock, so late or out-of-order events cannot move an organization back. Idempotent by event id.
+- **Stripe Tax** is a configuration flag (`STRIPE_AUTOMATIC_TAX`), off. The owner decides registrations first (research 4.3).
 
 **D19. Domain and TLS: Cloud Run domain mappings, DNS in the Route 53 hosted zone that came with the domain** (decided 2026-11-22). `stillshoko.com` and `www` → `web`, `mcp.stillshoko.com` → `mcp`. Why: free, no extra account, and MCP responses are plain JSON so no long-lived streams need a proxy. Domain mappings are a preview feature; if they misbehave, the fallback is Cloudflare's free proxy in front of Cloud Run.
 
