@@ -13,11 +13,18 @@ import {
 import { createStripeClient, stripeMeterSink } from "@shoko/billing/stripe";
 import type { Config } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
-import { createConnector, type Connector, type SourceType } from "@shoko/connectors";
+import {
+  createConnector,
+  type Connector,
+  type GithubAppClient,
+  type PublicTokenSource,
+  type SourceType,
+} from "@shoko/connectors";
 import type { Database } from "@shoko/db";
 import { createJobs, type SyncJob } from "@shoko/jobs";
 import type { LibraryIndex } from "@shoko/search";
 import { isAuthorizedWorkerCall } from "./auth";
+import { createGithubAccess, githubAppFromConfig } from "./github-access";
 import { embeddingPolicy } from "./library-index";
 import { deleteLibrary } from "./delete-library";
 import { runSyncSlice, type EmbeddingPolicy, type SliceOutcome } from "./sync/engine";
@@ -54,6 +61,8 @@ export interface WorkerAppDeps {
   enqueueDeletion?: (job: { organizationId: string; libraryId: string }) => Promise<void>;
   /** D13 stamping and checks; defaults to the configured embedding provider. */
   embedding?: EmbeddingPolicy;
+  /** D24: the GitHub App client and public-token source (tests); default from config. */
+  github?: { app: GithubAppClient | null; publicTokens: PublicTokenSource };
   /** OIDC signing keys (tests). */
   oidcKeys?: JWTVerifyGetKey;
   /** Where daily usage goes (D18). Defaults to the Stripe meter when Stripe is configured. */
@@ -87,9 +96,16 @@ export function syncBatchBytes(config: Config): number | null {
 export function createWorkerApp(deps: WorkerAppDeps) {
   const { config, db, logger, index } = deps;
   const app = new Hono();
-  const connectorFor =
-    deps.connectorFor ??
-    ((type: SourceType) => createConnector(type, { githubToken: config.githubToken }));
+  const connectorFor = deps.connectorFor ?? ((type: SourceType) => createConnector(type));
+  // D24: GitHub libraries are read with installation tokens minted per slice.
+  const github = deps.github ?? githubAppFromConfig(config, logger);
+  const resolveAccess = createGithubAccess({
+    db,
+    logger,
+    app: github.app,
+    publicTokens: github.publicTokens,
+    ...(deps.now ? { now: deps.now } : {}),
+  });
   const jobs = createJobs({ config });
   // H2: free-plan syncs go to TASKS_QUEUE_FREE when it is set, continuations included.
   const enqueue =
@@ -191,6 +207,7 @@ export function createWorkerApp(deps: WorkerAppDeps) {
             connectorFor,
             enqueue,
             encryptionKeys: config.tokenEncryption ? [config.tokenEncryption] : [],
+            resolveAccess,
             sliceBudgetMs: config.worker.sliceBudgetMs,
             maxFileBytes: MAX_FILE_BYTES,
             embedding,

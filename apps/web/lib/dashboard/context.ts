@@ -1,7 +1,7 @@
 import type { Auth } from "@shoko/auth";
 import type { BillingGateway } from "@shoko/billing/stripe";
 import type { Config } from "@shoko/config";
-import type { SourceType } from "@shoko/connectors";
+import type { HttpDeps, SourceType } from "@shoko/connectors";
 import type { Database } from "@shoko/db";
 import type { SyncJob } from "@shoko/jobs";
 
@@ -13,6 +13,8 @@ import type { SyncJob } from "@shoko/jobs";
 export interface Actor {
   userId: string;
   organizationId: string;
+  /** The Better Auth session id (D24 binds a GitHub authorization's `state` to it). */
+  sessionId?: string;
 }
 
 export interface Jobs {
@@ -39,6 +41,8 @@ export interface DashboardContext {
    * builds it from configuration.
    */
   billing?: BillingGateway | null;
+  /** D24: how web calls GitHub for the app's user authorization (tests pass a fake fetch). */
+  githubHttp?: HttpDeps;
   validateSource?: (
     type: SourceType,
     source: { config: Record<string, unknown>; credential: string | null },

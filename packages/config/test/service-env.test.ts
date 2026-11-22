@@ -42,7 +42,13 @@ const everything: Record<string, string> = {
   TASKS_INVOKER_SA: "sa@p.iam.gserviceaccount.com",
   FREE_DAILY_EMBED_BYTES: "200000000",
   SYNC_SLICE_SECONDS: "900",
-  GITHUB_TOKEN: "github_pat_test",
+  GITHUB_APP_SLUG: "stillshoko",
+  GITHUB_APP_ID: "5879629",
+  GITHUB_APP_CLIENT_ID: "Iv23liTestClient",
+  GITHUB_APP_CLIENT_SECRET: "client-secret-test",
+  GITHUB_APP_WEBHOOK_SECRET: "w".repeat(32),
+  GITHUB_APP_PRIVATE_KEY: "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n",
+  GITHUB_APP_OWN_INSTALLATION_ID: "1234",
   RESEND_API_KEY: "re_test",
   EMAIL_FROM: "Shoko <hello@stillshoko.com>",
   STRIPE_SECRET_KEY: "rk_live_test",
@@ -85,6 +91,34 @@ describe("SERVICE_ENV", () => {
     expect(() =>
       parseConfig({ ...noPepper, BETTER_AUTH_SECRET: "x".repeat(40) }, { service: "mcp" }),
     ).toThrow(/API_KEY_PEPPER/);
+  });
+
+  it("gives the GitHub App's private key to the worker only, its client secret to web only (D24)", () => {
+    const web = parseConfig({ ...everything, SHOKO_SERVICE: "web" });
+    expect(web.githubApp.app).toBeNull();
+    expect(web.githubApp.user).toEqual({
+      clientId: "Iv23liTestClient",
+      clientSecret: "client-secret-test",
+    });
+    expect(web.githubApp.webhookSecret).toBe("w".repeat(32));
+    const worker = parseConfig({ ...everything, SHOKO_SERVICE: "worker" });
+    expect(worker.githubApp.user).toBeNull();
+    expect(worker.githubApp.webhookSecret).toBeNull();
+    expect(worker.githubApp.app).toMatchObject({
+      clientId: "Iv23liTestClient",
+      appId: 5879629,
+      ownInstallationId: 1234,
+    });
+    expect(worker.githubApp.app!.privateKey).toContain("BEGIN RSA PRIVATE KEY");
+    const mcp = parseConfig({ ...everything, SHOKO_SERVICE: "mcp" });
+    expect(mcp.githubApp.app).toBeNull();
+    expect(mcp.githubApp.user).toBeNull();
+    for (const service of ["web", "mcp"] as const) {
+      expect(SERVICE_ENV[service]).not.toContain("GITHUB_APP_PRIVATE_KEY");
+      expect(SERVICE_ENV[service]).not.toContain("GITHUB_APP_PRIVATE_KEY_FILE");
+    }
+    expect(SERVICE_ENV.worker).not.toContain("GITHUB_APP_CLIENT_SECRET");
+    expect(SERVICE_ENV.worker).not.toContain("GITHUB_APP_WEBHOOK_SECRET");
   });
 
   it("declares every variable for at least one service, except the publishable key", () => {
@@ -178,6 +212,9 @@ describe("infra/services.tf", () => {
     expect(plain("worker")).toContain("TASKS_QUEUE_FREE");
     expect(plain("mcp")).toContain("TURBOPUFFER_NAMESPACE_PREFIX");
     expect(secrets("web")).toContain("RESEND_API_KEY");
+    expect(secrets("worker")).toContain("GITHUB_APP_PRIVATE_KEY");
+    expect(secrets("web")).not.toContain("GITHUB_APP_PRIVATE_KEY");
+    expect(secrets("mcp")).not.toContain("GITHUB_APP_PRIVATE_KEY");
     expect(plain("worker")).not.toContain("WEB_PUBLIC_URL");
   });
 });

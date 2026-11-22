@@ -17,13 +17,16 @@ afterAll(() => h.t.close());
 /** The production validator, with GitHub's API answered by `respond`. */
 function githubValidator(respond: (url: string, init?: RequestInit) => Response) {
   const calls: string[] = [];
+  const headers: Array<Record<string, string>> = [];
   const fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     calls.push(url);
+    headers.push((init?.headers as Record<string, string>) ?? {});
     return respond(url, init);
   };
   return {
     calls,
+    headers,
     validate: async (
       type: SourceType,
       source: { config: Record<string, unknown>; credential: string | null },
@@ -55,16 +58,18 @@ describe("source validation on create", () => {
 
   it("puts a rejected token on the token field and stores nothing", async () => {
     const owner = await h.signUp("Tok");
-    const v = githubValidator(() => Response.json({ message: "Bad credentials" }, { status: 401 }));
-    const ctx = { ...h.ctxFor(owner), validateSource: v.validate };
+    const validate = vi.fn(async () => {
+      throw new ConnectorError("auth", "Linear did not accept the API key.");
+    });
+    const ctx = { ...h.ctxFor(owner), validateSource: validate };
     const err = await createLibrary(ctx, {
-      sourceType: "github",
-      values: { repo: "octo/private" },
-      credential: "github_pat_wrong",
+      sourceType: "linear",
+      values: {},
+      credential: "lin_api_wrong",
     }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ValidationError);
     expect((err as ValidationError).fieldErrors.credential).toBeTruthy();
-    expect((err as ValidationError).fieldErrors.credential).not.toContain("github_pat_wrong");
+    expect((err as ValidationError).fieldErrors.credential).not.toContain("lin_api_wrong");
     expect(await libraries(owner.organizationId)).toHaveLength(0);
   });
 
@@ -73,20 +78,41 @@ describe("source validation on create", () => {
     const validate = vi.fn(async () => undefined);
     const ctx = { ...h.ctxFor(owner), validateSource: validate };
     const { id } = await createLibrary(ctx, {
-      sourceType: "github",
-      values: { repo: "octo/private" },
-      credential: "github_pat_good",
+      sourceType: "linear",
+      values: {},
+      credential: "lin_api_good",
     });
-    expect(validate).toHaveBeenCalledWith("github", {
-      config: { repo: "octo/private" },
-      credential: "github_pat_good",
+    expect(validate).toHaveBeenCalledWith("linear", {
+      config: {},
+      credential: "lin_api_good",
     });
     expect(await libraries(owner.organizationId)).toHaveLength(1);
 
-    validate.mockRejectedValueOnce(new ConnectorError("auth", "GitHub rejected the token."));
-    await expect(replaceCredential(ctx, id, "github_pat_revoked")).rejects.toBeInstanceOf(
+    validate.mockRejectedValueOnce(new ConnectorError("auth", "Linear rejected the key."));
+    await expect(replaceCredential(ctx, id, "lin_api_revoked")).rejects.toBeInstanceOf(
       ValidationError,
     );
+  });
+
+  it("creates a public library unchecked when unauthenticated GitHub is rate limited (D24)", async () => {
+    // web has no GitHub credential; over the 60-an-hour limit the worker checks
+    // visibility before reading anything.
+    const owner = await h.signUp("Rl");
+    const v = githubValidator(
+      () =>
+        new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+          status: 403,
+          headers: {
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+          },
+        }),
+    );
+    const ctx = { ...h.ctxFor(owner), validateSource: v.validate };
+    await createLibrary(ctx, { sourceType: "github_public", values: { repo: "octo/busy" } });
+    expect(await libraries(owner.organizationId)).toHaveLength(1);
+    // The request went out without any Authorization header.
+    expect(v.headers.every((x) => !x.authorization)).toBe(true);
   });
 
   it("says plainly when the source cannot be reached", async () => {

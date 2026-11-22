@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { SourceDefinition } from "@shoko/connectors";
-import { Checkbox, Field, Select, cn } from "@shoko/ui";
+import { Checkbox, Field, Notice, Select, buttonClass, cn } from "@shoko/ui";
 import { ActionForm, SubmitButton, TextField } from "../../_components/action";
 import { createLibraryAction } from "../actions";
 
@@ -18,12 +18,15 @@ export function AddLibraryForm({
   frequencies,
   plan,
   groups,
+  githubApp,
 }: {
   sources: SourceDefinition[];
   initialSource: string | null;
   frequencies: string[];
   plan: "free" | "paid";
   groups: Array<{ id: string; name: string }>;
+  /** D24: whether this server can run the GitHub App flow, and a message from the last try. */
+  githubApp: { available: boolean; error: string | null };
 }) {
   const [type, setType] = useState<string | null>(
     sources.some((s) => s.type === initialSource) ? initialSource : null,
@@ -74,7 +77,9 @@ export function AddLibraryForm({
             </div>
           </fieldset>
 
-          {source ? (
+          {source?.connect === "github_app" ? (
+            <GithubAppPanel {...githubApp} />
+          ) : source ? (
             <>
               <fieldset className="max-w-xl space-y-5">
                 <legend className="mb-3 text-lg font-semibold">What to read</legend>
@@ -184,5 +189,51 @@ export function AddLibraryForm({
         </>
       )}
     </ActionForm>
+  );
+}
+
+/**
+ * D24: GitHub repositories other than public ones are added through the Shoko GitHub App.
+ * Plain links (GET): the routes check the session and role, and nothing is linked until the
+ * person's GitHub authorization comes back.
+ */
+function GithubAppPanel({ available, error }: { available: boolean; error: string | null }) {
+  return (
+    <section className="max-w-xl space-y-5" aria-labelledby="github-app-heading">
+      <h2 id="github-app-heading" className="text-lg font-semibold">
+        Connect through the Shoko GitHub App
+      </h2>
+      {error ? (
+        <p role="alert" className="border-2 border-fg px-4 py-3 text-sm font-semibold">
+          {error}
+        </p>
+      ) : null}
+      {available ? (
+        <>
+          <p className="text-sm">
+            Install the app on your GitHub account or organization and choose which repositories it
+            may read. Shoko gets read-only access to their contents and metadata, nothing else, and
+            no token is pasted or stored. Then pick a repository here.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <a href="/api/github/install" className={buttonClass("primary")}>
+              Install the Shoko GitHub App
+            </a>
+            <a href="/api/github/authorize" className={buttonClass("secondary")}>
+              Choose from installed
+            </a>
+          </div>
+          <p className="text-sm text-muted">
+            GitHub asks you to authorize the app, so Shoko can see which installations and
+            repositories your GitHub account can access. You can only add repositories you can see
+            yourself. To stop access, uninstall the app on GitHub.
+          </p>
+        </>
+      ) : (
+        <Notice title="This Shoko server is not set up for the GitHub App yet.">
+          Public repositories can still be added as a public GitHub repository.
+        </Notice>
+      )}
+    </section>
   );
 }

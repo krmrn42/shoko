@@ -1,4 +1,5 @@
 import { hkdfSync } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { loadLocalEnvFiles } from "./env-files";
 import { FREE_EMBED_RESERVE_BYTES, FREE_PERSON_DAILY_EMBED_BYTES } from "./free-embedding";
@@ -192,10 +193,43 @@ const envObject = z.object({
   ),
 
   /**
-   * Shoko-owned read-only GitHub token for public repositories (research 1.6). Optional:
-   * without it, public repositories are read unauthenticated (60 requests/hour per IP).
+   * D24: the Shoko GitHub App (https://github.com/apps/stillshoko). Everything is optional:
+   * without the app, private GitHub libraries cannot be added and public ones are read
+   * unauthenticated (60 requests an hour per IP).
+   * - GITHUB_APP_SLUG (web): the install URL `https://github.com/apps/<slug>/installations/new`.
+   * - GITHUB_APP_CLIENT_ID (web: user authorization; worker: the JWT issuer). Public.
+   * - GITHUB_APP_CLIENT_SECRET (web only): exchanges the user authorization code.
+   * - GITHUB_APP_WEBHOOK_SECRET (web only): verifies `X-Hub-Signature-256`.
+   * - GITHUB_APP_ID (worker): checked against every installation GitHub returns.
+   * - GITHUB_APP_PRIVATE_KEY (worker only): the PEM (or the PEM base64-encoded); locally
+   *   GITHUB_APP_PRIVATE_KEY_FILE may name a file holding it instead.
+   * - GITHUB_APP_OWN_INSTALLATION_ID (worker): Shoko's own installation (on the
+   *   `stillshoko` organization, public repositories only), whose tokens read public
+   *   repositories for rate limit only.
    */
-  GITHUB_TOKEN: optionalString,
+  GITHUB_APP_SLUG: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{0,99}$/, "the app's slug, as in github.com/apps/<slug>")
+      .default("stillshoko"),
+  ),
+  GITHUB_APP_ID: z.preprocess(emptyToUndefined, z.coerce.number().int().positive().optional()),
+  GITHUB_APP_CLIENT_ID: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .regex(/^[A-Za-z0-9._-]{1,100}$/, "the app's client ID (Iv23...)")
+      .optional(),
+  ),
+  GITHUB_APP_CLIENT_SECRET: optionalString,
+  GITHUB_APP_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().min(20).optional()),
+  GITHUB_APP_PRIVATE_KEY: optionalString,
+  GITHUB_APP_PRIVATE_KEY_FILE: optionalString,
+  GITHUB_APP_OWN_INSTALLATION_ID: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().positive().optional(),
+  ),
 
   RESEND_API_KEY: optionalString,
   EMAIL_FROM: z.preprocess(emptyToUndefined, z.string().default("Shoko <hello@stillshoko.com>")),
@@ -272,7 +306,12 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "TASKS_QUEUE",
     "TASKS_QUEUE_FREE",
     "TASKS_INVOKER_SA",
-    "GITHUB_TOKEN",
+    // D24: the user authorization half of the GitHub App. Never the private key: web
+    // cannot mint installation tokens (kb/decisions.md D24).
+    "GITHUB_APP_SLUG",
+    "GITHUB_APP_CLIENT_ID",
+    "GITHUB_APP_CLIENT_SECRET",
+    "GITHUB_APP_WEBHOOK_SECRET",
     "RESEND_API_KEY",
     "EMAIL_FROM",
     "STRIPE_SECRET_KEY",
@@ -325,7 +364,12 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "TASKS_INVOKER_SA",
     "FREE_DAILY_EMBED_BYTES",
     "SYNC_SLICE_SECONDS",
-    "GITHUB_TOKEN",
+    // D24: installation tokens are minted only here.
+    "GITHUB_APP_ID",
+    "GITHUB_APP_CLIENT_ID",
+    "GITHUB_APP_PRIVATE_KEY",
+    "GITHUB_APP_PRIVATE_KEY_FILE",
+    "GITHUB_APP_OWN_INSTALLATION_ID",
     // Daily usage to the Stripe meter (D18).
     "STRIPE_SECRET_KEY",
     "STRIPE_METER_EVENT_NAME",
@@ -497,8 +541,23 @@ export interface Config {
     /** Soft time budget of one sync slice, in milliseconds. */
     sliceBudgetMs: number;
   };
-  /** Shoko-owned token for public GitHub repositories, or null (unauthenticated). */
-  githubToken: string | null;
+  /**
+   * D24: the Shoko GitHub App. Each half is null when its values are not configured for
+   * this service: `user` (web: install and user authorization), `app` (worker: installation
+   * tokens), `webhookSecret` (web).
+   */
+  githubApp: {
+    slug: string;
+    user: { clientId: string; clientSecret: string } | null;
+    app: {
+      clientId: string;
+      appId: number | null;
+      /** PEM. A getter: read (and, for a file, loaded) only when a token is minted. */
+      readonly privateKey: string;
+      ownInstallationId: number | null;
+    } | null;
+    webhookSecret: string | null;
+  };
   cloudTasks: {
     project: string;
     location: string;
@@ -604,6 +663,20 @@ function onlyServiceEnv(
   return Object.fromEntries(Object.entries(env).filter(([k]) => keep.has(k)));
 }
 
+/**
+ * The GitHub App's private key: a PEM in the variable (Secret Manager in production), the
+ * same PEM base64-encoded (one line, for env files), or a file named by
+ * GITHUB_APP_PRIVATE_KEY_FILE (local development). Never logged.
+ */
+function readPrivateKey(value: string | undefined, file: string | undefined): string {
+  const raw = value ?? readFileSync(file!, "utf8");
+  const text = raw.includes("-----BEGIN") ? raw : Buffer.from(raw, "base64").toString("utf8");
+  if (!text.includes("-----BEGIN") || !text.includes("PRIVATE KEY-----")) {
+    throw new ConfigError(["GITHUB_APP_PRIVATE_KEY: not a PEM private key"]);
+  }
+  return text.replace(/\\n/g, "\n");
+}
+
 /** HKDF-derived pepper, used when API_KEY_PEPPER is not set. */
 function derivePepper(secret: string): string {
   return Buffer.from(hkdfSync("sha256", secret, "shoko", "shoko-api-key-pepper-v1", 32)).toString(
@@ -704,7 +777,25 @@ export function parseConfig(
       oidcAudience: e.WORKER_OIDC_AUDIENCE ?? e.WORKER_URL,
       sliceBudgetMs: e.SYNC_SLICE_SECONDS * 1000,
     },
-    githubToken: e.GITHUB_TOKEN ?? null,
+    githubApp: {
+      slug: e.GITHUB_APP_SLUG,
+      user:
+        e.GITHUB_APP_CLIENT_ID && e.GITHUB_APP_CLIENT_SECRET
+          ? { clientId: e.GITHUB_APP_CLIENT_ID, clientSecret: e.GITHUB_APP_CLIENT_SECRET }
+          : null,
+      app:
+        e.GITHUB_APP_CLIENT_ID && (e.GITHUB_APP_PRIVATE_KEY || e.GITHUB_APP_PRIVATE_KEY_FILE)
+          ? {
+              clientId: e.GITHUB_APP_CLIENT_ID,
+              appId: e.GITHUB_APP_ID ?? null,
+              get privateKey(): string {
+                return readPrivateKey(e.GITHUB_APP_PRIVATE_KEY, e.GITHUB_APP_PRIVATE_KEY_FILE);
+              },
+              ownInstallationId: e.GITHUB_APP_OWN_INSTALLATION_ID ?? null,
+            }
+          : null,
+      webhookSecret: e.GITHUB_APP_WEBHOOK_SECRET ?? null,
+    },
     cloudTasks:
       e.GCP_PROJECT_ID && e.TASKS_QUEUE && e.TASKS_INVOKER_SA
         ? {

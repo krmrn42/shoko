@@ -31,14 +31,50 @@ describe("parseConfig", () => {
     expect(c.auth.apiKeyPepper).toHaveLength(44);
   });
 
-  it("defaults the sync slice budget and the GitHub token, and reads them when set", () => {
-    const d = parseConfig({ ...base, SYNC_SLICE_SECONDS: "", GITHUB_TOKEN: "" });
+  it("defaults the sync slice budget and reads it when set", () => {
+    const d = parseConfig({ ...base, SYNC_SLICE_SECONDS: "" });
     expect(d.worker.sliceBudgetMs).toBe(900_000);
-    expect(d.githubToken).toBeNull();
-    const c = parseConfig({ ...base, SYNC_SLICE_SECONDS: "120", GITHUB_TOKEN: "github_pat_x" });
+    const c = parseConfig({ ...base, SYNC_SLICE_SECONDS: "120" });
     expect(c.worker.sliceBudgetMs).toBe(120_000);
-    expect(c.githubToken).toBe("github_pat_x");
     expect(() => parseConfig({ ...base, SYNC_SLICE_SECONDS: "5" })).toThrow(ConfigError);
+  });
+
+  it("leaves the GitHub App off until its values are set, and reads the key lazily (D24)", () => {
+    const off = parseConfig(base);
+    expect(off.githubApp).toEqual({
+      slug: "stillshoko",
+      user: null,
+      app: null,
+      webhookSecret: null,
+    });
+    const pem = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
+    const dir = mkdtempSync(join(tmpdir(), "shoko-gh-"));
+    writeFileSync(join(dir, "key.pem"), pem);
+    const fromFile = parseConfig({
+      ...base,
+      GITHUB_APP_CLIENT_ID: "Iv23liX",
+      GITHUB_APP_PRIVATE_KEY_FILE: join(dir, "key.pem"),
+    });
+    expect(fromFile.githubApp.app!.privateKey).toBe(pem);
+    const escaped = parseConfig({
+      ...base,
+      GITHUB_APP_CLIENT_ID: "Iv23liX",
+      GITHUB_APP_PRIVATE_KEY: pem.replace(/\n/g, "\\n"),
+    });
+    expect(escaped.githubApp.app!.privateKey).toBe(pem);
+    const b64 = parseConfig({
+      ...base,
+      GITHUB_APP_CLIENT_ID: "Iv23liX",
+      GITHUB_APP_PRIVATE_KEY: Buffer.from(pem).toString("base64"),
+    });
+    expect(b64.githubApp.app!.privateKey).toBe(pem);
+    const bad = parseConfig({
+      ...base,
+      GITHUB_APP_CLIENT_ID: "Iv23liX",
+      GITHUB_APP_PRIVATE_KEY: "nope",
+    });
+    expect(() => bad.githubApp.app!.privateKey).toThrow(/not a PEM/);
+    expect(() => parseConfig({ ...base, GITHUB_APP_SLUG: "Bad Slug" })).toThrow(/GITHUB_APP_SLUG/);
   });
 
   it("defaults the known OAuth publishers and reads a comma-separated list of hosts (N11)", () => {

@@ -25,6 +25,11 @@ export interface SourceDefinition {
   fields: SourceField[];
   /** Null when the source needs no secret. Stored encrypted (D15), never in source_config. */
   credential: { label: string; help: string; placeholder?: string } | null;
+  /**
+   * D24: the source is connected through the Shoko GitHub App (install or choose an
+   * installation, then pick a repository) instead of this form's fields.
+   */
+  connect?: "github_app";
 }
 
 export const SOURCES: SourceDefinition[] = [
@@ -46,17 +51,13 @@ export const SOURCES: SourceDefinition[] = [
   },
   {
     type: "github",
-    label: "Private GitHub repository",
-    summary: "A repository you can read, using a fine-grained token.",
-    fields: [
-      { key: "repo", label: "Repository", placeholder: "owner/name", required: true, kind: "text" },
-      { key: "ref", label: "Branch", placeholder: "default branch", required: false, kind: "text" },
-    ],
-    credential: {
-      label: "Fine-grained personal access token",
-      help: "Read-only access to Contents and Metadata for this repository.",
-      placeholder: "github_pat_…",
-    },
+    label: "GitHub through the Shoko app",
+    summary: "Private and organization repositories. Install the Shoko GitHub App; no token.",
+    // Repository and branch come from the installation (D24): `installationId`,
+    // `repositoryId`, `repo` (owner/name when added) and optional `ref`.
+    fields: [],
+    credential: null,
+    connect: "github_app",
   },
   {
     type: "linear",

@@ -277,10 +277,10 @@ describe("libraries", () => {
 
   it("encrypts the source token and never returns it", async () => {
     const t = await team();
-    const token = "github_pat_SECRET1234567890";
+    const token = "lin_api_SECRET1234567890";
     const created = await createLibrary(t.asOwner, {
-      sourceType: "github",
-      values: { repo: "octo/private", ref: "main" },
+      sourceType: "linear",
+      values: {},
       credential: token,
     });
     expect(JSON.stringify(created)).not.toContain(token);
@@ -304,7 +304,7 @@ describe("libraries", () => {
     expect(views).not.toMatch(/ciphertext|credentialKeyId/i);
     expect(views).toContain('"hasCredential":true');
 
-    await replaceCredential(t.asOwner, created.id, "github_pat_NEW0987654321");
+    await replaceCredential(t.asOwner, created.id, "lin_api_NEW0987654321");
     const [after] = await db
       .select()
       .from(schema.libraries)
@@ -313,19 +313,28 @@ describe("libraries", () => {
       decryptCredential(after!.credentialCiphertext!, created.id, after!.credentialKeyId!, [
         h.config.tokenEncryption!,
       ]),
-    ).toBe("github_pat_NEW0987654321");
+    ).toBe("lin_api_NEW0987654321");
     expect(await auditActions(t.orgId)).toContain("library.credential_replace");
     const audits = JSON.stringify(
       await db.select().from(schema.auditLog).where(eq(schema.auditLog.organizationId, t.orgId)),
     );
-    expect(audits).not.toContain("github_pat_");
+    expect(audits).not.toContain("lin_api_");
   });
 
   it("requires a token for private sources and validates fields from SOURCES", async () => {
     const t = await team();
     await expect(
-      createLibrary(t.asOwner, { sourceType: "github", values: { repo: "octo/x" } }),
+      createLibrary(t.asOwner, { sourceType: "linear", values: {} }),
     ).rejects.toMatchObject({ fieldErrors: { credential: expect.any(String) } });
+    // D24: GitHub other than public repositories only through the app's flow; a pasted
+    // token is refused and nothing is stored.
+    await expect(
+      createLibrary(t.asOwner, {
+        sourceType: "github",
+        values: { repo: "octo/x" },
+        credential: "github_pat_x",
+      }),
+    ).rejects.toMatchObject({ fieldErrors: { sourceType: expect.stringMatching(/GitHub App/) } });
     await expect(
       createLibrary(t.asOwner, {
         sourceType: "jira",

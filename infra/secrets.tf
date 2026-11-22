@@ -13,7 +13,11 @@ locals {
     "turbopuffer-api-key",
     "voyage-api-key",
     "resend-api-key",
-    "github-token", # optional: Shoko's read-only token for public repos (kb/owner-actions.md)
+    # D24, all optional: the GitHub App's private key (worker only), client secret and
+    # webhook secret (web only). Replaces github-token (kb/infra.md, "GitHub App").
+    "github-app-private-key",
+    "github-app-client-secret",
+    "github-app-webhook-secret",
     "stripe-secret-key",
     "stripe-webhook-secret",
     "worker-shared-secret", # local dev / CI only; not mounted in production (Cloud Run IAM fronts the worker)

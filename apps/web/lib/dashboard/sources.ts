@@ -120,6 +120,13 @@ export function describeSourceConfig(
 ): Array<{ label: string; value: string }> {
   const def = sourceDefinition(type);
   if (!def) return [];
+  if (def.connect === "github_app") {
+    // D24: set by the GitHub App flow, not by form fields.
+    return [
+      ...(typeof config.repo === "string" ? [{ label: "Repository", value: config.repo }] : []),
+      { label: "Branch", value: typeof config.ref === "string" ? config.ref : "Default branch" },
+    ];
+  }
   return def.fields.flatMap((field) => {
     const value = config[field.key];
     if (value === undefined || value === null || value === "") return [];
@@ -135,7 +142,7 @@ export function sourceLabel(type: string): string {
 export function sourceShortLabel(type: string): string {
   const short: Record<string, string> = {
     github_public: "GitHub",
-    github: "GitHub (private)",
+    github: "GitHub (app)",
     linear: "Linear",
     notion: "Notion",
     jira: "Jira",

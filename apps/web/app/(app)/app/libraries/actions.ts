@@ -10,6 +10,7 @@ import {
   updateLibrary,
 } from "@/lib/dashboard/libraries";
 import { grantLibrary, revokeLibrary } from "@/lib/dashboard/groups";
+import { createGithubLibrary } from "@/lib/github/link";
 import { runAction, str, type ActionResult } from "@/lib/dashboard/server";
 import { sourceDefinition } from "@/lib/dashboard/sources";
 
@@ -31,6 +32,27 @@ export async function createLibraryAction(
       sourceType,
       values,
       credential: str(form, "credential") || undefined,
+      name: str(form, "name") || undefined,
+      syncFrequency: str(form, "syncFrequency") || "daily",
+      groupIds: form.getAll("groupId").map(String),
+      everyone: form.get("everyone") === "on",
+    }),
+  );
+  if (result.ok) redirect(`/app/libraries/${result.data.id}?created=1`);
+  return result;
+}
+
+/** D24: a repository chosen from what the person's GitHub authorization showed. */
+export async function createGithubLibraryAction(
+  _prev: ActionResult<{ id: string; queued: boolean }> | null,
+  form: FormData,
+) {
+  const result = await runAction("library.create_github", (ctx) =>
+    createGithubLibrary(ctx, {
+      flowId: str(form, "flow"),
+      installationId: str(form, "installationId"),
+      repositoryId: str(form, "repositoryId"),
+      ref: str(form, "ref") || undefined,
       name: str(form, "name") || undefined,
       syncFrequency: str(form, "syncFrequency") || "daily",
       groupIds: form.getAll("groupId").map(String),

@@ -78,6 +78,32 @@ variable "optional_secrets_ready" {
   default     = ["turbopuffer-api-key", "voyage-api-key"]
 }
 
+# ---- GitHub App (D24; kb/infra.md "GitHub App") ----
+
+variable "github_app_slug" {
+  description = "The GitHub App's slug (github.com/apps/<slug>). Public."
+  type        = string
+  default     = "stillshoko"
+}
+
+variable "github_app_id" {
+  description = "The GitHub App's numeric id (GET https://api.github.com/apps/<slug>). Public."
+  type        = string
+  default     = "5879629"
+}
+
+variable "github_app_client_id" {
+  description = "The GitHub App's client ID (Iv23...). Public: shown on the app's page and in every authorization URL."
+  type        = string
+  default     = "Iv23liJVPa8iMiyEF4xc"
+}
+
+variable "github_app_own_installation_id" {
+  description = "Shoko's own installation of the app on the stillshoko organization (public repositories only), for reading public repositories. Empty: unauthenticated."
+  type        = string
+  default     = ""
+}
+
 variable "embedding_provider" {
   description = "voyage, or vertex (fallback, ADC). D13."
   type        = string

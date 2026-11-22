@@ -19,8 +19,11 @@ import { readTar } from "./tar";
 import { stringSetting } from "./util";
 
 /**
- * GitHub repositories (D4): `github_public` reads any public repository with an optional
- * Shoko-owned token, `github` reads a private one with the customer's fine-grained token.
+ * GitHub repositories (D4, D24): `github_public` reads any public repository, with a token
+ * of Shoko's own GitHub App installation when the worker has one (rate limit only), else
+ * unauthenticated; `github` reads a repository through the customer's installation of the
+ * Shoko GitHub App, with an installation token the worker mints for that one repository
+ * (`ctx.credential`, see github-app.ts). No customer token is ever pasted or stored.
  *
  * Listing walks the git tree of the branch head (one recursive call, or per sub-tree when
  * GitHub truncates). `sourceId` and `path` are the repository path; `version` is the blob
@@ -46,7 +49,10 @@ const TARBALL_THRESHOLD = 25;
 const COMPARE_FILE_CAP = 300;
 
 export interface GithubOptions extends HttpDeps {
-  /** Shoko-owned token for `github_public` (GITHUB_TOKEN). */
+  /**
+   * Token for `github_public` when the context carries none (live tests). The worker passes
+   * Shoko's own installation token as `ctx.credential` instead.
+   */
   publicToken?: string | null;
   /** Fetch through one tarball from this many changed files (default 25). */
   tarballThreshold?: number;
@@ -132,7 +138,7 @@ export function parseRepo(input: unknown): Repo & { refHint?: string } {
   return refHint ? { owner, name, refHint } : { owner, name };
 }
 
-function githubRateLimitWait(res: Response, now: number): number | null {
+export function githubRateLimitWait(res: Response, now: number): number | null {
   if (res.status !== 403 && res.status !== 429) return null;
   const retryAfter = parseRetryAfter(res.headers.get("retry-after"), now);
   if (retryAfter !== null) return retryAfter;
@@ -159,11 +165,13 @@ export function createGithubConnector(
   const isPublic = type === "github_public";
 
   function client(ctx: ConnectorContext) {
-    const token = isPublic ? options.publicToken : ctx.credential?.trim();
+    const token = isPublic
+      ? ctx.credential?.trim() || options.publicToken || null
+      : ctx.credential?.trim();
     if (!isPublic && !token) {
       throw new ConnectorError(
         "auth",
-        "The GitHub token is missing. Create a fine-grained personal access token and paste it.",
+        "This library has no access through the Shoko GitHub App. Add the repository again through the app.",
       );
     }
     return new HttpClient({
@@ -200,22 +208,23 @@ export function createGithubConnector(
         ? new ConnectorError(
             "unavailable",
             "Shoko's own GitHub access is not working right now. Shoko will try again on the next sync.",
-            { detail: "401 with the Shoko-owned GITHUB_TOKEN" },
+            { detail: "401 with Shoko's own installation token" },
           )
         : new ConnectorError(
-            "auth",
-            "GitHub did not accept the token. It may be mistyped, expired or revoked. Create a new fine-grained token and paste it again.",
+            "unavailable",
+            "GitHub did not accept the Shoko GitHub App's access for this repository. Shoko will try again on the next sync.",
+            { detail: "401 with an installation token" },
           );
     }
     if (res.status === 404) {
       return isPublic
         ? new ConnectorError(
             "not_found",
-            `${what} was not found on GitHub. Check the spelling, and that ${name} is public. For a private repository, add it as a private GitHub library with a token.`,
+            `${what} was not found on GitHub. Check the spelling, and that ${name} is public. For a private repository, add it through the Shoko GitHub App.`,
           )
         : new ConnectorError(
             "not_found",
-            `${what} was not found with this token. Check the spelling, and that the token's repository access includes ${name} with Contents: Read-only.`,
+            `${what} was not found through the Shoko GitHub App. Check that the branch exists and that the app's installation still includes ${name}.`,
           );
     }
     if (res.status === 403 || res.status === 451) {
@@ -223,7 +232,7 @@ export function createGithubConnector(
         "forbidden",
         isPublic
           ? `GitHub refused access to ${name}.`
-          : `GitHub refused access to ${name}. If it belongs to an organization, an owner may have to approve the token, or the organization may block fine-grained tokens.`,
+          : `GitHub refused access to ${name} through the Shoko GitHub App. An owner of the account may have to approve the app's permissions.`,
         { detail: `${res.status} ${body?.message ?? ""}`.trim() },
       );
     }
@@ -258,7 +267,8 @@ export function createGithubConnector(
   /**
    * Second security review I-9: a public library re-checks, at the start of every listing
    * and every delta, that the repository is still public. Without it, a repository made
-   * private later would keep syncing whenever Shoko's own GITHUB_TOKEN can read it.
+   * private later would keep syncing whenever Shoko's own token can read it (D24: the own
+   * installation covers only public repositories, so this is the second wall).
    * Nothing is listed or fetched when it is not.
    */
   async function assertStillPublic(http: HttpClient, ctx: ConnectorContext, repo: Repo) {
@@ -266,7 +276,7 @@ export function createGithubConnector(
     if (!isPublicRepo(info)) {
       throw new ConnectorError(
         "forbidden",
-        `${slug(repo)} is no longer public on GitHub, so Shoko stopped syncing it and added nothing from it. What was indexed while it was public stays searchable until you delete the library. To keep syncing it, delete this library and add the repository as a private GitHub library with a token.`,
+        `${slug(repo)} is no longer public on GitHub, so Shoko stopped syncing it and added nothing from it. What was indexed while it was public stays searchable until you delete the library. To keep syncing it, delete this library and add the repository through the Shoko GitHub App.`,
         { detail: `visibility ${info.visibility ?? (info.private ? "private" : "unknown")}` },
       );
     }
@@ -521,7 +531,7 @@ export function createGithubConnector(
       if (info && !isPublicRepo(info)) {
         throw new ConnectorError(
           "config",
-          `${slug(repo)} is private. Add it as a private GitHub library with a token instead.`,
+          `${slug(repo)} is private. Add it through the Shoko GitHub App instead.`,
         );
       }
       await resolveHead(http, ctx, info);

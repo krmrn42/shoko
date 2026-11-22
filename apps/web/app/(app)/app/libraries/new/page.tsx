@@ -6,6 +6,7 @@ import { listGroups, EVERYONE } from "@/lib/dashboard/groups";
 import { addLibraryBlocker, allowedFrequencies, planFor } from "@/lib/dashboard/plan";
 import { requireMember } from "@/lib/dashboard/roles";
 import { first } from "@/lib/oauth";
+import { GITHUB_LINK_MESSAGES } from "@/lib/github/link";
 import { AddLibraryForm } from "./add-library-form";
 
 export const metadata = { title: "Add library" };
@@ -66,7 +67,17 @@ export default async function NewLibraryPage({
         frequencies={[...allowedFrequencies(plan)]}
         plan={plan}
         groups={groups.filter((g) => g.name !== EVERYONE).map((g) => ({ id: g.id, name: g.name }))}
+        githubApp={{
+          available: Boolean(ctx.config.githubApp.user),
+          error: githubError(first(params.github_error)),
+        }}
       />
     </>
   );
+}
+
+/** Only fixed messages, chosen by code: nothing from the URL is shown as text. */
+function githubError(code: string | undefined): string | null {
+  if (!code || !Object.hasOwn(GITHUB_LINK_MESSAGES, code)) return null;
+  return GITHUB_LINK_MESSAGES[code as keyof typeof GITHUB_LINK_MESSAGES];
 }
