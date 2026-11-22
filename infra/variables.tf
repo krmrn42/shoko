@@ -174,7 +174,7 @@ variable "domain" {
 }
 
 variable "domain_mappings_enabled" {
-  description = "Create Cloud Run domain mappings for the apex, www and mcp. Needs the domain verified for the Google account running Terraform first (kb/infra.md)."
+  description = "Create Cloud Run domain mappings for the apex, www and mcp. Needs the domain verified for the Google account running Terraform first (kb/infra.md). On since 2026-11-22."
   type        = bool
-  default     = false
+  default     = true
 }
