@@ -13,9 +13,9 @@ Endpoint:
 {{mcp}}
 ```
 
-## Pro and Max
+## Free, Pro and Max
 
-These steps follow Anthropic's help article on custom connectors. Menu names can change, so check it if a label differs.
+These steps follow Anthropic's documentation on custom connectors. A Free account can add one custom connector. Menu names can change, so check it if a label differs.
 
 1. Go to **Customize**, then **Connectors**.
 2. Click **Add**, then **Add custom connector**.
