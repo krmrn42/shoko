@@ -20,6 +20,19 @@ export type { ActionResult } from "./result";
  * session's active organization; nothing about scope is read from the client.
  */
 export async function getDashboardContext(returnTo = "/app"): Promise<DashboardContext> {
+  return contextFor(returnTo, true);
+}
+
+/**
+ * The same for actions about the person's own account, which must work without an
+ * organization too (deleting the account after leaving or deleting every organization).
+ * `actor.organizationId` is the active organization, or "" when there is none.
+ */
+export async function getAccountContext(returnTo = "/app"): Promise<DashboardContext> {
+  return contextFor(returnTo, false);
+}
+
+async function contextFor(returnTo: string, needOrganization: boolean): Promise<DashboardContext> {
   const requestHeaders = new Headers(await headers());
   const auth = getAuth();
   const session = await auth.api.getSession({ headers: requestHeaders });
@@ -28,8 +41,8 @@ export async function getDashboardContext(returnTo = "/app"): Promise<DashboardC
   if (!session || !session.user.emailVerified) {
     redirect(`/sign-in?next=${encodeURIComponent(returnTo)}`);
   }
-  const organizationId = session.session.activeOrganizationId;
-  if (!organizationId) redirect("/no-organization");
+  const organizationId = session.session.activeOrganizationId ?? "";
+  if (!organizationId && needOrganization) redirect("/no-organization");
   const config = getConfig();
   return {
     db: getDb(),
@@ -62,10 +75,10 @@ let logger: ReturnType<typeof createLogger> | undefined;
 export async function runAction<T>(
   name: string,
   body: (ctx: DashboardContext) => Promise<T>,
-  options: { message?: string; refresh?: boolean } = {},
+  options: { message?: string; refresh?: boolean; account?: boolean } = {},
 ): Promise<ActionResult<T>> {
   try {
-    const ctx = await getDashboardContext();
+    const ctx = options.account ? await getAccountContext() : await getDashboardContext();
     const data = await body(ctx);
     if (options.refresh !== false) refresh();
     return { ok: true, data, message: options.message };

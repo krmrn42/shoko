@@ -6,7 +6,8 @@ import { getAuth } from "@shoko/auth";
 import { getDb } from "@shoko/db";
 import { audit } from "@/lib/dashboard/audit";
 import { authErrorMessage } from "@/lib/dashboard/members";
-import { listMyOrganizations } from "@/lib/dashboard/organization";
+import { deleteAccount, listMyOrganizations } from "@/lib/dashboard/organization";
+import { runAction, str } from "@/lib/dashboard/server";
 import type { ActionResult } from "@/lib/dashboard/result";
 
 /** For a session with no usable organization: pick one of the user's, or create one. */
@@ -66,4 +67,22 @@ export async function createFirstOrgAction(
   );
   await getAuth().api.setActiveOrganization({ headers: h, body: { organizationId: id } });
   redirect("/app");
+}
+
+/**
+ * Delete the account of someone who has no organization left (the dashboard's Settings, where
+ * the account is otherwise deleted, needs one). Same checks as there: the typed email, and a
+ * sole owner of an organization with other people is refused.
+ */
+export async function deleteAccountWithoutOrganizationAction(
+  _prev: ActionResult | null,
+  form: FormData,
+): Promise<ActionResult> {
+  const result = await runAction(
+    "user.delete",
+    (ctx) => deleteAccount(ctx, str(form, "confirmation")),
+    { refresh: false, account: true },
+  );
+  if (result.ok) redirect("/sign-in?deleted=1");
+  return result;
 }

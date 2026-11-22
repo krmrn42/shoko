@@ -4,8 +4,12 @@ import { getDb } from "@shoko/db";
 import { requireSession } from "@/lib/auth";
 import { listMyOrganizations } from "@/lib/dashboard/organization";
 import { ActionButton } from "../app/_components/action";
-import { InlineTextForm } from "../app/_components/forms";
-import { chooseOrgAction, createFirstOrgAction } from "./actions";
+import { InlineTextForm, TypedConfirmForm } from "../app/_components/forms";
+import {
+  chooseOrgAction,
+  createFirstOrgAction,
+  deleteAccountWithoutOrganizationAction,
+} from "./actions";
 
 export const metadata = { title: "Choose an organization" };
 
@@ -47,6 +51,22 @@ export default async function NoOrganizationPage() {
           maxLength={60}
           primary={orgs.length === 0}
         />
+        {orgs.length === 0 ? (
+          <section className="space-y-3 border-t border-line pt-6" aria-labelledby="delete-account">
+            <h2 id="delete-account" className="text-sm font-semibold">
+              Delete your account
+            </h2>
+            <p className="text-sm text-muted">
+              Signs you out everywhere and disconnects every AI client you allowed. This cannot be
+              undone.
+            </p>
+            <TypedConfirmForm
+              action={deleteAccountWithoutOrganizationAction}
+              expected={session.user.email}
+              submitLabel="Delete account"
+            />
+          </section>
+        ) : null}
       </AuthFrame>
     </ToastProvider>
   );

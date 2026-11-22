@@ -764,6 +764,26 @@ describe("organization and account", () => {
       [],
     );
   });
+
+  // Production, 2026-11-22: after deleting their only organization, a person was sent to
+  // "Create an organization" and could not reach Settings to delete the account. The page
+  // now offers it, with a context that has no active organization (getAccountContext).
+  it("deletes the account of someone who has no organization left", async () => {
+    const solo = await signUp("Leaver");
+    const [org] = await db
+      .select({ name: schema.organizations.name })
+      .from(schema.organizations)
+      .where(eq(schema.organizations.id, solo.organizationId));
+    await deleteOrganization(ctxFor(solo), org!.name);
+    const noOrganization = { ...ctxFor(solo), actor: { userId: solo.userId, organizationId: "" } };
+    await expect(deleteAccount(noOrganization, "nope@example.test")).rejects.toBeInstanceOf(
+      ValidationError,
+    );
+    await deleteAccount(noOrganization, solo.email);
+    expect(await db.select().from(schema.users).where(eq(schema.users.id, solo.userId))).toEqual(
+      [],
+    );
+  });
 });
 
 describe("connections and summaries", () => {
