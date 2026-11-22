@@ -5,10 +5,13 @@
  *
  *   SHOKO_LIVE_TESTS=1 pnpm vitest run packages/search/test/live.test.ts
  *
+ * SHOKO_LIVE_REPORT=<file> writes timings and billed bytes as JSON.
+ *
  * Every namespace it creates is `lib_test-<random>` and is deleted in afterAll; the last
  * test lists the `lib_test-` prefix to prove nothing is left behind.
  */
 import { randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import Turbopuffer from "@turbopuffer/turbopuffer";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -53,9 +56,13 @@ async function timed<T>(name: string, fn: () => Promise<T>): Promise<T> {
  */
 const minInterval = Number(process.env.VOYAGE_MIN_INTERVAL_MS ?? 21_000);
 let lastEmbed = 0;
+const paceWaits: number[] = [];
 async function pace() {
   const wait = lastEmbed + minInterval - Date.now();
-  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  if (wait > 0) {
+    paceWaits.push(wait);
+    await new Promise((r) => setTimeout(r, wait));
+  }
   lastEmbed = Date.now();
 }
 
@@ -90,20 +97,29 @@ describe.skipIf(!LIVE)("live turbopuffer + Voyage", { timeout: 240_000 }, () => 
     for (const lib of [LIB, LIB2, PROBE]) await index?.deleteLibrary(lib);
     const raw = writes.reduce((n, w) => n + w.contentBytes, 0);
     const billed = writes.reduce((n, w) => n + (w.billableBytes ?? 0), 0);
-    console.log(
-      JSON.stringify(
-        {
-          region,
-          documents: FIXTURE.length,
-          rawContentBytes: raw,
-          billableBytesWritten: billed,
-          approxEmbeddingTokens: embedTokens,
-          timingsMs: timings,
-        },
-        null,
-        2,
-      ),
+    const report = JSON.stringify(
+      {
+        region,
+        documents: FIXTURE.length,
+        rawContentBytes: raw,
+        billableBytesWritten: billed,
+        writes: writes.map(({ documents, rows, contentBytes, billableBytes, ms }) => ({
+          documents,
+          rows,
+          contentBytes,
+          billableBytes,
+          ms,
+        })),
+        approxEmbeddingTokens: embedTokens,
+        // Includes time spent waiting for the Voyage 3 RPM pacing (paceWaitsMs).
+        timingsMs: timings,
+        paceWaitsMs: paceWaits,
+      },
+      null,
+      2,
     );
+    console.log(report);
+    if (process.env.SHOKO_LIVE_REPORT) writeFileSync(process.env.SHOKO_LIVE_REPORT, report);
   }, 60_000);
 
   it("indexed every document", async () => {

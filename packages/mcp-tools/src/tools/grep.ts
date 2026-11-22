@@ -97,7 +97,9 @@ export const grep = defineTool({
           ];
     if (truncated) {
       out.push(
-        `Results truncated at ${limit}. Narrow with glob or library, make the pattern more specific, or raise limit (max 500).`,
+        shown >= limit
+          ? `Results truncated at ${limit}. Narrow with glob or library, make the pattern more specific, or raise limit (max 500).`
+          : "Too many candidate passages to scan them all; some matches may be missing. Narrow with glob or library, or make the pattern more specific.",
       );
     }
     out.push(...syncNotes(libraries), ...notes);

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SearchError } from "@shoko/search";
+import { EmbeddingError, SearchError } from "@shoko/search";
 import type { LibraryTarget } from "../libraries";
 import type { ToolContext } from "../types";
 
@@ -19,5 +19,8 @@ export function safeFailure(
 ): string {
   if (error instanceof SearchError) return `Could not search ${library.name}: ${error.message}`;
   ctx.onError?.(error, { tool, libraryId: library.id });
+  if (error instanceof EmbeddingError) {
+    return `Could not search ${library.name}: semantic ranking is temporarily unavailable; try mode keyword.`;
+  }
   return `Could not search ${library.name}: internal error, try again later.`;
 }

@@ -5,15 +5,23 @@
  *
  * Uses WEB_PUBLIC_URL / MCP_PUBLIC_URL and the database from .env.local. Creates a fresh
  * user, a library, an agent identity and an API key; prints each step.
+ *
+ * When TURBOPUFFER_API_KEY is set (same value for this script and the MCP server), it also
+ * indexes two small documents into the library (namespace `lib_test-…`, deleted at the end)
+ * and calls glob, grep, search and read over both the OAuth token and the API key.
  */
+import { randomBytes } from "node:crypto";
 import { getConfig } from "@shoko/config";
 import { closeDb, getDb, schema } from "@shoko/db";
 import { createAgentApiKey, createAuth } from "@shoko/auth";
+import { createLibraryIndexFromConfig } from "@shoko/search";
 import { callTool, legacyCallTool, runOAuthFlow } from "../test/flow";
 
 const config = getConfig();
 const db = getDb();
 const http = (url: string, init?: RequestInit) => fetch(url, init);
+const index = createLibraryIndexFromConfig(config);
+let indexedLibrary: string | null = null;
 const step = (name: string, detail?: unknown) =>
   console.log(
     `✓ ${name}${detail === undefined ? "" : `  ${typeof detail === "string" ? detail : JSON.stringify(detail)}`}`,
@@ -30,6 +38,8 @@ try {
   const [library] = await db
     .insert(schema.libraries)
     .values({
+      // test- prefix: the turbopuffer namespace becomes lib_test-…, the throwaway prefix.
+      id: `test-${randomBytes(8).toString("hex")}`,
       organizationId: flow.organizationId,
       name: "live-check",
       sourceType: "github_public",
@@ -79,6 +89,41 @@ try {
   const viaKey = await callTool(http, config.mcp.publicUrl, key, "list_libraries");
   step(`list_libraries with API key ${key.slice(0, 8)}…`, viaKey.result.structuredContent);
 
+  if (index) {
+    indexedLibrary = library!.id;
+    await index.upsertDocuments(library!.id, [
+      {
+        sourceId: "setup",
+        path: "docs/setup.md",
+        title: "Setup guide",
+        content: "# Setup\n\nInstall with pnpm.\nRun the server on port 3000.\n",
+      },
+      {
+        sourceId: "server",
+        path: "src/server.ts",
+        content: "export function startServer(port: number) {\n  // TODO: graceful shutdown\n}\n",
+      },
+    ]);
+    step("indexed 2 documents in turbopuffer");
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ["glob", { pattern: "**" }],
+      ["grep", { pattern: "^Install", ignore_case: true, context: 1 }],
+      ["search", { query: "graceful shutdown", mode: "keyword" }],
+      ["read", { library: "live-check", path: "docs/setup.md", start_line: 3 }],
+    ];
+    for (const [who, bearer] of [
+      ["OAuth", flow.accessToken],
+      ["API key", key],
+    ] as const) {
+      for (const [name, args] of calls) {
+        const { result } = await callTool(http, config.mcp.publicUrl, bearer, name, args);
+        const text = (result.content as Array<{ text: string }>).map((c) => c.text).join("\n");
+        if (result.isError) throw new Error(`${name} via ${who} failed: ${text}`);
+        step(`${name} via ${who}`, `\n${text}`);
+      }
+    }
+  } else step("search tools skipped (TURBOPUFFER_API_KEY not set)");
+
   const auth = createAuth({ config, db, nextjs: false });
   const forged = await auth.api.signJWT({
     body: {
@@ -106,5 +151,6 @@ try {
 
   console.log("\nAll live checks passed.");
 } finally {
+  if (index && indexedLibrary) await index.deleteLibrary(indexedLibrary);
   await closeDb();
 }
