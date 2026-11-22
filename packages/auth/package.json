@@ -12,6 +12,7 @@
     "./client-ip": "./src/client-ip.ts",
     "./email": "./src/email.ts",
     "./limits": "./src/limits.ts",
+    "./signup-source": "./src/signup-source.ts",
     "./email-delivery": "./src/email-delivery.ts"
   },
   "scripts": {

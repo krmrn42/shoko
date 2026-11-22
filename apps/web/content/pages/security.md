@@ -33,7 +33,7 @@ Libraries in different organizations are separate. Each library has its own sear
 
 - Source tokens (GitHub, Linear, Notion, Atlassian) are encrypted with AES-256-GCM before they are stored. The key is held in Google Cloud Secret Manager, not in the database. A token is decrypted only inside the sync service, only to sync. It is never shown again after you save it.
 - Agent API keys start with `shk_`, are shown once, and are stored only in hashed form.
-- We do not write tokens, API keys, authorization headers or search queries to our logs. Errors are logged without database query parameters, email addresses, links or the bodies of other services' responses.
+- We do not write tokens, API keys, authorization headers or search queries to our logs. Errors are logged without database query parameters, email addresses, links or the bodies of other services' responses. The per-day count of agent tool calls that we keep (see the privacy page) holds only the tool's name, never what was asked or returned.
 - Traffic to Shoko uses HTTPS. Web pages are sent with a strict Content Security Policy, cannot be framed by other sites, and tell browsers to use HTTPS only.
 - Agent access tokens are signed with a key that is replaced every 90 days. Disconnecting a client, or a client revoking its own token, stops it at once.
 

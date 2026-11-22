@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { SiteChrome } from "./_components/chrome";
+import { SourceCapture } from "./_components/source-capture";
 import { ogImage } from "./_lib/metadata";
 import { siteConfig, webUrl } from "./_lib/site";
 
@@ -21,5 +22,10 @@ export const metadata: Metadata = {
 };
 
 export default function MarketingLayout({ children }: { children: ReactNode }) {
-  return <SiteChrome>{children}</SiteChrome>;
+  return (
+    <SiteChrome>
+      <SourceCapture />
+      {children}
+    </SiteChrome>
+  );
 }

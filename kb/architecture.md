@@ -114,6 +114,7 @@ erDiagram
   ORGANIZATION ||--o{ USAGE_DAY : accrues
   ORGANIZATION ||--o| SUBSCRIPTION : has
   ORGANIZATION ||--o| ORGANIZATION_STATE : "creator, deletion"
+  ORGANIZATION ||--o{ MCP_TOOL_DAY : "activation counter"
   GROUP_MEMBER {
     string principal_type "user or agent"
     string principal_id
@@ -126,6 +127,17 @@ erDiagram
     string status
     bigint stored_bytes
   }
+  MCP_TOOL_DAY {
+    date day "UTC; key with organization, tool, principal_type"
+    string tool
+    string principal_type "user (OAuth) or agent (API key)"
+    bigint calls "successful calls, upsert increment"
+    timestamp first_call_at
+    timestamp last_call_at
+  }
+  USER {
+    string signup_source "ref or utm_source, [a-z0-9_-]{1,64}, first touch"
+  }
   DOCUMENT {
     string path
     string content_hash
@@ -135,6 +147,8 @@ erDiagram
 ```
 
 `DOCUMENT` rows in Postgres hold only the manifest (path, hash, size) used for diffing and billing. Content lives in turbopuffer.
+
+`MCP_TOOL_DAY` (`mcp_tool_days`, migration 0010) is the activation metric: the MCP server adds 1 to the row for (organization, UTC day, tool, principal type) after a tool call that did not return an error, in a fire-and-forget upsert whose failure is logged and otherwise ignored. It is one row per active combination per day, not one per call, and by construction holds no query text, pattern, path, result, principal id or client id (privacy and security pages promise this). `audit_log` is separate: it records dashboard management actions only, and nothing writes `mcp.search` to it. `USER.signup_source` is set once at sign-up from the landing URL's `ref` (fallback `utm_source`), carried in the sign-up URL or, after browsing the marketing pages, a per-tab `sessionStorage` entry (no cookie); the server validates it again and a database CHECK enforces the format. Queries for both are in `kb/dev-guide.md`.
 
 ## Flows
 

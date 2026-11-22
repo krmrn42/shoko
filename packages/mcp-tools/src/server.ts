@@ -9,6 +9,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { LibraryNotAccessibleError } from "@shoko/access";
 import type { Database } from "@shoko/db";
+import { recordToolCall } from "@shoko/db/tool-calls";
 import { SearchError, type SearchService } from "@shoko/search";
 import {
   createConcurrencyLimiter,
@@ -40,7 +41,27 @@ const rateLimitKey = (ctx: ToolContext) =>
 /** Tools whose cost is bounded per organization as well (security review M1). */
 const CONCURRENCY_LIMITED_TOOLS = new Set(["grep"]);
 
+/**
+ * Activation metric: count one successful call (organization, day, tool, principal type;
+ * see `mcp_tool_days`). Fire-and-forget: it never delays or fails the tool call, and a
+ * failed write is only reported. It sees the tool's name and the caller, never arguments or
+ * results.
+ */
+function countSuccess(ctx: ToolContext, tool: string, onError?: (error: unknown) => void) {
+  try {
+    void recordToolCall(ctx.db, {
+      organizationId: ctx.principal.organizationId,
+      tool,
+      principalType: ctx.principal.type,
+    }).catch((error: unknown) => onError?.(error));
+  } catch (error) {
+    onError?.(error);
+  }
+}
+
 export interface ShokoMcpServerLimits {
+  /** Where a failed activity write is reported (logged, never shown to the agent). */
+  onActivityError?: (error: unknown) => void;
   /** Per principal. */
   rateLimiter?: RateLimiter;
   /** Per organization, across all its principals. */
@@ -100,7 +121,9 @@ export function createShokoMcpServer(
           }
         }
         try {
-          return await tool.handler(args, ctx);
+          const result = await tool.handler(args, ctx);
+          if (!result.isError) countSuccess(ctx, tool.name, options.onActivityError);
+          return result;
         } catch (error) {
           if (error instanceof LibraryNotAccessibleError) return toolError(error.message);
           if (error instanceof SearchError) return toolError(error.message);
@@ -131,6 +154,8 @@ export interface ShokoMcpHandlerOptions {
   onerror?: (e: Error) => void;
   /** Unexpected errors inside tools (logged; the agent sees a generic tool error). */
   onToolError?: (error: unknown, context: Record<string, unknown>) => void;
+  /** A failed write of the activity counter (the tool call itself is unaffected). */
+  onActivityError?: (error: unknown) => void;
 }
 
 /**
@@ -172,6 +197,7 @@ export function createShokoMcpHandler(opts: ShokoMcpHandlerOptions): McpHttpHand
         ...(opts.onToolError ? { onError: opts.onToolError } : {}),
       },
       {
+        ...(opts.onActivityError ? { onActivityError: opts.onActivityError } : {}),
         ...(rateLimiter ? { rateLimiter } : {}),
         ...(orgRateLimiter ? { orgRateLimiter } : {}),
         ...(grepConcurrency ? { grepConcurrency } : {}),

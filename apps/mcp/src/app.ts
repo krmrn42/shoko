@@ -66,6 +66,8 @@ export function createMcpApp({
     ...(rateLimiter !== undefined ? { rateLimiter } : {}),
     onerror: (error) => logger.warn("mcp handler error", { error }),
     // Never log arguments: they carry query text (dev-guide: no query text in logs).
+    // Activity counter write failed: never affects the call; logged through the sanitiser.
+    onActivityError: (error) => logger.warn("activity counter write failed", { error }),
     onToolError: (error, context) => logger.error("tool error", { error, ...context }),
   });
 
