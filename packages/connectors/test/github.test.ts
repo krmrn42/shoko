@@ -291,6 +291,75 @@ describe("GitHub connector", () => {
     ).rejects.toThrow(/is private/);
   });
 
+  describe("a public library whose repository stopped being public (security review I-9)", () => {
+    // With Shoko's own GITHUB_TOKEN the API can still read a repository its owner can see,
+    // so a public library re-checks visibility on every run, with the token sent.
+    const madePrivate = (info: Record<string, unknown>) =>
+      mockFetch(
+        on("GET", REPO, () => json({ default_branch: "main", ...info })),
+        on("GET", `${REPO}/commits/main`, () =>
+          json({ sha: "c".repeat(40), commit: { tree: { sha: "t-root" } } }),
+        ),
+        on("GET", `${REPO}/git/trees/t-root`, () =>
+          json({
+            truncated: false,
+            tree: [{ path: "secret.md", mode: "100644", type: "blob", sha: "s", size: 5 }],
+          }),
+        ),
+      );
+
+    it.each([
+      { private: true, visibility: "private" },
+      { private: false, visibility: "internal" },
+      { private: true },
+    ])("lists nothing for %j, with a message for the owner", async (info) => {
+      const { fetch, calls } = madePrivate(info);
+      const c = createGithubConnector("github_public", { fetch, publicToken: "shoko-token" });
+      await expect(c.list(ctx({ repo: "acme/docs" }, null), null)).rejects.toMatchObject({
+        kind: "forbidden",
+        message: expect.stringMatching(/acme\/docs is no longer public on GitHub/),
+      });
+      expect(calls.map((call) => call.url.pathname)).toEqual([REPO]);
+      expect(calls[0]!.headers.authorization).toBe("Bearer shoko-token");
+    });
+
+    it("stops a delta the same way, before asking for changes", async () => {
+      const { fetch, calls } = madePrivate({ private: true, visibility: "private" });
+      const c = createGithubConnector("github_public", { fetch, publicToken: "shoko-token" });
+      await expect(
+        c.listChanges!(
+          ctx({ repo: "acme/docs" }, null),
+          {
+            cursor: { branch: "main", commit: "c1", tree: "t1", etag: null },
+            lastSyncStartedAt: new Date(),
+          },
+          null,
+        ),
+      ).rejects.toMatchObject({ kind: "forbidden" });
+      expect(calls.map((call) => call.url.pathname)).toEqual([REPO]);
+    });
+
+    it("keeps listing a repository that is still public, with one repository request", async () => {
+      const { fetch, calls } = madePrivate({ private: false, visibility: "public" });
+      const page = await createGithubConnector("github_public", { fetch }).list(
+        ctx({ repo: "acme/docs" }, null),
+        null,
+      );
+      expect(page.documents.map((d) => d.path)).toEqual(["secret.md"]);
+      expect(calls.filter((call) => call.url.pathname === REPO)).toHaveLength(1);
+    });
+
+    it("does not check a private library, which reads with the customer's own token", async () => {
+      const { fetch, calls } = madePrivate({ private: true, visibility: "private" });
+      const page = await createGithubConnector("github", { fetch }).list(
+        ctx({ repo: "acme/docs", ref: "main" }),
+        null,
+      );
+      expect(page.documents).toHaveLength(1);
+      expect(calls.map((call) => call.url.pathname)).not.toContain(REPO);
+    });
+  });
+
   it("waits for the primary rate limit reset when it is close, and reports it when far", async () => {
     const now = 1_000_000;
     let n = 0;
