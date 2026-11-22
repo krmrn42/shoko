@@ -2,6 +2,8 @@
 
 Caps: $30 to launch, $20 a month while there are no visitors.
 
+**What the caps cover (owner's rule, 2026-11-22):** the $30 launch and $20 monthly caps apply to Shoko's product infrastructure only (Google Cloud, Neon, turbopuffer, Voyage, Resend, Stripe fees, the domain and DNS). AI agent usage for building and testing Shoko, including `claude -p` test runs against production, is a separate budget and is not counted in any total here. Those runs are listed once, without a total, under "AI agent usage (not counted)".
+
 ## One-time
 
 | Date | Item | Amount | Status |
@@ -14,14 +16,24 @@ Total spent so far: **about $15** (the domain; every Google Cloud, Voyage, turbo
 
 | Item | $/month | Basis |
 |---|---|---|
-| turbopuffer Launch plan minimum | 16.00 | From research; plan not yet confirmed on the dashboard |
+| turbopuffer Launch plan minimum | 16.00 | Confirmed by the owner on 2026-11-22: Launch plan, $16 a month (owner action 2) |
 | Domain, spread over the year | 1.25 | |
 | Route 53 hosted zone | 0.50 | Created with the registration |
 | Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.25 | Estimate with arithmetic in the 2026-11-22 log entries; no billing data in the CLI yet, and the $5 budget has sent no alert |
 | Neon, Cloudflare, Resend free tiers | 0.00 | |
-| **Total** | **about 18.00** | Against the $20 a month cap: about $2 of headroom, most of it depending on turbopuffer's plan (owner action 2) |
+| **Total** | **about 18.00** | Against the $20 a month cap: about $2 of headroom |
 
 Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) and research usage on the existing turbopuffer account (a few test writes and queries on 2026-11-21, well under a cent).
+
+## AI agent usage (not counted)
+
+Separate budget (owner's rule above): never added to a total or compared with the caps. Model usage at list price as reported by the Claude Code CLI, on the owner's Claude account:
+
+- 2026-11-22, release deploy: three `claude -p` calls for the client test, about $0.70.
+- 2026-11-22, launch deploy: two `claude -p` runs, $1.01 ($0.59 for the search question, $0.41 for the call after the disconnect).
+- 2026-11-22, second security review deploy: one `claude -p` run, $0.60.
+- 2026-11-22, third security review deploy: one `claude -p` run, $0.57.
+- 2026-11-22, custom domain verification: one `claude -p` run, $0.56 (4 turns); a second, after the disconnect, failed to start (its cost was not recorded).
 
 ## Log
 
@@ -46,14 +58,12 @@ Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) 
   - turbopuffer: two small namespaces written, queried a few dozen times and deleted: well under $0.01, inside the plan minimum.
   - Resend: three emails to `@resend.dev` test addresses (invitation, password reset): free tier, $0.00.
   - Cloud Run, Cloud Tasks, Scheduler, logging: a few hundred requests and a few CPU-minutes, inside the free tiers, $0.00.
-  - Claude Code runs used for the client test (three `claude -p` calls, about $0.70 of model usage at list price) are on the owner's Claude account, not Shoko's bill.
   - Idle run rate unchanged: about $0.25 a month on Google Cloud. No billing data in the CLI yet; the $5 budget has sent no alert.
 - 2026-11-22 — Launch deploy (`build/launch`, `555d7b3` then `5258fc6`) and its production verification. Created: one Cloud Logging exclusion ($0; it lowers ingestion). Nothing with a standing cost: no new service, queue, secret version, load balancer, NAT, connector or min instance; Neon stays on the free plan. Artifact Registry: 0.22 GB after two more releases (layers are shared between releases; the policy keeps 5 versions; free to 0.5 GB). What the verification cost, measured or bounded:
   - Voyage: four small public repositories embedded (escape-string-regexp three times at 5.4 KB, ansi-regex at 60 KB) and about 15 query embeddings: well inside the free token allowance, $0.00.
   - turbopuffer: four namespaces written, queried a few dozen times and deleted: under $0.01, inside the plan minimum.
   - Resend: 11 emails, all to `@resend.dev` test addresses (5 verification, 2 invitation, 1 reset, 3 "someone tried to create an account"): free tier, $0.00.
   - Cloud Run, Cloud Tasks, Scheduler, Cloud Logging: about 2,000 requests and a few CPU-minutes, inside the free tiers, $0.00. Images were built locally (no Cloud Build).
-  - Claude Code for the client test: two `claude -p` runs, $1.01 of model usage at list price as reported by the CLI ($0.59 for the search question, $0.41 for the call after the disconnect), on the owner's Claude account, not Shoko's bill.
   - Stripe: nothing in live mode; the leftover test-mode webhook endpoint was deleted ($0).
   - Run rate unchanged: about $0.25 a month on Google Cloud (8 enabled secret versions: 2 above the free 6 = $0.12; Scheduler at most $0.10; registry within the free 0.5 GB) plus turbopuffer's minimum once confirmed (owner action 2). No billing data in the CLI yet; the $5 budget has sent no alert.
 - 2026-11-22 — Deploy of the second security review's fixes (`0863cc6`, then `bcc6f02`, `e08bca3`, `7ad9bb2`, `cb96f5d`) and their production verification. Changed: worker ingress to internal, the WIF condition, two IAM bindings removed; nothing with a standing cost (no new service, queue, secret version, load balancer, NAT, connector or min instance; Neon stays on the free plan). Artifact Registry: 0.27 GB after five more releases (layers shared; the policy keeps 5 versions; free to 0.5 GB). What the verification cost, measured or bounded:
@@ -62,7 +72,6 @@ Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) 
   - Resend: 13 emails, all delivered to `@resend.dev` test addresses (6 verification, 4 invitations, 2 resets, 1 "someone tried to create an account"): free tier, $0.00.
   - Cloud Run, Cloud Tasks, Scheduler, Cloud Logging: a few thousand requests and a few CPU-minutes, inside the free tiers; images built locally (no Cloud Build): $0.00.
   - GitHub: unauthenticated API calls from Cloud Run only (no token), no rate-limit error seen: $0.00.
-  - Claude Code for the client test: one `claude -p` run, $0.60 of model usage at list price as reported by the CLI, on the owner's Claude account, not Shoko's bill.
   - Run rate unchanged: about $0.25 a month on Google Cloud plus turbopuffer's minimum once confirmed (owner action 2), domain and hosted zone: about $18 a month against the $20 cap. Total spent so far about $15 against the $30 launch cap.
 - 2026-11-22 — Custom domain DNS: four record sets added to the existing Route 53 hosted zone (apex A and AAAA, `www` and `mcp` CNAMEs). Route 53 bills per hosted zone (already counted, $0.50) and $0.40 per million queries; at no traffic that is $0.00. No domain mapping was created yet (they wait on verification, owner action 1c); Cloud Run domain mappings and their managed certificates cost $0 when they are. No load balancer: none exists, and the Compute Engine API is not even enabled in `stillshoko`. Run rate unchanged, total spent unchanged.
 - 2026-11-22 — Deploy of `build/launch` at `81859e5` (third security review and its re-checks, activation, Stripe F5; migrations 0010 to 0012), two fix deploys (`2a38e83`, `872f2cd`) and the production verification, 18:24 to 19:30 UTC. Created nothing with a standing cost: no new service, queue, secret version, load balancer, NAT, connector or min instance; two new tables and three columns in Neon (free plan). Artifact Registry: 0.33 GB after the first of the three releases (layers shared; the policy keeps 5 versions; free to 0.5 GB; check it stays under 0.5 GB, above that it is $0.10 per GB a month). What the verification cost, measured or bounded:
@@ -70,5 +79,10 @@ Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) 
   - turbopuffer: two namespaces written, queried and deleted: under $0.01, inside the plan minimum.
   - Resend: about 35 emails, all to `@resend.dev` test addresses (27 verification, 3 invitations, 3 resets, 1 "someone tried to create an account", plus the fix re-checks): free tier, $0.00.
   - Cloud Run, Cloud Tasks, Scheduler, Cloud Logging: a few thousand requests, inside the free tiers; images built locally: $0.00.
-  - Claude Code for the client test: one `claude -p` run, $0.57 of model usage at list price as reported by the CLI, on the owner's Claude account, not Shoko's bill.
   - Run rate unchanged: about $0.25 a month on Google Cloud plus turbopuffer's minimum once confirmed (owner action 2), domain and hosted zone: about $18 a month against the $20 cap. Total spent so far about $15 against the $30 launch cap.
+- 2026-11-22 — Custom domain (`launch/domain`: mappings `ea5d111`, legal entity `39da04c`, URL switch `e108d22`) and its verification, 23:00 to 23:36 UTC. Created: three Cloud Run domain mappings with Google-managed certificates ($0; no load balancer). Route 53: no change (the records added at 17:09 already matched). No new service, queue, secret version, NAT, connector or min instance; Neon stays on the free plan. Artifact Registry: one more release (web rebuilt, mcp and worker layers shared); the policy keeps 5 versions; check it stays under the free 0.5 GB. What the verification cost, measured or bounded:
+  - Voyage: escape-string-regexp (5.4 KB) and a few query embeddings: inside the free allowance, $0.00.
+  - turbopuffer: one namespace written, queried and deleted: under $0.01, inside the plan minimum.
+  - Resend: 2 emails to `@resend.dev` test addresses (one verification, plus the e2e script's): free tier, $0.00.
+  - Cloud Run, Cloud Tasks, Scheduler, Cloud Logging: about a thousand requests, inside the free tiers; images built locally: $0.00.
+  - Run rate unchanged: about $18 a month (turbopuffer $16 confirmed, domain and hosted zone, about $0.25 Google Cloud) against the $20 cap. Total spent so far about $15 against the $30 launch cap. The `claude -p` run is listed under "AI agent usage (not counted)".
