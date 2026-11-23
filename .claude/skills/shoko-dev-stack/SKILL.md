@@ -18,7 +18,7 @@ pnpm stack down    # stop and drop the database
 
 Needs `pnpm install` and the local Postgres (`docker compose up -d`, port 55432); no `.env`. One stack per worktree, named after it; a second `up` changes nothing, and `up` replaces a stack that is not healthy. Code edits reload (`next dev`, `tsx watch`). Logs are in `.stack/logs/` (`web.log`, `mcp.log`, `worker.log`).
 
-Nothing real is contacted: the index is a local fake turbopuffer, embeddings are the fake embedder, email goes to `web.log`, Stripe and the GitHub App are not configured. So adding or syncing a GitHub library does not work in a stack; the seeded libraries were indexed by the real sync engine from documents in `apps/mcp/scripts/stack-seed.ts`. The seed refuses any database that is not local.
+Nothing real is contacted: the index is a local fake turbopuffer, embeddings are the fake embedder, email goes to `web.log`, Stripe and the GitHub App are not configured. Connecting a source by authorization runs against a fake OAuth provider the stack serves: the "Fake provider" tile on Add library (its URL and controls to revoke or expire grants are printed by `stack up`). So adding or syncing a GitHub library does not work in a stack; the seeded libraries were indexed by the real sync engine from documents in `apps/mcp/scripts/stack-seed.ts`. The seed refuses any database that is not local.
 
 ## Test accounts
 

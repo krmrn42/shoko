@@ -42,7 +42,7 @@ Neon Postgres · turbopuffer (index) · Voyage `voyage-4-lite` (embeddings, trai
 - **Fix the class, not the instance.** A bug in one path means checking its siblings.
 - **Limits are rules, tested row by row** (`dev-guide.md`, "What a sync may do").
 - **Config** through `getConfig()` inside handlers; a service declares each variable it reads, and `infra/services.tf` mounts exactly those.
-- **Migrations** are append-only; the journal `when` must be later than the last applied or Drizzle silently skips it.
+- **Migrations** are append-only; the journal `when` must be later than the last applied or Drizzle silently skips it. Before merge a branch's own migration may be regenerated in place; then drop and re-create any local database that ran the earlier version.
 - **Logs** are JSON through `createLogger`; never tokens, addresses or query text.
 - **Errors an agent or user reads say what to do next.**
 
