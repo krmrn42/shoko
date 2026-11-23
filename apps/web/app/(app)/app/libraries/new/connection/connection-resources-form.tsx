@@ -57,6 +57,7 @@ export function ConnectionResourcesForm({
   const [filter, setFilter] = useState("");
   const filterId = useId();
   const countId = useId();
+  const rowId = useId();
 
   const needle = filter.trim().toLowerCase();
   const shown = resources.filter(
@@ -136,7 +137,7 @@ export function ConnectionResourcesForm({
               </div>
             </div>
             <ul className="divide-y divide-line/15 border-y border-line">
-              {resources.map((resource) => (
+              {resources.map((resource, index) => (
                 // Filtered-out rows stay in the form (hidden), so their ticks are sent.
                 <li key={resource.id} hidden={!shown.includes(resource)}>
                   <label className="flex items-start gap-3 py-2.5">
@@ -149,6 +150,12 @@ export function ConnectionResourcesForm({
                         value={resource.id}
                         checked={selected.has(resource.id)}
                         onChange={(event) => toggle(resource.id, event.target.checked)}
+                        // The name is the whole name and nothing else; what is said about
+                        // a name over the cap is a description.
+                        aria-labelledby={`${rowId}-${index}-name`}
+                        aria-describedby={
+                          resource.full !== resource.library ? `${rowId}-${index}-note` : undefined
+                        }
                       />
                     )}
                     {/* The whole name, wrapped, never cut on screen. A name over the cap on
@@ -156,9 +163,14 @@ export function ConnectionResourcesForm({
                         said beside it, so neither eye nor screen reader meets a cut name
                         without the whole one. */}
                     <span className="min-w-0 flex-1 text-sm break-words">
-                      <span className="font-mono">{resource.full}</span>
+                      <span id={`${rowId}-${index}-name`} className="font-mono">
+                        {resource.full}
+                      </span>
                       {resource.full !== resource.library ? (
-                        <span className="mt-1 block text-xs text-muted">
+                        <span
+                          id={`${rowId}-${index}-note`}
+                          className="mt-1 block text-xs text-muted"
+                        >
                           Longer than a library name may be (140 characters). The library is named{" "}
                           <span className="font-mono">{resource.library}</span>
                         </span>

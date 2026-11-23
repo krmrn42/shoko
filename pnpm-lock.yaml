@@ -495,6 +495,9 @@ importers:
       '@shoko/access':
         specifier: workspace:*
         version: link:../access
+      '@shoko/config':
+        specifier: workspace:*
+        version: link:../config
       '@shoko/db':
         specifier: workspace:*
         version: link:../db

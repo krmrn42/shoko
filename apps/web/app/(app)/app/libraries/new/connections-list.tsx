@@ -35,18 +35,20 @@ const count = (n: number) => `${n} ${n === 1 ? "library" : "libraries"}`;
 /**
  * What removing does at the provider, said so it is true for every provider (review of PR
  * #58): Shoko always deletes its tokens; it can only ask the provider to withdraw the
- * authorization, where the provider has a way to be asked, and the provider may not confirm.
+ * authorization, where the provider has a way to be asked, and the provider may not
+ * confirm. `after` is shown when the removal is recorded: reading has stopped by then, the
+ * deleting and asking are a queued job of the worker, so they are said as under way.
  */
 function atProvider(connection: Pick<ConnectionItem, "providerLabel" | "revocable">) {
   const where = `your ${connection.providerLabel} account's settings for connected apps`;
   return connection.revocable
     ? {
         before: `Shoko deletes the tokens it holds for this connection and asks ${connection.providerLabel} to withdraw its authorization.`,
-        after: `Shoko deleted its tokens and asked ${connection.providerLabel} to withdraw the authorization. To be sure it is gone, check ${where}.`,
+        after: `Shoko no longer reads through it. It is now deleting the tokens it holds and asking ${connection.providerLabel} to withdraw the authorization, which can take a while. To be sure it is gone, check ${where}.`,
       }
     : {
         before: `Shoko deletes the tokens it holds for this connection. ${connection.providerLabel} gives Shoko no way to withdraw the authorization there: remove Shoko in ${where}.`,
-        after: `Shoko deleted its tokens. To withdraw the authorization at ${connection.providerLabel}, remove Shoko in ${where}.`,
+        after: `Shoko no longer reads through it and is now deleting the tokens it holds. To withdraw the authorization at ${connection.providerLabel}, remove Shoko in ${where}.`,
       };
 }
 

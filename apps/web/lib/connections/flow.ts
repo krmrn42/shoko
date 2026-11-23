@@ -6,6 +6,8 @@ import {
   boundedResources,
   connectionFailureMessages,
   nameKey,
+  tagAtEnd,
+  withoutBrackets,
   connectionProviders,
   exchangeAuthorizationCode,
   OAuthFlowError,
@@ -645,9 +647,9 @@ async function resumeLibraries(ctx: DashboardContext, libraryIds: string[]): Pro
  */
 function resourceTags(resource: ConnectionResource): { hint: string | null; ids: string[] } {
   const code = sha256Hex(resource.id).slice(0, 8);
-  // Provider text inside a tag never holds a bracket, in any width (full-width brackets
-  // are the same character to `nameKey`): it could not close the tag early.
-  const hint = resource.hint?.normalize("NFKC").replace(/[[\]]/g, " ").replace(/\s+/g, " ").trim();
+  // Provider text inside a tag never holds a bracket (whatever is one in the compared
+  // form): it could not close the tag early.
+  const hint = resource.hint === undefined ? "" : withoutBrackets(resource.hint);
   return {
     hint: hint || null,
     ids: [/^[\w.-]{1,16}$/.test(resource.id) ? resource.id : code, code],
@@ -655,11 +657,12 @@ function resourceTags(resource: ConnectionResource): { hint: string | null; ids:
 }
 
 /**
- * Whether the end of a name reads as a tag: a group in square brackets. Decided on the
- * form names are compared in (NFKC: full-width "［sp-1］" is "[sp-1]" there), so what
- * counts as the same name and what counts as a tag cannot disagree (review of PR #58).
+ * Whether the end of a name reads as a tag. Decided by `tagAtEnd`, on the one form names
+ * are compared in (`nameKey`), so what counts as the same name and what counts as a tag
+ * cannot disagree: full-width brackets, an invisible mark after the bracket and whatever
+ * comes next are the same case (reviews of PR #54 and #58).
  */
-const tagShaped = (name: string) => /\[[^[\]]*\]$/.test(name.normalize("NFKC").trim());
+const tagShaped = (name: string) => tagAtEnd(name) !== null;
 
 /**
  * The library each listed resource becomes, under names that are distinct, stable and say

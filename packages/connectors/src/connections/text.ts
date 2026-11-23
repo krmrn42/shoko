@@ -1,5 +1,8 @@
 import type { ConnectionIdentity, ConnectionResource } from "./provider";
 
+// The form names are compared in has one definition, in @shoko/config/names.
+export { nameKey, tagAtEnd, withoutBrackets } from "@shoko/config/names";
+
 /**
  * Reviewer L2 (PR #45): text a provider supplies (an account's, workspace's, space's or
  * team's name, a login) is written by whoever can name things at the provider, and ends up
@@ -20,14 +23,18 @@ export const MAX_RESOURCE_NAME = 300;
 export const MAX_PROVIDER_ID = 200;
 export const MAX_PROVIDER_METADATA_BYTES = 4000;
 
-// Control (Cc), format (Cf: zero-width, bidirectional marks and overrides, tag characters),
-// line and paragraph separators (Zl, Zp), surrogates and private use; and the characters
-// that are letters or symbols by category but draw nothing (Hangul fillers, the blank
-// braille pattern, Khmer's invisible vowels): a name could be made of them alone.
-const BLANK = ["115F", "1160", "3164", "FFA0", "2800", "17B4", "17B5"]
-  .map((hex) => `\\u${hex}`)
-  .join("");
-const UNPRINTABLE = new RegExp(`[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Co}${BLANK}]`, "gu");
+// What a name never holds: control (Cc), format (Cf: zero-width, bidirectional marks and
+// overrides, tag characters), line and paragraph separators (Zl, Zp), surrogates, private
+// use; every other character Unicode says to ignore by default (variation selectors, the
+// combining grapheme joiner, Mongolian and Hangul fillers: marks and letters by category,
+// invisible all the same); and the blank braille pattern and Khmer's invisible vowels.
+// `nameKey` drops all of these when it compares, so a name that kept one could differ
+// from another only in what nobody sees. The few that writing needs are kept below.
+const BLANK = ["2800", "17B4", "17B5"].map((hex) => `\\u${hex}`).join("");
+const UNPRINTABLE = new RegExp(
+  `[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Co}\\p{Default_Ignorable_Code_Point}${BLANK}]`,
+  "gu",
+);
 
 /**
  * Scripts whose spelling uses the zero-width joiner or non-joiner between letters: the
@@ -67,19 +74,31 @@ const JOINING_SCRIPTS = [
 const JOINED = `[[[\\p{L}\\p{M}]&&[${JOINING_SCRIPTS}]]--[\\u0640]]`;
 
 /**
- * Issue #52: the two format characters ordinary writing needs, and only where it needs
+ * Issue #52: the invisible characters ordinary writing needs, and only where it needs
  * them. A zero-width joiner between two emoji (after the first one's variation selector or
  * skin tone) makes one emoji of them; a joiner or non-joiner between two letters of a
- * script above is part of a word. Anywhere else (between Latin letters, between digits,
- * beside a space, at an edge) it is an invisible character like any other, and refused.
+ * script above is part of a word; the emoji variation selector (U+FE0F) right after a
+ * pictograph, or in a keycap ("1" U+FE0F U+20E3), says to draw it as an emoji. Anywhere
+ * else (between Latin letters, between digits, after a bracket, beside a space, at an
+ * edge) each is an invisible character like any other, and refused.
  */
 const KEPT_JOINER = new RegExp(
   `(?<=[\\p{Extended_Pictographic}\\p{Emoji_Modifier}\\uFE0F])\\u200D(?=\\p{Extended_Pictographic})` +
-    `|(?<=${JOINED})[\\u200C\\u200D](?=${JOINED})`,
+    `|(?<=${JOINED})[\\u200C\\u200D](?=${JOINED})` +
+    `|(?<=\\p{Extended_Pictographic})\\uFE0F` +
+    `|(?<=[0-9#*])\\uFE0F(?=\\u20E3)`,
   "gv",
 );
 
-/** `value` with everything the one-line rule refuses turned into a space, and where. */
+// What takes room on a line when it is taken out: line breaks, tabs and other controls,
+// the separators, the blank pattern. Everything else the rule refuses has no width.
+const SPACING = /[\p{Cc}\p{Zl}\p{Zp}\u2800]/u;
+
+/**
+ * `value` with everything the one-line rule refuses taken out, and where it stood. A
+ * character that separated words leaves a space; one with no width (a joiner, a selector,
+ * a direction mark) leaves nothing, so the text reads as it looked.
+ */
 function cleaned(value: string): { text: string; refused: number[] } {
   const kept = new Set<number>();
   for (const match of value.matchAll(KEPT_JOINER)) kept.add(match.index);
@@ -87,7 +106,7 @@ function cleaned(value: string): { text: string; refused: number[] } {
   const text = value.replace(UNPRINTABLE, (character, offset: number) => {
     if (kept.has(offset)) return character;
     refused.push(offset);
-    return " ";
+    return SPACING.test(character) ? " " : "";
   });
   return { text, refused };
 }
@@ -117,6 +136,7 @@ const REFUSED_NAMES: Record<number, string> = {
   0x2060: "a word joiner",
   0x2800: "a blank braille pattern",
   0x3164: "a Hangul filler",
+  0x034f: "a combining grapheme joiner",
   0xfeff: "a byte order mark",
 };
 
@@ -138,29 +158,16 @@ export function refusedCharacter(
       ? "a text-direction control"
       : code >= 0xe0000 && code <= 0xe007f
         ? "an invisible tag character"
-        : code < 0x20 || (code >= 0x7f && code < 0xa0)
-          ? "a control character"
-          : "an invisible character");
+        : (code >= 0xfe00 && code <= 0xfe0f) || (code >= 0xe0100 && code <= 0xe01ef)
+          ? "a variation selector"
+          : code < 0x20 || (code >= 0x7f && code < 0xa0)
+            ? "a control character"
+            : "an invisible character");
   return {
     what,
     codePoint: `U+${code.toString(16).toUpperCase().padStart(4, "0")}`,
     after: cleaned(value.slice(0, index)).text.trim().slice(-20),
   };
-}
-
-/**
- * What two names must differ in to count as different names (issue #29): compared without
- * case, without compatibility variants (full-width letters, ligatures), and without the
- * characters a reader cannot see (joiners, variation selectors, fillers). Two names with
- * the same key look the same to a person and to an agent, whatever their bytes.
- */
-export function nameKey(name: string): string {
-  return name
-    .normalize("NFKC")
-    .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
 }
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });

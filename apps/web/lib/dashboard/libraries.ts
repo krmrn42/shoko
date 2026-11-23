@@ -218,13 +218,13 @@ export async function getLibrary(ctx: DashboardContext, libraryId: string) {
   const me = await requireMember(ctx);
   const C = schema.connections;
   const rows = await ctx.db
-    .select({ ...libraryColumns, connectionStatus: C.status })
+    .select({ ...libraryColumns, connectionStatus: C.status, connectionProvider: C.provider })
     .from(L)
     .leftJoin(C, and(eq(C.id, L.connectionId), eq(C.organizationId, L.organizationId)))
     .where(inOrg(ctx, libraryId))
     .limit(1);
   if (!rows[0]) return null;
-  const { connectionStatus, ...stored } = rows[0];
+  const { connectionStatus, connectionProvider, ...stored } = rows[0];
   const shown = forReader(me.isAdmin, stored.lastError, connectionStatus);
   const library = { ...stored, ...shown };
   if (!me.isAdmin) {
@@ -261,12 +261,27 @@ export async function getLibrary(ctx: DashboardContext, libraryId: string) {
     .orderBy(desc(schema.syncRuns.createdAt))
     .limit(10);
   const activeRun = runs.find((r) => r.status === "queued" || r.status === "running");
+  const providerLabel = connectionProvider
+    ? ((ctx.connectionProviders ?? connectionProviders(ctx.config)).get(connectionProvider)
+        ?.label ?? connectionProvider)
+    : null;
+  const connectionMessages = new Set(
+    providerLabel
+      ? (["needs_reauth", "removed", "suspended"] as const).map((status) =>
+          connectionStoppedMessage(status, providerLabel)!,
+        )
+      : [],
+  );
   return {
     library: { ...library, activeRun: (activeRun?.status as "queued" | "running") ?? null },
-    // A run that failed with the connection's message says the same as the library does.
+    // A member reads no run that tells them to press Reconnect either: any run that failed
+    // with one of the connection's messages, the current one or an older one, says what
+    // the library says to members.
     runs: runs.map((run) =>
-      run.error !== null && run.error === stored.lastError
-        ? { ...run, error: shown.lastError }
+      !me.isAdmin &&
+      run.error !== null &&
+      (run.error === stored.lastError ? shown.stopped : connectionMessages.has(run.error))
+        ? { ...run, error: STOPPED_FOR_MEMBERS }
         : run,
     ),
     canManage: me.can("library.manage"),

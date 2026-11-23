@@ -525,6 +525,22 @@ describe("access enforcement", () => {
     }
   });
 
+  // D25: an agent names a library as it reads it; the comparison is the one the dashboard
+  // refuses duplicate names by, and never reaches a library the caller cannot read.
+  it("a library is found by its name in another case, width or with an invisible character, and only among readable ones", async () => {
+    for (const library of ["HANDBOOK", "\uFF28andbook", "hand\u200Bbook", " handbook\uFE0F "]) {
+      const res = await call(p.member, "glob", { pattern: "**", library });
+      expect(res.isError, JSON.stringify(library)).toBe(false);
+      expect(res.text).toMatch(/^handbook:/m);
+    }
+    for (const library of ["SECRET", "\uFF33ecret", "hand book", "handbooks"]) {
+      expect(await call(p.member, "glob", { pattern: "**", library }), library).toEqual({
+        isError: true,
+        text: DENIED,
+      });
+    }
+  });
+
   it("omitting library searches only readable libraries", async () => {
     const res = await call(p.member, "grep", { pattern: "TOPSECRET" });
     expect(res).toEqual({ isError: false, text: 'No lines match "TOPSECRET".' });

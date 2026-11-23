@@ -752,7 +752,9 @@ describe("token sealing", () => {
 describe("text a provider supplies (reviewer L2)", () => {
   it("a label is one printable line, shortened in the middle by whole characters", () => {
     expect(providerLabel("  Acme\r\n\tEngineering  ")).toBe("Acme Engineering");
-    expect(providerLabel("a\u0000b\u200Bc\u202Ed\u2028e\u2029f")).toBe("a b c d e f");
+    expect(providerLabel("a\u0000b\u200Bc\u202Ed\u2028e\u2029f")).toBe("a bcd e f");
+    // What separated words leaves a space; what has no width leaves nothing.
+    expect(providerLabel("co\u00ADop\u200B store\ttoday")).toBe("coop store today");
     expect(providerLabel("x".repeat(500))).toHaveLength(100);
     expect(providerLabel("x".repeat(500), 140)).toHaveLength(140);
     expect(providerLabel("x".repeat(100))).toBe("x".repeat(100));
@@ -818,7 +820,7 @@ describe("text a provider supplies (reviewer L2)", () => {
       "a\uE000b", // private use
     ];
     for (const text of refused) expect(isOneLine(text), JSON.stringify(text)).toBe(false);
-    expect(providerLabel("ig\u200Cnore")).toBe("ig nore");
+    expect(providerLabel("ig\u200Cnore")).toBe("ignore");
     expect(providerLabel(`${family}\u200D\u200D`)).toBe(family);
     // Asked twice: the patterns keep no position between calls.
     expect(isOneLine(family)).toBe(true);
@@ -843,6 +845,38 @@ describe("text a provider supplies (reviewer L2)", () => {
       "a\u17B4b",
     ];
     for (const text of refused) expect(isOneLine(text), JSON.stringify(text)).toBe(false);
+    // Review of PR #58: marks and selectors that are letters or marks by category and
+    // drawn as nothing. A name never holds one, so none can hide after a tag.
+    const ignorable = [
+      "tag [sp-1]\uFE0F", // the emoji selector where no emoji is
+      "a\uFE00b",
+      "a\u034Fb", // combining grapheme joiner
+      "a\u180Bb", // Mongolian free variation selector
+      "a\u{E0100}b", // variation selector supplement
+      "1\uFE0F", // a keycap's selector without its keycap
+    ];
+    for (const text of ignorable) expect(isOneLine(text), JSON.stringify(text)).toBe(false);
+    expect(providerLabel("Meeting notes [sp-1]\uFE0F\u034F")).toBe("Meeting notes [sp-1]");
+    expect(refusedCharacter("x]\uFE0F")).toEqual({
+      what: "a variation selector",
+      codePoint: "U+FE0F",
+      after: "x]",
+    });
+    expect(refusedCharacter("a\u034Fb")).toMatchObject({ what: "a combining grapheme joiner" });
+    // Where an emoji needs its selector, it stays.
+    for (const text of [
+      "I \u2764\uFE0F docs",
+      "step 1\uFE0F\u20E3",
+      "\u{1F3F3}\uFE0F\u200D\u{1F308}",
+    ]) {
+      expect(isOneLine(text), JSON.stringify(text)).toBe(true);
+      expect(providerLabel(text)).toBe(text);
+    }
+    // What a name may hold never changes what it is compared as, beyond the kept few.
+    for (const text of [...refused, ...ignorable]) {
+      const label = providerLabel(text);
+      expect(isOneLine(label), JSON.stringify(text)).toBe(true);
+    }
     expect(providerLabel("\u3164")).toBe("");
     expect(providerLabel("a\u2800b")).toBe("a b");
   });

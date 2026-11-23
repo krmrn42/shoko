@@ -9,8 +9,10 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { parseConfig } from "@shoko/config";
+import { nameKey, tagAtEnd } from "@shoko/config/names";
 import {
   connectionRemovedMessage,
+  isOneLine,
   connectionStoppedMessage,
   connectionSuspendedMessage,
   fakeProvider,
@@ -377,6 +379,117 @@ describe("a tag a person can understand", () => {
       full: "Eng",
       added: true,
     });
+  });
+});
+
+// Review of PR #58, second round: the class, not the characters. Whatever way a name is
+// written so that it reads as "… [victim's id]", the victim keeps its own tag and nobody
+// else's name ends in it.
+describe("no way of writing a name makes it carry another resource's tag", () => {
+  const VICTIM = "sp-5";
+  /** Ways of writing "Meeting notes [sp-5]" that read the same, or nearly. */
+  const WRITINGS: Array<[string, string]> = [
+    ["plain", "Meeting notes [sp-5]"],
+    ["upper case", "MEETING NOTES [SP-5]"],
+    ["full-width brackets", "Meeting notes ［sp-5］"],
+    ["presentation-form brackets", "Meeting notes ﹇sp-5﹈"],
+    ["mixed brackets", "Meeting notes [sp-5］"],
+    ["full-width letters", "Meeting notes [ｓｐ-5]"],
+    ["emoji selector after the tag", "Meeting notes [sp-5]️"],
+    ["text selector after the tag", "Meeting notes [sp-5]︀"],
+    ["selector inside the tag", "Meeting notes [sp-5️]"],
+    ["combining grapheme joiner", "Meeting notes [sp-5]͏"],
+    ["Mongolian selector", "Meeting notes [sp-5]᠋"],
+    ["zero-width space after", "Meeting notes [sp-5]​"],
+    ["zero-width joiner after", "Meeting notes [sp-5]‍"],
+    ["zero-width non-joiner inside", "Meeting notes [sp‌-5]"],
+    ["word joiner and soft hyphen", "Meeting⁠ notes [sp-­5]"],
+    ["byte order mark", "Meeting notes [sp-5]﻿"],
+    ["tag character after", "Meeting notes [sp-5]\u{E007F}"],
+    ["selector supplement", "Meeting notes [sp-5]\u{E0100}"],
+    ["Hangul filler after", "Meeting notes [sp-5]ㅤ"],
+    ["direction mark after", "Meeting notes [sp-5]‏"],
+    ["trailing spaces", "Meeting notes [sp-5]   "],
+    ["no-break and ideographic spaces", "Meeting notes　[sp-5] "],
+    ["line break before the tag", "Meeting notes\n[sp-5]"],
+    ["spaces inside the tag", "Meeting notes [ sp-5 ]"],
+    ["several at once", "Ｍeeting notes ［SP-5］️͏​ "],
+  ];
+
+  for (const forger of ["sp-0", "sp-9"]) {
+    for (const reversed of [false, true]) {
+      it(`the forger's id sorts ${forger < VICTIM ? "before" : "after"} the victim's, listing ${reversed ? "reversed" : "as given"}`, async () => {
+        const alice = await person("Alice");
+        await makePaid(alice.organizationId);
+        for (const [how, written] of WRITINGS) {
+          await h.db.delete(schema.connectionFlows);
+          await h.db.delete(L);
+          await h.db.delete(C);
+          // One person authorizes 25 times here; the limit on starts is not the subject.
+          await h.db.delete(schema.counters);
+          const spaces = [
+            space(forger, written),
+            space(VICTIM, "Meeting notes"),
+            space("sp-7", "Meeting notes"),
+          ];
+          const fake = providerWith([
+            account("acct-y", "Northwind", reversed ? spaces.reverse() : spaces),
+          ]);
+          const ctx = ctxOf(alice, fake);
+          const flowId = await connect(ctx, fake);
+          const names = await namesOf(ctx, flowId);
+          // The real resources keep their own tags.
+          expect(names[VICTIM], how).toBe("Northwind/Meeting notes [sp-5]");
+          expect(names["sp-7"], how).toBe("Northwind/Meeting notes [sp-7]");
+          // The forger's name ends in its own, in the form names are compared in, and no
+          // name ends in a tag that is another resource's id or code.
+          expect(tagAtEnd(names[forger]!), how).toBe(forger);
+          for (const id of Object.keys(names)) {
+            const tag = tagAtEnd(names[id]!);
+            for (const other of Object.keys(names).filter((o) => o !== id)) {
+              expect(tag, `${how}: ${id} carries ${other}`).not.toBe(other);
+              expect(tag, `${how}: ${id} carries the code of ${other}`).not.toBe(code(other));
+            }
+            // Nothing invisible is stored or shown.
+            expect(isOneLine(names[id]!), `${how}: ${JSON.stringify(names[id])}`).toBe(true);
+            expect(names[id]).not.toMatch(/\p{Default_Ignorable_Code_Point}/u);
+          }
+          expect(new Set(Object.values(names).map(nameKey)).size, how).toBe(3);
+          // All three can be added, together, under those names.
+          const created = await createConnectionLibraries(ctx, {
+            flowId,
+            resourceIds: Object.keys(names),
+          });
+          expect(created.map((c) => c.name).sort(), how).toEqual(Object.values(names).sort());
+        }
+      });
+    }
+  }
+
+  it("the same writings, typed as a library's name, are refused or are the same name", async () => {
+    const alice = await person("Alice");
+    await makePaid(alice.organizationId);
+    const ctx = ctxOf(alice, providerWith([ACME]));
+    const make = (name: string) =>
+      createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name });
+    await make("Meeting notes [sp-5]");
+    const other = await make("Other");
+    // "[ sp-5 ]" is left out: its spaces are visible, so typed by a person it is another
+    // name (from a provider it still ends in that tag, and gets the resource's own).
+    for (const [how, written] of WRITINGS.slice(1).filter(([w]) => w !== "spaces inside the tag")) {
+      const outcome = await updateLibrary(ctx, other.id, { name: written }).then(
+        () => "renamed",
+        (e: { fieldErrors?: { name?: string } }) => e.fieldErrors?.name ?? "another error",
+      );
+      // Either it holds a character a name may not hold, or it is the existing name.
+      expect(outcome, how).toMatch(
+        /^Use one line of visible characters\.|^A library with that name exists\.$/,
+      );
+    }
+    expect((await h.db.select().from(L)).map((l) => l.name).sort()).toEqual([
+      "Meeting notes [sp-5]",
+      "Other",
+    ]);
   });
 });
 
@@ -814,6 +927,10 @@ describe("a library whose connection stopped", () => {
       await h.t.truncateAll();
       const { alice, fake, ctx, connection, libraryId, otherId } = await stopped(status);
       const message = connectionStoppedMessage(status, "Fake provider")!;
+      const older = connectionStoppedMessage(
+        status === "removed" ? "needs_reauth" : "removed",
+        "Fake provider",
+      )!;
       // What the worker (or the removal) wrote on the library and on its last run.
       await h.db.update(L).set({ status: "error", lastError: message }).where(eq(L.id, libraryId));
       await h.db.insert(schema.syncRuns).values([
@@ -831,6 +948,14 @@ describe("a library whose connection stopped", () => {
           status: "failed",
           error: "Another failure.",
         },
+        // An older run, failed while the connection was in another state than today's.
+        {
+          organizationId: alice.organizationId,
+          libraryId,
+          trigger: "scheduled",
+          status: "failed",
+          error: older,
+        },
       ]);
 
       const rows = await listLibraries(ctx);
@@ -841,7 +966,7 @@ describe("a library whose connection stopped", () => {
       const forAdmin = (await getLibrary(ctx, libraryId))!;
       expect(forAdmin.library).toMatchObject({ stopped: true, lastError: message });
       expect(forAdmin.runs.map((r) => r.error).sort()).toEqual(
-        ["Another failure.", message].sort(),
+        ["Another failure.", message, older].sort(),
       );
 
       const member = await person("Member");
@@ -863,7 +988,7 @@ describe("a library whose connection stopped", () => {
       expect(forMember.canManage).toBe(false);
       expect(forMember.library).toMatchObject({ stopped: true, lastError: STOPPED_FOR_MEMBERS });
       expect(forMember.runs.map((r) => r.error).sort()).toEqual(
-        ["Another failure.", STOPPED_FOR_MEMBERS].sort(),
+        ["Another failure.", STOPPED_FOR_MEMBERS, STOPPED_FOR_MEMBERS].sort(),
       );
       expect(JSON.stringify([seen, forMember])).not.toMatch(/Reconnect|from Add library/);
       await expect(syncNow(asMember, libraryId)).rejects.toThrow();
