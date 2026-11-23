@@ -19,6 +19,6 @@ Principles:
 - If production is broken and a fix forward is not quick and certain, roll back and report.
 - Secrets move from file or Secret Manager to their destination without being displayed.
 
-Record the verification in `kb/infra.md` under a dated heading and update the status files, in a PR.
+Record the verification in `kb/infra.md` under a dated heading and update the status files, in a PR whose body quotes your brief. Before pushing, reread each file you touched for sentences your new record makes false.
 
 Report: deployed commit; each check with result and method; what was not verified; anything that differs from what the brief assumed; cost change; exact owner actions.

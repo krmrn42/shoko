@@ -20,12 +20,15 @@ Goal: a reviewer who reads only the tests learns what the change promises, and a
 | A connector | Recorded HTTP with `mockFetch`: paging, rate limits, errors, delta, removals |
 | An env variable | `packages/config` test; `service-env.test.ts` must agree with Terraform |
 | UI | A `journey-tester` run with screenshots (desktop, phone, dark) attached to the PR |
+| Billing or the Stripe webhook | The affected rows of the rule tables; the Stripe test-mode run once issue #46 exists. Never ask the owner to pay to test what test mode can show |
 | Sync → search → MCP path | Engine tests against the in-memory index, and an MCP tool call on your stack. `scripts/e2e-local.sh` needs a real GitHub App installation and key: `release` or the owner runs it |
 
 ## How
 
 - Vitest only. No mocking of the database or of our own packages. Outside services are faked at the HTTP edge (`mockFetch`, the in-memory turbopuffer, the fake embedder).
-- Tests never read `.env`; CI has none. Set `TEST_DATABASE_URL` yourself.
+- Tests never read `.env`; CI has none.
+- Use your own test database: the default `shoko_test` is shared by every worktree and each test file truncates it, so parallel agents destroy each other's runs. Create one in the local Postgres (`shoko_test_<worktree>`) and export `TEST_DATABASE_URL`; drop it when done.
+- A proof of concept lives in `<app or package>/test/*.poc.test.ts` while you work; it becomes a regression test or is deleted before the PR.
 - Live tests against real vendors stay behind their flags and are not part of CI; production is verified by the `release` agent.
 - A test that needs sleeping or retrying to pass is a defect to fix.
 

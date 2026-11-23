@@ -42,6 +42,8 @@ pnpm stack down                   # stop and drop the database
 
 It reads no `.env` file. Accounts (password `shoko-dev-password`): `owner@acme.test`, `admin@acme.test`, `member@acme.test` (no grant), `owner@other.test` (another organization); `new@fresh.test` is free for sign-up. State is in `.stack.json`, logs in `.stack/logs/`. The index is a local fake, so GitHub libraries cannot be added or synced there.
 
+`pnpm stack up --stripe` adds billing against Stripe test mode (the one case that reads a key: a test key from a file of its own or a named variable, never a live one and never `.env` unless you name it), and `scripts/e2e-stripe-test.sh` runs the whole paid path on such a stack: see kb/dev-guide.md, "Stripe test-mode run".
+
 To run against your own `.env.local` instead (real integrations, fixed ports):
 
 ```sh
