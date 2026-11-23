@@ -1,4 +1,5 @@
 import { createConfluenceConnector } from "./confluence";
+import { createFakeConnector } from "./connections/fake";
 import { createGithubConnector } from "./github";
 import type { HttpDeps } from "./http";
 import type { Connector, SourceType } from "./index";
@@ -26,5 +27,7 @@ export function createConnector(type: SourceType, options: ConnectorOptions = {}
       return createJiraConnector(http);
     case "confluence":
       return createConfluenceConnector(http);
+    case "fake":
+      return createFakeConnector(http);
   }
 }

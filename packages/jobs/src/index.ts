@@ -41,6 +41,11 @@ export interface LibraryDeletionJob {
   libraryId: string;
 }
 
+export interface ConnectionRevocationJob {
+  organizationId: string;
+  connectionId: string;
+}
+
 export interface JobsDeps {
   config: Pick<Config, "worker" | "cloudTasks">;
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
@@ -176,6 +181,18 @@ export function createJobs(deps: JobsDeps) {
         taskId("delete", job.libraryId, Math.floor(now() / (10 * MINUTE))),
       );
     },
+    /**
+     * D25: ask the worker to revoke a removed connection's tokens at the provider and
+     * delete them. The caller has already marked the connection as removed.
+     */
+    async enqueueConnectionRevocation(job: ConnectionRevocationJob): Promise<void> {
+      await push(
+        "/internal/revoke-connection",
+        { organizationId: job.organizationId, connectionId: job.connectionId },
+        // One per 5 minutes: the tick re-sends a revocation the provider did not confirm.
+        taskId("revoke", job.connectionId, Math.floor(now() / (5 * MINUTE))),
+      );
+    },
   };
 }
 
@@ -190,4 +207,9 @@ export async function enqueueSync(job: SyncJob): Promise<void> {
  */
 export async function enqueueLibraryDeletion(job: LibraryDeletionJob): Promise<void> {
   await createJobs({ config: getConfig() }).enqueueLibraryDeletion(job);
+}
+
+/** D25: ask the worker to revoke and delete a removed connection's tokens. */
+export async function enqueueConnectionRevocation(job: ConnectionRevocationJob): Promise<void> {
+  await createJobs({ config: getConfig() }).enqueueConnectionRevocation(job);
 }
