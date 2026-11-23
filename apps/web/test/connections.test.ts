@@ -32,6 +32,7 @@ import {
   connectionPickerTarget,
   createConnectionLibraries,
   finishConnection,
+  reconnectedText,
   refreshExpiry,
   startConnection,
   startedFromShoko,
@@ -143,6 +144,15 @@ const connectionsOf = (organizationId: string) =>
     .where(eq(schema.connections.organizationId, organizationId));
 
 const tokenCalls = (fake: FakeOAuthProvider) => fake.count("/oauth/token");
+
+/** The paid plan: no limit on the number of libraries. */
+const makePaid = (organizationId: string) =>
+  h.db.insert(schema.subscriptions).values({
+    organizationId,
+    plan: "paid",
+    stripeCustomerId: `cus_${organizationId.slice(0, 8)}`,
+    stripeSubscriptionId: `sub_${organizationId.slice(0, 8)}`,
+  });
 
 beforeEach(() => {
   for (const job of Object.values(h.jobs)) job.mockClear();
@@ -757,6 +767,51 @@ describe("reconnecting", () => {
   });
 });
 
+// Issue #52 (reviewer L4 on PR #45): the grant belongs to the client that obtained it.
+describe("the client a connection was authorized with", () => {
+  const OTHER = { id: "shoko-staging", secret: "another-client-secret-01" };
+  const twoClients = () =>
+    new FakeOAuthProvider({
+      issuer: ISSUER,
+      clients: [
+        { ...CLIENT, redirectUris: [CALLBACK] },
+        { ...OTHER, redirectUris: [CALLBACK] },
+      ],
+      accounts: accounts(),
+    });
+
+  it("is recorded with the tokens, and follows them when another client of Shoko's reconnects", async () => {
+    const alice = await person("Alice");
+    const fake = twoClients();
+    const ctx = ctxOf(alice, fake);
+    const flowId = await connect(ctx, fake);
+    await createConnectionLibraries(ctx, { flowId, resourceIds: ["sp-eng"] });
+    const [first] = await connectionsOf(alice.organizationId);
+    expect(first!.clientId).toBe("shoko-dev");
+
+    // A web deployed with the other valid pair: its authorization is that client's grant.
+    const misdeployed: DashboardContext = {
+      ...ctx,
+      connectionProviders: new Map([
+        ["fake", fakeProvider({ baseUrl: ISSUER, clientId: OTHER.id, clientSecret: OTHER.secret })],
+      ]),
+    };
+    await connect(misdeployed, fake, { connectionId: first!.id });
+    const [second] = await connectionsOf(alice.organizationId);
+    // Never "needs reconnecting": the row says whose grant it holds, and the worker
+    // presents it only as that client (apps/worker/test/connections.test.ts).
+    expect(second).toMatchObject({ id: first!.id, status: "active", clientId: "shoko-staging" });
+    const [library] = await h.db.select().from(schema.libraries);
+    expect(library).toMatchObject({ status: "pending", lastError: null });
+    expect(
+      fake
+        .activeGrants()
+        .map((g) => g.clientId)
+        .sort(),
+    ).toEqual(["shoko-dev", "shoko-staging"]);
+  });
+});
+
 describe("removing a connection", () => {
   async function connected(libraries: "keep" | "delete") {
     const alice = await person("Alice");
@@ -975,7 +1030,8 @@ describe("text a provider supplies", () => {
     const ctx = ctxOf(alice, fake);
     const flowId = await connect(ctx, fake);
     const [connection] = await connectionsOf(alice.organizationId);
-    expect(connection!.displayName).toBe("W".repeat(100));
+    // Shortened in the middle, so both ends of a long name stay readable.
+    expect(connection!.displayName).toBe(`${"W".repeat(50)}…${"W".repeat(49)}`);
     expect(connection!.connectedByExternalLogin).toHaveLength(100);
     expect(connection!.connectedByExternalLogin).not.toMatch(/[\r\n]/);
     const choices = (await connectionChoices(ctx, flowId))!;
@@ -1003,7 +1059,7 @@ describe("text a provider supplies", () => {
       await h.db.select().from(schema.connectionFlows),
       await h.db.select().from(schema.auditLog),
     ]);
-    expect(dump).not.toContain("W".repeat(101));
+    expect(dump).not.toContain("W".repeat(51));
     expect(dump).not.toContain("l".repeat(101));
   });
 
@@ -1020,6 +1076,15 @@ describe("text a provider supplies", () => {
       "two\nlines",
       "bidi\u202Eoverride",
       "zero\u200Bwidth",
+      // Joiners are kept only where writing needs them (below), never between Latin letters,
+      // at an edge, or beside a space.
+      "ig\u200Cnore",
+      "pay\u200Dpal",
+      "\u200Dedge",
+      "a \u200D b",
+      // Tag characters (invisible ASCII) and a byte order mark.
+      "tag\u{E0041}\u{E0042}",
+      "byte\uFEFForder",
       "x".repeat(141),
       " ",
     ]) {
@@ -1037,6 +1102,41 @@ describe("text a provider supplies", () => {
     await updateLibrary(ctx, library.id, { name: "  Team notes (2026) é  " });
     const [row] = await h.db.select().from(schema.libraries);
     expect(row!.name).toBe("Team notes (2026) é");
+  });
+
+  // Issue #52 (reviewer's observation on PR #45): the zero-width joiner and non-joiner are
+  // part of ordinary writing, and a name with them must be typeable and survive a provider.
+  it("keeps the joiners that emoji and scripts need, typed or supplied by a provider", async () => {
+    const FAMILY = "family \u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
+    const PERSIAN = "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645";
+    const HINDI = "\u0915\u094D\u200D\u0937"; // ka, virama, joiner, ssa
+    const FLAG = "pride \u{1F3F3}\uFE0F\u200D\u{1F308}";
+    const SKIN = "\u{1F469}\u{1F3FD}\u200D\u{1F4BB} team";
+    const alice = await person("Alice");
+    const fake = new FakeOAuthProvider({
+      issuer: ISSUER,
+      clients: [{ ...CLIENT, redirectUris: [CALLBACK] }],
+      accounts: [
+        {
+          id: "acct-j",
+          name: PERSIAN,
+          login: FAMILY,
+          spaces: [{ id: "sp-j", name: `${FAMILY}\n${HINDI}\u200B`, documents: [] }],
+        },
+      ],
+    });
+    const ctx = ctxOf(alice, fake);
+    const flowId = await connect(ctx, fake);
+    const [connection] = await connectionsOf(alice.organizationId);
+    expect(connection).toMatchObject({ displayName: PERSIAN, connectedByExternalLogin: FAMILY });
+    const [created] = await createConnectionLibraries(ctx, { flowId, resourceIds: ["sp-j"] });
+    // The line break and the zero-width space still go; the joiners stay.
+    expect(created!.name).toBe(`${PERSIAN}/${FAMILY} ${HINDI}`);
+    for (const name of [FAMILY, PERSIAN, HINDI, FLAG, SKIN]) {
+      await updateLibrary(ctx, created!.id, { name });
+      const [row] = await h.db.select().from(schema.libraries);
+      expect(row!.name, name).toBe(name);
+    }
   });
 
   it("an account without a usable id connects nothing, and the grant is withdrawn", async () => {
@@ -1068,6 +1168,121 @@ describe("text a provider supplies", () => {
     ).rejects.toThrow();
     expect(await h.db.select().from(schema.libraries)).toEqual([]);
     expect(await h.db.select().from(schema.connectionFlows)).toEqual([]);
+  });
+});
+
+// Issue #52 (reviewer L5 on PR #45): every row the picker offers can be added.
+describe("resources whose names collide", () => {
+  const COMMON =
+    "Platform engineering handbook and operating procedures for the whole company, edition twenty twenty six, ";
+  const colliding = () =>
+    new FakeOAuthProvider({
+      issuer: ISSUER,
+      clients: [{ ...CLIENT, redirectUris: [CALLBACK] }],
+      accounts: [
+        {
+          id: "acct-y",
+          name: "Northwind Trading Company International Holdings",
+          login: "y@y",
+          spaces: [
+            // The same after shortening at the end: they differ in their last characters.
+            { id: "sp-a", name: `${COMMON}volume A`, documents: [] },
+            { id: "sp-b", name: `${COMMON}volume B`, documents: [] },
+            // The same in full (ordinary in Notion), one with an id that is no label.
+            { id: "notes-1", name: "Meeting notes", documents: [] },
+            { id: "3f6c0d5e-8a53-4c1b-9d0e-5b7a1c2d3e4f", name: "Meeting notes", documents: [] },
+            { id: "sp-plain", name: "Roadmap", documents: [] },
+          ],
+        },
+        {
+          // Another account that goes by the same name, with a space of the same name and id.
+          id: "acct-twin",
+          name: "Northwind Trading Company International Holdings",
+          login: "twin@y",
+          spaces: [{ id: "sp-plain", name: "Roadmap", documents: [] }],
+        },
+      ],
+    });
+  const ACCOUNT = "Northwind Trading Company International Holdings";
+  const namesOf = async (ctx: DashboardContext, flowId: string) =>
+    Object.fromEntries(
+      (await connectionChoices(ctx, flowId))!.resources.map((r) => [r.id, r.library]),
+    );
+
+  it("the picker offers distinct names that say which is which, and all can be added in one submission", async () => {
+    const alice = await person("Alice");
+    const fake = colliding();
+    const ctx = ctxOf(alice, fake);
+    await makePaid(alice.organizationId);
+    const flowId = await connect(ctx, fake);
+    const names = await namesOf(ctx, flowId);
+    expect(new Set(Object.values(names).map((n) => n.toLowerCase())).size).toBe(5);
+    for (const name of Object.values(names)) expect(name.length).toBeLessThanOrEqual(140);
+    // Shortened in the middle: the part that tells the two apart is kept.
+    expect(names["sp-a"]).toMatch(/^Northwind .+….+ volume A$/u);
+    expect(names["sp-b"]).toMatch(/^Northwind .+….+ volume B$/u);
+    // Identical names: each says which resource it is; a short id as it is, a long one as a
+    // short stable code.
+    expect(names["notes-1"]).toBe(`${ACCOUNT}/Meeting notes (notes-1)`);
+    expect(names["3f6c0d5e-8a53-4c1b-9d0e-5b7a1c2d3e4f"]).toMatch(
+      new RegExp(`^${ACCOUNT}/Meeting notes \\([0-9a-f]{8}\\)$`),
+    );
+    expect(names["sp-plain"]).toBe(`${ACCOUNT}/Roadmap`);
+
+    const created = await createConnectionLibraries(ctx, {
+      flowId,
+      resourceIds: Object.keys(names),
+    });
+    expect(created.map((c) => c.name).sort()).toEqual(Object.values(names).sort());
+    // Added ones show the name their library has, and that never changes with the listing.
+    expect(await namesOf(ctx, flowId)).toEqual(names);
+  });
+
+  it("each can be added on its own, in any order, and gets the name the picker showed first", async () => {
+    const alice = await person("Alice");
+    const fake = colliding();
+    const ctx = ctxOf(alice, fake);
+    await makePaid(alice.organizationId);
+    const flowId = await connect(ctx, fake);
+    const names = await namesOf(ctx, flowId);
+    for (const id of ["sp-b", "3f6c0d5e-8a53-4c1b-9d0e-5b7a1c2d3e4f", "sp-a", "notes-1"]) {
+      const [created] = await createConnectionLibraries(ctx, { flowId, resourceIds: [id] });
+      expect(created!.name, id).toBe(names[id]);
+      expect(await namesOf(ctx, flowId), id).toEqual(names);
+    }
+    // A later authorization (a new listing) names them the same.
+    expect(await namesOf(ctx, await connect(ctx, fake))).toEqual(names);
+  });
+
+  it("a name another library already has (a second account of the same name, a rename) does not block the row", async () => {
+    const alice = await person("Alice");
+    const fake = colliding();
+    const ctx = ctxOf(alice, fake);
+    await makePaid(alice.organizationId);
+    const first = await connect(ctx, fake);
+    await createConnectionLibraries(ctx, { flowId: first, resourceIds: ["sp-plain"] });
+    // The twin account: same display name, same space name, same space id.
+    const second = await connect(ctx, fake, { accountId: "acct-twin" });
+    const twin = await namesOf(ctx, second);
+    expect(twin["sp-plain"]).toBe(`${ACCOUNT}/Roadmap (sp-plain)`);
+    const [created] = await createConnectionLibraries(ctx, {
+      flowId: second,
+      resourceIds: ["sp-plain"],
+    });
+    expect(created!.name).toBe(twin["sp-plain"]);
+    // Someone renames a library to the very name the picker would use next.
+    const taken = (await namesOf(ctx, first))["notes-1"]!;
+    await updateLibrary(ctx, created!.id, { name: taken });
+    const again = await namesOf(ctx, first);
+    expect(again["notes-1"]).not.toBe(taken);
+    expect(again["notes-1"]).toMatch(/Meeting notes \([0-9a-f]{8}\)$/);
+    const [last] = await createConnectionLibraries(ctx, {
+      flowId: first,
+      resourceIds: ["notes-1"],
+    });
+    expect(last!.name).toBe(again["notes-1"]);
+    const all = (await h.db.select().from(schema.libraries)).map((l) => l.name);
+    expect(new Set(all).size).toBe(all.length);
   });
 });
 
@@ -1104,6 +1319,27 @@ describe("at the plan's limit", () => {
     expect(fake.count("/oauth/authorize")).toBe(2);
   });
 
+  // Issue #52: the page hides "Add libraries" on a working connection at the limit, so the
+  // URL behind that button answers the same. Repairing a stopped one stays possible.
+  it("a working connection is not authorized again to add libraries; a stopped one can still be repaired", async () => {
+    const { ctx, connection } = await full();
+    const flows = (await h.db.select().from(schema.connectionFlows)).length;
+    await expect(
+      startConnection(ctx, "fake", { connectionId: connection.id }),
+    ).rejects.toMatchObject({ code: "at_limit" });
+    expect(await h.db.select().from(schema.connectionFlows)).toHaveLength(flows);
+    for (const status of ["needs_reauth", "suspended", "removed"] as const) {
+      await h.db
+        .update(schema.connections)
+        .set({ status })
+        .where(eq(schema.connections.id, connection.id));
+      await expect(
+        startConnection(ctx, "fake", { connectionId: connection.id }),
+        status,
+      ).resolves.toMatch(/^http:\/\/localhost:4010\/oauth\/authorize/);
+    }
+  });
+
   it("what is connected stays listed, and can be reconnected and removed", async () => {
     const { ctx, fake, connection, alice } = await full();
     expect((await listSourceConnections(ctx)).map((c) => c.id)).toEqual([connection.id]);
@@ -1120,6 +1356,9 @@ describe("at the plan's limit", () => {
     });
     expect(finished.repaired).toEqual({ libraries: 0 });
     expect((await connectionsOf(alice.organizationId))[0]!.status).toBe("active");
+    // Issue #52: what the page says after that agrees with what it offers.
+    expect(reconnectedText({ canAdd: false })).not.toMatch(/add more/i);
+    expect(reconnectedText({ canAdd: true })).toMatch(/add more below/);
     // The picker cannot add a fourth library.
     await expect(
       createConnectionLibraries(ctx, { flowId: finished.flowId, resourceIds: ["sp-eng"] }),

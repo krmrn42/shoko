@@ -38,6 +38,70 @@ describe("connections schema", () => {
     expect(references(schema.libraries)).toContain(
       "connection_id,organization_id -> connections(id,organization_id) no action",
     );
+    // Issue #52: and to a connection of the provider the library says it is read through.
+    expect(references(schema.libraries)).toContain(
+      "connection_id,organization_id,connection_provider -> connections(id,organization_id,provider) no action",
+    );
+  });
+
+  it("a fake library is read through a connection of the fake provider, and no other library is", async () => {
+    const f = fixtures(t.db);
+    const org = await f.organization("A");
+    const connection = async (provider: string) =>
+      (
+        await t.db
+          .insert(schema.connections)
+          .values({
+            organizationId: org.id,
+            provider,
+            externalAccountId: "acct",
+            displayName: "Acct",
+          })
+          .returning()
+      )[0]!;
+    const [fake, linear] = [await connection("fake"), await connection("linear")];
+    let n = 0;
+    const library = (values: Partial<typeof schema.libraries.$inferInsert>) =>
+      t.db.insert(schema.libraries).values({
+        organizationId: org.id,
+        name: `lib-${n++}`,
+        sourceType: "fake",
+        embeddingProvider: "fake",
+        embeddingModel: "fake",
+        ...values,
+      });
+    const refused = async (values: Partial<typeof schema.libraries.$inferInsert>, by: RegExp) => {
+      const error = await library(values).then(
+        () => null,
+        (e: Error & { cause?: Error }) => e,
+      );
+      expect(`${error?.message} ${error?.cause?.message}`).toMatch(by);
+    };
+    await library({ connectionId: fake.id, connectionProvider: "fake" });
+    // The reviewer's hand-written row: a fake library behind another provider's connection,
+    // which would bring its own base URL.
+    await refused(
+      { connectionId: linear.id, connectionProvider: "linear" },
+      /libraries_fake_connection_ck/,
+    );
+    // Saying "fake" about a connection that is not: the reference does not exist.
+    await refused(
+      { connectionId: linear.id, connectionProvider: "fake" },
+      /libraries_connection_provider_fk/,
+    );
+    // The provider is always stated with the connection, and never without one.
+    await refused({ connectionId: fake.id }, /libraries_connection_provider_ck/);
+    await refused({ connectionProvider: "fake" }, /libraries_connection_provider_ck/);
+    // And the other way round: the fake provider's connection reads only fake libraries.
+    await refused(
+      { sourceType: "linear", connectionId: fake.id, connectionProvider: "fake" },
+      /libraries_fake_connection_ck/,
+    );
+    await library({ sourceType: "linear", connectionId: linear.id, connectionProvider: "linear" });
+    // A connection cannot change provider under its libraries.
+    await expect(
+      t.db.execute(sql`UPDATE connections SET provider = 'linear' WHERE id = ${fake.id}`),
+    ).rejects.toThrow();
   });
 
   it("a library cannot reference another organization's connection; a connection outlives the person who made it", async () => {
@@ -61,6 +125,7 @@ describe("connections schema", () => {
         embeddingProvider: "fake",
         embeddingModel: "fake",
         connectionId: connection!.id,
+        connectionProvider: "fake",
       });
     await expect(library(b.id)).rejects.toThrow();
     await library(a.id);

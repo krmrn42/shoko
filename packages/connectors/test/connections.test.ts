@@ -10,6 +10,7 @@ import {
   authorizationUrl,
   boundedIdentity,
   boundedResources,
+  isOneLine,
   connectionProviders,
   createConnector,
   exchangeAuthorizationCode,
@@ -701,18 +702,80 @@ describe("token sealing", () => {
 });
 
 describe("text a provider supplies (reviewer L2)", () => {
-  it("a label is one printable line, capped by whole characters", () => {
+  it("a label is one printable line, shortened in the middle by whole characters", () => {
     expect(providerLabel("  Acme\r\n\tEngineering  ")).toBe("Acme Engineering");
     expect(providerLabel("a\u0000b\u200Bc\u202Ed\u2028e\u2029f")).toBe("a b c d e f");
     expect(providerLabel("x".repeat(500))).toHaveLength(100);
     expect(providerLabel("x".repeat(500), 140)).toHaveLength(140);
+    expect(providerLabel("x".repeat(100))).toBe("x".repeat(100));
+    // Issue #52 (L5): both ends are kept, so names that differ only at the end stay apart.
+    expect(providerLabel(`${"a".repeat(120)} volume A`, 21)).toBe("aaaaaaaaaa…a volume A");
+    expect(providerLabel("abcdefghij", 6)).toBe("abc…ij");
+    // Shortened twice (a resource's name, then the library name built from it): one mark.
+    const once = providerLabel(`${"a".repeat(60)}${"b".repeat(60)}`, 41);
+    expect(once).toBe(`${"a".repeat(20)}…${"b".repeat(20)}`);
+    expect(providerLabel(`Owner/${once}`, 31)).toBe(`Owner/${"a".repeat(9)}…${"b".repeat(15)}`);
+    expect(providerLabel(`${"x".repeat(40)}${once}`, 31)).toBe(
+      `${"x".repeat(15)}…${"b".repeat(15)}`,
+    );
+    expect(providerLabel("a…b…c and a long tail of words", 12)).toBe("a…l of words");
     // An emoji is two UTF-16 units: never cut in half, never over the cap.
-    expect(providerLabel("😀".repeat(80))).toBe("😀".repeat(50));
-    expect(providerLabel("ab 😀", 4)).toBe("ab");
+    expect(providerLabel("😀".repeat(80))).toBe(`${"😀".repeat(25)}…${"😀".repeat(24)}`);
+    expect(providerLabel("ab 😀", 4)).toBe("ab…");
+    // Nor is a sequence of joined emoji: it stays whole or goes.
+    const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
+    expect(providerLabel(`${family}${"x".repeat(20)}${family}`, 20)).toBe(`${family}xx…x${family}`);
+    expect(providerLabel(`xxxx${family}`, 6)).toBe("xxx…");
     for (const nothing of [undefined, null, 7, {}, "", " \n "]) {
       expect(providerLabel(nothing)).toBe("");
     }
     expect(providerLabel("Ünïcödé 名前")).toBe("Ünïcödé 名前");
+  });
+
+  // Issue #52 (reviewer's observation): one rule for names, typed or supplied.
+  it("keeps a joiner where emoji and scripts need it, and nowhere else", () => {
+    const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
+    const kept = [
+      family,
+      "\u{1F3F3}\uFE0F\u200D\u{1F308}", // a flag: variation selector, joiner, rainbow
+      "\u{1F469}\u{1F3FD}\u200D\u{1F4BB}", // a skin tone before the joiner
+      "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645", // Persian, non-joiner
+      "\u0915\u094D\u200D\u0937", // Devanagari, joiner after a virama
+      "\u0DC1\u0DCA\u200D\u0DBB\u0DD3", // Sinhala "sri"
+    ];
+    for (const text of kept) {
+      expect(isOneLine(text), text).toBe(true);
+      expect(providerLabel(`a ${text} b`), text).toBe(`a ${text} b`);
+    }
+    const refused = [
+      "ig\u200Cnore", // between Latin letters: invisible, and a look-alike of "ignore"
+      "pay\u200Dpal",
+      `\u200D${family}`,
+      `${family}\u200D`,
+      "\u{1F468}\u200D x", // a joiner that joins nothing
+      "\u0645\u200C m", // a script letter on one side only
+      "a\u200Bb", // zero-width space
+      "a\u2060b", // word joiner
+      "a\u00ADb", // soft hyphen
+      "a\u202Eb", // bidi override
+      "a\u2066b", // bidi isolate
+      "a\u200Fb", // right-to-left mark
+      "a\uFEFFb",
+      "a\u{E0041}b", // tag characters: invisible ASCII
+      "\u{1F3F4}\u{E0067}\u{E0062}\u{E007F}", // also inside a flag sequence
+      "a\nb",
+      "a\tb",
+      "a\u0000b",
+      "a\u2028b",
+      "a\uE000b", // private use
+    ];
+    for (const text of refused) expect(isOneLine(text), JSON.stringify(text)).toBe(false);
+    expect(providerLabel("ig\u200Cnore")).toBe("ig nore");
+    expect(providerLabel(`${family}\u200D\u200D`)).toBe(family);
+    // Asked twice: the patterns keep no position between calls.
+    expect(isOneLine(family)).toBe(true);
+    expect(isOneLine(family)).toBe(true);
+    expect(isOneLine("plain words, 123 (ok) é 名前")).toBe(true);
   });
 
   it("an id is kept exactly or refused", () => {
