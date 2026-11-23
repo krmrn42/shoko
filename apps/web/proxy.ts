@@ -2,13 +2,14 @@ import { NextResponse, type NextRequest } from "next/server";
 import { CLIENT_IP_HEADER, clientIpFromForwardedFor } from "@shoko/auth/client-ip";
 import { getConfig } from "@shoko/config";
 import { createNonce, securityHeaders } from "./lib/security-headers";
-import { wwwRedirectTarget } from "./lib/www-redirect";
+import { canonicalRedirectTarget } from "@shoko/config/canonical-host";
 
 /**
  * The one proxy (Next.js 16, Node.js runtime). It runs before every request except build
  * assets and does three jobs, in this order:
  *
- * 1. `www.<apex>` answers 308 to the apex (lib/www-redirect.ts, driven by WEB_PUBLIC_URL).
+ * 1. Any host other than WEB_PUBLIC_URL's (`www.<apex>`, the run.app URLs) answers 308 to
+ *    the same path on WEB_PUBLIC_URL (@shoko/config/canonical-host), except /api/health.
  * 2. Security review L2: a fresh CSP nonce per request, passed to Next.js in the request's
  *    Content-Security-Policy header so it can put the nonce on its scripts, and the security
  *    headers on every response (redirects included).
@@ -25,10 +26,11 @@ export function proxy(request: NextRequest) {
     https: config.web.publicUrl.startsWith("https://"),
   });
 
-  const target = wwwRedirectTarget(
+  const target = canonicalRedirectTarget(
     request.headers.get("x-forwarded-host") ?? request.headers.get("host"),
     request.nextUrl.pathname + request.nextUrl.search,
     config.web.publicUrl,
+    { exemptPaths: ["/api/health"] },
   );
   let response: NextResponse;
   if (target) {

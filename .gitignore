@@ -10,3 +10,4 @@ coverage/
 .claude/
 .turbo/
 next-env.d.ts
+.legal

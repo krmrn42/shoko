@@ -1,5 +1,5 @@
 # Cloud Run domain mappings (D19): apex and www -> web, mcp -> mcp.
-# OFF by default. Prerequisite: stillshoko.com verified in Google Search Console
+# On since 2026-11-22 (domain_mappings_enabled). Prerequisite: stillshoko.com verified in Search Console
 # for the account that runs Terraform (owner action, kb/owner-actions.md), else
 # the API refuses the mapping. Mapping alone does not change what the apps
 # advertise; switching web_public_url / mcp_public_url is a separate step.

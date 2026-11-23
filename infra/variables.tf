@@ -61,15 +61,15 @@ variable "worker_image_tag" {
 }
 
 variable "web_public_url" {
-  description = "Empty = the deterministic run.app URL. Custom domain: https://stillshoko.com (breaking change for connected clients, see kb/infra.md)."
+  description = "Empty = the deterministic run.app URL. Since 2026-11-22 the custom domain, https://stillshoko.com (breaking change for connected clients, see kb/infra.md)."
   type        = string
-  default     = ""
+  default     = "https://stillshoko.com"
 }
 
 variable "mcp_public_url" {
-  description = "Empty = the deterministic run.app URL. Custom domain: https://mcp.stillshoko.com (changes the token audience, see kb/infra.md)."
+  description = "Empty = the deterministic run.app URL. Since 2026-11-22 the custom domain, https://mcp.stillshoko.com (changes the token audience, see kb/infra.md)."
   type        = string
-  default     = ""
+  default     = "https://mcp.stillshoko.com"
 }
 
 variable "optional_secrets_ready" {
@@ -174,7 +174,7 @@ variable "domain" {
 }
 
 variable "domain_mappings_enabled" {
-  description = "Create Cloud Run domain mappings for the apex, www and mcp. Needs the domain verified for the Google account running Terraform first (kb/infra.md)."
+  description = "Create Cloud Run domain mappings for the apex, www and mcp. Needs the domain verified for the Google account running Terraform first (kb/infra.md). On since 2026-11-22."
   type        = bool
-  default     = false
+  default     = true
 }

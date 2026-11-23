@@ -4,19 +4,21 @@ Google Cloud project **`stillshoko`** (display name "Shoko"), project number **6
 
 ## What is live (since 2026-11-22)
 
-`build/launch` at `872f2cd` runs since 2026-11-22 19:27 UTC: images `web:872f2cdb4d17-d28833`, `mcp:872f2cdb4d17`, `worker:872f2cdb4d17`, migrations `0000` to `0012` applied (13 rows in `drizzle.__drizzle_migrations`), Terraform from the same commit (drift check "No changes" at 19:29). It is `81859e5` (deployed 18:25 UTC: the third security review's fixes and their three re-checks, PRs #19, #21, #22; activation metrics, PR #18; the launch kit, PR #17; the Stripe test-mode fixes, PR #20) plus two fixes found by that evening's production check, `2a38e83` (19:06, Better Auth's Origin refusals logged as warnings) and `872f2cd` (a stale active organization redirects instead of logging an uncaught error); see "Verified on 2026-11-22 (third security review, deploy `81859e5e311f`)". Before: `cb96f5d3ac0a` (15:26 UTC, the second security review's fixes plus `bcc6f02`, `e08bca3`, `7ad9bb2`), `0863cc6`, `5258fc6cf310` (launch, 12:49 UTC), `555d7b32e29e`, the release `9d6bd64b0ebb` and the foundation `f51fed2f0f39`. Billing runs without Stripe: everyone is on the free plan and the pricing and Billing pages say paid plans cannot be bought yet.
+**Since 2026-11-22 23:25 UTC production runs `launch/domain` at `e108d22` on the custom domain**: web on `https://stillshoko.com` (and `www`, which redirects), mcp on `https://mcp.stillshoko.com/mcp`; images `web:e108d2275068-60f3be`, `mcp:e108d2275068`, `worker:e108d2275068`, no new migration (still `0000` to `0012`), Terraform from the same commit (drift check "No changes" at 23:36). It is `main` (`be6a50c`, which equals `872f2cd` plus kb) plus three commits: the domain mappings (`ea5d111`, applied 23:03 with the `872f2cd` images), the legal entity on the legal pages (`39da04c`) and the URL switch with the one-public-host redirect (`e108d22`). See "Verified on 2026-11-22 (custom domain, deploy `e108d2275068`)".
+
+Before that, `build/launch` at `872f2cd` ran since 2026-11-22 19:27 UTC: images `web:872f2cdb4d17-d28833`, `mcp:872f2cdb4d17`, `worker:872f2cdb4d17`, migrations `0000` to `0012` applied (13 rows in `drizzle.__drizzle_migrations`), Terraform from the same commit (drift check "No changes" at 19:29). It is `81859e5` (deployed 18:25 UTC: the third security review's fixes and their three re-checks, PRs #19, #21, #22; activation metrics, PR #18; the launch kit, PR #17; the Stripe test-mode fixes, PR #20) plus two fixes found by that evening's production check, `2a38e83` (19:06, Better Auth's Origin refusals logged as warnings) and `872f2cd` (a stale active organization redirects instead of logging an uncaught error); see "Verified on 2026-11-22 (third security review, deploy `81859e5e311f`)". Before: `cb96f5d3ac0a` (15:26 UTC, the second security review's fixes plus `bcc6f02`, `e08bca3`, `7ad9bb2`), `0863cc6`, `5258fc6cf310` (launch, 12:49 UTC), `555d7b32e29e`, the release `9d6bd64b0ebb` and the foundation `f51fed2f0f39`. Billing runs without Stripe: everyone is on the free plan and the pricing and Billing pages say paid plans cannot be bought yet.
 
 | Service | URL | Access |
 |---|---|---|
-| web | https://web-671821410117.us-central1.run.app | public. OAuth issuer, sign-up, dashboard |
-| mcp | https://mcp-671821410117.us-central1.run.app/mcp | public. MCP endpoint (protected resource) |
+| web | https://stillshoko.com | public. OAuth issuer, sign-up, dashboard. `www.stillshoko.com` and both run.app hosts (`web-671821410117.us-central1.run.app`, `web-uzojwtz6ka-uc.a.run.app`) answer 308 to the same path on the apex, except `/api/health` |
+| mcp | https://mcp.stillshoko.com/mcp | public. MCP endpoint (protected resource). Both run.app hosts answer 308 to the same path on `mcp.stillshoko.com`, except `/health`; they never check a token |
 | worker | https://worker-671821410117.us-central1.run.app | private: ingress `internal` since 2026-11-22 13:54 UTC (the internet gets 404 from Google's front end), and only `tasks-invoker` may invoke. Cloud Tasks and Cloud Scheduler in this project still reach it on the run.app URL (proved after the change: Scheduler ticks and Tasks syncs and deletions answered 200) |
 
-Cloud Run also answers on the older `*-<hash>-uc.a.run.app` hostnames; the apps advertise only the deterministic URLs above. The custom domain is not live yet (see "Custom domain").
+Cloud Run still routes the run.app hostnames (deterministic `*-671821410117.us-central1.run.app` and older `*-uzojwtz6ka-uc.a.run.app`) to web and mcp; the apps redirect them (see "run.app URLs after the switch"). The worker is reached only on its run.app URL, by Cloud Tasks and Cloud Scheduler.
 
 ```mermaid
 C4Container
-  title Shoko production on 2026-11-22 (build/launch at 872f2cd)
+  title Shoko production on 2026-11-22 (launch/domain at e108d22, stillshoko.com)
   Person(user, "User", "Browser")
   System_Ext(client, "MCP client", "Claude, Cursor, headless agent")
   System_Ext(neon, "Neon Postgres", "free plan, aws-us-east-2, pooled endpoint, TLS")
@@ -26,8 +28,8 @@ C4Container
   System_Ext(voyage, "Voyage AI", "embeddings")
 
   System_Boundary(gcp, "GCP project stillshoko, us-central1") {
-    Container(web, "web", "Next.js, Cloud Run", "OAuth authorization server, sign-up, dashboard")
-    Container(mcp, "mcp", "Hono, Cloud Run", "POST /mcp, protected-resource metadata")
+    Container(web, "web", "Next.js, Cloud Run", "stillshoko.com: OAuth authorization server, sign-up, dashboard")
+    Container(mcp, "mcp", "Hono, Cloud Run", "mcp.stillshoko.com: POST /mcp, protected-resource metadata")
     Container(worker, "worker", "Hono, Cloud Run, ingress internal", "sync engine, tick, library deletion")
     Container(migrate, "migrate", "Cloud Run job", "worker image, node db/migrate.mjs")
     Container(sched, "worker-tick", "Cloud Scheduler", "every 5 min, enabled")
@@ -36,9 +38,9 @@ C4Container
     Container(logs, "Cloud Logging", "_Default bucket", "exclusion drops request-log entries whose URL carries a token or invitation id")
   }
 
-  Rel(user, web, "HTTPS")
+  Rel(user, web, "HTTPS via Cloud Run domain mapping")
   Rel(client, web, "OAuth 2.1: DCR, authorize, token")
-  Rel(client, mcp, "MCP over HTTPS, Bearer JWT or shk_ key")
+  Rel(client, mcp, "MCP over HTTPS via domain mapping, Bearer JWT or shk_ key")
   Rel(web, neon, "pg pool, TLS")
   Rel(mcp, neon, "pg pool, TLS: signing keys, access")
   Rel(worker, neon, "pg pool, TLS")
@@ -71,7 +73,7 @@ C4Container
 | Workload Identity Federation | pool `github`, provider `github`. Condition: repository `krmrn42/shoko` and its numeric id `1467317431` (applied 2026-11-22, second security review I-4), `ref == refs/heads/main`, `environment == production`, `job_workflow_ref == krmrn42/shoko/.github/workflows/deploy.yml@refs/heads/main`. `workloadIdentityUser` on `deployer` is bound to the single subject `repo:krmrn42/shoko:environment:production` (since 2026-11-22; before, any branch or workflow of the repository could impersonate the deployer) |
 | Budget | "Shoko monthly", $5, alerts at 50%, 90%, 100% of actual spend, emails billing admins |
 | APIs | run, artifactregistry, secretmanager, cloudtasks, cloudscheduler, iam, iamcredentials, sts, cloudresourcemanager, aiplatform, billingbudgets, monitoring, logging (plus serviceusage, cloudbilling) |
-| Domain mappings | none yet (`domain_mappings_enabled = false`; the domain is not verified for the Terraform account, see "Custom domain"). Route 53 already points the apex, `www` and `mcp` at Google's front end (since 2026-11-22 17:09 UTC) |
+| Domain mappings | `stillshoko.com` and `www.stillshoko.com` → `web`, `mcp.stillshoko.com` → `mcp` (`infra/domains.tf`, `domain_mappings_enabled = true`, created 2026-11-22 23:03 UTC). Managed certificates (Google Trust Services WR3, one per host, valid to 2027-02-20, renewed by Google) provisioned at 23:17, served from 23:23. Route 53 records unchanged since 17:09 (see "Custom domain") |
 | Logging exclusion | `run-request-urls-with-credentials` (`infra/logging.tf`, since 2026-11-22): Cloud Run's own request log (`run.googleapis.com/requests`) stores the full URL and referer, and the email-verification link, the password-reset page and invitations carry a credential there. Entries whose URL or referer contains `token=` or `/accept-invitation/` are not stored (probed 2026-11-22: a control URL was stored, the token and invitation URLs were not). mcp and worker still write their own request line (path only); web writes none for pages, so those requests leave no entry at all |
 
 IAM besides secrets: `web` and `worker` are Cloud Tasks enqueuers on both queues and may act as `tasks-invoker` (the worker enqueues continuations, the tick's due syncs and re-sent deletions to `/sync` and `/internal/delete-library`); No service has `roles/aiplatform.user` (removed in the second security review, I-4: the Vertex fallback embedder is not used; switching `embedding_provider` to `vertex` needs it back for `mcp` and `worker`); `allUsers` may invoke `web` and `mcp`; only `tasks-invoker` may invoke `worker`, and `worker` has internal ingress (Cloud Tasks and Cloud Scheduler in this project reach its run.app URL; the internet gets 404). Workload Identity Federation pins the repository by name and numeric id (`github_repository_id`). `deployer` has `artifactregistry.writer` on the repo, `run.developer` and `serviceusage.serviceUsageConsumer` on the project, `serviceAccountUser` on the three runtime accounts, and `storage.objectAdmin` on the state bucket only.
@@ -138,17 +140,19 @@ The images set `NODE_ENV=production`, `PORT=8080` and `SHOKO_SERVICE` (web, mcp,
 
 | Value | Comes from | Today |
 |---|---|---|
-| OAuth issuer (`iss` in every access token, AS metadata `issuer`, `iss` on the authorization response) | `WEB_PUBLIC_URL` (`config.auth.issuer`; Better Auth `baseURL`; JWT plugin issuer) | `https://web-671821410117.us-central1.run.app` |
+| OAuth issuer (`iss` in every access token, AS metadata `issuer`, `iss` on the authorization response) | `WEB_PUBLIC_URL` (`config.auth.issuer`; Better Auth `baseURL`; JWT plugin issuer) | `https://stillshoko.com` (since 2026-11-22 23:25 UTC) |
 | Authorization endpoints | `WEB_PUBLIC_URL` + `/api/auth/oauth2/...` | |
-| Protected resource (`resource` in PRM, `aud` in tokens, RFC 8707 `resource` parameter clients must send) | `MCP_PUBLIC_URL` + `/mcp` (`config.mcp.resource`) | `https://mcp-671821410117.us-central1.run.app/mcp` |
+| Protected resource (`resource` in PRM, `aud` in tokens, RFC 8707 `resource` parameter clients must send) | `MCP_PUBLIC_URL` + `/mcp` (`config.mcp.resource`) | `https://mcp.stillshoko.com/mcp` (since 2026-11-22 23:25 UTC) |
 | PRM location in the 401 challenge | `MCP_PUBLIC_URL` + `/.well-known/oauth-protected-resource/mcp` | |
 | Trusted browser origin for sign-in (CSRF) and allowed `Origin` on `POST /mcp` | `WEB_PUBLIC_URL` | |
 | Session cookies | host-only on the web host, `__Secure-` prefix on https | |
-| `oauth_resources` row | Better Auth seeds a row for `config.mcp.resource` on first use, **insert-only**: a new URL adds a row, the old one stays | one row, the run.app resource |
+| `oauth_resources` row | Better Auth seeds a row for `config.mcp.resource` on first use, **insert-only**: a new URL adds a row, the old one stays | one row, `https://mcp.stillshoko.com/mcp` (the run.app row was deleted at 23:33, step 4 below) |
 
-Terraform sets both from `web_public_url` / `mcp_public_url` (empty = the run.app URL), so the switch is a variable change. Its consequences are not.
+Terraform sets both from `web_public_url` / `mcp_public_url` (empty = the run.app URL; since `e108d22` they default to the custom domain), so the switch is a variable change. Its consequences are not.
 
 ## Switch to the custom domain
+
+✅ Done 2026-11-22 23:25 UTC (`e108d22`; production had no users, tokens or libraries, so nothing broke for anyone). Kept as the runbook for reference and for a rollback.
 
 Prerequisites: mappings created and certificates provisioned (owner actions 1b and 1c, "Custom domain: DNS records" in owner-actions.md), and `curl https://stillshoko.com/api/health` and `curl https://mcp.stillshoko.com/health` both answer.
 
@@ -164,14 +168,28 @@ What breaks for clients connected before the switch:
 - **A client configured with the old MCP URL cannot simply re-authorize.** The old host still serves mcp, but its metadata now says `resource: https://mcp.stillshoko.com/mcp`, which does not match the URL the client was given; spec-following clients (Claude among them) refuse a mismatched resource. Users must remove the server and add `https://mcp.stillshoko.com/mcp`.
 - **Browser sessions end**: cookies are host-only on the run.app host. Users sign in again on stillshoko.com. Sign-in forms served from the old host fail the trusted-origin check.
 - **Unaffected:** `shk_` API keys (no issuer or audience; the pepper does not change), users, organizations, libraries, grants, JWT signing keys, DCR client ids (they are rows in the same database; clients usually register again anyway because they key registrations by issuer).
-- `www.stillshoko.com` answers 308 to the same path and query on `https://stillshoko.com` (apps/web/proxy.ts, driven by `WEB_PUBLIC_URL`), so nobody signs in on www.
+- `www.stillshoko.com` answers 308 to the same path and query on `https://stillshoko.com` (apps/web/proxy.ts, driven by `WEB_PUBLIC_URL`), so nobody signs in on www. Since `e108d22` the same rule covers every host that is not the public one, on web and on mcp (next section).
 - **The web image must be rebuilt**: prerendered pages carry the public URLs in canonical and Open Graph tags. `infra/deploy.sh` reads the URLs from Terraform, passes them as build args and tags web `<sha>-<hash of the URLs>`, so step 1 builds a new web image by itself.
 
 With no real users before launch, do the switch before announcing anything.
 
+## run.app URLs after the switch (decided 2026-11-22)
+
+**Decision: keep Cloud Run's default run.app URLs enabled, and make web and mcp redirect every host that is not their public one.** `packages/config/src/canonical-host.ts`, used by `apps/web/proxy.ts` and `apps/mcp/src/app.ts`: when the public URL is https, a request whose Host is anything else (`www.stillshoko.com`, `web-671821410117.us-central1.run.app`, `web-uzojwtz6ka-uc.a.run.app`, the two mcp run.app hosts) answers **308** to the same path and query on the public URL. Only the health paths (`/api/health` on web, `/health` on mcp) answer on any host. So:
+
+- web's run.app URL serves no page, sets no cookie and runs no sign-in or OAuth endpoint; a browser lands on `stillshoko.com`, the only cookie host and trusted origin.
+- mcp's run.app URL never checks a token (not even one for the new audience) and serves no metadata of its own; `POST /mcp` with a Bearer token gets 308 to `https://mcp.stillshoko.com/mcp` and no `WWW-Authenticate`. A client following the redirect talks to the public URL, which is the same service.
+- Plain-http public URLs (local development, e2e on loopback) and in-process tests (no Host header) are never redirected.
+
+**Why not disable the default URLs** (`gcloud run services update --no-default-url`, Terraform `default_uri_disabled`), evaluated against Google's docs on 2026-11-22 (docs.cloud.google.com/run/docs/securing/ingress, "Disable the default URL"): Google says domain mappings keep working and lists what breaks (Cloud Scheduler, Cloud Tasks, Pub/Sub, Eventarc, Workflows, uptime checks and others that call the run.app URL). Nothing calls web's or mcp's run.app URL (Tasks and Scheduler only call the worker, whose URL must stay), so it would not break Shoko. It was not done because it is not clearly safe to *keep*: the docs present the Terraform field as Preview, and the provider this repo pins (`hashicorp/google` 6.50.0) has no `default_uri_disabled` at all (`terraform providers schema` shows no such attribute; it is in `google-beta`). Setting it with gcloud outside Terraform would be drift Terraform cannot see, and a later in-place update of the service could quietly turn the URL back on. Revisit when the GA provider supports it; then set it on web and mcp only (never on the worker) and keep the redirect as the second layer.
+
+**The worker's run.app URL stays as it is** (ingress internal, `tasks-invoker` only). Proved after the switch: Scheduler `POST /internal/tick` 200 at 23:25 and 23:30 UTC, Cloud Tasks `POST /sync` 200 at 23:29:59 (user agents `Google-Cloud-Scheduler`, `Google-Cloud-Tasks`); the internet still gets 404.
+
+**Rolling the URLs back** (keep DNS and the mappings): set `web_public_url` and `mcp_public_url` back to `""` in `infra/variables.tf`, commit, `infra/deploy.sh <ref> --yes`; web is rebuilt with the run.app URLs and the redirect then points the custom hosts at run.app instead. Every token minted for `https://mcp.stillshoko.com/mcp` stops working, as in the switch.
+
 ## Deploy
 
-Everything goes through `infra/deploy.sh` (needs git, docker, gcloud logged in as an owner, ADC, terraform). Terraform's state backend bills its requests to the ADC quota project; since 2026-11-22 ~19:10 UTC that project on this machine (`krmrn-source`) is deleted, so `terraform init` fails with "bucket doesn't exist … project was not found" until the owner runs `gcloud auth application-default set-quota-project stillshoko` (or prefixes the command with `GOOGLE_CLOUD_QUOTA_PROJECT=stillshoko`, as the 19:27 deploy did):
+Everything goes through `infra/deploy.sh` (needs git, docker, gcloud logged in as an owner, ADC, terraform). Terraform's state backend bills its requests to the ADC quota project; the old one on this machine (`krmrn-source`) is being deleted, and the owner pointed the ADC quota project at a live one on 2026-11-22 (owner action 14). If `terraform init` ever fails with "bucket doesn't exist … project was not found", prefix the command with `GOOGLE_CLOUD_QUOTA_PROJECT=stillshoko` (the 23:03 and 23:25 deploys did, as a precaution). Never change the default gcloud project; pass `--project stillshoko`:
 
 ```sh
 infra/deploy.sh                 # deploy HEAD; asks before migrating and before applying
@@ -179,11 +197,11 @@ infra/deploy.sh <ref> --yes     # any commit, branch or tag, no prompts
 infra/deploy.sh --plan          # drift check: plan against the tags running now (exit 0 = no changes)
 ```
 
-`<ref>` selects the images; the Terraform configuration always comes from the current checkout, so `infra/deploy.sh <older-sha>` with today's `infra/` redeploys old code on today's infrastructure. It builds the three images from `git archive <ref>` (the committed tree only), tags mcp and worker with the 12-character SHA and web with `<sha>-<6 hex of the public URLs>` (web bakes `WEB_PUBLIC_URL` / `MCP_PUBLIC_URL`, read from Terraform, into its prerendered pages), skips tags already in Artifact Registry, points the `migrate` job at the new worker image and runs it, then plans and applies all of Terraform with the new tags, and finally curls the health endpoints. A redeploy of the same ref is a no-op.
+`<ref>` selects the images; the Terraform configuration always comes from the current checkout, so `infra/deploy.sh <older-sha>` with today's `infra/` redeploys old code on today's infrastructure. It builds the three images from `git archive <ref>` (the committed tree only), tags mcp and worker with the 12-character SHA and web with `<sha>-<6 hex of the public URLs>` (web bakes `WEB_PUBLIC_URL` / `MCP_PUBLIC_URL`, read from Terraform, into its prerendered pages), skips tags already in Artifact Registry, points the `migrate` job at the new worker image and runs it, then plans and applies all of Terraform with the new tags, and finally curls the health endpoints on the public URLs (since `e108d22`). A redeploy of the same ref is a no-op.
 
 Terraform refuses a plan without image tags (`deploy_services` defaults to `true` and the tags have no default), so a bare `terraform apply` can neither deploy a missing image nor destroy the services. For a manual plan use the tags that are running: `infra/deploy.sh --plan`.
 
-`.github/workflows/deploy.yml` does the same as the `deployer` service account (WIF, no keys): build, push, targeted apply of the migrate job, run it, targeted apply of the services (`-refresh=false`; the deployer cannot change IAM). It runs only on `main` in the GitHub Environment `production` (the owner sets required reviewers), its actions are pinned to commit SHAs, and only that workflow on main can impersonate the deployer. The deployer has no secret role, but it rolls out images that run as the runtime accounts, which read their secrets, so running the workflow is equivalent to secret access. **Unproven**: never run, and it cannot be dispatched until the file is on the default branch.
+`.github/workflows/deploy.yml` does the same as the `deployer` service account (WIF, no keys): build, push, targeted apply of the migrate job, run it, targeted apply of the services (`-refresh=false`; the deployer cannot change IAM). It runs only on `main` in the GitHub Environment `production` (the owner sets required reviewers), its actions are pinned to commit SHAs, and only that workflow on main can impersonate the deployer. The deployer has no secret role, but it rolls out images that run as the runtime accounts, which read their secrets, so running the workflow is equivalent to secret access. **Unproven**: never run. Since PR #16 merged (2026-11-22) the file is on `main`; `main` is protected and the `production` environment exists, without a required reviewer (owner action 13).
 
 Targeted applies refuse to run while a `moved` block has not been applied yet ("Moved resource instances excluded by targeting"). The release deploy hit this with the enqueuer bindings; the fix was a one-time `terraform apply -target=google_cloud_tasks_queue_iam_member.enqueuer` with the image-tag variables, then `deploy.sh` again. Whoever adds a `moved` block next: apply it once (untargeted or targeted at it) before the next deploy. Changes to IAM, Scheduler, secrets mounts or domain mappings still need `infra/deploy.sh` run by the owner.
 
@@ -236,8 +254,9 @@ Services read `latest` at instance start, so the new revisions pick up the new v
 
 ```sh
 # from the repo root; values come from Secret Manager and stay in the process environment
-export WEB_PUBLIC_URL=https://web-671821410117.us-central1.run.app
-export MCP_PUBLIC_URL=https://mcp-671821410117.us-central1.run.app
+export WEB_PUBLIC_URL=https://stillshoko.com
+export MCP_PUBLIC_URL=https://mcp.stillshoko.com
+export PGSSLROOTCERT=system   # psql only: verify-full needs a root store
 export DATABASE_URL="$(gcloud secrets versions access latest --secret database-url --project stillshoko)"
 export BETTER_AUTH_SECRET="$(gcloud secrets versions access latest --secret better-auth-secret --project stillshoko)"
 export API_KEY_PEPPER="$(gcloud secrets versions access latest --secret api-key-pepper --project stillshoko)"
@@ -256,6 +275,43 @@ export TOKEN_ENCRYPTION_KEY="$(gcloud secrets versions access latest --secret to
 NODE_ENV=production SHOKO_SERVICE=worker EMBEDDING_PROVIDER=voyage TURBOPUFFER_REGION=gcp-us-central1 \
   TURBOPUFFER_NAMESPACE_PREFIX=lib_ pnpm --filter @shoko/worker orphans
 ```
+
+## Verified on 2026-11-22 (custom domain, deploy `e108d2275068`)
+
+On `https://stillshoko.com` and `https://mcp.stillshoko.com`, 23:00 to 23:36 UTC, by doing it: `curl` and `openssl` for the raw answers, headless Chromium (Chrome for Testing 1234 build, `playwright-core`, a fresh profile per person) wherever a browser matters, `fetch` from Node for MCP JSON-RPC, the Resend API for the email, SQL on Neon for state, Claude Code 2.1.330 as the real OAuth client. One account, `delivered+dom-…@resend.dev`, plus the e2e script's own throwaway account.
+
+| Step | How | Observed | Status |
+|---|---|---|---|
+| Domain verified | `gcloud domains list-user-verified --project stillshoko` | lists `stillshoko.com` (with slipstreamai.dev, streetrace.ai) | ✅ |
+| Mappings | `domain_mappings_enabled = true` (`ea5d111`); `infra/deploy.sh --plan`: 3 to add, 0 to change, 0 to destroy; `infra/deploy.sh 872f2cd --yes` (the running images; migrate job no-op) | 3 `google_cloud_run_domain_mapping` created 23:03 UTC; nothing else changed | ✅ |
+| Records vs Route 53 | `terraform output domain_mapping_records` against the zone | the mappings ask for apex A `216.239.32.21`, `.34.21`, `.36.21`, `.38.21`; apex AAAA `2001:4860:4802:32::15`, `:34::15`, `:36::15`, `:38::15`; CNAME `www` and `mcp` → `ghs.googlehosted.com.` **Identical** to what the zone serves (read through Google and Cloudflare DNS-over-HTTPS; the AWS CLI session had expired, so no AWS API call was made, and port-53 answers on this network were unreliable, REFUSED or NXDOMAIN from the Route 53 servers while public resolvers answered correctly). No CAA record. **No Route 53 change made** | ✅ |
+| Certificates | mapping conditions through the Cloud Run v1 domains API every 2 minutes; `openssl s_client` | `CertificateProvisioned` True for all three at 23:17 (14 minutes after creation); TLS failed with "unexpected eof" until about 23:23, then each host served its own certificate: `CN=stillshoko.com`, `CN=www.stillshoko.com`, `CN=mcp.stillshoko.com`, issuer Google Trust Services WR3, valid to 2027-02-20 23:03 UTC | ✅ |
+| Production empty before the switch | SQL row counts over the 35 tables, twice (23:13, 23:23) | only `jwkss` (1) and `oauth_resources` (1, the run.app resource): no users, sessions, tokens, clients, keys or libraries, so the switch invalidated nobody | ✅ |
+| Local gate | `pnpm install --frozen-lockfile`, typecheck, lint, format:check, test, build | all green: 808 tests passed, 14 skipped | ✅ |
+| Switch plan and deploy | `infra/deploy.sh --plan` with the new variables: 0 to add, 2 to change (only `WEB_PUBLIC_URL` / `MCP_PUBLIC_URL` on web and mcp); `infra/deploy.sh e108d22 --yes` | web rebuilt as `e108d2275068-60f3be`; migrate job (no new migration); apply 0 added, 3 changed, 0 destroyed; health 200 on the public URLs; drift check afterwards "No changes" | ✅ |
+| http → https | `curl http://<host>/x?y=1` for the apex, `www`, `mcp` | 302 to `https://` + same host, path and query, from Google's front end (domain mappings answer 302, not 301; not configurable) | ✅ |
+| www → apex | `curl https://www.stillshoko.com/docs/tools?x=1`, `POST …/api/auth/oauth2/token` | 308 to `https://stillshoko.com/docs/tools?x=1`, 308 for the POST | ✅ |
+| Health | `/api/health`, `/health` | 200 `{"status":"ok"}` on both public hosts | ✅ |
+| OAuth documents | AS metadata, OIDC configuration, PRM (both paths), the mcp AS mirror, JWKS, `security.txt` | `issuer` `https://stillshoko.com`; every endpoint on `https://stillshoko.com/api/auth/…`; S256; PRM `resource` `https://mcp.stillshoko.com/mcp`, `authorization_servers` `["https://stillshoko.com"]`, `resource_documentation` `https://stillshoko.com/connect.md`; mirror byte-identical; one Ed25519 key; `security.txt` Canonical and Policy on the apex | ✅ |
+| 401 challenge | `POST /mcp` without a token | 401 `Bearer resource_metadata="https://mcp.stillshoko.com/.well-known/oauth-protected-resource/mcp", scope="libraries:read"` | ✅ |
+| Live e2e | `E2E_CLEANUP=1 pnpm --filter @shoko/mcp e2e:live` with the new URLs | all checks passed: DCR (`resources` the new URL), sign-up, authorize → consent → code, token `aud` `https://mcp.stillshoko.com/mcp`, refresh rotation, `list_libraries` over OAuth (2026-07-28 and 2025-06-18 clients), wrong-audience token 401 `invalid_token`; cleaned up | ✅ |
+| Sign-up and email | browser sign-up; Resend API for the email | `POST /api/auth/sign-up/email` 200; "Verify your email for Shoko" from `Shoko <hello@stillshoko.com>`, `last_event` delivered; the link is `https://stillshoko.com/api/auth/verify-email?token=…&callbackURL=…` | ✅ |
+| Verification link | opened in the sign-up's browser | landed on `https://stillshoko.com/app` signed in; cookies `__Host-shoko-sign-up` and `__Secure-better-auth.session_token`, both host-only on `stillshoko.com`, Secure, HttpOnly, SameSite=Lax | ✅ |
+| CSP | Chromium, 16 public and auth pages (home, pricing, three docs pages, terms, privacy, data processing, security, subprocessors, changelog, connect, a 404, sign-in, sign-up, forgot-password) and 9 dashboard pages, plus every step above and below | **0 CSP violations**, 0 console errors; 302 scripts on the 25 pages | ✅ |
+| Library | Libraries → Add, public GitHub `sindresorhus/escape-string-regexp` | "Done. Library added. The first sync is queued"; Cloud Tasks `POST /sync` 200 at 23:29:59; `ready`, 13 documents at 23:30:03 | ✅ |
+| Five tools, API key | agent `domain-bot` created on Agents (the snippets show `https://mcp.stillshoko.com/mcp`), its `shk_` key over JSON-RPC | `tools/list` 5 tools, all `readOnlyHint`; `list_libraries` (ready, 13 documents); `glob **` 13 paths; `grep replace\(` `index.js:9`, `:10`; `search` top hit `index.d.ts:1-16`; `read index.js` 11 lines; 0.21 to 0.45 s warm (`tools/list` 1.2 s first) | ✅ |
+| Same key on the old MCP URL | the key against `https://mcp-671821410117.us-central1.run.app/mcp` | 308 to `https://mcp.stillshoko.com/mcp`, no token check | ✅ |
+| Claude Code OAuth | `claude mcp add --transport http shoko-dom https://mcp.stillshoko.com/mcp`, `claude mcp login --no-browser` in a pty, consent in Chromium | the authorize URL on `stillshoko.com` with `resource=https://mcp.stillshoko.com/mcp`, PKCE S256, `libraries:read offline_access`, CIMD client `https://claude.ai/oauth/claude-code-client-metadata`; consent page "Allow Claude Code from claude.ai to search your libraries?"; the redirect carried `iss=https://stillshoko.com`; "Authenticated with shoko-dom"; `claude mcp get` ✔ Connected | ✅ |
+| `claude -p` search | one run, only `mcp__shoko-dom`, `--max-budget-usd 1` | correct: the hyphen is escaped at `escape-string-regexp:index.js:10`, citing `:9` and `:7` too; 4 turns, 8 s | ✅ |
+| Disconnect | Connect page, Disconnect | `claude mcp get` "Needs authentication"; no consent and no refresh token left in the database; the server entry removed afterwards | ✅ |
+| Canonical, sitemap, robots, llms.txt | `curl` | canonical and `og:url` on `https://stillshoko.com/…` (home, pricing, docs, terms, connect); robots `Sitemap: https://stillshoko.com/sitemap.xml`; sitemap 26 URLs, all on the apex; llms.txt 24 apex links and the MCP URL; `connect.md` only the two public hosts; no `run.app` or `localhost` in any of nine pages and documents | ✅ |
+| Legal pages | `/terms`, `/privacy`, `/data-processing` and their `.md` | the entity, its address and (terms) the governing-law paragraph; no draft notice, no footer marker, no placeholder. `/subprocessors` still carries its `[TODO owner]` note (Voyage and Resend regions, owner action 8) | ✅ |
+| IPv6 | this machine has no IPv6 route; external probe ready.chair6.net | AAAA records for the apex pass; "The site accepted a connection on port 80 over IPv6". **HTTPS over IPv6 was not tested end to end** | 🚧 Partial |
+| Old run.app URLs | `curl` | web (both run.app hosts): `/`, `/sign-in?next=/app`, `/.well-known/oauth-authorization-server` 308 to the apex, `/api/health` 200; mcp (both hosts): `/`, `POST /mcp` with a Bearer token, the PRM 308 to `mcp.stillshoko.com`, `/health` 200; worker 404 | ✅ |
+| Worker reachable | Cloud Logging, worker request lines after the switch | Scheduler `POST /internal/tick` 200 at 23:25:09 and 23:30:16; Tasks `POST /sync` 200 at 23:29:59 | ✅ |
+| Logs | `gcloud logging read` over every log of the project from 23:23 UTC, 1,039 entries, scanned by pattern | 0 ERROR, 0 5xx; warnings only 404 (29: run.app and 404 probes), 401 (5), 400 (2); no email address outside Cloud Audit Logs, no `token=`, JWT, `shk_` key, bearer value, `code=` or connection string | ✅ |
+| Stale resource row | `delete from oauth_resources where identifier = 'https://mcp-671821410117.us-central1.run.app/mcp'` | 1 row deleted; the only row left is `https://mcp.stillshoko.com/mcp` | ✅ |
+| Cleanup | the account deleted itself in Settings ("Domain Check is deleted, with its libraries…" → `/sign-in?deleted=1` "Your account is deleted"; its key 401 at once); then SQL for 9 counters, 7 rate-limit rows and the Claude Code client row | remaining in production at 23:35: `jwkss` (1) and `oauth_resources` (1, the new resource); the other 33 tables empty; turbopuffer lists no `lib_` namespace; both queues empty; Claude Code's local server entry removed | ✅ |
 
 ## Verified on 2026-11-22 (third security review, deploy `81859e5e311f`)
 
@@ -580,16 +636,17 @@ Never change your default gcloud project for this; pass `--project=stillshoko`.
 
 D19: `stillshoko.com` and `www` to web, `mcp.stillshoko.com` to mcp, through Cloud Run domain mappings (`infra/domains.tf`, gated by `domain_mappings_enabled`, default false). The owner's steps and the exact Route 53 records are in [owner-actions.md](owner-actions.md#custom-domain-dns-records-d19). Mapping the domain changes nothing the apps advertise; "Switch to the custom domain" above is the second, separate step.
 
-State on 2026-11-22 17:15 UTC:
+State on 2026-11-22 23:36 UTC: **live**.
 
 | Part | Status | Detail |
 |---|---|---|
-| DNS records | ✅ Done 2026-11-22 17:09 UTC (Route 53 change `C03897281WL3LGMH0X289`, CREATE only) | apex A `216.239.32.21`, `.34.21`, `.36.21`, `.38.21`; apex AAAA `2001:4860:4802:32::15`, `:34::15`, `:36::15`, `:38::15`; CNAME `www` and `mcp` to `ghs.googlehosted.com.`; all TTL 300. The 9 record sets that existed (NS, SOA, Workspace MX, apex TXT with SPF and the other account's `google-site-verification`, `_dmarc`, `google._domainkey`, `resend._domainkey`, `send` and `rsend` CNAMEs) are unchanged. Resolved at Route 53 and at 8.8.8.8 within a minute. Google's mapping docs no longer print fixed values (the mapping's `resourceRecords` are authoritative), so these are Google's standard `ghs` front-end addresses as in owner-actions.md; compare them with `terraform -chdir=infra output domain_mapping_records` once the mappings exist and fix any difference |
-| Verification for `shavkat.aynurin@gmail.com` | ❌ Not started | `gcloud domains list-user-verified` lists only slipstreamai.dev and streetrace.ai (re-checked 2026-11-22 18:12 UTC, before the `81859e5` deploy: unchanged, so no mapping was attempted). The Site Verification API refused the gcloud user's token (403 `ACCESS_TOKEN_SCOPE_INSUFFICIENT`: the token carries `cloud-platform`, not `siteverification`); no other credential or scope was sought. Owner action 1c |
-| Domain mappings | ❌ Not started | none exist (`domainmappings` list empty); they wait on verification |
-| Certificates, URL switch | ❌ Not started | wait on the mappings |
+| DNS records | ✅ Done 2026-11-22 17:09 UTC (Route 53 change `C03897281WL3LGMH0X289`, CREATE only) | apex A `216.239.32.21`, `.34.21`, `.36.21`, `.38.21`; apex AAAA `2001:4860:4802:32::15`, `:34::15`, `:36::15`, `:38::15`; CNAME `www` and `mcp` to `ghs.googlehosted.com.`; all TTL 300. Identical to the mappings' `resourceRecords` (compared 23:04), so nothing was changed. The 9 other record sets (NS, SOA, Workspace MX, apex TXT, `_dmarc`, DKIM and Resend records) untouched |
+| Verification for `shavkat.aynurin@gmail.com` | ✅ Done 2026-11-22 (owner) | `gcloud domains list-user-verified` lists `stillshoko.com` |
+| Domain mappings | ✅ Done 2026-11-22 23:03 UTC | `ea5d111`, Terraform |
+| Certificates | ✅ Done 2026-11-22 (provisioned 23:17, served 23:23 UTC) | Google-managed, one per host, renewed by Google |
+| URL switch | ✅ Done 2026-11-22 23:25 UTC | `e108d22`; verified above |
 
-Until the mappings exist, `http://stillshoko.com/` answers 404 from Google's front end and `https://` on the apex, `www` and `mcp` fails the TLS handshake (no certificate for those names). Nothing links to them, and the apps still advertise only the run.app URLs. No load balancer exists or can: the Compute Engine API is not enabled in `stillshoko`.
+No load balancer exists or is needed: the Compute Engine API is not enabled in `stillshoko`.
 
 ## Tear down
 
@@ -611,13 +668,13 @@ gcloud projects delete stillshoko      # removes everything, including the state
 - **Worker deletion has no result line**: `/internal/delete-library` logs only its request line; the order (namespace, library rows, organization) was confirmed from the database.
 - **Turbopack warnings in the web build**: `instrumentation.ts` uses `process.exit` (not Edge-compatible; the proxy runs on Node, so harmless) and `packages/config/src/env-files.ts` reads files with dynamic paths, which makes Next trace the whole project into the server bundle. The web image is 98 MB either way.
 - **Database region.** Neon is in AWS us-east-2, Cloud Run in GCP us-central1, so every query crosses providers and roughly 1,000 km. Fine for the foundation; measure again when search traffic exists.
-- **GitHub deploy workflow never run** (needs the file on the default branch).
+- **GitHub deploy workflow never run.** The file is on `main` since PR #16 merged; `main` is protected and the `production` environment exists (owner action 13, no required reviewer).
+- **Domain mappings are a Cloud Run preview feature (D19).** They redirect http to https with 302 (not 301) and add the run.app hosts' redirect hop for anyone still using an old URL. HTTPS over IPv6 was not tested end to end from this machine (no IPv6 route).
 - **Embedding under Voyage's free limit** (3 requests and 10K tokens a minute, until owner action 11). The token estimate is characters / 3; measured against Voyage's own count on 2026-11-22 it is about right for prose and code (1,441 to 1,978 real tokens per 6,000 characters) but 2.2 to 2.7 times too low for dense text (SVG path data 5,417, base64 4,426, CSV 4,720). Such a request can exceed 10K real tokens and is refused every time, and a document needing more than about two minutes of the budget (prose over about 60 KB, dense text over about 20 KB) is deferred, so its library ends in error ("1 document was not indexed…") until the limit goes. Since `bcc6f02` a refused batch of several documents no longer stalls the run (it halves the batch size for the rest of the run); before, `sindresorhus/ky` indexed nothing in seven minutes. Removing the cap (owner action 11) is the fix for the rest.
 - **A slice is not interrupted by a deletion while it waits on the embedding rate limit.** The deletion marker is checked before each batch's embedding and write, not during the wait; the slice ends at its next checkpoint (40 s later in production), `/internal/delete-library` answers 409 while the lease is held and Cloud Tasks retries it. Access goes at once either way; the namespace went 71 s after the click.
 - **Revocation is Shoko's code** (`packages/auth/src/revocation.ts`) in front of Better Auth's endpoint: re-check it, and whether Better Auth fixed its own, when upgrading Better Auth.
 
 ## Deliberately not created
 
-- Custom domain mappings (verification pending, above).
 - Monitoring alerts and dashboards (no paid monitoring, D23).
 - Anything with a standing cost: load balancer, NAT, VPC connector, Cloud SQL, min instances above zero.
