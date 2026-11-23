@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { Button, ConfirmDialog, buttonClass, useToast } from "@shoko/ui";
+import { Button, Checkbox, ConfirmDialog, buttonClass, useToast } from "@shoko/ui";
 import { removeConnectionAction } from "../actions";
 
 export interface ConnectionItem {
@@ -89,7 +89,7 @@ export function ConnectionsList({
 
 /**
  * Remove, after a dialog that says what it does to the libraries and at the provider, and
- * (only when the connection has libraries) asks whether to keep or delete them.
+ * (only when the connection has libraries) offers to delete them as well.
  */
 function RemoveConnection({ connection }: { connection: ConnectionItem }) {
   const toast = useToast();
@@ -131,38 +131,27 @@ function RemoveConnection({ connection }: { connection: ConnectionItem }) {
         title={`Remove ${name}?`}
         description={`Shoko withdraws its authorization at ${connection.providerLabel} and deletes the tokens it holds for this connection. ${
           has
-            ? `Its ${count(connection.libraries)} can no longer sync.`
+            ? connection.libraries === 1
+              ? "Its library stops syncing, shows why, and stays searchable until you delete it."
+              : `Its ${connection.libraries} libraries stop syncing, show why, and stay searchable until you delete them.`
             : "No library is read through it."
         } To use it again you would authorize again.`}
         confirmLabel="Remove connection"
         pending={pending}
       >
         {has ? (
-          <fieldset className="space-y-2 text-sm">
-            <legend className="font-semibold">Its {count(connection.libraries)}</legend>
-            <label className="flex items-start gap-2">
-              <input
-                type="radio"
-                name={`libraries-${connection.id}`}
-                checked={libraries === "keep"}
-                onChange={() => setLibraries("keep")}
-                className="mt-1"
-              />
-              <span>
-                Keep searchable. They stop syncing and show why; you can delete them later.
-              </span>
-            </label>
-            <label className="flex items-start gap-2">
-              <input
-                type="radio"
-                name={`libraries-${connection.id}`}
-                checked={libraries === "delete"}
-                onChange={() => setLibraries("delete")}
-                className="mt-1"
-              />
-              <span>Delete them too. Agents stop seeing them at once; this cannot be undone.</span>
-            </label>
-          </fieldset>
+          <label className="flex items-start gap-3 text-sm">
+            <Checkbox
+              className="mt-0.5"
+              checked={libraries === "delete"}
+              onChange={(event) => setLibraries(event.target.checked ? "delete" : "keep")}
+            />
+            <span>
+              {connection.libraries === 1
+                ? "Also delete its library. Agents stop seeing it at once; this cannot be undone."
+                : `Also delete its ${connection.libraries} libraries. Agents stop seeing them at once; this cannot be undone.`}
+            </span>
+          </label>
         ) : null}
       </ConfirmDialog>
     </>
