@@ -78,6 +78,8 @@ variable "optional_secrets_ready" {
   default = [
     "turbopuffer-api-key",
     "voyage-api-key",
+    "stripe-secret-key",
+    "stripe-webhook-secret",
     "github-app-private-key",
     "github-app-client-secret",
     "github-app-webhook-secret",
@@ -107,7 +109,7 @@ variable "github_app_client_id" {
 variable "github_app_own_installation_id" {
   description = "Shoko's own installation of the app on the stillshoko organization (public repositories only), for reading public repositories. Empty: unauthenticated."
   type        = string
-  default     = ""
+  default     = "184861636"
 }
 
 variable "embedding_provider" {
@@ -142,13 +144,13 @@ variable "free_daily_embed_bytes" {
 variable "stripe_price_id" {
   description = "STRIPE_PRICE_ID on web, from `pnpm stripe:setup` (kb/owner-actions.md). Empty = not set. Billing turns on only when the price, stripe-secret-key and stripe-webhook-secret are all present."
   type        = string
-  default     = ""
+  default     = "price_1Ueo0xDerdL0GpAc7tvXXrvQ"
 }
 
 variable "stripe_portal_configuration_id" {
   description = "STRIPE_PORTAL_CONFIGURATION_ID on web, from `pnpm stripe:setup`. Empty = Stripe's default portal configuration."
   type        = string
-  default     = ""
+  default     = "bpc_1Ueo0xDerdL0GpAcsrSuXi4d"
 }
 
 variable "stripe_automatic_tax" {
@@ -197,7 +199,7 @@ variable "voyage_tokens_per_minute" {
 variable "secret_generation" {
   description = "Bump after adding a new secret version: rolls new revisions of all services, which read `latest` at start."
   type        = number
-  default     = 2
+  default     = 3
 }
 
 # ---- Custom domain (domains.tf, D19) ----
