@@ -4,3 +4,5 @@ packages/db/migrations/
 dist/
 kb/
 infra/.terraform/
+.claude/
+CLAUDE.md

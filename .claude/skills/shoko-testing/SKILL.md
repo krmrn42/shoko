@@ -29,12 +29,29 @@ Goal: a reviewer who reads only the tests learns what the change promises, and a
 - Live tests against real vendors stay behind their flags and are not part of CI; production is verified by the `release` agent.
 - A test that needs sleeping or retrying to pass is a defect to fix.
 
+## Order of work
+
+The order is the point: tests written after the code describe the code, not the promise.
+
+1. List the user journeys the change affects, before writing code. The list goes in the PR body.
+2. Write the tests of the core journeys first, happy path and edge cases, and see them fail.
+3. Implement until they pass.
+4. Add tests for the happy paths and edge cases still missing.
+5. Check coverage, add tests for the large gaps, and repeat until changed lines reach 90%.
+
 ## Coverage
 
-- Changed logic in `packages/*`: at least 90% of lines, and every branch that encodes a rule in `access`, `auth` and `billing`.
-- CI enforces thresholds in `vitest.config.ts` as a ratchet: raise them when coverage rises, never lower them.
+```sh
+pnpm test:coverage       # whole suite with coverage; fails under a floor in vitest.config.ts (CI runs this)
+pnpm coverage:changed    # from that report: per changed file, the changed lines no test ran; fails under 90% in packages/*
+COVERAGE_FLOORS=off pnpm test:coverage packages/billing   # one package's tests while iterating, then coverage:changed
+```
+
+- Changed logic in `packages/*`: at least 90% of changed lines (CI enforces it with `coverage:changed` against `origin/main`), and every branch that encodes a rule in `access`, `auth` and `billing` (the reviewer checks this; no tool can tell a rule from another branch).
+- The floors in `vitest.config.ts` are a ratchet per package: raise them when coverage rises, never lower them. React pages and components are outside them; journeys prove those.
+- A filtered run under-reports code that other packages' tests exercise; the whole suite is the measure.
 - Coverage without assertions on outcomes does not count.
 
 ## Before pushing
 
-`pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm build`, with no `.env` in play.
+`pnpm typecheck && pnpm lint && pnpm format:check && pnpm test:coverage && pnpm coverage:changed && pnpm build`, with no `.env` in play.

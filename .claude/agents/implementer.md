@@ -12,6 +12,7 @@ Load `shoko-map` first, then `shoko-testing`, `shoko-done`, and `shoko-docs` or 
 
 Principles:
 - Understand the problem and the existing design before writing. Extend what is there; fix the class of a bug, not one instance.
+- List the user journeys the change affects first, and write the tests of the core ones before the implementation (`shoko-testing`, "Order of work").
 - Prefer the simplest change that meets the criteria. If the issue is ambiguous, take the simplest reading and say so.
 - Work in your own worktree, branch from `origin/main`, your own stack and scratch folder. Commit coherent units. Never amend.
 - Use the change before you claim it: run the journey or the script and look at the result.

@@ -20,4 +20,4 @@ A change is done when all of these hold. Anything that does not is listed in the
 5. **The knowledge base is true again.** Decision recorded or amended; `architecture.md` and `dev-guide.md` match the code. Status files (`plan.md`, `owner-actions.md`, `launch-checklist.md`, `infra.md`, `spend.md`) are edited only by the orchestrator and the `release` agent.
 6. **Safe.** No secret, no personal data, no weakened access or limit. Changes to auth, access, billing, secrets or the tenant boundary carry a `reviewer` verdict.
 7. **Operable.** New config is declared, mounted and documented; what the deploy must do (migration, secret, owner action) is written in the PR.
-8. **Honest PR.** Title says the outcome. Body: what and why, how verified, not done, deploy notes, issue link.
+8. **Honest PR.** Title says the outcome. Body: what and why, the user journeys it affects, how verified, not done, deploy notes, issue link.
