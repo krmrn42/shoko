@@ -19,9 +19,9 @@ Total spent so far: **about $15** (the domain; every Google Cloud, Voyage, turbo
 | turbopuffer Launch plan minimum | 16.00 | Confirmed by the owner on 2026-11-22: Launch plan, $16 a month (owner action 2) |
 | Domain, spread over the year | 1.25 | |
 | Route 53 hosted zone | 0.50 | Created with the registration |
-| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.25 | Estimate with arithmetic in the 2026-11-22 log entries; no billing data in the CLI yet, and the $5 budget has sent no alert |
+| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.43 | Estimate with arithmetic in the 2026-11-22 and 2026-11-23 log entries (11 secret versions since the GitHub App, 5 above the free 6); no billing data in the CLI yet, and the $5 budget has sent no alert |
 | Neon, Cloudflare, Resend free tiers | 0.00 | |
-| **Total** | **about 18.00** | Against the $20 a month cap: about $2 of headroom |
+| **Total** | **about 18.20** | Against the $20 a month cap: about $1.80 of headroom |
 
 Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) and research usage on the existing turbopuffer account (a few test writes and queries on 2026-11-21, well under a cent).
 
@@ -86,3 +86,4 @@ Separate budget (owner's rule above): never added to a total or compared with th
   - Resend: 2 emails to `@resend.dev` test addresses (one verification, plus the e2e script's): free tier, $0.00.
   - Cloud Run, Cloud Tasks, Scheduler, Cloud Logging: about a thousand requests, inside the free tiers; images built locally: $0.00.
   - Run rate unchanged: about $18 a month (turbopuffer $16 confirmed, domain and hosted zone, about $0.25 Google Cloud) against the $20 cap. Total spent so far about $15 against the $30 launch cap. The `claude -p` run is listed under "AI agent usage (not counted)".
+- 2026-11-23 (02:36 to 03:00 UTC) — GitHub App deploys (`4f1ef56`, `f18d2b5`; PRs #25, #23, #26) and their verification. Created: three secret containers with one version each (`github-app-private-key`, `github-app-client-secret`, `github-app-webhook-secret`), three accessor bindings; destroyed the empty `github-token` container. Standing cost: **+$0.18 a month** (11 enabled secret versions, 5 above the free 6, 5 x $0.06 = $0.30, was $0.12). No new service, queue, load balancer or min instance. One throwaway account, one 13-document library and one agent created and deleted; about 5 KB embedded (Voyage's free allowance, not checked on its dashboard); six image builds pushed (the registry keeps the last 5 versions). GitHub App: free. Run rate now about $0.43 a month on Google Cloud; the total at idle is about $18.20 against the $20 cap.

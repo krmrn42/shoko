@@ -5,7 +5,7 @@ Things only the owner can do, ordered by what blocks the launch first (re-checke
 | Order | # | Action | Status | Unlocks |
 |---|---|---|---|---|
 | 1 | 11 | Add a payment method to the Voyage AI account, then remove the client-side cap (steps below, "Voyage payment method") | ❌ Not started | Embedding at full speed. Under today's 3 requests and 10K tokens a minute a mid-sized repository takes an hour or more, and documents needing more than about two minutes of that budget (prose over about 60 KB, SVG, base64 or CSV over about 20 KB) are deferred, so their library ends in error (seen 2026-11-22 with `kenwheeler/slick` and `getify/You-Dont-Know-JS`) |
-| 2 | 10 | Configure the Shoko GitHub App, make its secrets, install it on `stillshoko` (checklist below, "GitHub App"; replaces the GitHub token, D24) | 🚧 In progress: the owner reports the settings updated, the client and webhook secret files made and the app installed on `streetrace-ai` (2026-11-22). ❌ Not installed on `stillshoko` yet (Shoko's own installation for public reads) | Private and organization repositories through the app; 5,000 GitHub API calls an hour for public repositories instead of 60 per Cloud Run address shared by everyone |
+| 2 | 10 | Finish the Shoko GitHub App: authorize once to test it, and install it on `stillshoko` (below, "GitHub App: finish the test" and "Install it on `stillshoko`"; D24) | 🚧 In progress. ✅ Done by the owner 2026-11-22: settings, client secret and webhook secret files, an installation on `streetrace-ai` (id 184848169). ✅ Done by an agent 2026-11-23 02:52 UTC: secrets in Secret Manager and mounted, deploy `f18d2b5`, webhook verified with a signed ping (200). ❌ GitHub's user authorization never completed (only the owner can), so linking, the picker and a private-repository sync are untested in production. ❌ Not installed on `stillshoko`: Shoko's own installation for public reads does not exist | Private and organization repositories through the app; 5,000 GitHub API calls an hour for public repositories instead of 60 per Cloud Run address shared by everyone |
 | 3 | 8 | Legal pages | 🚧 In progress. ✅ Entity done 2026-11-22: Noor River Ventures LLC, 522 W Riverside Ave, Ste N, Spokane, WA 99201, United States, on the terms, privacy and data-processing pages (deployed with the domain switch; the draft markers are gone because no placeholder remains). ✅ **Governing law and venue confirmed by the owner 2026-11-22**: the State of Washington and the state and federal courts in Spokane County, which is what `governingLaw` in `apps/web/app/(marketing)/_lib/site.ts` already said. ✅ Subprocessors page: no `[TODO owner]` note; the owner opted out of Voyage's model training on 2026-11-22 (the owner's statement; nobody else can check it) and the privacy, terms, security, data-processing and subprocessors pages now say Voyage does not train on the content and deletes it after processing; Resend's subprocessor list is accepted by the owner. **If the Voyage account or project is ever replaced, opt out again before any content is sent.** ❌ **No lawyer has reviewed** the terms, privacy policy or data-processing summary | Final legal pages |
 | 4 | 6, 12 | Stripe account and go-live (steps below, "Stripe go-live") | 🚧 In progress by the owner (test keys and a live restricted key present; charges not yet enabled when last checked; Stripe Tax choice open). Use `https://stillshoko.com` as the base URL for `pnpm stripe:setup --live` (the switch is done) | Paid plans in production |
 | 5 | — | First listings: official MCP registry, Anthropic Connectors Directory, Smithery, mcp.so (kb/research/go-to-market.md) | ❌ Not started — unblocked: the domain is live since 2026-11-22 (`server.json` already names `https://mcp.stillshoko.com/mcp`) | Discovery |
@@ -107,11 +107,24 @@ D24. Replaces "GitHub token for public repositories" (no token is created any mo
 
 Secrets to make (files, never chat or the repository): `~/.config/shoko/github-app-webhook-secret` (`openssl rand -hex 32`), `~/.config/shoko/github-app-client-secret` (from GitHub), and the existing `.pem`. Upload with the exact commands in kb/infra.md, "GitHub App", step 4.
 
-Install it on `stillshoko`, for Shoko's own reads of public repositories (rate limit only):
+### GitHub App: finish the test
+
+The deploy is done; this is the part that needs your GitHub login (about two minutes):
+
+1. Sign in on https://stillshoko.com (create your account if you have none; you must be an owner or admin of the Shoko organization, with a verified address).
+2. Libraries → Add a library → **GitHub through the Shoko app** → **Choose from installed**. (Opening `https://stillshoko.com/api/github/setup?installation_id=184848169&setup_action=install` while signed in does the same; it no longer answers 404.)
+3. GitHub shows "Authorize StillShoko": click **Authorize**. You come back to Shoko's picker, which should list `streetrace-ai` and the repositories you selected for it. If GitHub instead says the redirect URI is not associated with the application, the app's Callback URL is not exactly `https://stillshoko.com/api/github/callback`: fix it on the app's settings page and repeat.
+4. Pick a small repository, **Add library**, and wait for "Ready". Then tell the agent: it checks the worker's log (the first installation token minted in production) and searches the library over MCP.
+
+Also tidy up: `chmod 600 ~/.config/shoko/github-app-*` (both files are world-readable, mode 644), and once a password manager holds the three values, `shred -u` the two files and the `.pem` in `~/Downloads`.
+
+### Install it on `stillshoko`
+
+❌ Not done (2026-11-23: the app's only installation is `streetrace-ai`, which is a customer-style installation of your other organization and must not double as Shoko's own). For Shoko's own reads of public repositories (rate limit only):
 
 1. If the organization has no public repository, create one (for example `stillshoko/public-access`, public, with a README). The installation must cover at least one repository, and **only public ones**: the worker refuses to use an installation set to "All repositories" or covering any private or internal repository, and reads public repositories unauthenticated instead (logged as `github-own-installation`).
 2. https://github.com/apps/stillshoko/installations/new, choose `stillshoko`, **Only select repositories**, pick that one public repository, Install. Never select a private repository here.
-3. Note the installation id from the URL it lands on (`.../settings/installations/<id>`) and set `github_app_own_installation_id = "<id>"` in `infra/variables.tf` (kb/infra.md step 6).
+3. Note the installation id from the URL it lands on (`.../settings/installations/<id>`) and tell the agent the id (or set `github_app_own_installation_id = "<id>"` in `infra/variables.tf` yourself, pull request, `infra/deploy.sh <ref>`; kb/infra.md step 6). An agent can also read the id with an App JWT (`GET /app/installations`) once the installation exists.
 
 ## Voyage payment method
 
