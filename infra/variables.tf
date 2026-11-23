@@ -175,20 +175,22 @@ variable "worker_tick_paused" {
   default     = false
 }
 
-# The Voyage account has no payment method yet, so Voyage allows 3 requests and 10,000
-# tokens per minute. The worker paces its document embeddings to this. Once a payment method
-# is added, set both to null (kb/owner-actions.md).
+# Client-side Voyage limits for the worker's document embeddings. null = none: the account
+# has a payment method since 2026-11-22 (owner action 11; checked 2026-11-23 with a burst
+# against the production key, kb/infra.md), so Voyage's own tier limits apply and the
+# worker backs off on a 429. Set numbers again only if the account is ever capped (the
+# free tier without a payment method allows 3 requests and 10,000 tokens a minute).
 variable "voyage_requests_per_minute" {
   description = "VOYAGE_REQUESTS_PER_MINUTE on the worker; null = no client-side limit."
   type        = number
-  default     = 3
+  default     = null
   nullable    = true
 }
 
 variable "voyage_tokens_per_minute" {
   description = "VOYAGE_TOKENS_PER_MINUTE on the worker; null = no client-side limit."
   type        = number
-  default     = 10000
+  default     = null
   nullable    = true
 }
 
