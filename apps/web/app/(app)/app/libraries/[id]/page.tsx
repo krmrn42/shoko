@@ -17,6 +17,7 @@ import {
 } from "@shoko/ui";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { getLibrary, libraryGroups, readersOf } from "@/lib/dashboard/libraries";
+import { libraryInstallation } from "@/lib/github/link";
 import { allowedFrequencies, planFor } from "@/lib/dashboard/plan";
 import { describeSourceConfig, sourceDefinition, sourceLabel } from "@/lib/dashboard/sources";
 import { FREQUENCY_LABEL, formatBytes, formatDateTime, formatRelative } from "@/lib/format";
@@ -83,6 +84,12 @@ export default async function LibraryPage({
       ])
     : [null, null, null];
 
+  // D24: which installation of the Shoko GitHub App this library reads through.
+  const installation =
+    library.githubInstallationId !== null
+      ? await libraryInstallation(ctx, library.githubInstallationId)
+      : null;
+
   const facts = [
     {
       label: "Status",
@@ -113,6 +120,28 @@ export default async function LibraryPage({
     })),
     ...(def?.credential
       ? [{ label: "Token", value: library.hasCredential ? "Saved, encrypted" : "None" }]
+      : []),
+    ...(installation
+      ? [
+          {
+            label: "Access",
+            value: `Shoko GitHub App on ${installation.accountLogin}, read-only${
+              installation.removedAt
+                ? " (uninstalled)"
+                : installation.suspendedAt
+                  ? " (suspended)"
+                  : ""
+            }. No token stored; uninstall the app on GitHub to revoke.`,
+          },
+          {
+            label: "Linked by",
+            value: `${installation.linkedByName ?? "a former member"} as ${installation.linkedByGithubLogin} on GitHub${
+              installation.linkedByName && !installation.linkedByStillMember
+                ? " (no longer a member)"
+                : ""
+            }, ${formatDateTime(installation.linkedAt)}`,
+          },
+        ]
       : []),
   ];
 

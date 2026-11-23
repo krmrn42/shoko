@@ -11,12 +11,12 @@ import {
 import { ConnectorError, encryptCredential, type SourceType } from "@shoko/connectors";
 import { schema } from "@shoko/db";
 import { consumeCounter } from "@shoko/db/counters";
-import { audit } from "./audit";
+import { audit, type Tx } from "./audit";
 import { ActionError, NotFoundError, ValidationError, type DashboardContext } from "./context";
 import { assertGroupsInOrg, ensureEveryoneGroup } from "./groups";
 import { addLibraryBlocker, allowedFrequencies, planFor, type PlanName } from "./plan";
 import { requireManage, requireMember, requireVerifiedEmail } from "./roles";
-import { parseSourceForm } from "./sources";
+import { parseSourceForm, sourceDefinition } from "./sources";
 
 /**
  * Libraries (D2): one connected source each. The source token is encrypted here (D15)
@@ -49,6 +49,7 @@ export const libraryColumns = {
   manualSyncAt: L.manualSyncAt,
   createdAt: L.createdAt,
   hasCredential: sql<boolean>`${L.credentialCiphertext} is not null`,
+  githubInstallationId: L.githubInstallationId,
 };
 
 const FREQUENCIES: SyncFrequency[] = ["daily", "hourly", "live"];
@@ -305,18 +306,15 @@ export interface CreateLibraryInput {
 export async function createLibrary(ctx: DashboardContext, input: CreateLibraryInput) {
   await requireManage(ctx, "library.manage");
   await requireVerifiedEmail(ctx);
-  const orgId = ctx.actor.organizationId;
+  if (sourceDefinition(input.sourceType)?.connect === "github_app") {
+    // D24: only through the app's install / choose flow (createGithubLibrary).
+    throw new ValidationError({
+      sourceType: "Use Install the Shoko GitHub App or Choose from installed.",
+    });
+  }
   const parsed = parseSourceForm(input.sourceType, input.values, input.credential);
   const name = validateLibraryName(input.name?.trim() || parsed.suggestedName);
-
-  const plan = await planFor(ctx.db, orgId);
-  const frequency = (input.syncFrequency || "daily") as SyncFrequency;
-  if (!FREQUENCIES.includes(frequency))
-    throw new ValidationError({ syncFrequency: "Choose how often to sync." });
-  if (!allowedFrequencies(plan).includes(frequency)) {
-    throw new ValidationError({ syncFrequency: "The free plan syncs once a day." });
-  }
-  const groupIds = await assertGroupsInOrg(ctx, input.groupIds ?? []);
+  const settings = await librarySettings(ctx, input);
 
   if (parsed.credential && !ctx.config.tokenEncryption) {
     throw new ActionError(
@@ -328,9 +326,58 @@ export async function createLibrary(ctx: DashboardContext, input: CreateLibraryI
   // instead of surfacing later as a failed sync.
   await checkSource(ctx, parsed.type, parsed.sourceConfig, parsed.credential);
 
+  return insertLibrary(ctx, {
+    name,
+    sourceType: parsed.type,
+    sourceConfig: parsed.sourceConfig,
+    credential: parsed.credential,
+    ...settings,
+  });
+}
+
+/** Sync frequency (allowed by the plan) and groups (of this organization) from the form. */
+export async function librarySettings(
+  ctx: DashboardContext,
+  input: Pick<CreateLibraryInput, "syncFrequency" | "groupIds" | "everyone">,
+) {
+  const plan = await planFor(ctx.db, ctx.actor.organizationId);
+  const frequency = (input.syncFrequency || "daily") as SyncFrequency;
+  if (!FREQUENCIES.includes(frequency))
+    throw new ValidationError({ syncFrequency: "Choose how often to sync." });
+  if (!allowedFrequencies(plan).includes(frequency)) {
+    throw new ValidationError({ syncFrequency: "The free plan syncs once a day." });
+  }
+  const groupIds = await assertGroupsInOrg(ctx, input.groupIds ?? []);
+  return { plan, frequency, groupIds, everyone: Boolean(input.everyone) };
+}
+
+export interface NewLibrary {
+  name: string;
+  sourceType: SourceType;
+  sourceConfig: Record<string, unknown>;
+  credential: string | null;
+  plan: PlanName;
+  frequency: SyncFrequency;
+  groupIds: string[];
+  everyone: boolean;
+  /**
+   * D24: the installation (already linked to this organization in the same transaction, by
+   * `link`) and repository of a `github` library.
+   */
+  github?: {
+    installationId: number;
+    repositoryId: number;
+    link: (tx: Tx) => Promise<void>;
+  };
+}
+
+/** Insert a checked library under the plan's limits, grant it, audit it, queue its sync. */
+export async function insertLibrary(ctx: DashboardContext, input: NewLibrary) {
+  const orgId = ctx.actor.organizationId;
+  const { name, plan, frequency, groupIds } = input;
   const libraryId = crypto.randomUUID();
-  const encrypted = parsed.credential
-    ? encryptCredential(parsed.credential, libraryId, ctx.config.tokenEncryption!)
+  const encrypted = input.credential
+    ? encryptCredential(input.credential, libraryId, ctx.config.tokenEncryption!)
     : null;
 
   try {
@@ -366,14 +413,17 @@ export async function createLibrary(ctx: DashboardContext, input: CreateLibraryI
         }
       }
 
+      await input.github?.link(tx);
       await tx.insert(L).values({
         id: libraryId,
         organizationId: orgId,
         name,
-        sourceType: parsed.type,
-        sourceConfig: parsed.sourceConfig,
+        sourceType: input.sourceType,
+        sourceConfig: input.sourceConfig,
         credentialCiphertext: encrypted?.ciphertext ?? null,
         credentialKeyId: encrypted?.keyId ?? null,
+        githubInstallationId: input.github?.installationId ?? null,
+        githubRepositoryId: input.github?.repositoryId ?? null,
         syncFrequency: frequency,
         status: "pending",
         embeddingProvider: ctx.config.embedding.provider,
@@ -402,9 +452,15 @@ export async function createLibrary(ctx: DashboardContext, input: CreateLibraryI
         { type: "library", id: libraryId },
         {
           name,
-          sourceType: parsed.type,
+          sourceType: input.sourceType,
           syncFrequency: frequency,
           groupIds: unique,
+          ...(input.github
+            ? {
+                githubInstallationId: input.github.installationId,
+                githubRepositoryId: input.github.repositoryId,
+              }
+            : {}),
         },
       );
     });
@@ -434,6 +490,10 @@ async function checkSource(
     await ctx.validateSource(type, { config, credential });
   } catch (error) {
     if (error instanceof ConnectorError) {
+      // Unauthenticated GitHub allows 60 requests an hour per address. Over it, the library
+      // is created unchecked: the worker checks the repository is public before reading
+      // anything, at every sync (D24, I-9), and fails the library if it is not.
+      if (type === "github_public" && error.kind === "rate_limited") return;
       if ((error.kind === "auth" || error.kind === "forbidden") && credential !== null) {
         throw new ValidationError({ credential: error.message });
       }
@@ -613,7 +673,8 @@ export async function replaceCredential(ctx: DashboardContext, libraryId: string
   await requireManage(ctx, "library.manage");
   const library = await loadForWrite(ctx, libraryId);
   if (library.status === "deleting") throw new ActionError("This library is being deleted.");
-  if (!library.hasCredential && library.sourceType === "github_public") {
+  if (!sourceDefinition(library.sourceType)?.credential) {
+    // Public GitHub, and GitHub through the Shoko app (D24): no token to replace.
     throw new ActionError("This source does not use a token.");
   }
   const token = String(raw ?? "").trim();

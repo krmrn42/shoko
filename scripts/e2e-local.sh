@@ -11,8 +11,10 @@
 # Live parts are behind explicit flags. Needed in the environment (never in a committed file):
 #   TURBOPUFFER_API_KEY                 with E2E_LIVE=1 (a development account, never production's)
 #   VOYAGE_API_KEY or VOYAGEAI_API_KEY  for E2E_PASS=voyage
-# Optional: GITHUB_TOKEN (unauthenticated GitHub allows 60 API calls an hour per IP; one fake
-# pass uses about 15), E2E_REPO / E2E_REF / E2E_REF2, E2E_PARAPHRASES, E2E_LEDGER,
+# Optional: GITHUB_APP_CLIENT_ID, GITHUB_APP_PRIVATE_KEY_FILE and GITHUB_APP_OWN_INSTALLATION_ID
+# in .env.local (the worker then reads public repositories with Shoko's own installation;
+# otherwise unauthenticated GitHub allows 60 API calls an hour per IP and one fake pass uses
+# about 15), E2E_REPO / E2E_REF / E2E_REF2, E2E_PARAPHRASES, E2E_LEDGER,
 # E2E_SLICE_SECONDS (fake pass, default 10), VOYAGE_REQUESTS_PER_MINUTE /
 # VOYAGE_TOKENS_PER_MINUTE (voyage pass, default 3 / 10000: the free account cap).
 #

@@ -57,18 +57,22 @@ async function contextFor(returnTo: string, needOrganization: boolean): Promise<
     billing: getBillingGateway(config),
     auth,
     headers: requestHeaders,
-    actor: { userId: session.user.id, organizationId },
+    actor: { userId: session.user.id, organizationId, sessionId: session.session.id },
     jobs: { enqueueSync, enqueueLibraryDeletion },
     validateSource,
   };
 }
 
-/** The connector's own check of a source's settings and token, with a time limit. */
+/**
+ * The connector's own check of a source's settings and token, with a time limit. Public
+ * GitHub repositories are checked unauthenticated: web has no GitHub credential at all
+ * (D24; the worker re-checks visibility with its own token before reading anything).
+ */
 async function validateSource(
   type: SourceType,
   source: { config: Record<string, unknown>; credential: string | null },
 ): Promise<void> {
-  const connector = createConnector(type, { githubToken: getConfig().githubToken });
+  const connector = createConnector(type);
   await connector.validate({ ...source, signal: AbortSignal.timeout(20_000) });
 }
 

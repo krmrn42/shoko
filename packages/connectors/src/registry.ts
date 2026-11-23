@@ -6,10 +6,7 @@ import { createJiraConnector } from "./jira";
 import { createLinearConnector } from "./linear";
 import { createNotionConnector } from "./notion";
 
-export interface ConnectorOptions extends HttpDeps {
-  /** Shoko-owned token for public GitHub repositories (`GITHUB_TOKEN`), or null. */
-  githubToken?: string | null;
-}
+export type ConnectorOptions = HttpDeps;
 
 /**
  * A fresh connector for one sync slice or one validation. Connectors keep small caches
@@ -17,10 +14,10 @@ export interface ConnectorOptions extends HttpDeps {
  * an instance across libraries.
  */
 export function createConnector(type: SourceType, options: ConnectorOptions = {}): Connector {
-  const { githubToken, ...http } = options;
+  const http = options;
   switch (type) {
     case "github_public":
-      return createGithubConnector("github_public", { ...http, publicToken: githubToken ?? null });
+      return createGithubConnector("github_public", http);
     case "github":
       return createGithubConnector("github", http);
     case "linear":

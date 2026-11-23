@@ -1,6 +1,6 @@
 ---
 title: GitHub
-description: Index a public repository by URL, or a private one with a fine-grained token.
+description: Index a public repository by URL, or any repository through the Shoko GitHub App.
 ---
 
 # GitHub
@@ -11,24 +11,30 @@ One library is one repository, on a branch you choose (the default branch if you
 
 Paste the repository as `owner/name` or a github.com URL. There is nothing to authorize.
 
-Every sync first checks that the repository is still public. If it was made private, the sync stops, adds nothing, and the library says so. What was indexed while it was public stays searchable until you delete the library; to keep syncing the repository, add it as a private repository with a token.
+Every sync first checks that the repository is still public. If it was made private, the sync stops, adds nothing, and the library says so. What was indexed while it was public stays searchable until you delete the library; to keep syncing the repository, add it through the Shoko GitHub App.
 
-## Private repository
+## Private and organization repositories: the Shoko GitHub App
 
-Shoko reads private repositories with a fine-grained personal access token that you create. It needs read-only access to one repository.
+Shoko reads other repositories through its GitHub App, [Shoko on GitHub](https://github.com/apps/stillshoko). You never create, paste or store a token.
 
-1. In GitHub, click your profile picture, then **Settings**.
-2. In the left sidebar, open **Developer settings**, then **Personal access tokens**, then **Fine-grained tokens**.
-3. Click **Generate new token** and give it a name.
-4. Choose an expiration. Your organization may limit the maximum. When a token expires, Shoko can no longer sync until you replace it.
-5. Choose the **resource owner**: your account, or the organization that owns the repository.
-6. Under **Repository access**, choose **Only select repositories** and pick the repository.
-7. Under **Permissions**, set **Contents** to **Read-only**. **Metadata** is read-only and is added for you.
-8. Click **Generate token**, copy it, and paste it into Shoko. GitHub shows it once.
+1. In Shoko, **Add library**, choose **GitHub through the Shoko app**, then **Install the Shoko GitHub App**.
+2. On GitHub, choose the account or organization that owns the repository, choose **Only select repositories** and pick the repositories Shoko may read (or all of them), and install.
+3. GitHub asks you to authorize the app. This lets Shoko see which installations and repositories your own GitHub account can access; Shoko does not keep this authorization.
+4. Back in Shoko, pick the repository and, if you like, a branch, and add the library.
 
-If the owner is an organization that requires approval for fine-grained tokens, the token stays pending until an organization owner approves it, and until then it can read only public repositories. A sync fails with an access error in the meantime.
+If the app is already installed on the account, use **Choose from installed** instead. To add a repository the installation does not include yet, add it on GitHub first (**Settings**, **Applications**, **Installed GitHub Apps**, **Configure**). In an organization, installing needs an organization owner; anyone else sends them a request from the same page.
 
-Give the token no write permissions. Shoko never writes to GitHub.
+What the app may do:
+
+- Read the contents and metadata of the repositories you selected. Nothing else: no issues, pull requests, actions, secrets or settings, and no write access of any kind.
+- At each sync, Shoko asks GitHub for a token that reads only that library's repository and expires within an hour. It is never stored.
+- You can only add repositories your own GitHub account can see. Adding one links the installation to your Shoko organization; another Shoko organization can link the same installation only if one of its own admins proves access the same way.
+
+To stop Shoko reading a repository, remove it from the installation on GitHub, or uninstall the app (**Settings**, **Applications**, **Installed GitHub Apps**, **Uninstall**). The next sync of every library that used it fails with a message and reads nothing; what was indexed stays searchable until you delete the library. Suspending the installation pauses syncing the same way until it is unsuspended.
+
+If the person who added a library leaves your Shoko organization, the library keeps syncing: it belongs to the organization, and its access comes from the installation on GitHub, not from that person. The library page shows who linked it. Remove the repository from the installation, or delete the library, if that is not what you want.
+
+Shoko never writes to GitHub.
 
 ## What gets indexed
 

@@ -3,7 +3,9 @@
 # email-verification link (/api/auth/verify-email?token=..., which also signs the person in
 # while the address is unverified), the page it leads to in another browser
 # (/choose-password?token=..., same token), the password-reset page (/reset-password?token=...) and
-# invitations (/accept-invitation/<id>). Found in production on 2026-11-22. Those request
+# invitations (/accept-invitation/<id>). Found in production on 2026-11-22. Since D24 also
+# the GitHub App's callback (/api/github/callback?code=...&state=...): the code is single use
+# and useless without the client secret and the PKCE verifier, but costs nothing to drop. Those request
 # entries are not stored at all; the apps' own request line for the same request (path
 # without the query, kb/infra.md "Logs") still is. Excluding entries costs nothing.
 resource "google_logging_project_exclusion" "request_urls_with_credentials" {
@@ -13,7 +15,7 @@ resource "google_logging_project_exclusion" "request_urls_with_credentials" {
     "logName=\"projects/${var.project_id}/logs/run.googleapis.com%2Frequests\"",
     "(${join(" OR ", [
       for field in ["httpRequest.requestUrl", "httpRequest.referer"] :
-      "${field}:\"token=\" OR ${field}:\"/accept-invitation/\""
+      "${field}:\"token=\" OR ${field}:\"/accept-invitation/\" OR ${field}:\"/api/github/callback\""
     ])})",
   ])
 

@@ -219,7 +219,7 @@ function dashboardFor(userId: string, organizationId: string, cookie: string): D
     jobs: { enqueueSync: jobs.enqueueSync, enqueueLibraryDeletion: jobs.enqueueLibraryDeletion },
     // Same as apps/web/lib/dashboard/server.ts.
     validateSource: async (type: SourceType, source) => {
-      await createConnector(type, { githubToken: config.githubToken }).validate({
+      await createConnector(type).validate({
         ...source,
         signal: AbortSignal.timeout(20_000),
       });
@@ -280,11 +280,13 @@ async function namespaceExists(libraryId: string) {
   }
 }
 
-/** GitHub REST calls left for this IP (unauthenticated) or token; rate_limit is free. */
+/**
+ * GitHub REST calls left for this IP, unauthenticated (web checks public repositories
+ * without a token, D24; the worker uses Shoko's own installation when configured, else
+ * the same unauthenticated allowance); rate_limit is free.
+ */
 async function githubRemaining() {
-  const res = await fetch("https://api.github.com/rate_limit", {
-    headers: config.githubToken ? { authorization: `Bearer ${config.githubToken}` } : {},
-  });
+  const res = await fetch("https://api.github.com/rate_limit");
   return ((await res.json()) as { rate: { remaining: number } }).rate.remaining;
 }
 

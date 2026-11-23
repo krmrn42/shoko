@@ -7,13 +7,15 @@
 # service mounts only its own (kb/infra.md "Secrets"):
 #   web    BETTER_AUTH_SECRET, API_KEY_PEPPER (creates shk_ keys), TOKEN_ENCRYPTION_KEY
 #          (encrypts pasted source tokens), RESEND_API_KEY (required: web refuses to start
-#          in production without email), GITHUB_TOKEN (validates public repos), Stripe
-#          secret and webhook secret (checkout, portal, webhooks; optional). Records the
+#          in production without email), Stripe secret and webhook secret (checkout,
+#          portal, webhooks; optional), GITHUB_APP_CLIENT_SECRET and
+#          GITHUB_APP_WEBHOOK_SECRET (D24: the user authorization and webhooks of the
+#          GitHub App; optional). Never the GitHub App's private key. Records the
 #          embedding model, never calls it.
 #   mcp    API_KEY_PEPPER (checks shk_ keys), TURBOPUFFER_API_KEY, VOYAGE_API_KEY (queries).
 #   worker TOKEN_ENCRYPTION_KEY (decrypts), TURBOPUFFER_API_KEY, VOYAGE_API_KEY,
-#          GITHUB_TOKEN (reads public repos), STRIPE_SECRET_KEY (daily usage to the meter;
-#          optional).
+#          GITHUB_APP_PRIVATE_KEY (D24: mints installation tokens; optional),
+#          STRIPE_SECRET_KEY (daily usage to the meter; optional).
 #
 # All three services: min instances 0, max 3, request-based billing
 # (cpu_idle = true), startup CPU boost. No VPC connector, no load balancer.
@@ -53,6 +55,23 @@ locals {
     } : k => v if v != ""
   }
 
+  # D24: the GitHub App's public settings. web runs the install and user authorization
+  # (slug, client id); the worker signs app JWTs (client id as issuer, app id checked) and
+  # reads public repositories with Shoko's own installation. Empty values are left out.
+  github_app_web_env = {
+    for k, v in {
+      GITHUB_APP_SLUG      = var.github_app_slug
+      GITHUB_APP_CLIENT_ID = var.github_app_client_id
+    } : k => v if v != ""
+  }
+  github_app_worker_env = {
+    for k, v in {
+      GITHUB_APP_ID                  = var.github_app_id
+      GITHUB_APP_CLIENT_ID           = var.github_app_client_id
+      GITHUB_APP_OWN_INSTALLATION_ID = var.github_app_own_installation_id
+    } : k => v if v != ""
+  }
+
   # Client-side Voyage limits while the account is capped (no payment method). Only the
   # worker reads them (document embeddings); mcp embeds one short query per semantic
   # search and does not pace itself. null removes the variable (kb/owner-actions.md).
@@ -75,7 +94,7 @@ locals {
   }
 
   plain_env = {
-    web = merge(local.public_urls, local.tasks_env, local.stripe_env, {
+    web = merge(local.public_urls, local.tasks_env, local.stripe_env, local.github_app_web_env, {
       EMBEDDING_PROVIDER = var.embedding_provider
       EMAIL_FROM         = var.email_from
       # L6: Cloud Run is reached directly, so Google's own entry in X-Forwarded-For is
@@ -85,7 +104,7 @@ locals {
     mcp = merge(local.public_urls, local.turbopuffer_env, {
       EMBEDDING_PROVIDER = var.embedding_provider
     })
-    worker = merge(local.tasks_env, local.turbopuffer_env, local.voyage_limits, {
+    worker = merge(local.tasks_env, local.turbopuffer_env, local.voyage_limits, local.github_app_worker_env, {
       EMBEDDING_PROVIDER     = var.embedding_provider
       FREE_DAILY_EMBED_BYTES = tostring(var.free_daily_embed_bytes)
     })
@@ -95,14 +114,15 @@ locals {
   # from this map, so access and env stay in step.
   secret_env = {
     web = {
-      DATABASE_URL          = "database-url"
-      BETTER_AUTH_SECRET    = "better-auth-secret"
-      API_KEY_PEPPER        = "api-key-pepper"
-      TOKEN_ENCRYPTION_KEY  = "token-encryption-key"
-      RESEND_API_KEY        = "resend-api-key"
-      GITHUB_TOKEN          = "github-token"
-      STRIPE_SECRET_KEY     = "stripe-secret-key"
-      STRIPE_WEBHOOK_SECRET = "stripe-webhook-secret"
+      DATABASE_URL              = "database-url"
+      BETTER_AUTH_SECRET        = "better-auth-secret"
+      API_KEY_PEPPER            = "api-key-pepper"
+      TOKEN_ENCRYPTION_KEY      = "token-encryption-key"
+      RESEND_API_KEY            = "resend-api-key"
+      STRIPE_SECRET_KEY         = "stripe-secret-key"
+      STRIPE_WEBHOOK_SECRET     = "stripe-webhook-secret"
+      GITHUB_APP_CLIENT_SECRET  = "github-app-client-secret"
+      GITHUB_APP_WEBHOOK_SECRET = "github-app-webhook-secret"
     }
     mcp = {
       DATABASE_URL        = "database-url"
@@ -111,12 +131,12 @@ locals {
       VOYAGE_API_KEY      = "voyage-api-key"
     }
     worker = {
-      DATABASE_URL         = "database-url"
-      TOKEN_ENCRYPTION_KEY = "token-encryption-key"
-      TURBOPUFFER_API_KEY  = "turbopuffer-api-key"
-      VOYAGE_API_KEY       = "voyage-api-key"
-      GITHUB_TOKEN         = "github-token"
-      STRIPE_SECRET_KEY    = "stripe-secret-key"
+      DATABASE_URL           = "database-url"
+      TOKEN_ENCRYPTION_KEY   = "token-encryption-key"
+      TURBOPUFFER_API_KEY    = "turbopuffer-api-key"
+      VOYAGE_API_KEY         = "voyage-api-key"
+      STRIPE_SECRET_KEY      = "stripe-secret-key"
+      GITHUB_APP_PRIVATE_KEY = "github-app-private-key"
     }
   }
 
@@ -126,9 +146,11 @@ locals {
   optional_secret_ids = [
     "turbopuffer-api-key",
     "voyage-api-key",
-    "github-token",
     "stripe-secret-key",
     "stripe-webhook-secret",
+    "github-app-private-key",
+    "github-app-client-secret",
+    "github-app-webhook-secret",
   ]
 
   # What each service really mounts: optional secrets only once they have a version.

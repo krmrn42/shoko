@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MAX_FILE_BYTES } from "@shoko/billing";
-import { createConnector } from "@shoko/connectors";
+import { createGithubConnector } from "@shoko/connectors";
 import { schema, type Database } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
 import { MemoryLibraryIndex } from "../src/memory-index";
@@ -32,8 +32,8 @@ describe.skipIf(!live)(`live GitHub sync of ${repo}`, () => {
     const org = await makeOrg(db);
     const lib = await makeLibrary(db, org, { sourceType: "github_public", sourceConfig: { repo } });
     const index = new MemoryLibraryIndex();
-    const connector = createConnector("github_public", {
-      githubToken: process.env.GITHUB_TOKEN ?? null,
+    const connector = createGithubConnector("github_public", {
+      publicToken: process.env.GITHUB_TOKEN ?? null,
     });
     await connector.validate({ config: { repo }, credential: null });
 

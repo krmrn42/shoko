@@ -53,7 +53,9 @@ export function proxy(request: NextRequest) {
   // sent on as a referrer, whatever the page does (review 4, R5).
   if (
     /[?&]token=/.test(request.nextUrl.search) ||
-    request.nextUrl.pathname.startsWith("/accept-invitation/")
+    request.nextUrl.pathname.startsWith("/accept-invitation/") ||
+    // D24: GitHub's authorization code and state.
+    request.nextUrl.pathname === "/api/github/callback"
   ) {
     response.headers.set("Referrer-Policy", "no-referrer");
   }

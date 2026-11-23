@@ -246,7 +246,7 @@ describe("GitHub connector", () => {
     expect(calls).toHaveLength(2);
   });
 
-  it("explains a missing public repository, a bad token and an unknown branch", async () => {
+  it("explains a missing public repository, a refused installation token and an unknown branch", async () => {
     const notFound = mockFetch(on("GET", /.*/, () => json({ message: "Not Found" }, 404)));
     await expect(
       createGithubConnector("github_public", { fetch: notFound.fetch }).validate(
@@ -260,8 +260,9 @@ describe("GitHub connector", () => {
         ctx({ repo: "acme/docs" }),
       ),
     ).rejects.toMatchObject({
-      kind: "auth",
-      message: expect.stringMatching(/did not accept the token/),
+      // D24: an installation token minted moments ago; retry at the next sync.
+      kind: "unavailable",
+      message: expect.stringMatching(/did not accept the Shoko GitHub App's access/),
     });
 
     const noBranch = mockFetch(
@@ -278,7 +279,7 @@ describe("GitHub connector", () => {
       createGithubConnector("github", { fetch: noBranch.fetch }).validate(
         ctx({ repo: "acme/docs" }, null),
       ),
-    ).rejects.toMatchObject({ kind: "auth" });
+    ).rejects.toMatchObject({ kind: "auth", message: expect.stringMatching(/Shoko GitHub App/) });
   });
 
   it("follows GitHub's 301 for a renamed or transferred repository, and no other host", async () => {
@@ -335,7 +336,7 @@ describe("GitHub connector", () => {
   });
 
   describe("a public library whose repository stopped being public (security review I-9)", () => {
-    // With Shoko's own GITHUB_TOKEN the API can still read a repository its owner can see,
+    // With Shoko's own installation token the API can still read a repository its owner can see,
     // so a public library re-checks visibility on every run, with the token sent.
     const madePrivate = (info: Record<string, unknown>) =>
       mockFetch(

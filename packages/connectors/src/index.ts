@@ -94,7 +94,10 @@ export interface DeltaUnavailable {
 export interface ConnectorContext {
   /** Non-secret settings from `libraries.source_config`. */
   config: Record<string, unknown>;
-  /** Decrypted source token (worker only), or null for public sources. */
+  /**
+   * Decrypted source token (worker only); for GitHub, a short-lived installation token the
+   * worker minted for this slice (D24). Null when the source is read without one.
+   */
   credential: string | null;
   signal?: AbortSignal;
 }
@@ -145,4 +148,7 @@ export { adfToMarkdown } from "./adf";
 export { normalizeAtlassianSite } from "./site-url";
 export { skipByPath, decodeText, IGNORED_DIRECTORIES, IGNORED_FILES } from "./ignore";
 export { createConnector, type ConnectorOptions } from "./registry";
-export { createGithubConnector, type GithubOptions } from "./github";
+export type { HttpDeps, FetchLike } from "./http";
+export { createGithubConnector, parseRepo, type GithubOptions } from "./github";
+export * from "./github-app";
+export * from "./github-oauth";

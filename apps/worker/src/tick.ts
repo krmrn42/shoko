@@ -48,6 +48,8 @@ export interface TickResult {
   oauthClientsDeleted: number;
   countersDeleted: number;
   revokedTokensDeleted: number;
+  /** D24: GitHub authorizations whose state or repository list expired. */
+  githubLinkFlowsDeleted: number;
   /** N7: libraries withheld, made searchable again, and deleted for non-payment. */
   librariesWithheld: number;
   librariesRestored: number;
@@ -79,6 +81,7 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     oauthClientsDeleted: 0,
     countersDeleted: 0,
     revokedTokensDeleted: 0,
+    githubLinkFlowsDeleted: 0,
     librariesWithheld: 0,
     librariesRestored: 0,
     nonPaymentDeletions: 0,
@@ -262,6 +265,14 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
         .delete(schema.oauthRevokedAccessTokens)
         .where(lt(schema.oauthRevokedAccessTokens.expiresAt, at))
         .returning({ jti: schema.oauthRevokedAccessTokens.jti })
+    ).length;
+    // D24: what a person's GitHub authorization showed is kept 30 minutes (the privacy
+    // page promises it is deleted within minutes after that).
+    result.githubLinkFlowsDeleted = (
+      await db
+        .delete(schema.githubLinkFlows)
+        .where(lt(schema.githubLinkFlows.expiresAt, at))
+        .returning({ id: schema.githubLinkFlows.id })
     ).length;
   } catch (error) {
     deps.logger.error("tick housekeeping failed", { error });

@@ -222,6 +222,74 @@ export const groupMembers = pgTable(
 // Libraries (D2, D12-D15)
 // ---------------------------------------------------------------------------
 
+/**
+ * D24: an installation of the Shoko GitHub App that a Shoko organization proved it may use.
+ * Written only after the signed-in owner or admin authorized the app on GitHub and the
+ * installation appeared in `GET /user/installations` for their user token (never on the
+ * strength of the `installation_id` GitHub appends to the setup URL). One row per
+ * organization and installation: two organizations can link the same installation, each
+ * with its own proof. Rows outlive the person who linked them (like agents' keys, D17);
+ * `removed_at` / `suspended_at` record what GitHub (webhook or sync-time check) reported.
+ */
+export const githubInstallations = pgTable(
+  "github_installations",
+  {
+    id: id(),
+    organizationId: orgId(),
+    installationId: bigint("installation_id", { mode: "number" }).notNull(),
+    accountLogin: text("account_login").notNull(),
+    accountType: text("account_type").notNull(),
+    linkedByUserId: text("linked_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    /** The GitHub login whose user token proved access, at the last proof. */
+    linkedByGithubLogin: text("linked_by_github_login").notNull(),
+    linkedAt: timestamp("linked_at", { withTimezone: true }).defaultNow().notNull(),
+    /** The last time a member's user token showed this installation (each library add). */
+    verifiedAt: timestamp("verified_at", { withTimezone: true }).defaultNow().notNull(),
+    suspendedAt: timestamp("suspended_at", { withTimezone: true }),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+  },
+  (t) => [
+    unique("github_installations_installation_org_uq").on(t.installationId, t.organizationId),
+    index("github_installations_installation_idx").on(t.installationId),
+  ],
+);
+
+/**
+ * D24: one run of "Install / choose from installed" for a signed-in owner or admin. The row
+ * holds the hashed `state` (bound to user, organization and session, single use, 10
+ * minutes) and the PKCE verifier until the callback; then the installations and
+ * repositories the person's GitHub user token could see (`result`), for 30 minutes. The
+ * user token itself is revoked and never stored.
+ */
+export const githubLinkFlows = pgTable(
+  "github_link_flows",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sessionId: text("session_id").notNull(),
+    stateHash: text("state_hash").notNull(),
+    codeVerifier: text("code_verifier"),
+    /** GitHub's `installation_id` from the setup redirect: a display hint only, never trusted. */
+    installationHint: bigint("installation_hint", { mode: "number" }),
+    githubLogin: text("github_login"),
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    createdAt: createdAt(),
+    /** The state's deadline until the callback, then the result's. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    /** When the callback used the state (once). */
+    usedAt: timestamp("used_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("github_link_flows_state_uq").on(t.stateHash),
+    index("github_link_flows_expires_idx").on(t.expiresAt),
+  ],
+);
+
 export const libraries = pgTable(
   "libraries",
   {
@@ -280,6 +348,13 @@ export const libraries = pgTable(
      * out of every read; the tick deletes it at the 30-day step.
      */
     withheldForNonpaymentAt: timestamp("withheld_for_nonpayment_at", { withTimezone: true }),
+    /**
+     * D24: a `github` library reads one repository through an installation of the Shoko
+     * GitHub App linked to this organization (`github_installations`, enforced by the
+     * composite foreign key), identified by GitHub's numeric ids. No token is stored.
+     */
+    githubInstallationId: bigint("github_installation_id", { mode: "number" }),
+    githubRepositoryId: bigint("github_repository_id", { mode: "number" }),
     createdByUserId: text("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -288,6 +363,18 @@ export const libraries = pgTable(
   },
   (t) => [
     unique("libraries_id_org_uq").on(t.id, t.organizationId),
+    index("libraries_github_installation_idx")
+      .on(t.githubInstallationId)
+      .where(sql`github_installation_id IS NOT NULL`),
+    foreignKey({
+      name: "libraries_github_installation_fk",
+      columns: [t.githubInstallationId, t.organizationId],
+      foreignColumns: [githubInstallations.installationId, githubInstallations.organizationId],
+    }),
+    check(
+      "libraries_github_ids_ck",
+      sql`(${t.githubInstallationId} IS NULL) = (${t.githubRepositoryId} IS NULL) AND (${t.githubInstallationId} IS NULL OR (${t.sourceType} = 'github' AND ${t.credentialCiphertext} IS NULL))`,
+    ),
     unique("libraries_org_name_uq").on(t.organizationId, t.name),
     index("libraries_next_sync_idx").on(t.nextSyncAt),
     index("libraries_deletion_requested_idx")

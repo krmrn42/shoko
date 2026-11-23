@@ -24,7 +24,11 @@ const sources: { name: string; how: string; href: string }[] = [
     how: "A repository URL. Nothing to authorize.",
     href: "/docs/sources/github",
   },
-  { name: "GitHub, private", how: "A fine-grained token.", href: "/docs/sources/github" },
+  {
+    name: "GitHub, private",
+    how: "Install the Shoko GitHub App. No token.",
+    href: "/docs/sources/github",
+  },
   { name: "Linear", how: "A personal API key.", href: "/docs/sources/linear" },
   { name: "Notion", how: "An internal integration secret.", href: "/docs/sources/notion" },
   { name: "Jira", how: "An Atlassian API token.", href: "/docs/sources/jira" },

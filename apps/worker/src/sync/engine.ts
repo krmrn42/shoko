@@ -97,6 +97,15 @@ export interface SyncDeps {
   connectorFor: (type: SourceType) => Connector;
   enqueue: (job: SyncJob) => Promise<void>;
   encryptionKeys: EncryptionKey[];
+  /**
+   * D24: the credential and settings a library is read with, when they do not come from a
+   * stored token (GitHub: an installation token minted for this slice after the
+   * installation checks, see github-access.ts). Null: decrypt the stored token. Throws a
+   * `ConnectorError` to fail the sync with its message.
+   */
+  resolveAccess?: (
+    library: typeof schema.libraries.$inferSelect,
+  ) => Promise<{ credential: string | null; config: Record<string, unknown> } | null>;
   embedding?: EmbeddingPolicy;
   /** Soft budget: no new work starts after it. */
   sliceBudgetMs: number;
@@ -497,8 +506,11 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       }
     }
 
-    let credential: string | null = null;
-    if (library.credentialCiphertext && library.credentialKeyId) {
+    // D24: GitHub libraries get a fresh installation token here, every slice, after the
+    // installation checks; a refusal fails the sync below (ConnectorError).
+    const access = deps.resolveAccess ? await deps.resolveAccess(library) : null;
+    let credential: string | null = access?.credential ?? null;
+    if (!access && library.credentialCiphertext && library.credentialKeyId) {
       try {
         credential = decryptCredential(
           library.credentialCiphertext,
@@ -520,7 +532,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       deps.sliceBudgetMs + LEASE_EXTRA_MS / 2,
     );
     const ctx: ConnectorContext = {
-      config: library.sourceConfig,
+      config: access?.config ?? library.sourceConfig,
       credential,
       signal: hardStop.signal,
     };
