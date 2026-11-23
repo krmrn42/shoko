@@ -20,7 +20,7 @@ Goal: a reviewer who reads only the tests learns what the change promises, and a
 | A connector | Recorded HTTP with `mockFetch`: paging, rate limits, errors, delta, removals |
 | An env variable | `packages/config` test; `service-env.test.ts` must agree with Terraform |
 | UI | A `journey-tester` run with screenshots (desktop, phone, dark) attached to the PR |
-| Sync → search → MCP path | `E2E_PASS=fake scripts/e2e-local.sh` passes |
+| Sync → search → MCP path | Engine tests against the in-memory index, and an MCP tool call on your stack. `scripts/e2e-local.sh` needs a real GitHub App installation and key: `release` or the owner runs it |
 
 ## How
 

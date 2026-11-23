@@ -17,7 +17,7 @@ Each is PASS, FAIL or N/A with evidence (`path:line`, check name, comment link).
 | # | Gate | Passes when |
 |---|---|---|
 | 1 | Intent | The PR links an issue or brief; every acceptance criterion is met by code in the diff |
-| 2 | CI | All four required checks are green on the current head commit |
+| 2 | CI | All four required checks are green on the current head commit (the first includes the coverage floors and the 90% changed-lines gate) |
 | 3 | Tests | The tests `shoko-testing` requires for this kind of change exist and assert outcomes; a bug fix has a regression test; coverage thresholds are not lowered |
 | 4 | UI and UX | UI changed: a `journey-tester` `pass` on this head, and the screenshots follow the canon. Otherwise N/A |
 | 5 | Security | Auth, access, billing, secrets, tenant boundary or connector code changed: a `reviewer` verdict on this head with no open High or Medium. Otherwise N/A |
