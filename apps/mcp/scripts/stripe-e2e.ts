@@ -5,10 +5,11 @@
  * needs before anyone pays real money (kb/dev-guide.md, "Stripe test-mode run").
  *
  *   scripts/e2e-stripe-test.sh              the whole run
- *   scripts/e2e-stripe-test.sh --cleanup    only delete what earlier runs left in Stripe
+ *   scripts/e2e-stripe-test.sh --cleanup    only delete what runs that died left in Stripe
+ *   scripts/e2e-stripe-test.sh --help       usage (stripe-e2e/arguments.ts)
  *
  * The test key is named, never passed (stripe-test-key.ts): STRIPE_TEST_KEY_FILE,
- * STRIPE_TEST_KEY_ENV, or the repository's `.env`. A live key is refused. E2E_KEEP_STACK=1
+ * STRIPE_TEST_KEY_ENV, or the user's `~/.config/shoko/stripe-test-key`. A live key is refused. E2E_KEEP_STACK=1
  * leaves the stack running afterwards for a look (Stripe is cleaned up all the same).
  *
  * What it does, as three scenarios that fail separately:
@@ -43,6 +44,7 @@ import { schema } from "@shoko/db";
 import {
   CheckFailed,
   DAY,
+  Interrupted,
   HOUR,
   Harness,
   ROOT,
@@ -59,6 +61,7 @@ import {
   sweep,
   type Org,
 } from "./stripe-e2e/harness";
+import { USAGE, cleanupAgeLimit, parseArguments } from "./stripe-e2e/arguments";
 import { StripeStackError } from "./stack-stripe";
 import { StripeTestKeyError } from "./stripe-test-key";
 
@@ -84,6 +87,8 @@ const results: StepResult[] = [];
 let scenario = "";
 
 class ScenarioStopped extends Error {}
+/** The run's harness, for the steps to see an interruption. */
+let harness: Harness | null = null;
 
 /**
  * One step: what was done and what Shoko must show afterwards. A failing step stops its
@@ -105,9 +110,15 @@ async function step(
     out(`    ${line}`);
   };
   try {
+    harness?.stopIfInterrupted();
     await body(note);
     if (options.knownIssue) result.status = "UNEXPECTED PASS";
   } catch (error) {
+    if (error instanceof Interrupted || harness?.interrupted) {
+      result.status = "not run";
+      result.error = "interrupted";
+      throw new Interrupted();
+    }
     result.error = error instanceof Error ? error.message : String(error);
     const known = options.knownIssue && error instanceof CheckFailed;
     result.status = known ? "expected failure" : "FAILED";
@@ -127,7 +138,7 @@ async function runScenario(name: string, body: () => Promise<void>): Promise<voi
   try {
     await body();
   } catch (error) {
-    if (error instanceof ScenarioStopped) return;
+    if (error instanceof ScenarioStopped || error instanceof Interrupted) return;
     results.push({
       scenario,
       name: "(the scenario itself)",
@@ -280,10 +291,17 @@ async function bankDebit(h: Harness) {
     "After the failed first debit the organization is on the free plan",
     async () => {
       const row = await h.subscription(fails);
+      // Two ways of being wrong have been seen or are documented; say which this is.
+      const now = `${row!.plan}/${row!.state}`;
+      const meaning =
+        now === "paid/past_due"
+          ? "the paid plan with the grace period running (what test mode has shown so far)"
+          : now === "paid/active"
+            ? "the paid plan as if it had been paid, with no grace period at all (what Stripe documents: worse than before, look at it)"
+            : "neither outcome known so far: look at it";
       check(
-        `the organization that never paid is on the free plan (${failure})`,
+        `the organization that never paid is on the free plan, but Shoko has ${now}: ${meaning}. ${failure}`,
         row!.plan === "free",
-        `${row!.plan}/${row!.state}`,
       );
     },
     { knownIssue: 43 },
@@ -1167,7 +1185,7 @@ function summary(seconds: number, left: string[]): boolean {
   for (const r of known) out(`Known, not fixed (issue #${r.issue}): ${r.name}: ${r.error}`);
   out(
     left.length
-      ? `LEFT IN STRIPE: ${left.join(", ")}. Run scripts/e2e-stripe-test.sh --cleanup.`
+      ? `LEFT IN STRIPE: ${left.join(", ")}. They are this run's own: scripts/e2e-stripe-test.sh --cleanup removes them once they are two hours old; --cleanup --all removes them now, together with the objects of any run going on elsewhere.`
       : "Left in Stripe test mode: no customer, live subscription, test clock or endpoint. Stripe keeps what cannot be deleted: events, meter events, and the cancelled subscriptions and invoices of the three deleted customers that were on no test clock.",
   );
   const ok = failed.length === 0 && fixed.length === 0 && left.length === 0;
@@ -1179,19 +1197,34 @@ function summary(seconds: number, left: string[]): boolean {
 
 async function main(): Promise<number> {
   const started = Date.now();
-  const cleanupOnly = process.argv.includes("--cleanup");
-  const h = new Harness(out);
+  // Before the key is read or anything is started.
+  const command = parseArguments(process.argv.slice(2));
+  if (command.kind === "help") {
+    out(USAGE);
+    return 0;
+  }
+  if (command.kind === "refused") {
+    process.stderr.write(`${command.message}\n\n${USAGE}\n`);
+    return 2;
+  }
+  const h = (harness = new Harness(out));
   out(`Stripe test mode, key from ${h.keySource}.`);
   await h.preflight();
   out(
     `Account ${h.objects.account}; standing objects found (prices, meter, portal configuration).`,
   );
 
-  if (cleanupOnly) {
-    const swept = await sweep(h.stripe);
+  if (command.kind === "cleanup") {
+    const swept = await sweep(h.stripe, cleanupAgeLimit(command, STALE_AFTER_SECONDS));
+    const left = await findLeftovers(h.stripe);
     out(
-      `Deleted ${swept.clocks} test clocks and ${swept.customers} customers left by earlier runs.`,
+      `Deleted ${swept.clocks} test clocks and ${swept.customers} customers ${command.all ? "carrying the run's marks, whatever their age" : "left by runs that started more than two hours ago"}.`,
     );
+    if (left.clocks.length || left.customers.length) {
+      out(
+        `Still there: ${left.clocks.length} test clocks and ${left.customers.length} customers younger than two hours. A run may be going on with them; they are swept by any run or --cleanup once they are two hours old. --cleanup --all deletes them now and ends that run.`,
+      );
+    }
     return 0;
   }
   const stale = await sweep(h.stripe, { olderThanSeconds: STALE_AFTER_SECONDS });
@@ -1220,7 +1253,7 @@ async function main(): Promise<number> {
       const others = remaining.clocks.length + remaining.customers.length - left.length;
       if (others)
         out(
-          `  ${others} tagged objects of another run are there (running now, or stale: --cleanup).`,
+          `  ${others} marked objects of another run are there and were left alone: a run going on elsewhere, or one that died (swept once two hours old).`,
         );
       const after = await standingInventory(h.stripe);
       for (const [kind, n] of Object.entries(after)) {
@@ -1230,20 +1263,13 @@ async function main(): Promise<number> {
       return left;
     })());
 
+  // Ctrl-C: first stop the scenarios (every wait and every new step looks at the flag), so
+  // nothing is created while the cleanup deletes; the cleanup then runs in `finally`.
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    process.once(signal, () => {
-      out(`\n${signal}: stopping.`);
-      void cleanUp(false).then(
-        (left) => {
-          out(
-            left.length
-              ? `LEFT IN STRIPE: ${left.join(", ")}`
-              : "Stripe objects deleted, the stack stopped.",
-          );
-          process.exit(130);
-        },
-        () => process.exit(130),
-      );
+    process.on(signal, () => {
+      if (h.interrupted) return;
+      h.interrupted = true;
+      out(`\n${signal}: stopping at the next step or wait, then cleaning up.`);
     });
   }
 
@@ -1256,8 +1282,9 @@ async function main(): Promise<number> {
       ["2. Upgrade from nothing, then delete the organization", () => upgradeAndDelete(h)],
       ["3. A subscription's life on a test clock", () => lifecycle(h)],
     ] as const) {
-      await runScenario(name, body);
+      if (!h.interrupted) await runScenario(name, body);
     }
+    if (h.interrupted) throw new Interrupted();
     await runScenario("4. Across the run", () =>
       step("Every webhook delivered was accepted and handled", async (note) => {
         const refused = h.deliveries.filter((d) => d.status !== 200);
@@ -1275,8 +1302,18 @@ async function main(): Promise<number> {
         );
       }),
     );
+  } catch (error) {
+    if (!(error instanceof Interrupted)) throw error;
   } finally {
-    left = await cleanUp(process.env.E2E_KEEP_STACK === "1");
+    left = await cleanUp(process.env.E2E_KEEP_STACK === "1" && !h.interrupted);
+  }
+  if (h.interrupted) {
+    out(
+      left.length
+        ? `Interrupted. LEFT IN STRIPE: ${left.join(", ")}`
+        : "Interrupted: the run's Stripe objects are deleted and the stack is stopped.",
+    );
+    return 130;
   }
   return summary((Date.now() - started) / 1000, left) ? 0 : 1;
 }

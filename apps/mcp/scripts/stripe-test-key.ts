@@ -2,18 +2,19 @@
  * Where local tooling gets a Stripe **test-mode** secret key (`pnpm stack up --stripe`,
  * scripts/e2e-stripe-test.sh), and the one place that decides a key may be used.
  *
- * The key is named, never passed: by a file (`STRIPE_TEST_KEY_FILE`, a dotenv file or a
- * file holding only the key) or by the name of an environment variable that holds it
- * (`STRIPE_TEST_KEY_ENV`). Without either, the repository's `.env` is read (the worktree's,
- * else the main checkout's), where the owner keeps the test key as `STRIPE_SK`. Only the
- * named variable is read from a file; nothing here prints a value.
+ * The key is named, never passed: by a file (`STRIPE_TEST_KEY_FILE`, a file holding only
+ * the key, or a dotenv file) or by the name of an environment variable that holds it
+ * (`STRIPE_TEST_KEY_ENV`). Without either, `~/.config/shoko/stripe-test-key` is read: a
+ * file with the test key and nothing else, which the owner makes once. The repository's
+ * `.env` holds live keys too, so it is opened only when `STRIPE_TEST_KEY_FILE` names it,
+ * and then only the named variable is taken. Nothing here prints a value.
  *
  * Anything that is not `sk_test_…` or `rk_test_…` is refused, and so is a variable whose
  * name says live or production, whatever it holds.
  */
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { parseEnv } from "node:util";
 
 /** Variable names looked for in a dotenv file, in order (`STRIPE_TEST_KEY_VAR` overrides). */
@@ -85,31 +86,18 @@ export function keyFromFile(file: string, variable?: string): KeySource {
   return { key: assertStripeTestKey(parsed[found], source), source };
 }
 
-/** `.env` of this worktree, else of the main checkout (worktrees do not carry one). */
-export function defaultKeyFile(root: string): string | null {
-  const own = join(root, ".env");
-  if (existsSync(own)) return own;
-  try {
-    const common = execFileSync("git", ["rev-parse", "--git-common-dir"], {
-      cwd: root,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    const main = join(dirname(resolve(root, common)), ".env");
-    return existsSync(main) ? main : null;
-  } catch {
-    return null;
-  }
+/**
+ * Where the key is looked for when nothing names it: a file of the user, outside any
+ * repository, that holds only the test key. The owner's `.env` also holds live keys, so it
+ * is never opened unless `STRIPE_TEST_KEY_FILE` names it.
+ */
+export function defaultKeyFile(env: Record<string, string | undefined>): string {
+  const config = env.XDG_CONFIG_HOME?.trim() || join(env.HOME?.trim() || homedir(), ".config");
+  return join(config, "shoko", "stripe-test-key");
 }
 
-/**
- * The test key this run may use. `env` is the process environment; `root` the repository
- * root, for the default file.
- */
-export function readStripeTestKey(
-  env: Record<string, string | undefined>,
-  root: string,
-): KeySource {
+/** The test key this run may use. `env` is the process environment. */
+export function readStripeTestKey(env: Record<string, string | undefined>): KeySource {
   const byName = env.STRIPE_TEST_KEY_ENV?.trim();
   if (byName) {
     refuseLiveName(byName);
@@ -119,11 +107,11 @@ export function readStripeTestKey(
   const variable = env.STRIPE_TEST_KEY_VAR?.trim() || undefined;
   const named = env.STRIPE_TEST_KEY_FILE?.trim();
   if (named) return keyFromFile(resolve(named), variable);
-  const file = defaultKeyFile(root);
-  if (!file) {
+  const file = defaultKeyFile(env);
+  if (!existsSync(file)) {
     throw new StripeTestKeyError(
-      "No Stripe test key: set STRIPE_TEST_KEY_FILE to a file holding it (a dotenv file with STRIPE_SECRET_KEY or STRIPE_SK, or the key alone), or STRIPE_TEST_KEY_ENV to the name of an environment variable holding it.",
+      `No Stripe test key. Once per machine, put the test-mode secret key (sk_test_… or rk_test_…, from the Stripe Dashboard in test mode) alone into ${file} with mode 600, using an editor, not a command that would show it. Or name another source: STRIPE_TEST_KEY_FILE (a file holding only the key, or a dotenv file with STRIPE_SECRET_KEY or STRIPE_SK), or STRIPE_TEST_KEY_ENV (the name of an environment variable holding it).`,
     );
   }
-  return keyFromFile(file, variable);
+  return keyFromFile(file);
 }

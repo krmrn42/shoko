@@ -56,6 +56,14 @@ interface StackState {
   stripe?: { account: string; clockFile: string };
 }
 
+/** The run was asked to stop (Ctrl-C). Not a failed check. */
+export class Interrupted extends Error {
+  constructor() {
+    super("interrupted");
+    this.name = "Interrupted";
+  }
+}
+
 export class CheckFailed extends Error {
   constructor(message: string) {
     super(message);
@@ -130,9 +138,16 @@ export class Harness {
   readonly events: Stripe.Event[] = [];
   /** The clock every scenario with simulated time shares, so the apps have one time. */
   clockId: string | null = null;
+  /** Set by Ctrl-C: every wait and every new step stops, then the run cleans up. */
+  interrupted = false;
+
+  /** Called wherever the run waits or starts something: stops it once interrupted. */
+  stopIfInterrupted(): void {
+    if (this.interrupted) throw new Interrupted();
+  }
 
   constructor(readonly log: (line: string) => void) {
-    const { key, source } = readStripeTestKey(process.env, ROOT);
+    const { key, source } = readStripeTestKey(process.env);
     this.keySource = source;
     this.stripe = createStripeClient(key);
   }
@@ -195,6 +210,7 @@ export class Harness {
   }
 
   async createClock(): Promise<string> {
+    this.stopIfInterrupted();
     const clock = await this.stripe.testHelpers.testClocks.create({
       frozen_time: Math.floor(Date.now() / 1000),
       name: `${NAME_PREFIX} ${this.runId}`,
@@ -220,6 +236,7 @@ export class Harness {
       if (clock.status === "internal_failure")
         throw new Error("Stripe could not advance the clock");
       if (Date.now() > deadline) throw new Error("the test clock did not finish advancing");
+      this.stopIfInterrupted();
       await sleep(1000);
     }
     this.setAppTime(target * 1000);
@@ -280,6 +297,7 @@ export class Harness {
   }
 
   async deliver(event: Stripe.Event): Promise<Delivery> {
+    this.stopIfInterrupted();
     const answer = await this.post(JSON.stringify(event));
     this.delivered.add(event.id);
     this.events.push(event);
@@ -310,6 +328,7 @@ export class Harness {
     const deadline = Date.now() + (options.seconds ?? 120) * 1000;
     const out: Delivery[] = [];
     for (;;) {
+      this.stopIfInterrupted();
       out.push(...(await this.pump(options.order)));
       if (await done()) return out;
       if (Date.now() > deadline) throw new CheckFailed(`timed out waiting for: ${what}`);
@@ -322,6 +341,7 @@ export class Harness {
   // -------------------------------------------------------------------------
 
   async tick(): Promise<Record<string, unknown> & { usageReport: { failed: number } | null }> {
+    this.stopIfInterrupted();
     const response = await fetch(`${this.state.urls.worker}/internal/tick`, {
       method: "POST",
       headers: {
@@ -431,6 +451,7 @@ export class Harness {
    * makes it, because only a customer created on a test clock follows it.
    */
   async createCustomer(org: Org, options: { onClock: boolean }): Promise<string> {
+    this.stopIfInterrupted();
     const customer = await this.stripe.customers.create({
       name: `${NAME_PREFIX} ${org.label}`,
       email: org.email,
@@ -541,6 +562,10 @@ export class Harness {
     try {
       this.browser = await chromium.launch({
         headless: true,
+        // Playwright would otherwise end the process on Ctrl-C, before the cleanup.
+        handleSIGINT: false,
+        handleSIGTERM: false,
+        handleSIGHUP: false,
         ...(found ? { executablePath: found } : {}),
       });
     } catch (error) {
@@ -557,6 +582,7 @@ export class Harness {
    * clock moves by weeks between steps and an older session has expired by then.
    */
   async signedIn(org: Org): Promise<{ context: BrowserContext; page: Page }> {
+    this.stopIfInterrupted();
     const signIn = await fetch(`${this.web}/api/auth/sign-in/email`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: this.web },

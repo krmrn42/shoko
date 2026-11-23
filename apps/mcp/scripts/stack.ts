@@ -317,7 +317,7 @@ async function up(withStripe: boolean) {
     await down();
   }
   // Before anything is created: a missing or refused key stops here.
-  const stripe = withStripe ? await stripeStackEnv(readStripeTestKey(process.env, ROOT).key) : null;
+  const stripe = withStripe ? await stripeStackEnv(readStripeTestKey(process.env).key) : null;
   await dropDatabase();
   await admin(`CREATE DATABASE "${DATABASE}"`);
   mkdirSync(LOGS, { recursive: true });

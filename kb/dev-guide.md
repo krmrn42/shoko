@@ -126,14 +126,15 @@ Links to share carry `?ref=<tag>` (lower case, `[a-z0-9_-]`, at most 64 characte
 
 ```sh
 scripts/e2e-stripe-test.sh              # about 10 minutes; exit 0 only if every step passed and Stripe is clean
-scripts/e2e-stripe-test.sh --cleanup    # only delete what earlier runs left in Stripe
+scripts/e2e-stripe-test.sh --cleanup    # only delete what runs that died left in Stripe (older than two hours)
+scripts/e2e-stripe-test.sh --help       # usage; an unknown argument is refused before anything is touched
 E2E_KEEP_STACK=1 scripts/e2e-stripe-test.sh   # leave the stack up afterwards to look around
 pnpm stack up --stripe                  # just a stack with Stripe test mode and a movable clock
 ```
 
 Needs `pnpm install`, the local Postgres, a Chromium (`E2E_CHROMIUM` when it is not in `/usr/bin`), and the standing test-mode objects (`pnpm stripe:setup`, once per Stripe account; the run only reads them). It replaces the worktree's stack and stops it at the end.
 
-**The key** is named, never passed: `STRIPE_TEST_KEY_FILE` (a dotenv file with `STRIPE_SECRET_KEY` or `STRIPE_SK`, `STRIPE_TEST_KEY_VAR` for another name, or a file holding only the key), or `STRIPE_TEST_KEY_ENV` (the name of an environment variable holding it), else the repository's `.env` (the worktree's, else the main checkout's). Only `sk_test_` and `rk_test_` keys are accepted, a variable named as live or production is never read, and the key reaches web and the worker through their environment only, never `.stack.json`, a log or a command line (`apps/mcp/scripts/stripe-test-key.ts`).
+**The key** is named, never passed. By default it is read from `~/.config/shoko/stripe-test-key` (`$XDG_CONFIG_HOME/shoko/stripe-test-key`): a file, mode 600, holding the test-mode secret key and nothing else, which the owner makes once per machine with an editor. `STRIPE_TEST_KEY_FILE` names another file (one holding only the key, or a dotenv file, from which only `STRIPE_SECRET_KEY` or `STRIPE_SK`, or the variable named by `STRIPE_TEST_KEY_VAR`, is taken), and `STRIPE_TEST_KEY_ENV` names an environment variable holding the key. The repository's `.env` also holds the live keys, so it is opened only when `STRIPE_TEST_KEY_FILE` names it. Only `sk_test_` and `rk_test_` keys are accepted, a variable named as live or production is never read, and the key reaches web and the worker through their environment only, never `.stack.json`, a log or a command line (`apps/mcp/scripts/stripe-test-key.ts`).
 
 **How it works** (`apps/mcp/scripts/stripe-e2e.ts`, `stripe-e2e/harness.ts`, `stack-stripe.ts`, `fake-clock.mjs`):
 
@@ -141,7 +142,7 @@ Needs `pnpm install`, the local Postgres, a Chromium (`E2E_CHROMIUM` when it is 
 - *Webhooks.* Stripe cannot reach a local stack and no Stripe CLI is needed: the run lists events of the eight handled types, keeps those of its own customers, and posts them to `/api/stripe/webhook` signed with a secret the stack made up. That is also how it delivers a batch newest first, twice, late, or forged. It asks again until Shoko shows the expected state instead of pausing for a fixed time.
 - *Checkout* is Stripe's hosted page, paid in headless Chromium with the card `4242 4242 4242 4242`. A customer follows a test clock only if it was created on it, so for those organizations the run creates the customer the way `startCheckout` does and writes its id to `subscriptions` before clicking Upgrade; scenario 2 lets the product create the customer.
 - *Libraries* are rows with a size (`paused`, no source): billing reads sizes, and no source is synced.
-- *Cleanup.* Every customer and the test clock carry `shoko_e2e=<run id>` (names and addresses start with `shoko-e2e`) and are deleted at the end, also after a failed step or Ctrl-C; deleting the clock deletes its customers and subscriptions. A run first deletes marked leftovers older than two hours (a killed run), so two runs at once do not delete each other's objects. Stripe keeps what it lets nobody delete: events, meter events, and the cancelled subscriptions and invoices of the three deleted customers that were on no clock (scenarios 1 and 2). The run fails if a customer or clock of its own is left or the count of standing objects or webhook endpoints changed.
+- *Cleanup.* Every customer and the test clock carry `shoko_e2e=<run id>` (names and addresses start with `shoko-e2e`) and are deleted at the end, also after a failed step or Ctrl-C; deleting the clock deletes its customers and subscriptions. A run, and `--cleanup`, delete marked leftovers only when they are older than two hours (a killed run), so two runs at once do not delete each other's objects; `--cleanup --all` deletes every marked object at once and ends any run going on, for when you know there is none. Ctrl-C stops the scenarios at the next step or wait, then cleans up. Stripe keeps what it lets nobody delete: events, meter events, and the cancelled subscriptions and invoices of the three deleted customers that were on no clock (scenarios 1 and 2). The run fails if a customer or clock of its own is left or the count of standing objects or webhook endpoints changed.
 
 | Scenario | Steps (each asserts on Shoko) |
 |---|---|

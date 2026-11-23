@@ -6,13 +6,16 @@
 # apps/mcp/scripts/stripe-e2e.ts. When to run it: kb/dev-guide.md, "Stripe test-mode run".
 #
 #   scripts/e2e-stripe-test.sh              # the run
-#   scripts/e2e-stripe-test.sh --cleanup    # only delete what earlier runs left in Stripe
+#   scripts/e2e-stripe-test.sh --cleanup    # only delete what runs that died left in Stripe
+#   scripts/e2e-stripe-test.sh --help       # usage; any other argument is refused
 #
 # The test key is named, never passed on a command line:
-#   STRIPE_TEST_KEY_FILE   a dotenv file with STRIPE_SECRET_KEY or STRIPE_SK (STRIPE_TEST_KEY_VAR
-#                          names another variable), or a file holding only the key
+#   neither variable       ~/.config/shoko/stripe-test-key: a file holding only the test key,
+#                          made once by the owner (mode 600)
+#   STRIPE_TEST_KEY_FILE   another such file, or a dotenv file with STRIPE_SECRET_KEY or
+#                          STRIPE_SK (STRIPE_TEST_KEY_VAR names another variable); a .env
+#                          is read only when named here
 #   STRIPE_TEST_KEY_ENV    the name of an environment variable holding the key
-#   neither                the repository's .env (this worktree's, else the main checkout's)
 # A live key, or a variable named as live or production, is refused.
 #
 # Needs: pnpm install, the local Postgres (docker compose up -d), a Chromium (E2E_CHROMIUM
@@ -22,4 +25,5 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cd apps/mcp
-exec pnpm exec tsx scripts/stripe-e2e.ts "$@"
+# One process, so Ctrl-C reaches the run itself and it can clean up (no pnpm or tsx wrapper).
+exec node --import tsx scripts/stripe-e2e.ts "$@"

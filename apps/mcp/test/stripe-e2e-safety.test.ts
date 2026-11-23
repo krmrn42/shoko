@@ -4,11 +4,15 @@
  * what carries the run's marks. Stripe is a hand-made stand-in here; the real thing is
  * exercised by scripts/e2e-stripe-test.sh, which needs a key and is not part of CI.
  */
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Stripe } from "@shoko/billing/stripe";
 import { StripeStackError, findStandingObjects } from "../scripts/stack-stripe";
+import { USAGE, cleanupAgeLimit, parseArguments } from "../scripts/stripe-e2e/arguments";
 import {
   NAME_PREFIX,
+  STALE_AFTER_SECONDS,
   TAG,
   findLeftovers,
   standingInventory,
@@ -213,13 +217,101 @@ describe("what a run may delete", () => {
     ]);
   });
 
-  it("with --cleanup, deletes every marked object and nothing else", async () => {
+  it("--cleanup keeps the same limit, so it cannot end a run that is going on", async () => {
+    const command = parseArguments(["--cleanup"]);
+    expect(command).toEqual({ kind: "cleanup", all: false });
     const { stripe, account: after } = fakeStripe(account());
-    expect(await sweep(stripe)).toEqual({ clocks: 2, customers: 3 });
+    const limit = cleanupAgeLimit(command as { all: boolean }, STALE_AFTER_SECONDS);
+    expect(limit).toEqual({ olderThanSeconds: 2 * 60 * 60 });
+    expect(await sweep(stripe, limit)).toEqual({ clocks: 1, customers: 2 });
+    expect(after.clocks.map((c) => c.id)).toContain("clock_new");
+    expect(after.customers.map((c) => c.id)).toEqual(
+      expect.arrayContaining(["cus_tag_new", "cus_on_new", "cus_owner", "cus_on_owner"]),
+    );
+  });
+
+  it("only --cleanup --all deletes every marked object, and still nothing else", async () => {
+    const command = parseArguments(["--cleanup", "--all"]);
+    expect(command).toEqual({ kind: "cleanup", all: true });
+    const { stripe, account: after } = fakeStripe(account());
+    expect(
+      await sweep(stripe, cleanupAgeLimit(command as { all: boolean }, STALE_AFTER_SECONDS)),
+    ).toEqual({ clocks: 2, customers: 3 });
     expect(after.clocks.map((c) => c.id)).toEqual(["clock_owner"]);
     expect(after.customers.map((c) => c.id)).toEqual(["cus_owner", "cus_on_owner"]);
     expect(after.prices).toHaveLength(2);
     expect(after.meters).toHaveLength(1);
     expect(after.portals).toHaveLength(2);
+  });
+});
+
+describe("the command line", () => {
+  it.each([
+    [[], { kind: "run" }],
+    [["--cleanup"], { kind: "cleanup", all: false }],
+    [["--all", "--cleanup"], { kind: "cleanup", all: true }],
+    [["--help"], { kind: "help" }],
+    [["-h"], { kind: "help" }],
+    [["--cleanup", "--help"], { kind: "help" }],
+  ])("%j -> %j", (args, expected) => {
+    expect(parseArguments(args)).toEqual(expected);
+  });
+
+  it.each([
+    [["--clean-up"], /Unknown argument: --clean-up/],
+    [["--cleanup", "--force"], /Unknown argument: --force/],
+    [["cleanup"], /Unknown argument: cleanup/],
+    [["--cleanup=all"], /Unknown argument/],
+    [[""], /Unknown argument/],
+    [["--all"], /--all only goes with --cleanup/],
+    [["--cleanup", "--cleanup"], /given twice/],
+  ])("%j is refused, never run", (args, message) => {
+    const command = parseArguments(args);
+    expect(command.kind).toBe("refused");
+    expect((command as { message: string }).message).toMatch(message);
+  });
+
+  it("the usage names every argument and says what --all costs", () => {
+    for (const word of ["--cleanup", "--all", "--help", "STRIPE_TEST_KEY_FILE"]) {
+      expect(USAGE).toContain(word);
+    }
+    expect(USAGE).toMatch(/ends any run in progress/);
+  });
+
+  it.each([
+    [["--help"], 0, /Usage:/, ""],
+    [["--bogus"], 2, /^$/, "Unknown argument: --bogus"],
+  ])("%j exits %i before a key is read or a stack is touched", (args, status, stdout, stderr) => {
+    // No key is reachable: an empty home, and a named file that does not exist.
+    const child = spawnSync(
+      process.execPath,
+      ["--import", "tsx", join(import.meta.dirname, "../scripts/stripe-e2e.ts"), ...args],
+      {
+        encoding: "utf8",
+        cwd: join(import.meta.dirname, ".."),
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: "/nonexistent",
+          STRIPE_TEST_KEY_FILE: "/nonexistent/key",
+        },
+      },
+    );
+    expect(child.status).toBe(status);
+    expect(child.stdout).toMatch(stdout);
+    expect(child.stderr).toContain(stderr);
+    expect(child.stdout + child.stderr).not.toMatch(/Starting a stack|Stripe test mode, key from/);
+  });
+});
+
+describe("the hint when a standing object is missing", () => {
+  it("puts no key in a command and says who runs setup", async () => {
+    const broken = standing();
+    broken.meters = [];
+    const error = (await findStandingObjects(fakeStripe(broken).stripe).catch(
+      (e: unknown) => e,
+    )) as Error;
+    expect(error.message).not.toMatch(/STRIPE_SECRET_KEY=|STRIPE_SK=|--base-url/);
+    expect(error.message).toMatch(/owner or the release agent/);
+    expect(error.message).toMatch(/refuses a live key unless --live/);
   });
 });

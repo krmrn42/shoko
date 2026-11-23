@@ -23,8 +23,13 @@ export interface StripeStandingObjects {
   portalConfigurationId: string;
 }
 
+/**
+ * No key in a command, and no command to paste: setup creates and changes standing objects
+ * (and a webhook endpoint for a public URL), so it is run on purpose, by whoever owns the
+ * Stripe account's test mode.
+ */
 const SETUP_HINT =
-  "Create the standing test-mode objects once: STRIPE_SECRET_KEY=<test key, from the environment> pnpm stripe:setup -- --base-url http://localhost:3100";
+  "The standing test-mode objects are made once per Stripe account by `pnpm stripe:setup` (packages/billing/src/setup-cli.ts: it reads the key from its environment or the .env files, never from an argument, and refuses a live key unless --live is given). Ask the owner or the release agent to run it in test mode; this tooling only reads those objects.";
 
 /** The standing test-mode objects, or an error saying which is missing. Read-only. */
 export async function findStandingObjects(
