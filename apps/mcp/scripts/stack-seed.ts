@@ -184,6 +184,7 @@ async function seed(
   const jobs = {
     enqueueSync: async (job: SyncJob) => void queued.push(job),
     enqueueLibraryDeletion: async () => undefined,
+    enqueueConnectionRevocation: async () => undefined,
   };
   const ctxFor = (person: Person, organizationId = person.organizationId): DashboardContext => ({
     db,

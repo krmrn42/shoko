@@ -241,7 +241,11 @@ function dashboardFor(userId: string, organizationId: string, cookie: string): D
     auth: createAuth({ config, db, nextjs: false }),
     headers: new Headers({ cookie, origin: WEB }),
     actor: { userId, organizationId },
-    jobs: { enqueueSync: jobs.enqueueSync, enqueueLibraryDeletion: jobs.enqueueLibraryDeletion },
+    jobs: {
+      enqueueSync: jobs.enqueueSync,
+      enqueueLibraryDeletion: jobs.enqueueLibraryDeletion,
+      enqueueConnectionRevocation: jobs.enqueueConnectionRevocation,
+    },
   };
 }
 

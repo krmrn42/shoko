@@ -55,7 +55,9 @@ export function proxy(request: NextRequest) {
     /[?&]token=/.test(request.nextUrl.search) ||
     request.nextUrl.pathname.startsWith("/accept-invitation/") ||
     // D24: GitHub's authorization code and state.
-    request.nextUrl.pathname === "/api/github/callback"
+    request.nextUrl.pathname === "/api/github/callback" ||
+    // D25: a connection provider's authorization code and state.
+    /^\/api\/connections\/[^/]+\/callback$/.test(request.nextUrl.pathname)
   ) {
     response.headers.set("Referrer-Policy", "no-referrer");
   }

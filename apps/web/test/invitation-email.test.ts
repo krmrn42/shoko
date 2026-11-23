@@ -122,7 +122,11 @@ async function person(name: string, ageDays = 0): Promise<DashboardContext & { e
       userId: session.user.id,
       organizationId: session.session.activeOrganizationId as string,
     },
-    jobs: { enqueueSync: vi.fn(), enqueueLibraryDeletion: vi.fn() },
+    jobs: {
+      enqueueSync: vi.fn(),
+      enqueueLibraryDeletion: vi.fn(),
+      enqueueConnectionRevocation: vi.fn(),
+    },
   };
 }
 

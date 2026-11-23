@@ -5,7 +5,7 @@ FROM node:24-slim AS build
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH CI=1
 RUN npm install -g corepack@0.35.0 && corepack enable
 WORKDIR /repo
-COPY pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm fetch
 COPY . .
 RUN pnpm install --frozen-lockfile --offline --filter @shoko/worker... \

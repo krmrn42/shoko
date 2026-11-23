@@ -7,8 +7,17 @@
  * in the background on free ports, and seeds it (stack-seed.ts). Every vendor is switched
  * off or faked: the index is fake-turbopuffer.ts, embeddings are the fake embedder, email
  * goes to the web app's log (the console fallback), Stripe and the GitHub App are not
- * configured. No .env file takes part: every variable Shoko reads is set here, blank when
+ * configured. Sources connected by authorization (D25) are exercised with the fake OAuth
+ * provider (fake-oauth.ts): the "Fake provider" tile on Add library. No .env file takes part: every variable Shoko reads is set here, blank when
  * the stack does not need it, and a set variable is never overridden by a file.
+ *
+ * `up --stripe` is the one exception, and opt-in: billing runs against Stripe **test mode**.
+ * The test key is read from where stripe-test-key.ts says (a file or a named environment
+ * variable, never the command line; anything but a test key is refused) and reaches web and
+ * the worker through their environment only. The ids of the standing test-mode objects are
+ * looked up, a signing secret is made up for the stack, and web and the worker get a clock
+ * that can be moved (fake-clock.mjs, `.stack/clock-offset`) to follow a Stripe test clock.
+ * Stripe cannot reach a local stack: scripts/e2e-stripe-test.sh fetches events and posts them.
  *
  * State is in `.stack.json` at the worktree root, logs in `.stack/logs`; both are ignored
  * by git. `down` stops the processes and drops the database.
@@ -26,12 +35,15 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseEnv } from "node:util";
 import { sql } from "drizzle-orm";
 import { ENV_ALIASES, ENV_FILES } from "@shoko/config";
 import { createDb } from "@shoko/db";
 import { runMigrations } from "@shoko/db/migrate";
 import { isLocalUrl, type SeedResult } from "./stack-seed";
+import { StripeStackError, stripeStackEnv } from "./stack-stripe";
+import { StripeTestKeyError, readStripeTestKey } from "./stripe-test-key";
 
 const ROOT = (() => {
   let dir = import.meta.dirname;
@@ -40,6 +52,9 @@ const ROOT = (() => {
 })();
 const STATE_FILE = join(ROOT, ".stack.json");
 const LOGS = join(ROOT, ".stack", "logs");
+/** Milliseconds web and the worker add to the real time (`up --stripe`); empty is none. */
+const CLOCK_FILE = join(ROOT, ".stack", "clock-offset");
+const CLOCK_SHIM = join(import.meta.dirname, "fake-clock.mjs");
 /** The server `docker compose up -d` starts; the stack only ever creates databases on it. */
 const POSTGRES =
   process.env.STACK_POSTGRES_URL ?? "postgres://shoko:shoko@localhost:55432/postgres";
@@ -55,7 +70,7 @@ const NAME = (() => {
 })();
 const DATABASE = `shoko_stack_${NAME}`;
 
-const SERVICES = ["turbopuffer", "web", "mcp", "worker"] as const;
+const SERVICES = ["turbopuffer", "oauth", "web", "mcp", "worker"] as const;
 type ServiceName = (typeof SERVICES)[number];
 
 interface State {
@@ -69,9 +84,12 @@ interface State {
   /** What the apps and the seed run with (local throwaway secrets). */
   env: Record<string, string>;
   seed?: SeedResult;
+  /** Present when started with `--stripe`: Stripe test mode and a movable clock. */
+  stripe?: { account: string; clockFile: string };
 }
 
 class StackError extends Error {}
+const USAGE = "Usage: pnpm stack up [--stripe] | status | mail <address> | down";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -118,14 +136,14 @@ function portFree(port: number): Promise<boolean> {
 }
 
 /**
- * Four neighbouring free ports. The first candidate comes from the worktree's name, so a
+ * Five neighbouring free ports. The first candidate comes from the worktree's name, so a
  * worktree usually gets the same ports again and two worktrees rarely try the same ones.
  */
 async function freePorts(): Promise<number[]> {
   const start = parseInt(createHash("sha256").update(NAME).digest("hex").slice(0, 6), 16) % 2000;
   for (let i = 0; i < 2000; i++) {
     const base = 20_000 + ((start + i) % 2000) * 5;
-    const ports = [base, base + 1, base + 2, base + 3];
+    const ports = [base, base + 1, base + 2, base + 3, base + 4];
     if ((await Promise.all(ports.map(portFree))).every(Boolean)) return ports;
   }
   throw new StackError("No free ports between 20000 and 29999.");
@@ -193,6 +211,7 @@ function start(
 
 const HEALTH: Record<ServiceName, string> = {
   turbopuffer: "/local/v1/namespaces",
+  oauth: "/",
   web: "/api/health",
   mcp: "/health",
   worker: "/health",
@@ -254,9 +273,16 @@ function summary(state: State): string {
     `  web       ${state.urls.web}`,
     `  mcp       ${state.urls.mcp}/mcp`,
     `  worker    ${state.urls.worker}`,
+    `  provider  ${state.urls.oauth} (fake OAuth provider: revoke or expire its grants here)`,
     `  database  ${state.databaseUrl}`,
     `  logs      ${state.logs}`,
   ];
+  if (state.stripe) {
+    lines.push(
+      `  stripe    test mode, account ${state.stripe.account}; no webhooks arrive by themselves`,
+      `  clock     ${state.stripe.clockFile} (milliseconds added to the time in web and worker)`,
+    );
+  }
   if (seed) {
     lines.push(
       `  password  ${seed.password} (every account)`,
@@ -275,21 +301,34 @@ async function running(state: State): Promise<boolean> {
   return checks.every(Boolean);
 }
 
-async function up() {
+async function up(withStripe: boolean) {
   const previous = readState();
   if (previous) {
-    if (previous.seed && (await running(previous))) {
+    const sameKind = Boolean(previous.stripe) === withStripe;
+    if (sameKind && previous.seed && (await running(previous))) {
       console.log(`${summary(previous)}\nAlready running.`);
       return;
     }
-    console.log("The previous stack is not healthy: starting a new one.");
+    console.log(
+      sameKind
+        ? "The previous stack is not healthy: starting a new one."
+        : `The running stack is ${previous.stripe ? "with" : "without"} Stripe: starting a new one.`,
+    );
     await down();
   }
+  // Before anything is created: a missing or refused key stops here.
+  const stripe = withStripe ? await stripeStackEnv(readStripeTestKey(process.env).key) : null;
   await dropDatabase();
   await admin(`CREATE DATABASE "${DATABASE}"`);
   mkdirSync(LOGS, { recursive: true });
 
-  const [tpuf, web, mcp, worker] = (await freePorts()) as [number, number, number, number];
+  const [tpuf, web, mcp, worker, oauth] = (await freePorts()) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
   const databaseUrl = POSTGRES.replace(/\/[^/]*$/, `/${DATABASE}`);
   const own = {
     NODE_ENV: "development",
@@ -308,8 +347,22 @@ async function up() {
     // The SDK reads TURBOPUFFER_BASE_URL and substitutes {region}.
     TURBOPUFFER_API_KEY: "offline-fake",
     TURBOPUFFER_BASE_URL: `http://127.0.0.1:${tpuf}/{region}`,
+    // D25: the fake OAuth provider (fake-oauth.ts); web and the worker are its client.
+    FAKE_OAUTH_URL: `http://localhost:${oauth}`,
+    FAKE_OAUTH_CLIENT_ID: "shoko-stack",
+    FAKE_OAUTH_CLIENT_SECRET: randomBytes(24).toString("hex"),
+    ...(stripe ? { ...stripe.settings, SHOKO_FAKE_CLOCK_FILE: CLOCK_FILE } : {}),
   };
   const env = stackEnv(own);
+  // The key and the clock go to web and the worker only, and never into `.stack.json`.
+  const billed: NodeJS.ProcessEnv = stripe
+    ? {
+        ...env,
+        ...stripe.secret,
+        NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(CLOCK_SHIM).href}`.trim(),
+      }
+    : env;
+  if (stripe) writeFileSync(CLOCK_FILE, "");
   await runMigrations(databaseUrl);
 
   const state: State = {
@@ -318,6 +371,7 @@ async function up() {
     databaseUrl,
     urls: {
       turbopuffer: own.TURBOPUFFER_BASE_URL,
+      oauth: own.FAKE_OAUTH_URL,
       web: own.WEB_PUBLIC_URL,
       mcp: own.MCP_PUBLIC_URL,
       worker: own.WORKER_URL,
@@ -329,23 +383,34 @@ async function up() {
         [process.execPath, "--import", "tsx", "scripts/fake-turbopuffer.ts"],
         { ...env, PORT: String(tpuf) },
       ),
-      web: start("web", "apps/web", ["pnpm", "exec", "next", "dev", "--port", String(web)], env),
+      oauth: start(
+        "oauth",
+        "apps/mcp",
+        [process.execPath, "--import", "tsx", "scripts/fake-oauth.ts"],
+        {
+          ...env,
+          PORT: String(oauth),
+          FAKE_OAUTH_REDIRECT_URI: `${own.WEB_PUBLIC_URL}/api/connections/fake/callback`,
+        },
+      ),
+      web: start("web", "apps/web", ["pnpm", "exec", "next", "dev", "--port", String(web)], billed),
       mcp: start("mcp", "apps/mcp", ["pnpm", "exec", "tsx", "watch", "src/main.ts"], {
         ...env,
         PORT: String(mcp),
       }),
       worker: start("worker", "apps/worker", ["pnpm", "exec", "tsx", "watch", "src/main.ts"], {
-        ...env,
+        ...billed,
         PORT: String(worker),
       }),
     },
     logs: LOGS,
     env: own,
+    ...(stripe ? { stripe: { account: stripe.objects.account, clockFile: CLOCK_FILE } } : {}),
   };
   writeState(state);
 
   try {
-    await waitHealthy(state, ["turbopuffer"], 60);
+    await waitHealthy(state, ["turbopuffer", "oauth"], 60);
     // The seed runs while the apps start: it needs only the database and the index.
     const seedLog = openSync(join(LOGS, "seed.log"), "w");
     const seeded = spawnSync(process.execPath, ["--import", "tsx", "scripts/stack-seed.ts"], {
@@ -427,17 +492,24 @@ async function down() {
 
 const [command, argument] = process.argv.slice(2);
 const commands: Record<string, () => Promise<void>> = {
-  up,
+  up: () => {
+    if (argument && argument !== "--stripe") throw new StackError(USAGE);
+    return up(argument === "--stripe");
+  },
   status,
   down,
   mail: () => mail(argument),
 };
 try {
   const run = command ? commands[command] : undefined;
-  if (!run) throw new StackError("Usage: pnpm stack up | status | mail <address> | down");
+  if (!run) throw new StackError(USAGE);
   await run();
 } catch (error) {
-  if (!(error instanceof StackError)) throw error;
+  const expected =
+    error instanceof StackError ||
+    error instanceof StripeTestKeyError ||
+    error instanceof StripeStackError;
+  if (!expected) throw error;
   console.error(error.message);
   process.exit(1);
 }

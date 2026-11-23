@@ -106,6 +106,18 @@ export interface SyncDeps {
   resolveAccess?: (
     library: typeof schema.libraries.$inferSelect,
   ) => Promise<{ credential: string | null; config: Record<string, unknown> } | null>;
+  /**
+   * D25: the source refused the credential (a `ConnectorError` of kind `auth`). For a
+   * library read through a connection the worker renews and checks the token
+   * (connections.ts) and returns the error the slice fails with instead: "needs
+   * reconnecting", or "try again". `"renewed"`: the provider had only ended the access
+   * token early and `resolveAccess` now returns a working one, so the run carries on in
+   * its next slice at once and the library shows no error (issue #52). Null: not its
+   * library, the connector's error stands.
+   */
+  accessRefused?: (
+    library: typeof schema.libraries.$inferSelect,
+  ) => Promise<ConnectorError | "renewed" | null>;
   embedding?: EmbeddingPolicy;
   /** Soft budget: no new work starts after it. */
   sliceBudgetMs: number;
@@ -159,6 +171,12 @@ interface EngineCursor {
   listDone: boolean;
   /** Consecutive unexpected failures; the run fails for good after MAX_FAILURES. */
   failures: number;
+  /**
+   * Slices in a row that ended because the source refused an access token the provider
+   * then renewed (`accessRefused` answered `"renewed"`). Back to zero when a listing page
+   * completes; after MAX_RENEWALS the run fails as "try again later" instead of looping.
+   */
+  renewals?: number;
   /**
    * Documents this run could not embed within a slice because of the embedding provider's
    * rate limit (one document alone needed more than the wait budget). Not retried in this
@@ -231,6 +249,8 @@ export const FREE_SLICE_MS = 3 * 60_000;
 export const FREE_SLICE_FETCH_BYTES = 25_000_000;
 
 const MAX_FAILURES = 5;
+/** A token is normally renewed once per slice at most; twice without progress is a fault. */
+const MAX_RENEWALS = 2;
 const MAX_SLICES = 500;
 const LEASE_EXTRA_MS = 5 * 60_000;
 const RETRY_AFTER_TRANSIENT_MS = 15 * 60_000;
@@ -461,6 +481,28 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     throw new StopSlice("lease_lost");
   };
 
+  /** Save, release the lease without touching the library's state, and queue the next slice. */
+  const handOff = async (reason: string, notBefore?: string): Promise<SliceOutcome> => {
+    await checkpoint();
+    await release(await totals(db, library.id));
+    const nextSlice = run.slices + 2;
+    try {
+      await deps.enqueue({
+        organizationId: library.organizationId,
+        libraryId: library.id,
+        trigger: run.trigger,
+        syncRunId: runId,
+        slice: nextSlice,
+        ...(notBefore ? { notBefore } : {}),
+      });
+    } catch (enqueueError) {
+      // The tick's reaper resumes runs that stopped without a successor.
+      log.error("could not enqueue the next slice", { error: enqueueError });
+    }
+    log.info("slice handed off", { nextSlice, reason, notBefore });
+    return { outcome: "continued", runId, nextSlice, ...(notBefore ? { notBefore } : {}) };
+  };
+
   try {
     // 3. Limits, credential, connector.
     limits = await loadLimits(db, library.organizationId, library.id);
@@ -672,6 +714,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
         state.listCursor = next;
         state.listDone = next === null;
         state.failures = 0;
+        delete state.renewals;
         pageSkipped.clear();
         await checkpoint({}, false);
         await pageCtx.heartbeat();
@@ -783,34 +826,37 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
         return { outcome: "locked" };
       }
       // Budget used, or the embedding provider asked us to wait: save, release, hand off.
-      await checkpoint();
-      await release(await totals(db, library.id));
-      const nextSlice = run.slices + 2;
-      const notBefore =
+      return await handOff(
+        error.reason,
         error.reason === "rate_limited"
           ? new Date(now() + error.retryAfterMs).toISOString()
-          : undefined;
-      try {
-        await deps.enqueue({
-          organizationId: library.organizationId,
-          libraryId: library.id,
-          trigger: run.trigger,
-          syncRunId: runId,
-          slice: nextSlice,
-          ...(notBefore ? { notBefore } : {}),
-        });
-      } catch (enqueueError) {
-        // The tick's reaper resumes runs that stopped without a successor.
-        log.error("could not enqueue the next slice", { error: enqueueError });
-      }
-      log.info("slice handed off", { nextSlice, reason: error.reason, notBefore });
-      return { outcome: "continued", runId, nextSlice, ...(notBefore ? { notBefore } : {}) };
+          : undefined,
+      );
     }
     if (error instanceof ConnectorError) {
-      if (error.retryable) {
-        return await fail(error.message, error.retryAt ? { at: error.retryAt } : {});
+      const answer =
+        error.kind === "auth" && deps.accessRefused ? await deps.accessRefused(library) : null;
+      if (answer === "renewed") {
+        // The access token had only been ended early, and there is a working one now: the
+        // run carries on in its next slice (which starts from `resolveAccess`), at once.
+        // Nothing is shown on the library; a source that keeps refusing a token its
+        // provider vouches for ends the run below instead of looping.
+        state.renewals = (state.renewals ?? 0) + 1;
+        if (state.renewals <= MAX_RENEWALS) return await handOff("access_renewed");
+        log.warn("source keeps refusing a renewed access token", { renewals: state.renewals });
       }
-      return await fail(error.message);
+      const failure =
+        answer === "renewed"
+          ? new ConnectorError(
+              "unavailable",
+              "The source kept refusing Shoko's access although its authorization is valid, so the library was not synced. Shoko will try again on the next sync.",
+              { detail: "401 after renewals" },
+            )
+          : (answer ?? error);
+      if (failure.retryable) {
+        return await fail(failure.message, failure.retryAt ? { at: failure.retryAt } : {});
+      }
+      return await fail(failure.message);
     }
     // Unexpected (database, index, bug): keep the run alive for a retry, up to a limit.
     state.failures += 1;

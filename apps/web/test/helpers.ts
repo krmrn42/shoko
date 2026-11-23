@@ -34,6 +34,7 @@ export async function setupDashboardTest() {
   const jobs = {
     enqueueSync: vi.fn(async () => undefined),
     enqueueLibraryDeletion: vi.fn(async () => undefined),
+    enqueueConnectionRevocation: vi.fn(async () => undefined),
   };
 
   interface Person {

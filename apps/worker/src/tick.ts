@@ -5,6 +5,7 @@ import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
 import { deleteExpiredCounters } from "@shoko/db/counters";
 import type { SyncJob } from "@shoko/jobs";
+import { connectionHousekeeping, type Connections } from "./connections";
 import { deleteUnusedOAuthClients } from "./maintenance/oauth-clients";
 import { enforceNonPayment } from "./nonpayment";
 import { effectiveFrequency, isPaid } from "./sync/limits";
@@ -25,13 +26,22 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  *    counter rows whose window is over, and expired entries of the revoked-token list;
  * 7. after a paid plan ended for non-payment (security review N7), withhold libraries over
  *    the free allowance from the hide date and delete them from the delete date
- *    (nonpayment.ts).
+ *    (nonpayment.ts);
+ * 8. connections (D25, connections.ts): the connections of organizations being deleted
+ *    become `removed`; revocations of removed connections that still hold tokens are sent
+ *    (again); authorization flows whose state or result expired and removed connections
+ *    nothing references are deleted; refreshes whose answer was lost are retried, and
+ *    connections whose refresh token would expire unused are refreshed.
  */
 export interface TickDeps {
   db: Database;
   logger: Logger;
   enqueue: (job: SyncJob) => Promise<void>;
   enqueueDeletion?: (job: { organizationId: string; libraryId: string }) => Promise<void>;
+  /** D25: ask for a removed connection's tokens to be revoked and deleted. */
+  enqueueRevocation?: (job: { organizationId: string; connectionId: string }) => Promise<void>;
+  /** D25: the worker's connections (refresh). Absent: step 8 refreshes nothing. */
+  connections?: Pick<Connections, "refreshDue">;
   sliceBudgetMs: number;
   now?: () => number;
   /** Max libraries enqueued per tick. */
@@ -50,6 +60,14 @@ export interface TickResult {
   revokedTokensDeleted: number;
   /** D24: GitHub authorizations whose state or repository list expired. */
   githubLinkFlowsDeleted: number;
+  /** D25: connection authorizations whose state or result expired. */
+  connectionFlowsDeleted: number;
+  /** D25: revocations of removed connections sent (or sent again) to the worker. */
+  connectionRevocationsSent: number;
+  /** D25: removed connections without tokens that no library references any more. */
+  connectionsDeleted: number;
+  /** D25: connections refreshed to keep them alive or to recover a lost answer. */
+  connectionsRefreshed: number;
   /** N7: libraries withheld, made searchable again, and deleted for non-payment. */
   librariesWithheld: number;
   librariesRestored: number;
@@ -64,6 +82,8 @@ const STALL_EXTRA_MS = 10 * 60_000;
 const ABANDON_AFTER_MS = 6 * 60 * 60_000;
 /** A library still not deleted this long after its deletion was requested gets it re-sent. */
 const DELETION_RETRY_MS = 10 * 60_000;
+/** A removed connection still holding tokens this long gets its revocation re-sent. */
+const REVOCATION_RETRY_MS = 2 * 60_000;
 
 export async function runTick(deps: TickDeps): Promise<TickResult> {
   const now = deps.now ?? Date.now;
@@ -82,6 +102,10 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     countersDeleted: 0,
     revokedTokensDeleted: 0,
     githubLinkFlowsDeleted: 0,
+    connectionFlowsDeleted: 0,
+    connectionRevocationsSent: 0,
+    connectionsDeleted: 0,
+    connectionsRefreshed: 0,
     librariesWithheld: 0,
     librariesRestored: 0,
     nonPaymentDeletions: 0,
@@ -246,7 +270,8 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
 
   // 5. Organizations being deleted: every library is marked (step 4 keeps re-sending their
   // deletions); the organization row goes when the last library has.
-  for (const organizationId of await organizationsBeingDeleted(db, deps.batch ?? 100)) {
+  const deletedOrganizations = await organizationsBeingDeleted(db, deps.batch ?? 100);
+  for (const organizationId of deletedOrganizations) {
     await db
       .update(L)
       .set({ status: "deleting", deletionRequestedAt: at })
@@ -293,6 +318,36 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     result.nonPaymentDeletions = np.deletionsRequested;
   } catch (error) {
     deps.logger.error("tick non-payment step failed", { error });
+  }
+
+  // 8. Connections (D25).
+  try {
+    const housekeeping = await connectionHousekeeping(db, at, {
+      organizationsBeingDeleted: deletedOrganizations,
+      resendAfterMs: REVOCATION_RETRY_MS,
+      limit: deps.batch ?? 100,
+    });
+    result.connectionFlowsDeleted = housekeeping.flowsDeleted;
+    result.connectionsDeleted = housekeeping.connectionsDeleted;
+    if (deps.enqueueRevocation) {
+      for (const job of housekeeping.revocations) {
+        try {
+          await deps.enqueueRevocation(job);
+          result.connectionRevocationsSent++;
+        } catch (error) {
+          deps.logger.error("tick could not send a connection revocation", {
+            connectionId: job.connectionId,
+            error,
+          });
+        }
+      }
+    }
+    if (deps.connections) {
+      const refreshed = await deps.connections.refreshDue();
+      result.connectionsRefreshed = refreshed.refreshed;
+    }
+  } catch (error) {
+    deps.logger.error("tick connections step failed", { error });
   }
 
   return result;

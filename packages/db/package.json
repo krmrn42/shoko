@@ -8,7 +8,8 @@
     "./migrate": "./src/migrate.ts",
     "./counters": "./src/counters.ts",
     "./tool-calls": "./src/tool-calls.ts",
-    "./testing": "./src/testing.ts"
+    "./testing": "./src/testing.ts",
+    "./connections": "./src/connections.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

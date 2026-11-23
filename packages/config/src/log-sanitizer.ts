@@ -11,13 +11,38 @@ const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const URL_WITH_PATH = /\b(https?:\/\/[^\s/"'<>]+)(\/[^\s"'<>]*)?/g;
 /** Drizzle: `Failed query: <sql>\nparams: <values>`. */
 const QUERY_PARAMS = /(\bparams:)[\s\S]*$/i;
+/**
+ * D25, issue #30: credentials of the sources Shoko connects to. Three nets, because an
+ * error message is not written for logs: an `Authorization` value; an OAuth parameter by
+ * name (form or query `name=value` for all of them, JSON `"name":"value"` for the ones
+ * that are always secret); and the token shapes of the providers Shoko talks to, wherever
+ * they appear (GitHub `ghs_`/`ghu_`…, Notion `ntn_`/`secret_`, Linear `lin_…`, Shoko's own
+ * `shk_`, the fake provider's `fko_`/`fkr_`/`fkc_`, and any JWT, which is what Atlassian
+ * issues).
+ */
+const AUTHORIZATION = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const OAUTH_PARAMETER =
+  /\b(access_token|refresh_token|id_token|client_secret|code_verifier|code|state|token|assertion)=[^&\s"'<>]+/gi;
+const OAUTH_JSON_FIELD =
+  /"(access_token|refresh_token|id_token|client_secret|code_verifier)"\s*:\s*"[^"]*"/gi;
+const TOKEN_SHAPE =
+  /\b(?:gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|shk_[A-Za-z0-9_-]{20,}|fk[ocr]_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/g;
+/** Field names whose string value is a secret whatever it looks like. */
+const SECRET_FIELD = /token|secret|password|authorization|verifier|credential/i;
 const MAX_MESSAGE = 500;
 const MAX_DEPTH = 3;
 
-/** Remove bound parameters, email addresses, and the path and query of every URL. */
+/**
+ * Remove bound parameters, source credentials (see above), email addresses, and the path
+ * and query of every URL.
+ */
 export function redactText(text: string): string {
   return text
     .replace(QUERY_PARAMS, "$1 [redacted]")
+    .replace(AUTHORIZATION, "$1 [redacted]")
+    .replace(OAUTH_JSON_FIELD, '"$1":"[redacted]"')
+    .replace(OAUTH_PARAMETER, "$1=[redacted]")
+    .replace(TOKEN_SHAPE, "[token]")
     .replace(EMAIL, "[email]")
     .replace(URL_WITH_PATH, (_m, origin: string, path?: string) =>
       path && path !== "/" ? `${origin}/[redacted]` : origin,
@@ -65,7 +90,8 @@ export function sanitizeError(error: unknown, depth = 0): SanitizedError | strin
 /**
  * A log-safe copy of any field value (second review, I-2): Errors sanitised, strings
  * redacted, objects and arrays walked to a small depth and size; numbers, booleans and null
- * kept as they are.
+ * kept as they are. A string under a field named like a secret (`token`, `secret`,
+ * `authorization`, …) is replaced whole.
  */
 export function sanitizeValue(value: unknown, depth = 0): unknown {
   if (value instanceof Error) return sanitizeError(value);
@@ -74,6 +100,14 @@ export function sanitizeValue(value: unknown, depth = 0): unknown {
   if (depth >= MAX_DEPTH) return "[object]";
   if (Array.isArray(value)) return value.slice(0, 50).map((v) => sanitizeValue(v, depth + 1));
   const out: Record<string, unknown> = {};
-  for (const [key, v] of Object.entries(value).slice(0, 50)) out[key] = sanitizeValue(v, depth + 1);
+  for (const [key, v] of Object.entries(value).slice(0, 50))
+    out[key] = sanitizeField(key, v, depth + 1);
   return out;
+}
+
+/** One named field: a string under a secret's name is replaced, anything else sanitised. */
+export function sanitizeField(key: string, value: unknown, depth = 0): unknown {
+  return typeof value === "string" && SECRET_FIELD.test(key)
+    ? "[redacted]"
+    : sanitizeValue(value, depth);
 }

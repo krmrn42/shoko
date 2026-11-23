@@ -110,16 +110,18 @@ export async function switchOrganization(ctx: DashboardContext, organizationId: 
  * Request an organization's deletion (security review H1). In one transaction the
  * organization disappears for everyone: its libraries become `deleting` (invisible to
  * agents; `deletion_requested_at` is set, which no sync can undo), its members, invitations, OAuth connections and tokens go, and its agents are
- * disabled with their keys revoked. The organization row stays until the worker has deleted
- * every library's search namespace; then the worker (or the tick, which retries) removes it
- * with `finishOrganizationDeletion`. An organization without libraries goes at once.
+ * disabled with their keys revoked, and its source connections (D25) are removed. The
+ * organization row stays until the worker has deleted every library's search namespace and
+ * revoked and deleted every connection's tokens; then the worker (or the tick, which
+ * retries) removes it with `finishOrganizationDeletion`. An organization without
+ * libraries and connections goes at once.
  *
  * A deletion job that cannot be queued is not an error here: the tick re-sends deletions
  * that have not finished.
  */
 async function requestOrganizationDeletion(ctx: DashboardContext, organizationId: string) {
   const now = new Date();
-  const libs = await ctx.db.transaction(async (tx) => {
+  const { marked: libs, removed: connections } = await ctx.db.transaction(async (tx) => {
     await tx
       .insert(schema.organizationStates)
       .values({
@@ -168,10 +170,33 @@ async function requestOrganizationDeletion(ctx: DashboardContext, organizationId
     await tx
       .delete(schema.oauthConsents)
       .where(eq(schema.oauthConsents.referenceId, organizationId));
+    // D25: source connections are removed with the organization. Nothing reads through
+    // them from here on; the worker revokes their tokens at the provider and deletes them,
+    // and only then does the organization row go (`finishOrganizationDeletion`).
+    const removed = await tx
+      .update(schema.connections)
+      .set({ status: "removed", removedAt: now, revokeAttempts: 0 })
+      .where(
+        and(
+          eq(schema.connections.organizationId, organizationId),
+          ne(schema.connections.status, "removed"),
+        ),
+      )
+      .returning({ id: schema.connections.id });
+    await tx
+      .delete(schema.connectionFlows)
+      .where(eq(schema.connectionFlows.organizationId, organizationId));
     await tx.delete(schema.members).where(eq(schema.members.organizationId, organizationId));
-    return marked;
+    return { marked, removed };
   });
   await moveSessionsOff(ctx, organizationId);
+  for (const connection of connections) {
+    try {
+      await ctx.jobs.enqueueConnectionRevocation({ organizationId, connectionId: connection.id });
+    } catch {
+      // The tick re-sends revocations of removed connections that still hold tokens.
+    }
+  }
   if (libs.length === 0) {
     await finishOrganizationDeletion(ctx.db, organizationId);
     return 0;

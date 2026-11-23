@@ -5,7 +5,7 @@
 export * from "./credentials";
 
 /** Mirrors the `source_type` enum in @shoko/db. Add a source there first (migration). */
-export type SourceType = "github" | "linear" | "notion" | "jira" | "confluence";
+export type SourceType = "github" | "linear" | "notion" | "jira" | "confluence" | "fake";
 
 /** A document as listed by the source, before fetching its content. */
 export interface SourceDocumentRef {
@@ -152,3 +152,4 @@ export type { HttpDeps, FetchLike } from "./http";
 export { createGithubConnector, parseRepo, type GithubOptions } from "./github";
 export * from "./github-app";
 export * from "./github-oauth";
+export * from "./connections/index";

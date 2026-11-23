@@ -65,4 +65,6 @@ const GLYPHS: Record<Exclude<SourceType, "github">, React.ReactNode> = {
       <path d="M12 7h8M12 17h8" />
     </>
   ),
+  // The fake provider of the local stack (issue #30): a dashed box, plainly a stand-in.
+  fake: <rect x="3" y="3" width="18" height="18" strokeDasharray="3 3" />,
 };
