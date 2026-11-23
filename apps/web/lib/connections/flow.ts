@@ -112,11 +112,52 @@ export function connectionPickerTarget(flowId: string): string {
 /**
  * Where an authorization that repaired a stopped connection sends the browser: the
  * libraries, which is where the person sees them sync again, whether they pressed
- * Reconnect on a library, on the list or on the connection (issue #29). The page shows the
- * connection's name from the database; the URL carries only its id.
+ * Reconnect on a library, on the list or on the connection (issue #29). The URL carries
+ * only the flow's id: the page shows the notice when that flow, of this person, session
+ * and organization, recorded a repair (`repairedFlow`), and reads every name from the
+ * database.
  */
-export function connectionRepairedTarget(connectionId: string): string {
-  return `/app/libraries?reconnected=${connectionId}`;
+export function connectionRepairedTarget(flowId: string): string {
+  return `/app/libraries?reconnected=${flowId}`;
+}
+
+/**
+ * The connection a flow repaired, or null: when the flow is not this person's (user,
+ * organization, session), expired, did not repair anything, or its connection is not
+ * working now. So the "Reconnected" notice cannot be produced by typing a URL with the id
+ * of a connection that never stopped (review of PR #58).
+ */
+export async function repairedFlow(
+  ctx: DashboardContext,
+  flowId: string,
+  now = new Date(),
+): Promise<string | null> {
+  await requireManage(ctx, "library.manage");
+  if (!/^[0-9a-f-]{36}$/.test(flowId)) return null;
+  const sessionId = await sessionIdOf(ctx);
+  const [flow] = await ctx.db
+    .select({ connectionId: F.connectionId })
+    .from(F)
+    .innerJoin(C, and(eq(C.id, F.connectionId), eq(C.organizationId, F.organizationId)))
+    .where(
+      and(
+        eq(F.id, flowId),
+        eq(F.userId, ctx.actor.userId),
+        eq(F.organizationId, ctx.actor.organizationId),
+        eq(F.sessionId, sessionId),
+        gt(F.expiresAt, now),
+        sql`${F.result}->>'repaired' = 'true'`,
+        eq(C.status, "active"),
+      ),
+    )
+    .limit(1);
+  return flow?.connectionId ?? null;
+}
+
+/** What the notice says about the repaired connection's libraries, by their number. */
+export function repairedText(libraries: number): string {
+  if (libraries === 0) return "No library is read through it yet.";
+  return `${libraries === 1 ? "Its library syncs" : `Its ${libraries} libraries sync`} again; nothing was re-indexed from scratch.`;
 }
 
 /** The message for a code from the URL; null for anything that is not one of ours. */
@@ -293,6 +334,8 @@ export async function cancelConnection(
 interface FlowResult {
   identity: Pick<ConnectionIdentity, "externalAccountId" | "displayName" | "externalLogin">;
   resources: ConnectionResource[];
+  /** This authorization repaired a connection that had stopped. */
+  repaired?: true;
 }
 
 function failureCode(error: OAuthFlowError): ConnectionErrorCode {
@@ -392,6 +435,7 @@ export async function finishConnection(
         externalLogin: identity.externalLogin,
       },
       resources,
+      ...(stored.wasStopped ? { repaired: true as const } : {}),
     };
     await ctx.db
       .update(F)
@@ -595,35 +639,37 @@ async function resumeLibraries(ctx: DashboardContext, libraryIds: string[]): Pro
   }
 }
 
-/** Most characters of the account's name in a library name; longer ones are shortened. */
-const MAX_ACCOUNT_IN_NAME = 28;
-
 /**
  * What a name's tag may say about a resource, best first: the provider's own hint (a
  * parent, a path), then the id when it is short and plain, then a code of the id.
  */
 function resourceTags(resource: ConnectionResource): { hint: string | null; ids: string[] } {
   const code = sha256Hex(resource.id).slice(0, 8);
-  // Provider text inside a tag never holds a bracket: it could not close the tag early.
-  const hint = resource.hint?.replace(/[[\]]/g, " ").replace(/\s+/g, " ").trim();
+  // Provider text inside a tag never holds a bracket, in any width (full-width brackets
+  // are the same character to `nameKey`): it could not close the tag early.
+  const hint = resource.hint?.normalize("NFKC").replace(/[[\]]/g, " ").replace(/\s+/g, " ").trim();
   return {
     hint: hint || null,
     ids: [/^[\w.-]{1,16}$/.test(resource.id) ? resource.id : code, code],
   };
 }
 
-/** The end of a name that reads as a tag: a group in square brackets. */
-const TAG_SHAPED = /\[[^[\]]*\]$/;
+/**
+ * Whether the end of a name reads as a tag: a group in square brackets. Decided on the
+ * form names are compared in (NFKC: full-width "［sp-1］" is "[sp-1]" there), so what
+ * counts as the same name and what counts as a tag cannot disagree (review of PR #58).
+ */
+const tagShaped = (name: string) => /\[[^[\]]*\]$/.test(name.normalize("NFKC").trim());
 
 /**
  * The library each listed resource becomes, under names that are distinct, stable and say
  * which is which (issue #52, reviewer L5 on PR #45): every row the picker offers can be
  * added, alone or together.
  *
- * - The name is the provider's (`owner/thing`), as one line of at most `MAX_LIBRARY_NAME`
- *   characters, shortened in the middle so the end that tells two long names apart stays.
- *   The owner's part is shortened to `MAX_ACCOUNT_IN_NAME` first, so a long account name
- *   does not make every library name long.
+ * - The name is the provider's (`owner/thing`) in full. Only one over `MAX_LIBRARY_NAME`
+ *   characters (the cap on every library name: agents read it in front of every search
+ *   line) is shortened, in the middle of the part after the owner, so the end that tells
+ *   two long names apart stays; `full` keeps the unshortened text for the screen.
  * - Resources of the listing that would still share a name (the same name in full, or the
  *   same after shortening) all get a tag, "name [tag]": what the provider says tells them
  *   apart (`hint`) when that differs within the group, else the id when it is short, else
@@ -637,6 +683,9 @@ const TAG_SHAPED = /\[[^[\]]*\]$/;
  *   so whoever names things at the provider cannot make a library carry another
  *   resource's id.
  *
+ * - Names do not depend on the order the provider lists things in: resources are named in
+ *   the order of their ids.
+ *
  * `taken`: `nameKey` of the organization's libraries. Names are compared by that key: two
  * that differ only in case, or in characters nobody sees, tell nobody which is which.
  */
@@ -646,30 +695,39 @@ function libraryNames(
   connectionId: string,
   resources: ConnectionResource[],
   taken: ReadonlySet<string>,
-): Map<string, ConnectionLibrary> {
-  const owner = {
-    ...identity,
-    displayName: providerLabel(identity.displayName, MAX_ACCOUNT_IN_NAME),
-  };
-  const libraries = resources.map((resource) => provider.library(resource, owner));
-  // The owner's part was shortened already and is kept as it is: what still has to give
-  // way is the rest (one shortening mark per part, never a part lost between two marks).
+): Map<string, ConnectionLibrary & { full: string }> {
+  const owner = identity.displayName;
+  const libraries = resources.map((resource) => provider.library(resource, identity));
+  const whole = libraries.map((library) => providerLabel(library.name, Infinity));
+  // The owner's part is kept as it is while the rest has room: what gives way is the
+  // rest (one shortening mark per part, never a part lost between two marks).
   const fit = (name: string, max: number) =>
-    name.startsWith(owner.displayName) && owner.displayName.length < max
-      ? owner.displayName +
-        providerLabel(name.slice(owner.displayName.length), max - owner.displayName.length)
-      : providerLabel(name, max);
-  const plain = libraries.map((library) => fit(library.name, MAX_LIBRARY_NAME));
+    name.length <= max
+      ? name
+      : name.startsWith(owner) && owner.length + 30 <= max
+        ? owner + providerLabel(name.slice(owner.length), max - owner.length)
+        : providerLabel(name, max);
+  const plain = whole.map((name) => fit(name, MAX_LIBRARY_NAME));
   const groups = new Map<string, number[]>();
   plain.forEach((name, i) => groups.set(nameKey(name), [...(groups.get(nameKey(name)) ?? []), i]));
   const tagged = (name: string, tag: string) =>
     `${fit(name, MAX_LIBRARY_NAME - tag.length - 3)} [${tag}]`;
 
-  const all = resources.map(resourceTags);
+  // An id is a tag only when no other listed id reads the same ("SP-1" and "sp-1"): then
+  // both take their code, whichever is listed or named first.
+  const idKeys = new Map<string, number>();
+  for (const r of resources) idKeys.set(nameKey(r.id), (idKeys.get(nameKey(r.id)) ?? 0) + 1);
+  const all = resources.map((resource) => {
+    const tags = resourceTags(resource);
+    return idKeys.get(nameKey(resource.id))! > 1 ? { ...tags, ids: tags.ids.slice(-1) } : tags;
+  });
   const used = new Set<string>();
-  const out = new Map<string, ConnectionLibrary>();
-  resources.forEach((resource, i) => {
-    const full = libraries[i]!.name;
+  const out = new Map<string, ConnectionLibrary & { full: string }>();
+  const byId = resources
+    .map((_, i) => i)
+    .sort((a, b) => (resources[a]!.id < resources[b]!.id ? -1 : 1));
+  for (const i of byId) {
+    const resource = resources[i]!;
     const free = (name: string) => !taken.has(nameKey(name)) && !used.has(nameKey(name));
     const group = groups.get(nameKey(plain[i]!))!;
     const own = all[i]!;
@@ -680,24 +738,36 @@ function libraryNames(
       hintKey !== null &&
       !group.some((j) => j !== i && all[j]!.hint !== null && nameKey(all[j]!.hint!) === hintKey) &&
       !all.some((other, j) => j !== i && other.ids.some((id) => nameKey(id) === hintKey));
-    const tags = [...(hintWorks ? [own.hint!] : []), ...own.ids];
-    let name = plain[i]!;
-    if (group.length > 1 || !free(name) || TAG_SHAPED.test(name)) {
-      name = tags.map((tag) => tagged(full, tag)).find(free) ?? name;
-    }
-    for (let n = 0; !free(name) || (TAG_SHAPED.test(plain[i]!) && name === plain[i]); n++) {
-      name = tagged(full, sha256Hex(`${connectionId}:${resource.id}:${n}`).slice(0, 8));
-    }
+    const candidates = [
+      ...(hintWorks ? [own.hint!] : []),
+      ...own.ids,
+      ...[0, 1, 2, 3].map((n) => sha256Hex(`${connectionId}:${resource.id}:${n}`).slice(0, 8)),
+    ];
+    // A name that needs no tag: alone under its key, free, and not itself tag-shaped.
+    const needsTag = group.length > 1 || !free(plain[i]!) || tagShaped(plain[i]!);
+    const tag = needsTag
+      ? (candidates.find((candidate) => free(tagged(whole[i]!, candidate))) ?? candidates.at(-1)!)
+      : null;
+    const name = tag === null ? plain[i]! : tagged(whole[i]!, tag);
     used.add(nameKey(name));
-    out.set(resource.id, { ...libraries[i]!, name });
-  });
+    out.set(resource.id, {
+      ...libraries[i]!,
+      name,
+      full: tag === null ? whole[i]! : `${whole[i]!} [${tag}]`,
+    });
+  }
   return out;
 }
 
 export interface ConnectionChoices {
   provider: { id: string; label: string; noun: { one: string; many: string } };
   connection: { id: string; displayName: string };
-  resources: Array<{ id: string; name: string; library: string; added: boolean }>;
+  /**
+   * `library`: the name its library gets (or has). `full`: the same name unshortened,
+   * for the screen and for assistive technology; equal to `library` unless the name is
+   * over the 140-character cap.
+   */
+  resources: Array<{ id: string; name: string; library: string; full: string; added: boolean }>;
 }
 
 /**
@@ -722,6 +792,7 @@ export async function connectionChoices(
       id,
       name,
       library: library.name,
+      full: library.full,
       added,
     })),
   };
@@ -784,7 +855,7 @@ async function choicesOf(ctx: DashboardContext, flowId: string, now: Date) {
       const has = added.get(resource.id);
       return {
         ...resource,
-        library: has === undefined ? library : { ...library, name: has },
+        library: has === undefined ? library : { ...library, name: has, full: has },
         added: has !== undefined,
       };
     }),

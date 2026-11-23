@@ -176,6 +176,7 @@ export async function listLibraries(ctx: DashboardContext) {
   );
   return rows.map(({ connectionStatus, connectionProvider, ...r }) => ({
     ...r,
+    ...forReader(me.isAdmin, r.lastError, connectionStatus),
     activeRun: runs.get(r.id) ?? null,
     /**
      * D25: the state of the connection the library is read through, for owners and admins
@@ -190,12 +191,42 @@ export async function listLibraries(ctx: DashboardContext) {
 
 export type LibraryRow = Awaited<ReturnType<typeof listLibraries>>[number];
 
+/**
+ * What a member reads on a library whose connection stopped (review of PR #58). The
+ * connection's own messages tell the reader to press Reconnect or to connect the account
+ * again, which only owners and admins can do.
+ */
+export const STOPPED_FOR_MEMBERS =
+  "This library stopped syncing: the connection it is read through needs attention. What was indexed stays searchable. Ask an owner or admin of this organization to reconnect it.";
+
+/**
+ * Whether the library's connection lets no sync through (said to everyone: it is why
+ * "Next sync" is "Stopped"), and the error text for this reader: owners and admins get
+ * the connection's message with its action, members get one that sends them to an admin.
+ */
+function forReader(
+  isAdmin: boolean,
+  lastError: string | null,
+  connectionStatus: (typeof schema.connections.status.enumValues)[number] | null,
+): { stopped: boolean; lastError: string | null } {
+  const stopped = connectionStatus !== null && connectionStatus !== "active";
+  return { stopped, lastError: stopped && !isAdmin ? STOPPED_FOR_MEMBERS : lastError };
+}
+
 /** Null when the library does not exist, is in another organization, or is not readable. */
 export async function getLibrary(ctx: DashboardContext, libraryId: string) {
   const me = await requireMember(ctx);
-  const rows = await ctx.db.select(libraryColumns).from(L).where(inOrg(ctx, libraryId)).limit(1);
-  const library = rows[0];
-  if (!library) return null;
+  const C = schema.connections;
+  const rows = await ctx.db
+    .select({ ...libraryColumns, connectionStatus: C.status })
+    .from(L)
+    .leftJoin(C, and(eq(C.id, L.connectionId), eq(C.organizationId, L.organizationId)))
+    .where(inOrg(ctx, libraryId))
+    .limit(1);
+  if (!rows[0]) return null;
+  const { connectionStatus, ...stored } = rows[0];
+  const shown = forReader(me.isAdmin, stored.lastError, connectionStatus);
+  const library = { ...stored, ...shown };
   if (!me.isAdmin) {
     const ids = await readableLibraryIds(ctx.db, {
       type: "user",
@@ -232,7 +263,12 @@ export async function getLibrary(ctx: DashboardContext, libraryId: string) {
   const activeRun = runs.find((r) => r.status === "queued" || r.status === "running");
   return {
     library: { ...library, activeRun: (activeRun?.status as "queued" | "running") ?? null },
-    runs,
+    // A run that failed with the connection's message says the same as the library does.
+    runs: runs.map((run) =>
+      run.error !== null && run.error === stored.lastError
+        ? { ...run, error: shown.lastError }
+        : run,
+    ),
     canManage: me.can("library.manage"),
     /** When "Sync now" is allowed again (H2 cooldown), or null when it is allowed now. */
     nextManualSyncAt: nextManualSyncAt(

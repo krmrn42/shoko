@@ -18,6 +18,8 @@ export interface ConnectionItem {
   configured: boolean;
   /** Its grant belongs to another of Shoko's clients than this server's. */
   otherClient: boolean;
+  /** Shoko can ask the provider to withdraw the authorization (it has a way to). */
+  revocable: boolean;
 }
 
 /** State is words and weight, never colour. */
@@ -29,6 +31,24 @@ const STATUS: Record<ConnectionItem["status"], (label: string) => string> = {
 };
 
 const count = (n: number) => `${n} ${n === 1 ? "library" : "libraries"}`;
+
+/**
+ * What removing does at the provider, said so it is true for every provider (review of PR
+ * #58): Shoko always deletes its tokens; it can only ask the provider to withdraw the
+ * authorization, where the provider has a way to be asked, and the provider may not confirm.
+ */
+function atProvider(connection: Pick<ConnectionItem, "providerLabel" | "revocable">) {
+  const where = `your ${connection.providerLabel} account's settings for connected apps`;
+  return connection.revocable
+    ? {
+        before: `Shoko deletes the tokens it holds for this connection and asks ${connection.providerLabel} to withdraw its authorization.`,
+        after: `Shoko deleted its tokens and asked ${connection.providerLabel} to withdraw the authorization. To be sure it is gone, check ${where}.`,
+      }
+    : {
+        before: `Shoko deletes the tokens it holds for this connection. ${connection.providerLabel} gives Shoko no way to withdraw the authorization there: remove Shoko in ${where}.`,
+        after: `Shoko deleted its tokens. To withdraw the authorization at ${connection.providerLabel}, remove Shoko in ${where}.`,
+      };
+}
 
 /**
  * D25, issue #29: the organization's connections: which account, who connected it and
@@ -174,11 +194,13 @@ function RemoveConnection({
       const affected = result.data.libraries;
       close();
       onRemoved(
-        affected === 0
-          ? `Removed ${name}. Shoko's authorization there is being withdrawn.`
-          : choice === "delete"
-            ? `Removed ${name}. ${count(affected)} ${affected === 1 ? "is" : "are"} being deleted.`
-            : `Removed ${name}. ${count(affected)} stopped syncing and ${affected === 1 ? "stays" : "stay"} searchable.`,
+        `Removed ${name}. ${
+          affected === 0
+            ? ""
+            : choice === "delete"
+              ? `${count(affected)} ${affected === 1 ? "is" : "are"} being deleted. `
+              : `${count(affected)} stopped syncing and ${affected === 1 ? "stays" : "stay"} searchable. `
+        }${atProvider(connection).after}`,
       );
     });
 
@@ -197,7 +219,7 @@ function RemoveConnection({
         onClose={close}
         onConfirm={remove}
         title={`Remove ${name}?`}
-        description={`Shoko withdraws its authorization at ${connection.providerLabel} and deletes the tokens it holds for this connection. ${
+        description={`${atProvider(connection).before} ${
           has
             ? n === 1
               ? "Its library stops syncing, shows why, and stays searchable until you delete it."

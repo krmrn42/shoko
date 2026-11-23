@@ -54,7 +54,7 @@ export async function callbackStep(
     iss: query.get("iss"),
   });
   return finished.repaired
-    ? connectionRepairedTarget(finished.connectionId)
+    ? connectionRepairedTarget(finished.flowId)
     : connectionPickerTarget(finished.flowId);
 }
 

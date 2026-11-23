@@ -96,6 +96,7 @@ export default async function NewLibraryPage({
         libraries: c.libraryNames,
         configured: c.configured,
         otherClient: c.otherClient,
+        revocable: c.revocable,
       }))}
     />
   );

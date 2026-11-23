@@ -19,7 +19,7 @@ import { addLibraryBlocker, planFor } from "@/lib/dashboard/plan";
 import { requireMember } from "@/lib/dashboard/roles";
 import { sourceShortLabel } from "@/lib/dashboard/sources";
 import { first } from "@/lib/oauth";
-import { providersOf } from "@/lib/connections/flow";
+import { providersOf, repairedText } from "@/lib/connections/flow";
 import { repairedConnection } from "@/lib/connections/manage";
 import { FREQUENCY_LABEL, formatBytes, formatRelative } from "@/lib/format";
 import { AutoRefresh } from "../_components/auto-refresh";
@@ -45,9 +45,10 @@ export default async function LibrariesPage({
   ]);
   const canManage = me.can("library.manage");
   // D25, issue #29: an authorization that repaired a connection ends here, where its
-  // libraries are. Only the id comes from the URL; the names come from the database.
-  const reconnectedId = first(params.reconnected);
-  const reconnected = reconnectedId ? await repairedConnection(ctx, reconnectedId) : null;
+  // libraries are. The URL names the flow; the notice shows only when that flow, of this
+  // person and session, did repair a connection, and its names come from the database.
+  const reconnectedFlow = first(params.reconnected);
+  const reconnected = reconnectedFlow ? await repairedConnection(ctx, reconnectedFlow) : null;
   const providers = providersOf(ctx);
   /** The one action that makes a stopped library sync again, for owners and admins. */
   const repair = (l: (typeof libraries)[number]) => {
@@ -101,8 +102,7 @@ export default async function LibrariesPage({
               tone="success"
               title={`Reconnected to ${reconnected.providerLabel}: ${reconnected.displayName}.`}
             >
-              Its {reconnected.libraries === 1 ? "library syncs" : "libraries sync"} again; nothing
-              was re-indexed from scratch.
+              {repairedText(reconnected.libraries)}
               {blocker ? null : (
                 <>
                   {" "}
@@ -201,7 +201,7 @@ export default async function LibrariesPage({
                   <Td className="hidden whitespace-nowrap lg:table-cell">
                     {l.status === "deleting"
                       ? "—"
-                      : l.connection && l.connection.status !== "active"
+                      : l.stopped
                         ? "Stopped"
                         : l.nextSyncAt
                           ? formatRelative(l.nextSyncAt)

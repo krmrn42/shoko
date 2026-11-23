@@ -13,9 +13,9 @@ Four steps. The only part that takes time is the first sync of a large library.
 
 ## 2. Add a library
 
-A library is one connected source. In the dashboard, open **Libraries** and add one.
+A library is one connected source. In the dashboard, open **Libraries** and press **Add library**. The page shows one tile per source, each with a plus: click the tile of yours.
 
-Pick a source and follow its page:
+What happens next depends on the source, so follow its page:
 
 - [GitHub](/docs/sources/github) (through the Shoko GitHub App: install it on GitHub, then tick repositories)
 - [Linear](/docs/sources/linear)

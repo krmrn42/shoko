@@ -101,7 +101,8 @@ export default async function LibraryPage({
       : null;
 
   // The connection stopped (needs reconnecting, removed, suspended): no sync can read.
-  const stopped = connection !== null && connection.status !== "active";
+  // Said to everyone who reads the library; the connection itself only to those who manage.
+  const stopped = library.stopped;
   const stoppedMessage = connection
     ? connectionStoppedMessage(connection.status, connection.providerLabel)
     : null;

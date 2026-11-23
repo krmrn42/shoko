@@ -11,7 +11,7 @@ One library is one repository, on its default branch. The library is named after
 
 Shoko reads GitHub only through its GitHub App, [Shoko on GitHub](https://github.com/apps/stillshoko), public repositories included. You never create, paste or store a token, and there is no way to add a repository by its URL.
 
-1. In Shoko, **Add library**, then **GitHub**. This opens the app on GitHub.
+1. In Shoko, **Add library**, then the **GitHub** tile. This opens the app on GitHub. Once an account is connected, the tile lists it.
 2. On GitHub, choose the account or organization that owns the repositories, choose **Only select repositories** and pick the ones Shoko may read (or all of them), and install. If the app is already installed on that account, GitHub shows its settings instead: add or remove repositories there and save.
 3. GitHub asks you to authorize the app. This lets Shoko see which installations and repositories your own GitHub account can access; Shoko does not keep this authorization.
 4. Back in Shoko, **Add GitHub repositories** lists the repositories, grouped by GitHub account. Tick the ones you want (**Select all**, **Select none**, or one by one) and add them. Each becomes a library. Repositories you already added are marked **Added**.
@@ -20,7 +20,7 @@ If GitHub does not bring you back to Shoko, which happens when the app is alread
 
 You can connect several GitHub accounts and organizations to one Shoko organization: repeat the steps and choose another account on GitHub. In a GitHub organization, installing needs an organization owner; anyone else sends them a request from the same page.
 
-The whole selection is added, or none of it. On the free plan a selection larger than the room left (see [Sync and limits](/docs/sync-and-limits)) is refused with the number that fits.
+The whole selection is added, or none of it. On the free plan a selection larger than the room left (see [Sync and limits](/docs/sync-and-limits)) is refused with the number that fits and how many to untick, for example: "The free plan holds {{freeLibraries}} libraries, and 1 is in use. 2 more fit. You selected 3: untick 1. Nothing was added."
 
 ## Branch, name and access
 

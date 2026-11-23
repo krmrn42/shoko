@@ -48,7 +48,7 @@ export async function addLibraryBlocker(
   }
   const left = FREE_TIER.maxLibraries - usage.libraries;
   if (count > left) {
-    return `The free plan holds ${FREE_TIER.maxLibraries} libraries${where}, and ${usage.libraries} ${usage.libraries === 1 ? "is" : "are"} in use. You selected ${count}; select ${left === 1 ? "1" : `up to ${left}`}. Nothing was added.`;
+    return `The free plan holds ${FREE_TIER.maxLibraries} libraries${where}, and ${usage.libraries} ${usage.libraries === 1 ? "is" : "are"} in use. ${left} more ${left === 1 ? "fits" : "fit"}. You selected ${count}: untick ${count - left}. Nothing was added.`;
   }
   return null;
 }

@@ -5,7 +5,7 @@ import { lockConnection } from "@shoko/db/connections";
 import { audit } from "../dashboard/audit";
 import { NotFoundError, ValidationError, type DashboardContext } from "../dashboard/context";
 import { requireManage, requireMember, requireVerifiedEmail } from "../dashboard/roles";
-import { providersOf } from "./flow";
+import { providersOf, repairedFlow } from "./flow";
 
 /**
  * D25, issue #30: an organization's connections as owners and admins see and remove them.
@@ -47,6 +47,12 @@ function withProvider<T extends { provider: string; clientId: string }>(
      * authorization through this server's client would make the two agree.
      */
     otherClient: Boolean(provider) && clientId !== provider!.client.id,
+    /**
+     * Shoko can ask the provider to withdraw its authorization (the provider has a
+     * revocation endpoint and this server a client for it). Otherwise removing only
+     * deletes Shoko's tokens, and the person withdraws the authorization at the provider.
+     */
+    revocable: Boolean(provider?.revokeUrl),
   };
 }
 
@@ -84,15 +90,15 @@ export async function listSourceConnections(ctx: DashboardContext) {
 }
 
 /**
- * The connection an authorization just repaired, for the notice on Libraries: its names
- * come from the database, the URL gave only the id. Null when it is not a working
- * connection of this organization.
+ * The connection the flow `flowId` repaired, for the notice on Libraries; null unless that
+ * flow, of this person, session and organization, recorded a repair (`repairedFlow`). The
+ * URL gives only the flow's id; the names come from the database.
  */
-export async function repairedConnection(ctx: DashboardContext, connectionId: string) {
+export async function repairedConnection(ctx: DashboardContext, flowId: string) {
   const me = await requireMember(ctx);
-  if (!me.can("library.manage") || !/^[0-9a-f-]{36}$/.test(connectionId)) return null;
-  const connection = await libraryConnection(ctx, connectionId);
-  return connection?.status === "active" ? connection : null;
+  if (!me.can("library.manage")) return null;
+  const connectionId = await repairedFlow(ctx, flowId);
+  return connectionId ? libraryConnection(ctx, connectionId) : null;
 }
 
 export type SourceConnection = Awaited<ReturnType<typeof listSourceConnections>>[number];

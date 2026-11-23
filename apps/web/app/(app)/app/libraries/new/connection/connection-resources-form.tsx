@@ -19,6 +19,8 @@ interface Resource {
   name: string;
   /** The name its library gets. */
   library: string;
+  /** That name unshortened; differs only when it is over the 140-character cap. */
+  full: string;
   added: boolean;
 }
 
@@ -58,7 +60,7 @@ export function ConnectionResourcesForm({
 
   const needle = filter.trim().toLowerCase();
   const shown = resources.filter(
-    (r) => !needle || `${r.library} ${r.name}`.toLowerCase().includes(needle),
+    (r) => !needle || `${r.full} ${r.library} ${r.name}`.toLowerCase().includes(needle),
   );
   const open = shown.filter((r) => !r.added);
   const over = room !== null && selected.size > room;
@@ -149,9 +151,18 @@ export function ConnectionResourcesForm({
                         onChange={(event) => toggle(resource.id, event.target.checked)}
                       />
                     )}
-                    {/* Wrapped, never cut: the end of a long name is what tells two apart. */}
-                    <span className="min-w-0 flex-1 font-mono text-sm break-words">
-                      {resource.library}
+                    {/* The whole name, wrapped, never cut on screen. A name over the cap on
+                        library names is shown in full, with the name its library gets
+                        said beside it, so neither eye nor screen reader meets a cut name
+                        without the whole one. */}
+                    <span className="min-w-0 flex-1 text-sm break-words">
+                      <span className="font-mono">{resource.full}</span>
+                      {resource.full !== resource.library ? (
+                        <span className="mt-1 block text-xs text-muted">
+                          Longer than a library name may be (140 characters). The library is named{" "}
+                          <span className="font-mono">{resource.library}</span>
+                        </span>
+                      ) : null}
                     </span>
                     {resource.added ? (
                       <span className="shrink-0 text-xs font-semibold">Added</span>
