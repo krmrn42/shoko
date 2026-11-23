@@ -340,9 +340,10 @@ describe("a tag a person can understand", () => {
       // The screen gets the whole name too, to show and to say (review of PR #58, J1).
       const rows = (await connectionChoices(ctx, flowId))!.resources;
       expect(rows.map((r) => r.full === r.library)).toEqual([false, false]);
-      expect(rows[0]!.full).toMatch(/^Northwind Trading Company International Holdings\/Platform /);
-      expect(rows[0]!.full).toMatch(/volume A$/);
-      expect(rows[0]!.full.length).toBeGreaterThan(140);
+      expect(rows.map((r) => r.full)).toEqual([
+        `Northwind Trading Company International Holdings/${COMMON}volume A`,
+        `Northwind Trading Company International Holdings/${COMMON}volume B`,
+      ]);
       for (const id of order) {
         const [created] = await createConnectionLibraries(ctx, { flowId, resourceIds: [id] });
         expect(created!.name, order.join()).toBe(names[id]);

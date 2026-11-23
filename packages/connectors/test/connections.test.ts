@@ -941,6 +941,13 @@ describe("text a provider supplies (reviewer L2)", () => {
       { id: "1", name: "One line" },
       { id: "2", name: "2" },
     ]);
+    // A resource's name is kept up to 300 characters, so the picker can show it whole.
+    expect(
+      boundedResources([
+        { id: "1", name: "n".repeat(300) },
+        { id: "2", name: "n".repeat(301) },
+      ]).map((r) => r.name),
+    ).toEqual(["n".repeat(300), `${"n".repeat(150)}…${"n".repeat(149)}`]);
     // What tells two apart is bounded like every other provider text, and left out when
     // nothing is left of it.
     expect(

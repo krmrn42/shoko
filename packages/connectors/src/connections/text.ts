@@ -11,6 +11,12 @@ import type { ConnectionIdentity, ConnectionResource } from "./provider";
 export const MAX_PROVIDER_LABEL = 100;
 /** What tells two resources of one name apart (a parent, a path): it goes into a name's tag. */
 export const MAX_PROVIDER_HINT = 40;
+/**
+ * A resource's name is kept longer than other provider text: it is what the picker shows
+ * in full when the library name made of it is over the cap on library names (review of PR
+ * #58: a person, and a screen reader, get the whole name, never only a cut one).
+ */
+export const MAX_RESOURCE_NAME = 300;
 export const MAX_PROVIDER_ID = 200;
 export const MAX_PROVIDER_METADATA_BYTES = 4000;
 
@@ -233,7 +239,7 @@ export function boundedResources(resources: ConnectionResource[]): ConnectionRes
     const hint = providerLabel(resource.hint, MAX_PROVIDER_HINT);
     out.push({
       id,
-      name: providerLabel(resource.name) || providerLabel(id),
+      name: providerLabel(resource.name, MAX_RESOURCE_NAME) || providerLabel(id),
       ...(hint ? { hint } : {}),
     });
   }
