@@ -6,7 +6,7 @@
  * into "needs reconnecting" with the libraries failed and still searchable, revocation on
  * removal even when the provider does not answer, and the tick's housekeeping.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { finishOrganizationDeletion } from "@shoko/access";
 import { parseConfig } from "@shoko/config";
@@ -29,6 +29,7 @@ import {
 } from "@shoko/connectors";
 import { FakeOAuthProvider } from "@shoko/connectors/testing";
 import { schema, type Database } from "@shoko/db";
+import { lockConnection } from "@shoko/db/connections";
 import { setupTestDatabase } from "@shoko/db/testing";
 import { createWorkerApp } from "../src/app";
 import { createConnections } from "../src/connections";
@@ -663,6 +664,32 @@ describe("syncing through a connection", () => {
     expect(await libraryRow(library.id)).toMatchObject({ status: "ready", lastError: null });
   });
 
+  it("a renewed run whose next slice cannot be queued is left running for the tick to resume", async () => {
+    const w = world();
+    const org = await makeOrg(db);
+    const { row } = await connect(w, org);
+    const library = await connectedLibrary(org, row.id);
+    const deps = engineDeps(db, new FakeSource(), {
+      connectorFor: (type) => createConnector(type, w.http),
+      resolveAccess: w.connections.resolveAccess,
+      accessRefused: w.connections.accessRefused,
+      enqueue: async () => {
+        throw new Error("queue unavailable");
+      },
+      now: w.now,
+    });
+    w.fake.expireAccessTokens();
+    expect(
+      await runSyncSlice(deps, { organizationId: org, libraryId: library.id, trigger: "manual" }),
+    ).toMatchObject({ outcome: "continued", nextSlice: 2 });
+    expect((await db.select().from(schema.syncRuns)).map((r) => r.status)).toEqual(["running"]);
+    expect(await libraryRow(library.id)).toMatchObject({
+      status: "syncing",
+      lastError: null,
+      lockedUntil: null,
+    });
+  });
+
   it("a source that keeps refusing a token the provider vouches for fails the sync after two renewals in a row, as try again later", async () => {
     const w = world();
     const org = await makeOrg(db);
@@ -1277,6 +1304,43 @@ describe("a worker configured with another valid client of the provider", () => 
       "revoked",
     );
     expect(w.fake.accepts(tokens.accessToken)).toBe(false);
+  });
+
+  it("a reconnect through another client while a refresh waits for the lock: the refresh presents nothing", async () => {
+    const w = world();
+    const org = await makeOrg(db);
+    const { row } = await connect(w, org);
+    const library = await connectedLibrary(org, row.id);
+    w.clock.now += 58 * MINUTE; // due: the slice goes for the lock
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let held!: () => void;
+    const holding = new Promise<void>((resolve) => (held = resolve));
+    // Web's callback, as `storeConnection` does it: lock, then the other client's tokens.
+    const callback = db.transaction(async (tx) => {
+      await lockConnection(tx, row.id);
+      held();
+      await gate;
+      await tx.update(C).set({ clientId: OTHER_CLIENT.id }).where(eq(C.id, row.id));
+    });
+    await holding;
+    const calls = w.fake.calls.length;
+    const refresh = w.connections.resolveAccess(library).then(
+      () => "read",
+      (error: ConnectorError) => error.kind,
+    );
+    // Released only once the refresh is waiting for the connection's lock.
+    for (;;) {
+      const { rows } = await db.execute<{ waiting: number }>(
+        sql`SELECT count(*)::int AS waiting FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`,
+      );
+      if (rows[0]!.waiting > 0) break;
+    }
+    release();
+    await callback;
+    expect(await refresh).toBe("unavailable");
+    expect(w.fake.calls.length).toBe(calls);
+    expect(await state(row.id, library.id)).toBe("active/ready");
   });
 
   it("a connection stored before the client was recorded: a refusal is not believed, and the first refresh that works records the client", async () => {
