@@ -183,7 +183,7 @@ erDiagram
     string display_name
     string status "active, needs_reauth, suspended, removed"
     string scopes "exactly the provider's read-only set"
-    string client_id "the OAuth client the grant was issued to; the worker presents it only as that client"
+    string client_id "the OAuth client the grant was issued to, always set; the worker presents it only as that client"
     bytes access_token_ciphertext "AES-256-GCM, AAD = connection id + kind"
     bytes refresh_token_ciphertext "rotated by the worker"
     string token_key_id
@@ -314,7 +314,7 @@ sequenceDiagram
   W->>P: who is this (identity), what can be indexed (with the new token)
   W->>D: under the connection lock: insert, or replace the tokens of the same account (ciphertext bound to the row); reconnect must show the same account; libraries failed by the connection resume
   W->>D: flow result (account, resources; no token), 30 min
-  W-->>U: picker
+  W-->>U: picker (a new connection, or more from one), or Libraries with a notice when the authorization repaired a stopped connection
   Note over W,P: any failure after the exchange: the tokens are revoked at the provider and a fixed message code is shown
   U->>W: tick resources, submit
   W->>D: one transaction: plan limits, each resource is in the result and not added, one library each with connection_id and its provider, under a name no other row or library has

@@ -596,7 +596,7 @@ async function resumeLibraries(ctx: DashboardContext, libraryIds: string[]): Pro
 }
 
 /** Most characters of the account's name in a library name; longer ones are shortened. */
-const MAX_ACCOUNT_IN_NAME = 40;
+const MAX_ACCOUNT_IN_NAME = 28;
 
 /**
  * What a name's tag may say about a resource, best first: the provider's own hint (a
@@ -652,11 +652,18 @@ function libraryNames(
     displayName: providerLabel(identity.displayName, MAX_ACCOUNT_IN_NAME),
   };
   const libraries = resources.map((resource) => provider.library(resource, owner));
-  const plain = libraries.map((library) => providerLabel(library.name, MAX_LIBRARY_NAME));
+  // The owner's part was shortened already and is kept as it is: what still has to give
+  // way is the rest (one shortening mark per part, never a part lost between two marks).
+  const fit = (name: string, max: number) =>
+    name.startsWith(owner.displayName) && owner.displayName.length < max
+      ? owner.displayName +
+        providerLabel(name.slice(owner.displayName.length), max - owner.displayName.length)
+      : providerLabel(name, max);
+  const plain = libraries.map((library) => fit(library.name, MAX_LIBRARY_NAME));
   const groups = new Map<string, number[]>();
   plain.forEach((name, i) => groups.set(nameKey(name), [...(groups.get(nameKey(name)) ?? []), i]));
   const tagged = (name: string, tag: string) =>
-    `${providerLabel(name, MAX_LIBRARY_NAME - tag.length - 3)} [${tag}]`;
+    `${fit(name, MAX_LIBRARY_NAME - tag.length - 3)} [${tag}]`;
 
   const all = resources.map(resourceTags);
   const used = new Set<string>();

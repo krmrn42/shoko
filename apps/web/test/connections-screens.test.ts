@@ -318,8 +318,12 @@ describe("a tag a person can understand", () => {
       const ctx = ctxOf(alice, fake);
       const flowId = await connect(ctx, fake);
       const names = await namesOf(ctx, flowId);
-      expect(names["sp-a"]).toMatch(/volume A$/);
-      expect(names["sp-b"]).toMatch(/volume B$/);
+      // The account's part, then the space's name with one mark where it was shortened:
+      // nothing between the two parts is lost.
+      expect(names["sp-a"]).toBe(
+        "Northwind Trad…onal Holdings/Platform engineering handbook and operating proced…hole company, edition twenty twenty six, volume A",
+      );
+      expect(names["sp-b"]).toBe(names["sp-a"]!.replace(/A$/, "B"));
       for (const id of order) {
         const [created] = await createConnectionLibraries(ctx, { flowId, resourceIds: [id] });
         expect(created!.name, order.join()).toBe(names[id]);
@@ -340,8 +344,7 @@ describe("a tag a person can understand", () => {
     // The connection keeps the account's name as the provider gave it (up to 100).
     expect(connection.displayName.length).toBeGreaterThan(90);
     const names = await namesOf(ctx, flowId);
-    expect(names["sp-eng"]).toMatch(/^Northwind Trading Tr…[a-zA-Z ]+ Holdings\/Engineering$/);
-    expect(names["sp-eng"]!.length).toBeLessThanOrEqual(40 + 1 + "Engineering".length);
+    expect(names["sp-eng"]).toBe("Northwind Trad…ding Holdings/Engineering");
   });
 });
 

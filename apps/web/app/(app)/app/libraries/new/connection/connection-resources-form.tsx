@@ -24,6 +24,7 @@ interface Resource {
 
 const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 const libraries = (n: number) => `${n} ${n === 1 ? "library" : "libraries"}`;
+const more = (n: number) => `${n} more ${n === 1 ? "library" : "libraries"}`;
 
 /**
  * D25, issue #29: the checklist of what a connection can read. A ticked row becomes a
@@ -191,8 +192,8 @@ export function ConnectionResourcesForm({
               {room === null
                 ? null
                 : over
-                  ? `The free plan has room for ${libraries(room)} more: untick ${selected.size - room}. Nothing is added until the selection fits.`
-                  : `The free plan has room for ${libraries(room)} more, synced once a day.`}
+                  ? `The free plan has room for ${more(room)}: untick ${selected.size - room}. Nothing is added until the selection fits.`
+                  : `The free plan has room for ${more(room)}, synced once a day.`}
             </p>
             <SubmitButton
               pending={pending}

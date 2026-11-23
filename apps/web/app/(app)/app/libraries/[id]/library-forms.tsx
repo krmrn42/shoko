@@ -21,7 +21,7 @@ export function RenameForm({ action, name }: { action: FormAction; name: string 
               id="rename"
               label="Name"
               defaultValue={name}
-              maxLength={80}
+              maxLength={140}
               required
               error={fieldErrors.name}
             />

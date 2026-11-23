@@ -69,8 +69,9 @@ const FAKE_ACCOUNTS: FakeAccount[] = [
     ],
   },
   {
-    // Names that collide (issue #52): two spaces with one name, and two long names that
-    // differ only at the end. Every row of its picker must be addable, under its own name.
+    // Names that collide (issues #52, #29): spaces with one name (told apart by their folder,
+    // or only by their ids) and two long names that differ only at the end. Every row of
+    // its picker must be addable, under its own name. Eight spaces, so the picker filters.
     id: "acct-westwind",
     name: "Westwind Trading Company International Holdings",
     login: "dana@westwind.test",
@@ -88,6 +89,8 @@ const FAKE_ACCOUNTS: FakeAccount[] = [
         parent: "Sales",
         documents: [page("tue", "Tuesday", "Planning.")],
       },
+      { id: "sp-handbook", name: "Handbook", documents: [page("hb", "Handbook", "Welcome.")] },
+      { id: "sp-runbooks", name: "Runbooks", documents: [page("rb", "Runbooks", "Restart it.")] },
       // The same name with nothing to tell them apart but their ids.
       { id: "sp-road-1", name: "Roadmap", documents: [page("r1", "Roadmap", "This year.")] },
       {
