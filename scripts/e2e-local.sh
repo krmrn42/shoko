@@ -3,19 +3,22 @@
 # Postgres, the real GitHub connector, the turbopuffer index and (optionally) Voyage.
 #
 #   E2E_PASS=fake              scripts/e2e-local.sh   # offline index: a local fake turbopuffer
-#   E2E_LIVE=1 E2E_PASS=fake   scripts/e2e-local.sh   # mid-sized repo: volume, slices, re-sync
-#   E2E_LIVE=1 E2E_PASS=voyage scripts/e2e-local.sh   # tiny repo: real embeddings
+#   E2E_LIVE=1 E2E_PASS=fake   scripts/e2e-local.sh   # real index: volume, slices, re-sync
+#   E2E_LIVE=1 E2E_PASS=voyage scripts/e2e-local.sh   # real embeddings
 #
+# GitHub is read only through an installation of the Shoko GitHub App (D25). Required:
+#   E2E_GITHUB_INSTALLATION_ID          an installation of the app
+#   E2E_REPO                            owner/name, a repository that installation covers
+#   GITHUB_APP_CLIENT_ID and GITHUB_APP_PRIVATE_KEY_FILE in .env.local (the worker mints the
+#   token; the key is named by path and never copied into the repository)
 # Without E2E_LIVE=1 the index is apps/mcp/scripts/fake-turbopuffer.ts (the in-memory
-# turbopuffer behind the real SDK, on the worker port + 1); only public GitHub is contacted.
+# turbopuffer behind the real SDK, on the worker port + 1); only GitHub is contacted.
 # Live parts are behind explicit flags. Needed in the environment (never in a committed file):
 #   TURBOPUFFER_API_KEY                 with E2E_LIVE=1 (a development account, never production's)
 #   VOYAGE_API_KEY or VOYAGEAI_API_KEY  for E2E_PASS=voyage
-# Optional: GITHUB_APP_CLIENT_ID, GITHUB_APP_PRIVATE_KEY_FILE and GITHUB_APP_OWN_INSTALLATION_ID
-# in .env.local (the worker then reads public repositories with Shoko's own installation;
-# otherwise unauthenticated GitHub allows 60 API calls an hour per IP and one fake pass uses
-# about 15), E2E_REPO / E2E_REF / E2E_REF2, E2E_PARAPHRASES, E2E_LEDGER,
-# E2E_SLICE_SECONDS (fake pass, default 10), VOYAGE_REQUESTS_PER_MINUTE /
+# Optional: E2E_REF / E2E_REF2 (tags or branches: the first sync, and a second one for the
+# incremental step), E2E_GREP, E2E_QUERY, E2E_PARAPHRASES (all must suit the repository),
+# E2E_LEDGER, E2E_SLICE_SECONDS (fake pass, default 10), VOYAGE_REQUESTS_PER_MINUTE /
 # VOYAGE_TOKENS_PER_MINUTE (voyage pass, default 3 / 10000: the free account cap).
 #
 # Everything else (DATABASE_URL, public URLs, secrets) comes from .env.local. The mcp and

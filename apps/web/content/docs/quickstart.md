@@ -15,17 +15,15 @@ Four steps. The only part that takes time is the first sync of a large library.
 
 A library is one connected source. In the dashboard, open **Libraries** and add one.
 
-The fastest way to try Shoko is a public GitHub repository: paste its URL. Nothing needs to be authorized.
+Pick a source and follow its page:
 
-For your own content, pick a source and follow its page:
-
-- [GitHub](/docs/sources/github) (public by URL, private and organization repositories through the Shoko GitHub App)
+- [GitHub](/docs/sources/github) (through the Shoko GitHub App: install it on GitHub, then tick repositories)
 - [Linear](/docs/sources/linear)
 - [Notion](/docs/sources/notion)
 - [Jira](/docs/sources/jira)
 - [Confluence](/docs/sources/confluence)
 
-Under **Who can read it**, **Everyone** is ticked by default: every person in the organization can read the library. Untick it and pick groups to narrow it. Owners and admins can always read every library.
+A new GitHub library can be read by every person in the organization; change that on the library's page. For the other sources, **Everyone** is ticked by default under **Who can read it**: untick it and pick groups to narrow it. Owners and admins can always read every library.
 
 The first sync starts right away, then the library syncs on its schedule (daily on the free plan). You can search it while it is still indexing, but results are incomplete until the first sync finishes. The free plan holds {{freeLibraries}} libraries and {{freeMb}} MB of text.
 

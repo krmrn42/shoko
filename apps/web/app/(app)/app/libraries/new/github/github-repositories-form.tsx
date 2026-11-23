@@ -74,7 +74,7 @@ export function GithubRepositoriesForm({
   return (
     <ActionForm
       action={createGithubLibrariesAction}
-      className="space-y-10"
+      className="max-w-3xl space-y-10"
       label="Add GitHub repositories"
     >
       {({ fieldErrors, pending }) => (
@@ -91,6 +91,7 @@ export function GithubRepositoriesForm({
             <a href="/api/github/install" className="text-fg underline">
               Add an account or change its repositories on GitHub
             </a>
+            .
           </p>
           {fieldErrors.repositories ? (
             <p role="alert" className="border-2 border-line px-4 py-3 text-sm font-semibold">
@@ -185,7 +186,7 @@ function InstallationChecklist({
   const headingId = `installation-${installation.id}`;
 
   return (
-    <fieldset aria-labelledby={headingId} className="max-w-3xl">
+    <fieldset aria-labelledby={headingId}>
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-3">
         <div>
           <h2 id={headingId} className="text-lg font-semibold">
@@ -248,16 +249,16 @@ function InstallationChecklist({
                   .join(", ")}
               </span>
               {r.added === "deleting" ? (
-                <span className="w-24 shrink-0 text-right text-xs">Being deleted</span>
+                <span className="w-14 shrink-0 sm:w-24 text-right text-xs">Being deleted</span>
               ) : r.added ? (
                 <Link
                   href={`/app/libraries/${r.added}`}
-                  className="w-24 shrink-0 text-right text-xs underline"
+                  className="w-14 shrink-0 sm:w-24 text-right text-xs underline"
                 >
                   Added
                 </Link>
               ) : (
-                <span className="w-24 shrink-0" aria-hidden="true" />
+                <span className="w-14 shrink-0 sm:w-24" aria-hidden="true" />
               )}
             </label>
           </li>

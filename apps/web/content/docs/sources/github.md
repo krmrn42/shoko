@@ -1,28 +1,32 @@
 ---
 title: GitHub
-description: Index a public repository by URL, or any repository through the Shoko GitHub App.
+description: Index GitHub repositories through the Shoko GitHub App. No token, read-only.
 ---
 
 # GitHub
 
-One library is one repository, on a branch you choose (the default branch if you leave it empty).
+One library is one repository, on its default branch. The library is named after the repository, `owner/name`.
 
-## Public repository
+## Connect through the Shoko GitHub App
 
-Paste the repository as `owner/name` or a github.com URL. There is nothing to authorize.
+Shoko reads GitHub only through its GitHub App, [Shoko on GitHub](https://github.com/apps/stillshoko), public repositories included. You never create, paste or store a token, and there is no way to add a repository by its URL.
 
-Every sync first checks that the repository is still public. If it was made private, the sync stops, adds nothing, and the library says so. What was indexed while it was public stays searchable until you delete the library; to keep syncing the repository, add it through the Shoko GitHub App.
-
-## Private and organization repositories: the Shoko GitHub App
-
-Shoko reads other repositories through its GitHub App, [Shoko on GitHub](https://github.com/apps/stillshoko). You never create, paste or store a token.
-
-1. In Shoko, **Add library**, choose **GitHub through the Shoko app**, then **Install the Shoko GitHub App**.
-2. On GitHub, choose the account or organization that owns the repository, choose **Only select repositories** and pick the repositories Shoko may read (or all of them), and install.
+1. In Shoko, **Add library**, then **GitHub**. This opens the app on GitHub.
+2. On GitHub, choose the account or organization that owns the repositories, choose **Only select repositories** and pick the ones Shoko may read (or all of them), and install. If the app is already installed on that account, GitHub shows its settings instead: add or remove repositories there and save.
 3. GitHub asks you to authorize the app. This lets Shoko see which installations and repositories your own GitHub account can access; Shoko does not keep this authorization.
-4. Back in Shoko, pick the repository and, if you like, a branch, and add the library.
+4. Back in Shoko, **Add GitHub repositories** lists the repositories, grouped by GitHub account. Tick the ones you want (**Select all**, **Select none**, or one by one) and add them. Each becomes a library. Repositories you already added are marked **Added**.
 
-If the app is already installed on the account, use **Choose from installed** instead. To add a repository the installation does not include yet, add it on GitHub first (**Settings**, **Applications**, **Installed GitHub Apps**, **Configure**). In an organization, installing needs an organization owner; anyone else sends them a request from the same page.
+If GitHub does not bring you back to Shoko, which happens when the app is already installed on the account and you changed nothing, return to **Add library** in Shoko and use **continue to your repositories**.
+
+You can connect several GitHub accounts and organizations to one Shoko organization: repeat the steps and choose another account on GitHub. In a GitHub organization, installing needs an organization owner; anyone else sends them a request from the same page.
+
+The whole selection is added, or none of it. On the free plan a selection larger than the room left (see [Sync and limits](/docs/sync-and-limits)) is refused with the number that fits.
+
+## Branch, name and access
+
+- **Branch.** Always the repository's default branch. Shoko reads which branch that is at least once a day, so if you change the default branch on GitHub, the library follows within a day.
+- **Name.** `owner/name`, as on GitHub. You can rename the library on its page.
+- **Who can read it.** A new library can be read by everyone in your Shoko organization. Change that on the library's page, under access. See [Teams and access](/docs/teams-and-access).
 
 What the app may do:
 
@@ -60,4 +64,4 @@ Each sync first asks GitHub whether the branch has a new commit. If not, nothing
 
 ## Permissions
 
-Anyone you grant this library to can search all of it. See [Teams and access](/docs/teams-and-access).
+Anyone you grant this library to can search all of it. Shoko does not mirror GitHub's own repository permissions. See [Teams and access](/docs/teams-and-access).

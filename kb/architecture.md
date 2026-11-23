@@ -56,7 +56,7 @@ C4Container
   Rel(web, tasks, "Enqueues 'sync now'")
   Rel(tasks, worker, "Pushes sync slices", "HTTPS + OIDC")
   Rel(worker, sources, "Reads content")
-  Rel(web, sources, "GitHub: user authorization, lists what the person can see (D24)")
+  Rel(web, sources, "Authorization flows: GitHub user authorization today (D24), provider OAuth next (D25)")
   Rel(worker, embed, "Embeds chunks")
   Rel(worker, tpuf, "Writes chunks")
   Rel(mcp, embed, "Embeds queries")
@@ -116,7 +116,7 @@ erDiagram
   ORGANIZATION ||--o| SUBSCRIPTION : has
   ORGANIZATION ||--o| ORGANIZATION_STATE : "creator, deletion"
   ORGANIZATION ||--o{ MCP_TOOL_DAY : "activation counter"
-  ORGANIZATION ||--o{ GITHUB_INSTALLATION : "linked after proof (D24)"
+  ORGANIZATION ||--o{ GITHUB_INSTALLATION : "linked after proof (D24); one GitHub connection each (D25)"
   GITHUB_INSTALLATION ||--o{ LIBRARY : "github libraries read through"
   USER ||--o{ GITHUB_LINK_FLOW : "authorizes the app"
   GROUP_MEMBER {
@@ -124,8 +124,8 @@ erDiagram
     string principal_id
   }
   LIBRARY {
-    string source_type
-    json   source_config
+    string source_type "github, linear, notion, jira, confluence"
+    json   source_config "GitHub: installationId, repositoryId, repo; no branch (default branch)"
     bytes  credential_ciphertext "never for GitHub"
     bigint github_installation_id "FK with organization_id"
     bigint github_repository_id
@@ -162,6 +162,45 @@ erDiagram
     string content_hash
     bigint bytes
     timestamp source_updated_at
+  }
+```
+
+A GitHub library exists only with an installation (D25): there is no public-by-URL source. A `github` row without `github_installation_id` is one added before D25 (migration 0014 converted `github_public` rows); it stays searchable and never syncs.
+
+### Connections (planned, D25, issues #29 and #30)
+
+Not built yet. Every connector moves from a key pasted per library to a connection per external account, many per provider per organization. GitHub's `GITHUB_INSTALLATION` is the first connection and moves into this table in issue #31; `GITHUB_LINK_FLOW` becomes `CONNECTION_FLOW`; `LIBRARY.credential_ciphertext` is dropped after the last connector moves.
+
+```mermaid
+erDiagram
+  ORGANIZATION ||--o{ CONNECTION : "many per provider"
+  CONNECTION ||--o{ LIBRARY : "is read through"
+  USER ||--o{ CONNECTION_FLOW : starts
+  CONNECTION_FLOW }o--o| CONNECTION : "reconnects"
+  CONNECTION {
+    string provider "github, atlassian, notion, linear"
+    string external_account_id "unique with organization and provider"
+    string display_name
+    string status "active, needs_reauth, suspended, removed"
+    string scopes "read-only, fixed per provider"
+    bytes access_token_ciphertext "AES-256-GCM, AAD = connection id; null for GitHub"
+    bytes refresh_token_ciphertext "rotated by the worker; null for GitHub"
+    string token_key_id
+    timestamp access_expires_at
+    timestamp refresh_expires_at
+    json provider_metadata "Atlassian sites and cloud ids, workspace name; no secret"
+    string connected_by_user_id
+    timestamp verified_at
+  }
+  CONNECTION_FLOW {
+    string provider
+    string state_hash "sha256, single use, 10 min"
+    string code_verifier "PKCE where the provider supports it"
+    string session_id
+    json result "what the authorization showed, 30 min"
+  }
+  LIBRARY {
+    string connection_id "FK with organization_id"
   }
 ```
 
@@ -224,7 +263,7 @@ sequenceDiagram
   end
 ```
 
-Connecting a GitHub repository through the Shoko GitHub App (D24). The user token proves what the person can see and is then revoked; the installation token is minted by the worker for one repository at the start of every slice. Nothing is linked on the strength of the setup URL's `installation_id`.
+Connecting GitHub repositories through the Shoko GitHub App (D24, D25), the only way GitHub is read. The user token proves what the person can see and is then revoked; the installation token is minted by the worker for one repository at the start of every slice. Nothing is linked on the strength of the setup URL's `installation_id`. When the app is already installed on the chosen account and the person changes nothing, GitHub does not redirect; "continue to your repositories" in Shoko then calls `/api/github/authorize`, which enters the same flow at the authorization step.
 
 ```mermaid
 sequenceDiagram
@@ -234,10 +273,10 @@ sequenceDiagram
   participant D as Postgres
   participant T as Cloud Tasks
   participant K as worker
-  U->>W: Add library, "Install the Shoko GitHub App"
+  U->>W: Add library, GitHub tile (GET /api/github/install)
   W-->>U: redirect github.com/apps/stillshoko/installations/new
-  U->>G: install on an account, select repositories
-  G-->>U: redirect setup URL ?installation_id=…&setup_action=install
+  U->>G: install on a new account, or change the repositories of an installed one
+  G-->>U: redirect setup URL ?installation_id=…&setup_action=install or update
   U->>W: GET /api/github/setup (session; installation_id = hint only)
   W->>D: flow row: sha256(state), PKCE verifier, user, org, session, 10 min
   W-->>U: redirect github.com/login/oauth/authorize (client_id, state, S256 challenge)
@@ -250,16 +289,16 @@ sequenceDiagram
   W->>G: GET /user/installations, GET /user/installations/{id}/repositories (user token)
   W->>G: DELETE /applications/{client_id}/token (revoke)
   W->>D: flow result: installations and repositories the person can see, 30 min
-  W-->>U: repository picker
-  U->>W: choose installation, repository, branch
-  W->>D: check choice is in the result; link installation to org; insert library (installation id, repository id)
-  W->>T: enqueue initial sync
+  W-->>U: repository checklist, one group per GitHub account
+  U->>W: tick repositories, submit
+  W->>D: one transaction: plan limits for the whole selection, every choice is in the result and not yet added, link installations to org, insert one library per repository (name owner/repo, no branch, grant Everyone)
+  W->>T: enqueue an initial sync per library
   T->>K: POST /sync (OIDC)
   K->>D: library, link row for (org, installation)
   K->>G: GET /app/installations/{id} (app JWT): exists, this app, not suspended
   K->>G: POST /app/installations/{id}/access_tokens {repository_ids:[repo], permissions: contents+metadata read}
   G-->>K: token for one repository, 1 hour
-  K->>G: list and fetch the repository (installation token)
+  K->>G: read the default branch, list and fetch the repository (installation token)
   K->>D: manifest, status; on refusal: library error, link removed_at / suspended_at
   G-->>W: webhooks: installation deleted / suspend / unsuspend, installation_repositories removed (signed)
   W->>D: flag or reschedule the installation's libraries (idempotent)
