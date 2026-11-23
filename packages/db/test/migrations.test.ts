@@ -163,6 +163,7 @@ describe("migration chain", () => {
       "0012_billing_credit_reset",
       "0013_github_app",
       "0014_connectors_github_only",
+      "0015_connections",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -284,6 +285,8 @@ describe("migration chain", () => {
         "notion",
         "jira",
         "confluence",
+        // 0015: the reference source of the generic connection flow (never in production data).
+        "fake",
       ]);
       const { rows: keys } = await after.query(
         `SELECT id, to_char(expires_at, 'YYYY-MM-DD HH24:MI:SS') AS expires FROM jwkss ORDER BY id`,
@@ -304,6 +307,96 @@ describe("migration chain", () => {
       expect(again[0]!.n).toBe(journal().entries.length);
     } finally {
       await after.end();
+    }
+  });
+
+  it("0015 adds connections beside existing libraries: they keep their tokens and installations, and the tenant rules hold", async () => {
+    const name = dbName("mig_step14");
+    await recreate(name);
+    await migrateTo(urlFor(fresh), migrationsFolder);
+    const through0014 = folderThrough("0014_connectors_github_only");
+    tmpDirs.push(through0014);
+    await migrateTo(urlFor(name), through0014);
+    const c = new pg.Client({ connectionString: urlFor(name) });
+    await c.connect();
+    try {
+      // What production holds today: a GitHub App library and one with a pasted key.
+      await c.query(
+        `INSERT INTO organizations (id, name, slug, created_at) VALUES
+           ('o-a', 'A', 'a', now()), ('o-b', 'B', 'b', now())`,
+      );
+      await c.query(
+        `INSERT INTO github_installations (id, organization_id, installation_id, account_login, account_type, linked_by_github_login)
+         VALUES ('gi-1', 'o-a', 77, 'acme', 'Organization', 'alice')`,
+      );
+      await c.query(
+        `INSERT INTO libraries (id, organization_id, name, source_type, embedding_provider, embedding_model, github_installation_id, github_repository_id, credential_ciphertext, credential_key_id)
+         VALUES ('l-gh', 'o-a', 'acme/handbook', 'github', 'fake', 'fake', 77, 501, NULL, NULL),
+                ('l-key', 'o-a', 'Linear', 'linear', 'fake', 'fake', NULL, NULL, '\\x0102', 'k1')`,
+      );
+      await migrateTo(urlFor(name), migrationsFolder);
+      expect(await schemaOf(urlFor(name))).toEqual(await schemaOf(urlFor(fresh)));
+
+      const { rows } = await c.query(
+        `SELECT id, source_type, connection_id, github_installation_id, credential_key_id
+           FROM libraries ORDER BY id`,
+      );
+      expect(rows).toEqual([
+        {
+          id: "l-gh",
+          source_type: "github",
+          connection_id: null,
+          github_installation_id: "77",
+          credential_key_id: null,
+        },
+        {
+          id: "l-key",
+          source_type: "linear",
+          connection_id: null,
+          github_installation_id: null,
+          credential_key_id: "k1",
+        },
+      ]);
+
+      // The new rules, in the migrated database.
+      await c.query(
+        `INSERT INTO connections (id, organization_id, provider, external_account_id, display_name)
+         VALUES ('c-a', 'o-a', 'fake', 'acct', 'Acct'), ('c-b', 'o-b', 'fake', 'acct', 'Acct')`,
+      );
+      const library = (id: string, org: string, connection: string, extra = "NULL, NULL") =>
+        c.query(
+          `INSERT INTO libraries (id, organization_id, name, source_type, embedding_provider, embedding_model, connection_id, credential_ciphertext, credential_key_id)
+           VALUES ($1, $2, $1, 'fake', 'fake', 'fake', $3, ${extra})`,
+          [id, org, connection],
+        );
+      await library("l-ok", "o-a", "c-a");
+      await expect(library("l-cross", "o-a", "c-b")).rejects.toThrow(/libraries_connection_fk/);
+      await expect(library("l-both", "o-a", "c-a", "'\\x01', 'k1'")).rejects.toThrow(
+        /libraries_connection_ck/,
+      );
+      await expect(
+        c.query(
+          `INSERT INTO connections (id, organization_id, provider, external_account_id, display_name)
+           VALUES ('c-dup', 'o-a', 'fake', 'acct', 'Again')`,
+        ),
+      ).rejects.toThrow(/connections_org_provider_account_uq/);
+      await expect(
+        c.query(`UPDATE connections SET access_token_ciphertext = '\\x01' WHERE id = 'c-a'`),
+      ).rejects.toThrow(/connections_token_key_id_ck/);
+      await expect(
+        c.query(`UPDATE connections SET token_key_id = 'k1' WHERE id = 'c-a'`),
+      ).rejects.toThrow(/connections_token_key_id_ck/);
+      // A connection cannot be deleted from under its libraries.
+      await expect(c.query(`DELETE FROM connections WHERE id = 'c-a'`)).rejects.toThrow(
+        /libraries_connection_fk/,
+      );
+      // Deleting the organization takes libraries, connections and flows together.
+      await c.query(`DELETE FROM organizations WHERE id = 'o-a'`);
+      const left = await c.query(`SELECT id FROM connections`);
+      expect(left.rows).toEqual([{ id: "c-b" }]);
+    } finally {
+      await c.end();
+      await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
     }
   });
 

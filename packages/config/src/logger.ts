@@ -1,4 +1,4 @@
-import { redactText, sanitizeValue } from "./log-sanitizer";
+import { redactText, sanitizeField } from "./log-sanitizer";
 
 /**
  * Structured JSON logs, one object per line, in the shape Cloud Logging understands
@@ -51,7 +51,7 @@ export function createLogger(
     };
     for (const [key, value] of Object.entries(entry)) {
       if (key === "severity" || key === "time" || key === "service" || key === "message") continue;
-      if (redact) entry[key] = sanitizeValue(value);
+      if (redact) entry[key] = sanitizeField(key, value);
       else if (value instanceof Error) entry[key] = fullError(value);
     }
     write(JSON.stringify(entry));

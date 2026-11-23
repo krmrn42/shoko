@@ -454,6 +454,19 @@ describe("@shoko/jobs", () => {
     expect(JSON.parse(requests.at(-1)!.init.body as string).task.httpRequest.url).toBe(
       "https://worker.example.run.app/internal/delete-library",
     );
+
+    // D25: a removed connection's revocation, one task per connection per 5 minutes.
+    status = 200;
+    await jobs.enqueueConnectionRevocation({ organizationId: "o", connectionId: "c-1" });
+    const revocation = JSON.parse(requests.at(-1)!.init.body as string).task;
+    expect(revocation.name).toMatch(/\/tasks\/revoke-c-1-0$/);
+    expect(revocation.httpRequest.url).toBe(
+      "https://worker.example.run.app/internal/revoke-connection",
+    );
+    expect(JSON.parse(Buffer.from(revocation.httpRequest.body, "base64").toString())).toEqual({
+      organizationId: "o",
+      connectionId: "c-1",
+    });
   });
 
   it("names tasks so double clicks and repeated continuations dedupe", () => {

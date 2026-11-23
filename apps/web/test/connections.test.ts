@@ -23,9 +23,16 @@ import { schema } from "@shoko/db";
 import {
   cancelConnection,
   completeConnection,
+  CONNECTION_MESSAGES,
+  connectionCallbackUrl,
   connectionChoices,
+  connectionErrorMessage,
+  connectionErrorTarget,
+  connectionPickerTarget,
   createConnectionLibraries,
+  refreshExpiry,
   startConnection,
+  startedFromShoko,
 } from "../lib/connections/flow";
 import {
   libraryConnection,
@@ -33,6 +40,7 @@ import {
   removeConnection,
 } from "../lib/connections/manage";
 import type { DashboardContext } from "../lib/dashboard/context";
+import { deleteOrganization } from "../lib/dashboard/organization";
 import { VERIFY_EMAIL_FIRST } from "../lib/dashboard/roles";
 import { setupDashboardTest } from "./helpers";
 
@@ -823,5 +831,90 @@ describe("removing a connection", () => {
     expect(rows[0]).toMatchObject({ id: connection.id, status: "active", removedAt: null });
     const libraries = await h.db.select().from(schema.libraries);
     expect(libraries.map((l) => l.lastError)).toEqual([null, null]);
+  });
+});
+
+describe("what the routes rely on", () => {
+  it("redirect targets are fixed paths with a message code, and only known codes become text", () => {
+    expect(connectionErrorTarget("denied")).toBe("/app/libraries/new?connection_error=denied");
+    expect(connectionPickerTarget("f-1")).toBe("/app/libraries/new/connection?flow=f-1");
+    expect(connectionErrorMessage("denied")).toBe(CONNECTION_MESSAGES.denied);
+    // Nothing from the URL is ever shown: an unknown code, a prototype key, HTML.
+    for (const code of [undefined, "", "nope", "constructor", "__proto__", "<b>x</b>"]) {
+      expect(connectionErrorMessage(code)).toBeNull();
+    }
+  });
+
+  it("the redirect URI is the canonical host and a fixed path per provider", async () => {
+    const alice = await person("Alice");
+    expect(connectionCallbackUrl(ctxOf(alice, provider()), "fake")).toBe(CALLBACK);
+  });
+
+  it("a start that another site triggered is refused; one from Shoko, typed, or from an old browser is not", () => {
+    const from = (site?: string) =>
+      startedFromShoko(new Headers(site ? { "sec-fetch-site": site } : {}));
+    expect(from("same-origin")).toBe(true);
+    expect(from("none")).toBe(true);
+    expect(from()).toBe(true);
+    expect(from("cross-site")).toBe(false);
+    // A sibling host (another *.stillshoko.com or *.run.app service) is not Shoko's web app.
+    expect(from("same-site")).toBe(false);
+  });
+
+  it("a refresh token's deadline comes from the provider's answer, else its descriptor, else is unknown", () => {
+    const now = new Date("2026-11-22T00:00:00Z");
+    const day = 86_400_000;
+    expect(refreshExpiry({ refreshTokenTtlMs: 30 * day }, { refreshToken: null, refreshExpiresInMs: null }, now)).toBeNull();
+    expect(
+      refreshExpiry({ refreshTokenTtlMs: 30 * day }, { refreshToken: "r", refreshExpiresInMs: null }, now),
+    ).toEqual(new Date(now.getTime() + 30 * day));
+    expect(
+      refreshExpiry({ refreshTokenTtlMs: 30 * day }, { refreshToken: "r", refreshExpiresInMs: 90 * day }, now),
+    ).toEqual(new Date(now.getTime() + 90 * day));
+    expect(refreshExpiry({ refreshTokenTtlMs: null }, { refreshToken: "r", refreshExpiresInMs: null }, now)).toBeNull();
+  });
+
+  it("without an encryption key nothing can be connected", async () => {
+    const alice = await person("Alice");
+    const fake = provider();
+    const ctx = { ...ctxOf(alice, fake), config: { ...config, tokenEncryption: null } };
+    await expect(startConnection(ctx, "fake")).rejects.toMatchObject({ code: "not_configured" });
+    await expect(
+      completeConnection(ctx, "fake", { code: "c", state: "s" }),
+    ).rejects.toMatchObject({ code: "not_configured" });
+    expect(fake.calls).toEqual([]);
+  });
+});
+
+describe("deleting the organization", () => {
+  it("removes its connections at once and asks the worker to revoke them", async () => {
+    const alice = await person("Alice");
+    const fake = provider();
+    const ctx = ctxOf(alice, fake);
+    await connect(ctx, fake);
+    await connect(ctx, fake, { accountId: "acct-beta" });
+    await start(ctx);
+    const before = await connectionsOf(alice.organizationId);
+    const [org] = await h.db
+      .select({ name: schema.organizations.name })
+      .from(schema.organizations)
+      .where(eq(schema.organizations.id, alice.organizationId));
+    await deleteOrganization(ctx, org!.name);
+    // The tokens are still held, so the organization row waits for the worker.
+    const after = await connectionsOf(alice.organizationId);
+    expect(after.map((c) => c.status)).toEqual(["removed", "removed"]);
+    expect(after.every((c) => c.removedAt !== null)).toBe(true);
+    expect(await h.db.select().from(schema.connectionFlows)).toEqual([]);
+    expect(
+      h.jobs.enqueueConnectionRevocation.mock.calls.map(
+        (c) => (c as unknown as [{ connectionId: string }])[0].connectionId,
+      ).sort(),
+    ).toEqual(before.map((c) => c.id).sort());
+    expect(
+      await h.db
+        .select()
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, alice.organizationId)),
+    ).toHaveLength(1);
   });
 });

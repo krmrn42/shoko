@@ -96,3 +96,65 @@ describe("development logs (redact off)", () => {
     expect(text()).toContain("s3cret-param");
   });
 });
+
+describe("source credentials (D25, issue #30)", () => {
+  const TOKENS = [
+    "fko_" + "a".repeat(43),
+    "fkr_" + "b".repeat(43),
+    "fkc_" + "c".repeat(32),
+    "ghs_" + "D".repeat(36),
+    "ghu_" + "E".repeat(36),
+    "ntn_" + "F".repeat(40),
+    "lin_oauth_" + "0".repeat(40),
+    "shk_" + "G".repeat(40),
+    "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhdGxhc3NpYW4ifQ.c2lnbmF0dXJlLXNpZ25hdHVyZQ",
+    "opaque-refresh-token-without-a-prefix",
+    "the-client-secret-value",
+  ];
+
+  it("redacts tokens by shape, by OAuth parameter name and in Authorization values", () => {
+    const [access, refresh, code, ghs, ghu, ntn, lin, shk, jwt, opaque, secret] = TOKENS;
+    const text = [
+      `provider said: {"error":"invalid_grant","refresh_token":"${opaque}","access_token": "${access}"}`,
+      `POST body grant_type=refresh_token&refresh_token=${opaque}&client_secret=${secret}`,
+      `callback ?code=${code}&state=abcDEF123456 failed`,
+      `sent Authorization: Bearer ${jwt} and authorization: Basic c2hva286c2VjcmV0`,
+      `seen ${refresh} ${ghs} ${ghu} ${ntn} ${lin} ${shk}`,
+    ].join("\n");
+    const out = redactText(text);
+    for (const token of TOKENS) expect(out).not.toContain(token);
+    expect(out).not.toContain("abcDEF123456");
+    expect(out).not.toContain("c2hva286c2VjcmV0");
+    // What says which request failed survives.
+    expect(out).toContain("invalid_grant");
+    expect(out).toContain("grant_type=refresh_token");
+    expect(out).toContain("Bearer [redacted]");
+  });
+
+  it("replaces a string under a secret's field name, at any depth, and keeps the rest", () => {
+    const { logger, text } = capture(true);
+    const [access, , , , , , , , , opaque, secret] = TOKENS;
+    logger.error("refresh failed", {
+      connectionId: "c-1",
+      refreshToken: opaque,
+      nested: { client_secret: secret, authorization: `Bearer ${access}`, attempts: 2 },
+      tokensPerMinute: 10_000,
+      hasCredential: true,
+      error: new Error(`token endpoint echoed refresh_token=${opaque}`),
+    });
+    const entry = JSON.parse(text()) as Record<string, unknown>;
+    for (const token of TOKENS) expect(text()).not.toContain(token);
+    expect(entry).toMatchObject({
+      connectionId: "c-1",
+      refreshToken: "[redacted]",
+      nested: { client_secret: "[redacted]", authorization: "[redacted]", attempts: 2 },
+      tokensPerMinute: 10_000,
+      hasCredential: true,
+    });
+  });
+
+  it("leaves ordinary text alone", () => {
+    const plain = "sync of library 42 finished: 3 documents, status ready, code path ok";
+    expect(redactText(plain)).toBe(plain);
+  });
+});

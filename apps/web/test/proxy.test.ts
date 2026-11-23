@@ -74,6 +74,28 @@ describe("proxy", () => {
     expect(forwarded(res, CLIENT_IP_HEADER)).toBe("203.0.113.7");
   });
 
+  it("never passes a URL that carries a credential on as a referrer (R5, D24, D25)", () => {
+    const policy = (path: string) =>
+      proxy(
+        new NextRequest(`https://stillshoko.com${path}`, { headers: { host: "stillshoko.com" } }),
+      ).headers.get("referrer-policy");
+    // An authorization code and state arrive in the query of a provider's redirect.
+    expect(policy("/api/connections/fake/callback?code=fkc_x&state=y")).toBe("no-referrer");
+    expect(policy("/api/connections/linear/callback?error=access_denied")).toBe("no-referrer");
+    expect(policy("/api/github/callback?code=x&state=y")).toBe("no-referrer");
+    expect(policy("/reset-password?token=abc")).toBe("no-referrer");
+    expect(policy("/accept-invitation/inv_1")).toBe("no-referrer");
+    // Everything else keeps the default, the start route and look-alike paths included.
+    for (const path of [
+      "/api/connections/fake/start",
+      "/api/connections/fake/callback/extra",
+      "/api/connections/callback",
+      "/app/libraries/new",
+    ]) {
+      expect(policy(path), path).toBe("strict-origin-when-cross-origin");
+    }
+  });
+
   it("does not redirect run.app or localhost hosts", () => {
     vi.stubEnv("WEB_PUBLIC_URL", "https://web-671821410117.us-central1.run.app");
     resetConfigForTests();
