@@ -2,13 +2,25 @@
  * End-to-end proof of the integrated system against live local servers. Run it through
  * `scripts/e2e-local.sh`, which starts web, mcp and worker with the right environment:
  *
- *   E2E_LIVE=1 E2E_PASS=fake   scripts/e2e-local.sh   # mid-sized repo, volume, slices, re-sync
- *   E2E_LIVE=1 E2E_PASS=voyage scripts/e2e-local.sh   # tiny repo, real Voyage embeddings
+ *   E2E_LIVE=1 E2E_PASS=fake   scripts/e2e-local.sh   # volume, slices, re-sync
+ *   E2E_LIVE=1 E2E_PASS=voyage scripts/e2e-local.sh   # real Voyage embeddings
  *
  * Path exercised: sign-up on web -> dashboard operations (apps/web/lib/dashboard, the same
- * code the server actions call, with the real connector validation and the real @shoko/jobs)
- * -> worker over HTTP -> real GitHub connector -> real turbopuffer index -> MCP over HTTP
- * with an OAuth token (scripted flow) and an agent API key -> re-sync -> deletion.
+ * code the server actions call, with the real @shoko/jobs) -> worker over HTTP -> the Shoko
+ * GitHub App (installation check, token minted per slice) -> real GitHub connector -> real
+ * turbopuffer index -> MCP over HTTP with an OAuth token (scripted flow) and an agent API
+ * key -> re-sync -> deletion.
+ *
+ * GitHub is read only through an installation of the Shoko GitHub App (D25), so the run
+ * needs one: E2E_GITHUB_INSTALLATION_ID and E2E_REPO (owner/name, covered by it), and the
+ * app's GITHUB_APP_CLIENT_ID and GITHUB_APP_PRIVATE_KEY_FILE in .env.local (a development
+ * app, or the key by path; never the key in a file of the repository). The one step not
+ * exercised is the person's authorization in a browser on github.com, which a script
+ * cannot do: the installation is linked to the test organization directly, then the
+ * library goes through the same insert, plan checks and queueing as the checklist
+ * (apps/web/test/github-link.test.ts covers the authorization against recorded HTTP).
+ * E2E_GREP, E2E_QUERY, E2E_REF / E2E_REF2 (tags, for the re-sync step) and
+ * E2E_PARAPHRASES must suit that repository.
  *
  * Every library id this script creates is appended to E2E_LEDGER before anything is
  * indexed, and every namespace in the ledger is deleted at the end, also on failure.
@@ -19,14 +31,14 @@ import { createHash, randomBytes } from "node:crypto";
 import { eq, desc } from "drizzle-orm";
 import { createAuth } from "@shoko/auth";
 import { getConfig } from "@shoko/config";
-import { createConnector, type SourceType } from "@shoko/connectors";
+import { GithubAppClient } from "@shoko/connectors";
 import { closeDb, getDb, schema } from "@shoko/db";
 import { createJobs } from "@shoko/jobs";
 import { createTurbopufferClient, isNotFound, namespaceForLibrary } from "@shoko/search";
 import type { DashboardContext } from "../../web/lib/dashboard/context";
 import { createAgent, createApiKey } from "../../web/lib/dashboard/agents";
 import { createGroup } from "../../web/lib/dashboard/groups";
-import { createLibrary, deleteLibrary, syncNow } from "../../web/lib/dashboard/libraries";
+import { deleteLibrary, insertLibraries, syncNow } from "../../web/lib/dashboard/libraries";
 import { inviteMember } from "../../web/lib/dashboard/members";
 import { callTool, CookieJar, runOAuthFlow, type Http } from "../test/flow";
 
@@ -37,17 +49,30 @@ const WEB = config.web.publicUrl;
 const MCP = config.mcp.publicUrl;
 const PASS = (process.env.E2E_PASS ?? "fake") as "fake" | "voyage";
 const LEDGER = process.env.E2E_LEDGER ?? "/tmp/shoko-e2e-ledger.txt";
-const DEFAULTS = {
-  fake: { repo: "axios/axios", ref: "v1.6.0", ref2: "v1.7.0" },
-  voyage: { repo: "sindresorhus/escape-string-regexp", ref: "main", ref2: "" },
-}[PASS];
-const REPO = process.env.E2E_REPO ?? DEFAULTS.repo;
-const REF = process.env.E2E_REF ?? DEFAULTS.ref;
-const REF2 = process.env.E2E_REF2 ?? DEFAULTS.ref2;
-const GREP = process.env.E2E_GREP ?? (PASS === "voyage" ? "escapeStringRegexp" : "function");
-const QUERY =
-  process.env.E2E_QUERY ??
-  (PASS === "voyage" ? "escape special characters" : "interceptors for requests");
+const REPO = process.env.E2E_REPO ?? "";
+const INSTALLATION_ID = Number(process.env.E2E_GITHUB_INSTALLATION_ID ?? "");
+/** Empty: the default branch. A tag or branch pins the first sync (and E2E_REF2 the re-sync). */
+const REF = process.env.E2E_REF ?? "";
+const REF2 = process.env.E2E_REF2 ?? "";
+const GREP = process.env.E2E_GREP ?? "[A-Za-z]{3}";
+const QUERY = process.env.E2E_QUERY ?? "readme";
+if (!REPO || !Number.isSafeInteger(INSTALLATION_ID) || INSTALLATION_ID <= 0) {
+  throw new Error(
+    "E2E_REPO (owner/name) and E2E_GITHUB_INSTALLATION_ID are required: GitHub is read only through an installation of the Shoko GitHub App (D25)",
+  );
+}
+if (!config.githubApp.app) {
+  throw new Error(
+    "GITHUB_APP_CLIENT_ID and GITHUB_APP_PRIVATE_KEY_FILE are required in .env.local",
+  );
+}
+const githubApp = new GithubAppClient({
+  credentials: {
+    clientId: config.githubApp.app.clientId,
+    appId: config.githubApp.app.appId,
+    privateKey: config.githubApp.app.privateKey,
+  },
+});
 /** Under Voyage's free cap (3 requests/minute) each query embedding takes a slot. */
 const QUERY_GAP_MS = PASS === "voyage" ? Number(process.env.E2E_QUERY_GAP_MS ?? 21_000) : 0;
 
@@ -217,13 +242,6 @@ function dashboardFor(userId: string, organizationId: string, cookie: string): D
     headers: new Headers({ cookie, origin: WEB }),
     actor: { userId, organizationId },
     jobs: { enqueueSync: jobs.enqueueSync, enqueueLibraryDeletion: jobs.enqueueLibraryDeletion },
-    // Same as apps/web/lib/dashboard/server.ts.
-    validateSource: async (type: SourceType, source) => {
-      await createConnector(type).validate({
-        ...source,
-        signal: AbortSignal.timeout(20_000),
-      });
-    },
   };
 }
 
@@ -281,13 +299,25 @@ async function namespaceExists(libraryId: string) {
 }
 
 /**
- * GitHub REST calls left for this IP, unauthenticated (web checks public repositories
- * without a token, D24; the worker uses Shoko's own installation when configured, else
- * the same unauthenticated allowance); rate_limit is free.
+ * The installation's account and the repository's id, read as the app (an installation
+ * token narrowed to metadata, used once here and discarded).
  */
-async function githubRemaining() {
-  const res = await fetch("https://api.github.com/rate_limit");
-  return ((await res.json()) as { rate: { remaining: number } }).rate.remaining;
+async function installationRepository() {
+  const installation = await githubApp.installation(INSTALLATION_ID);
+  check(installation?.account, `installation ${INSTALLATION_ID} not found for this app`);
+  const listing = await githubApp.installationToken(INSTALLATION_ID, {
+    permissions: { metadata: "read" },
+  });
+  const res = await fetch(`https://api.github.com/repos/${REPO}`, {
+    headers: {
+      authorization: `Bearer ${listing.token}`,
+      accept: "application/vnd.github+json",
+      "user-agent": "Shoko e2e",
+    },
+  });
+  check(res.ok, `the installation does not cover ${REPO} (${res.status})`);
+  const repository = (await res.json()) as { id: number; full_name: string };
+  return { account: installation.account, repository };
 }
 
 // ---------------------------------------------------------------------------
@@ -323,17 +353,44 @@ try {
     (r) => `group ${r.group.id}, agent ${r.agent.id}, key shk_…`,
   );
 
-  const ghBefore = await githubRemaining();
   const lib = await step(
-    `Dashboard: add github_public ${REPO}@${REF} (connector validate, enqueue initial sync)`,
+    `Dashboard: add ${REPO}${REF ? `@${REF}` : ""} through installation ${INSTALLATION_ID} (plan checks, enqueue initial sync)`,
     async () => {
-      const r = await createLibrary(asOwner, {
-        sourceType: "github_public",
-        values: { repo: REPO, ref: REF },
-        name: `e2e-${PASS}-${randomBytes(3).toString("hex")}`,
+      const { account, repository } = await installationRepository();
+      // What createGithubLibraries does once the person's authorization has shown the
+      // installation and repository (the browser step this script cannot take).
+      await db
+        .insert(schema.githubInstallations)
+        .values({
+          organizationId: owner.organizationId,
+          installationId: INSTALLATION_ID,
+          accountLogin: account.login,
+          accountType: account.type,
+          linkedByUserId: owner.userId,
+          linkedByGithubLogin: "e2e",
+        })
+        .onConflictDoNothing();
+      const [r] = await insertLibraries(asOwner, {
+        plan: "free",
+        frequency: "daily",
         groupIds: [group.id],
         everyone: false,
+        libraries: [
+          {
+            name: `e2e-${PASS}-${randomBytes(3).toString("hex")}`,
+            sourceType: "github",
+            sourceConfig: {
+              installationId: INSTALLATION_ID,
+              repositoryId: repository.id,
+              repo: repository.full_name,
+              ...(REF ? { ref: REF } : {}),
+            },
+            credential: null,
+            github: { installationId: INSTALLATION_ID, repositoryId: repository.id },
+          },
+        ],
       });
+      check(r, "no library was created");
       appendFileSync(LEDGER, `${r.id}\n`);
       created.push(r.id);
       check(r.queued, "initial sync was not queued");
@@ -344,19 +401,12 @@ try {
   );
 
   const first = await step(
-    "Initial sync via @shoko/jobs -> worker -> GitHub -> turbopuffer",
+    "Initial sync via @shoko/jobs -> worker -> GitHub App token -> GitHub -> turbopuffer",
     () => waitForSync(lib.id, null),
     runSummary,
   );
   check(first.run.status === "succeeded" && first.library.status === "ready", runSummary(first));
   check(first.library.embeddingProvider === PASS, "library stamped with the provider used");
-  const ghAfterFirst = await githubRemaining();
-  rows.push({
-    step: "GitHub API calls for validate + initial sync",
-    result: String(ghBefore - ghAfterFirst),
-    ms: 0,
-  });
-
   const library = (await libraryRow(lib.id))!;
   const tools = async (bearer: string, who: string) => {
     const call = async (name: string, args: Record<string, unknown>) => {
@@ -435,10 +485,7 @@ try {
       (t) => t.split("\n")[1]!,
     );
     if (PASS === "voyage") {
-      const cases = (
-        process.env.E2E_PARAPHRASES ??
-        "automated testing on every commit across several runtime versions=>.github/workflows/main.yml;how do I privately disclose an exploit I discovered=>.github/security.md;what legal terms govern reuse of this project=>license"
-      )
+      const cases = (process.env.E2E_PARAPHRASES ?? "")
         .split(";")
         .filter(Boolean)
         .map((c) => c.split("=>") as [string, string]);
@@ -508,7 +555,6 @@ try {
     },
   );
 
-  const ghBeforeResync = await githubRemaining();
   const resync = await step(
     "Re-sync with no change (dashboard Sync now)",
     async () => {
@@ -526,12 +572,6 @@ try {
       resync.run.bytesIngested === 0,
     `re-sync changed something: ${runSummary(resync)}`,
   );
-  rows.push({
-    step: "GitHub API calls for the no-change re-sync (listing only, no blob/tarball)",
-    result: String(ghBeforeResync - (await githubRemaining())),
-    ms: 0,
-  });
-
   await step("Sync now again at once -> refused by the cooldown (H2)", async () => {
     const error = await syncNow(asOwner, lib.id).then(
       () => null,
@@ -573,7 +613,6 @@ try {
           glob: "lib/env/data.js",
         });
         check(!result.isError, text(result));
-        if (REPO === "axios/axios") check(text(result).includes(REF2.slice(1)), text(result));
         return text(result);
       },
       (t) => t.split("\n").slice(0, 2).join(" | "),

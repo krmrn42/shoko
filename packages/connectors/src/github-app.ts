@@ -14,8 +14,8 @@ import { HttpClient, readJson, unexpectedStatus, type HttpDeps } from "./http";
  *   (`repository_ids`) and to `contents: read` plus `metadata: read`, and expires after an
  *   hour (GitHub's fixed lifetime). It is minted at the start of every sync slice, never
  *   stored, and nothing falls back to another credential when minting fails.
- * - Shoko's own installation (on the `stillshoko` organization) gives tokens that read
- *   public repositories for the rate limit only; see `createPublicTokenSource`.
+ * - There is no installation of Shoko's own and no anonymous reading (D25): a repository
+ *   is read only through an installation its owner made, public or not.
  *
  * Checked against docs.github.com on 2026-11-22 (kb/research/connectors.md, "Verified for
  * the GitHub App").
@@ -326,93 +326,4 @@ export async function libraryAccess(
     throw notCovered;
   }
   return { token: token.token, repo: covered.fullName, installation };
-}
-
-export interface PublicTokenStatus {
-  /** Why the last attempt gave no token (null when it gave one, or none was tried). */
-  reason: string | null;
-}
-
-export interface PublicTokenSource {
-  /**
-   * A token of Shoko's own installation for reading public repositories, or null (read
-   * unauthenticated). Never throws.
-   */
-  token(): Promise<string | null>;
-  readonly status: PublicTokenStatus;
-}
-
-/**
- * Shoko's own installation (D24, requirement: never a way into a private repository). A
- * token is handed out only when the installation exists, is this app's, is not suspended,
- * has "Only select repositories", and every repository it covers is public. The token is
- * narrowed to `contents: read` and `metadata: read`. Public libraries additionally check the
- * repository's visibility before every listing (security review I-9), so a token reading a
- * repository made private later stops at once. Cached until 10 minutes before it expires;
- * the installation is re-checked with every new token. Anything wrong: null and a reason,
- * and public repositories are read unauthenticated (the behaviour before the app).
- */
-export function createPublicTokenSource(
-  app: GithubAppClient | null,
-  ownInstallationId: number | null,
-  options: { now?: () => number; onRefused?: (reason: string) => void } = {},
-): PublicTokenSource {
-  const now = options.now ?? Date.now;
-  const status: PublicTokenStatus = { reason: null };
-  let cached: { token: string; until: number } | null = null;
-  let retryAfter = 0;
-
-  const refuse = (reason: string) => {
-    status.reason = reason;
-    cached = null;
-    retryAfter = now() + 5 * 60_000;
-    options.onRefused?.(reason);
-    return null;
-  };
-
-  return {
-    status,
-    async token() {
-      if (!app || !ownInstallationId) {
-        status.reason = app
-          ? "GITHUB_APP_OWN_INSTALLATION_ID is not set"
-          : "GitHub App not configured";
-        return null;
-      }
-      if (cached && cached.until > now()) return cached.token;
-      if (retryAfter > now()) return null;
-      try {
-        const installation = await app.installation(ownInstallationId);
-        if (!installation) return refuse("Shoko's own installation does not exist");
-        if (app.appId !== null && installation.appId !== null && installation.appId !== app.appId)
-          return refuse("Shoko's own installation belongs to another app");
-        if (installation.suspendedAt) return refuse("Shoko's own installation is suspended");
-        if (installation.repositorySelection !== "selected")
-          return refuse(
-            "Shoko's own installation has access to all repositories; it must have only selected public ones",
-          );
-        const minted = await app.installationToken(ownInstallationId, {
-          permissions: { ...READ_PERMISSIONS },
-        });
-        const nonPublic = (minted.repositories ?? []).filter(
-          (r) => r.private || (r.visibility !== null && r.visibility !== "public"),
-        );
-        if (minted.repositories === null || nonPublic.length > 0)
-          return refuse(
-            `Shoko's own installation covers ${nonPublic.length || "unlisted"} non-public repositories; select only public ones`,
-          );
-        if (!isReadOnlyScope(minted.permissions))
-          return refuse("Shoko's own installation token is not read-only");
-        status.reason = null;
-        cached = { token: minted.token, until: minted.expiresAt.getTime() - 10 * 60_000 };
-        return minted.token;
-      } catch (error) {
-        return refuse(
-          error instanceof Error
-            ? `could not mint a token: ${error.message}`
-            : "could not mint a token",
-        );
-      }
-    },
-  };
 }

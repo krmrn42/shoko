@@ -1,17 +1,18 @@
 import { and, eq } from "drizzle-orm";
 import type { Config } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
-import {
-  ConnectorError,
-  createPublicTokenSource,
-  GithubAppClient,
-  libraryAccess,
-  type HttpDeps,
-  type PublicTokenSource,
-} from "@shoko/connectors";
+import { ConnectorError, GithubAppClient, libraryAccess, type HttpDeps } from "@shoko/connectors";
 import { schema, type Database } from "@shoko/db";
 
 type Library = typeof schema.libraries.$inferSelect;
+
+/**
+ * The error of a GitHub library that has no installation: one added by public URL or with
+ * a pasted token before the Shoko GitHub App became the only way (D25). Migration 0014
+ * writes the same text on those rows.
+ */
+export const LEGACY_GITHUB_LIBRARY =
+  "This library was added before GitHub repositories went through the Shoko GitHub App, so Shoko no longer syncs it. What was indexed stays searchable. To sync it again, delete this library and add the repository from Add library, GitHub.";
 
 /** What a slice reads a library with: the credential and the settings its connector sees. */
 export interface LibraryAccessResult {
@@ -20,17 +21,15 @@ export interface LibraryAccessResult {
 }
 
 /**
- * Credentials of GitHub libraries (D24), resolved at the start of every sync slice:
- *
- * - `github`: the installation must be linked to the library's organization
- *   (`github_installations`), exist on GitHub, belong to this app, not be suspended, and
- *   still cover the repository; then a token for that one repository, `contents: read` and
- *   `metadata: read`, lives for this slice only. Uninstalled, suspended or removed: the
- *   slice fails with a message the dashboard shows, the link row records it, and nothing
- *   falls back to any other credential.
- * - `github_public`: a token of Shoko's own installation when it passes its checks
- *   (public repositories only), else none (unauthenticated). The connector checks the
- *   repository is public before reading anything.
+ * Credentials of GitHub libraries (D24, D25), resolved at the start of every sync slice:
+ * the installation must be linked to the library's organization (`github_installations`),
+ * exist on GitHub, belong to this app, not be suspended, and still cover the repository;
+ * then a token for that one repository, `contents: read` and `metadata: read`, lives for
+ * this slice only. Uninstalled, suspended or removed: the slice fails with a message the
+ * dashboard shows, the link row records it, and nothing falls back to any other
+ * credential. There is no other way to read GitHub: a library without an installation
+ * (added by public URL or with a pasted token before D25, migration 0014) fails with a
+ * message to add the repository through the app.
  *
  * Returns null for every other source (the engine decrypts its stored token).
  */
@@ -38,7 +37,6 @@ export function createGithubAccess(deps: {
   db: Database;
   logger: Logger;
   app: GithubAppClient | null;
-  publicTokens: PublicTokenSource;
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
@@ -46,19 +44,14 @@ export function createGithubAccess(deps: {
   const G = schema.githubInstallations;
 
   return async function resolveAccess(library: Library): Promise<LibraryAccessResult | null> {
-    if (library.sourceType === "github_public") {
-      return { credential: await deps.publicTokens.token(), config: library.sourceConfig };
-    }
     if (library.sourceType !== "github") return null;
 
     const installationId = library.githubInstallationId;
     const repositoryId = library.githubRepositoryId;
     if (installationId === null || repositoryId === null) {
-      throw new ConnectorError(
-        "config",
-        "This library was added with a personal access token, which Shoko no longer uses. Delete it and add the repository through the Shoko GitHub App.",
-        { detail: "github library without installation" },
-      );
+      throw new ConnectorError("config", LEGACY_GITHUB_LIBRARY, {
+        detail: "github library without installation",
+      });
     }
     if (!deps.app) {
       throw new ConnectorError(
@@ -119,32 +112,18 @@ export function createGithubAccess(deps: {
   };
 }
 
-/** The worker's GitHub App client and public-token source from configuration. */
-export function githubAppFromConfig(
-  config: Config,
-  logger: Logger,
-  http: HttpDeps = {},
-): { app: GithubAppClient | null; publicTokens: PublicTokenSource } {
+/** The worker's GitHub App client from configuration; null when the app is not configured. */
+export function githubAppFromConfig(config: Config, http: HttpDeps = {}): GithubAppClient | null {
   const settings = config.githubApp.app;
-  const app = settings
-    ? new GithubAppClient({
-        ...http,
-        credentials: {
-          clientId: settings.clientId,
-          appId: settings.appId,
-          get privateKey() {
-            return settings.privateKey;
-          },
-        },
-      })
-    : null;
-  const publicTokens = createPublicTokenSource(app, settings?.ownInstallationId ?? null, {
-    // Requirement: report it. Public repositories are then read unauthenticated.
-    onRefused: (reason) =>
-      logger.warn("not using Shoko's own GitHub installation for public repositories", {
-        alert: "github-own-installation",
-        reason,
-      }),
+  if (!settings) return null;
+  return new GithubAppClient({
+    ...http,
+    credentials: {
+      clientId: settings.clientId,
+      appId: settings.appId,
+      get privateKey() {
+        return settings.privateKey;
+      },
+    },
   });
-  return { app, publicTokens };
 }

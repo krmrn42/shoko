@@ -21,7 +21,7 @@ Results name documents as `library:path`, with `:line` or `:start-end` after the
 
 A library you may not read, or one that does not exist, returns the tool error `Library not found or not accessible`. Shoko does not reveal which.
 
-The examples below are real output from a small illustrative library: `handbook`, a public GitHub repository, and `eng`, a Linear workspace. Names and content are invented.
+The examples below are real output from a small illustrative library: `handbook`, a GitHub repository, and `eng`, a Linear workspace. Names and content are invented.
 
 ## list_libraries
 
@@ -43,7 +43,7 @@ Takes no arguments. Call it first.
     {
       "id": "0b6f2c1e-5d4a-4b8e-9f21-7c3a1d9e4f10",
       "name": "handbook",
-      "source": "github_public",
+      "source": "github",
       "status": "ready",
       "sync_frequency": "daily",
       "documents": 5,
@@ -54,7 +54,7 @@ Takes no arguments. Call it first.
 }
 ```
 
-- `source` is `github_public`, `github`, `linear`, `notion`, `jira` or `confluence`.
+- `source` is `github`, `linear`, `notion`, `jira` or `confluence`.
 - `status` is `pending` (never synced), `syncing`, `ready`, `limit_reached` (the plan's storage limit left some new or changed documents out; everything else is indexed, searchable and kept in sync) or `error` (the last sync failed; what was indexed before stays searchable).
 - `last_synced_at` is when the last sync finished, or `null` before the first one. It tells you how fresh the index is.
 

@@ -58,10 +58,14 @@ function inOrg(ctx: DashboardContext, libraryId: string) {
   return and(eq(L.id, libraryId), eq(L.organizationId, ctx.actor.organizationId));
 }
 
+/** Room for GitHub's longest `owner/repo` (39 + 1 + 100), the name of a GitHub library (D25). */
+const MAX_LIBRARY_NAME = 140;
+
 function validateLibraryName(raw: unknown): string {
   const name = String(raw ?? "").trim();
   if (!name) throw new ValidationError({ name: "Enter a name." });
-  if (name.length > 80) throw new ValidationError({ name: "Use 80 characters or fewer." });
+  if (name.length > MAX_LIBRARY_NAME)
+    throw new ValidationError({ name: `Use ${MAX_LIBRARY_NAME} characters or fewer.` });
   return name;
 }
 
@@ -307,9 +311,9 @@ export async function createLibrary(ctx: DashboardContext, input: CreateLibraryI
   await requireManage(ctx, "library.manage");
   await requireVerifiedEmail(ctx);
   if (sourceDefinition(input.sourceType)?.connect === "github_app") {
-    // D24: only through the app's install / choose flow (createGithubLibrary).
+    // D24, D25: only through the Shoko GitHub App (createGithubLibraries).
     throw new ValidationError({
-      sourceType: "Use Install the Shoko GitHub App or Choose from installed.",
+      sourceType: "GitHub repositories are added through the Shoko GitHub App.",
     });
   }
   const parsed = parseSourceForm(input.sourceType, input.values, input.credential);
@@ -322,17 +326,22 @@ export async function createLibrary(ctx: DashboardContext, input: CreateLibraryI
     );
   }
 
-  // A wrong token or an unreachable repository is refused here, with the source's message,
+  // A wrong token or an unreachable source is refused here, with the source's message,
   // instead of surfacing later as a failed sync.
   await checkSource(ctx, parsed.type, parsed.sourceConfig, parsed.credential);
 
-  return insertLibrary(ctx, {
-    name,
-    sourceType: parsed.type,
-    sourceConfig: parsed.sourceConfig,
-    credential: parsed.credential,
+  const [created] = await insertLibraries(ctx, {
     ...settings,
+    libraries: [
+      {
+        name,
+        sourceType: parsed.type,
+        sourceConfig: parsed.sourceConfig,
+        credential: parsed.credential,
+      },
+    ],
   });
+  return created!;
 }
 
 /** Sync frequency (allowed by the plan) and groups (of this organization) from the form. */
@@ -356,29 +365,45 @@ export interface NewLibrary {
   sourceType: SourceType;
   sourceConfig: Record<string, unknown>;
   credential: string | null;
+  /** D24: the installation and repository of a `github` library. */
+  github?: { installationId: number; repositoryId: number };
+}
+
+export interface NewLibraries {
   plan: PlanName;
   frequency: SyncFrequency;
   groupIds: string[];
   everyone: boolean;
+  libraries: NewLibrary[];
   /**
-   * D24: the installation (already linked to this organization in the same transaction, by
-   * `link`) and repository of a `github` library.
+   * Runs in the transaction, under the plan lock and after the plan checks, before any
+   * library is inserted: D24 links the installations there, and refuses repositories
+   * that were added meanwhile. Throwing rolls everything back.
    */
-  github?: {
-    installationId: number;
-    repositoryId: number;
-    link: (tx: Tx) => Promise<void>;
-  };
+  prepare?: (tx: Tx) => Promise<void>;
 }
 
-/** Insert a checked library under the plan's limits, grant it, audit it, queue its sync. */
-export async function insertLibrary(ctx: DashboardContext, input: NewLibrary) {
+/**
+ * Insert checked libraries under the plan's limits, grant them, audit them, queue their
+ * first syncs. All or nothing (D25): one transaction, so a selection that does not fit the
+ * plan, or one name that is taken, adds no library at all.
+ */
+export async function insertLibraries(ctx: DashboardContext, input: NewLibraries) {
   const orgId = ctx.actor.organizationId;
-  const { name, plan, frequency, groupIds } = input;
-  const libraryId = crypto.randomUUID();
-  const encrypted = input.credential
-    ? encryptCredential(input.credential, libraryId, ctx.config.tokenEncryption!)
-    : null;
+  const { plan, frequency, groupIds } = input;
+  const count = input.libraries.length;
+  if (count === 0) return [];
+  const rows = input.libraries.map((library) => {
+    const id = crypto.randomUUID();
+    return {
+      id,
+      library,
+      encrypted: library.credential
+        ? encryptCredential(library.credential, id, ctx.config.tokenEncryption!)
+        : null,
+    };
+  });
+  const names = input.libraries.map((l) => l.name);
 
   try {
     await ctx.db.transaction(async (tx) => {
@@ -386,7 +411,7 @@ export async function insertLibrary(ctx: DashboardContext, input: NewLibrary) {
       // same person's organizations, cannot both pass the free limit.
       const lockKey = await freePoolKey(tx, orgId);
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`library-create:${lockKey}`}))`);
-      const blocker = await addLibraryBlocker(tx, orgId);
+      const blocker = await addLibraryBlocker(tx, orgId, count);
       if (blocker) throw new ActionError(blocker);
       if (plan === "free") {
         // N3: at most 10 new libraries per person per UTC day on the free plan. Counted in
@@ -400,78 +425,108 @@ export async function insertLibrary(ctx: DashboardContext, input: NewLibrary) {
           orgId,
           freeIdentityKey(ctx.config.tokenEncryption?.key),
         );
-        const { allowed } = await consumeCounter(tx, {
+        const counter = await consumeCounter(tx, {
           key: `library-creates:${day}:${owner.key}`,
           windowMs: 26 * 60 * 60_000,
           max: FREE_LIBRARY_CREATIONS_PER_DAY,
+          amount: count,
           now,
         });
-        if (!allowed) {
+        if (!counter.allowed) {
+          const left = Math.max(0, FREE_LIBRARY_CREATIONS_PER_DAY - counter.count);
           throw new ActionError(
-            `The free plan adds up to ${FREE_LIBRARY_CREATIONS_PER_DAY} libraries a day, and you have added that many today (deleted ones count too). Try again after 00:00 UTC.`,
+            left === 0
+              ? `The free plan adds up to ${FREE_LIBRARY_CREATIONS_PER_DAY} libraries a day, and you have added that many today (deleted ones count too). Try again after 00:00 UTC.`
+              : `The free plan adds up to ${FREE_LIBRARY_CREATIONS_PER_DAY} libraries a day (deleted ones count too), and ${left} ${left === 1 ? "is" : "are"} left today. You selected ${count}. Nothing was added.`,
           );
         }
       }
 
-      await input.github?.link(tx);
-      await tx.insert(L).values({
-        id: libraryId,
-        organizationId: orgId,
-        name,
-        sourceType: input.sourceType,
-        sourceConfig: input.sourceConfig,
-        credentialCiphertext: encrypted?.ciphertext ?? null,
-        credentialKeyId: encrypted?.keyId ?? null,
-        githubInstallationId: input.github?.installationId ?? null,
-        githubRepositoryId: input.github?.repositoryId ?? null,
-        syncFrequency: frequency,
-        status: "pending",
-        embeddingProvider: ctx.config.embedding.provider,
-        embeddingModel: ctx.config.embedding.model,
-        embeddingDimensions: ctx.config.embedding.dimensions,
-        createdByUserId: ctx.actor.userId,
-      });
+      await input.prepare?.(tx);
+      // The name is what agents see and must be unique in the organization. Checked here
+      // so the message can name the library; the unique constraint stays the backstop.
+      const taken = await tx
+        .select({ name: L.name })
+        .from(L)
+        .where(and(eq(L.organizationId, orgId), inArray(L.name, names)));
+      if (taken.length > 0) throw new NameTakenError(taken.map((t) => t.name));
 
       const grants = [...groupIds];
       if (input.everyone) grants.push(await ensureEveryoneGroup(tx, orgId, ctx.actor.userId));
       const unique = [...new Set(grants)];
-      if (unique.length > 0) {
-        await tx.insert(schema.libraryGrants).values(
-          unique.map((groupId) => ({
-            organizationId: orgId,
-            groupId,
-            libraryId,
-            grantedByUserId: ctx.actor.userId,
-          })),
+
+      for (const { id, library, encrypted } of rows) {
+        await tx.insert(L).values({
+          id,
+          organizationId: orgId,
+          name: library.name,
+          sourceType: library.sourceType,
+          sourceConfig: library.sourceConfig,
+          credentialCiphertext: encrypted?.ciphertext ?? null,
+          credentialKeyId: encrypted?.keyId ?? null,
+          githubInstallationId: library.github?.installationId ?? null,
+          githubRepositoryId: library.github?.repositoryId ?? null,
+          syncFrequency: frequency,
+          status: "pending",
+          embeddingProvider: ctx.config.embedding.provider,
+          embeddingModel: ctx.config.embedding.model,
+          embeddingDimensions: ctx.config.embedding.dimensions,
+          createdByUserId: ctx.actor.userId,
+        });
+        if (unique.length > 0) {
+          await tx.insert(schema.libraryGrants).values(
+            unique.map((groupId) => ({
+              organizationId: orgId,
+              groupId,
+              libraryId: id,
+              grantedByUserId: ctx.actor.userId,
+            })),
+          );
+        }
+        await audit(
+          tx,
+          ctx.actor,
+          "library.create",
+          { type: "library", id },
+          {
+            name: library.name,
+            sourceType: library.sourceType,
+            syncFrequency: frequency,
+            groupIds: unique,
+            ...(library.github
+              ? {
+                  githubInstallationId: library.github.installationId,
+                  githubRepositoryId: library.github.repositoryId,
+                }
+              : {}),
+          },
         );
       }
-      await audit(
-        tx,
-        ctx.actor,
-        "library.create",
-        { type: "library", id: libraryId },
-        {
-          name,
-          sourceType: input.sourceType,
-          syncFrequency: frequency,
-          groupIds: unique,
-          ...(input.github
-            ? {
-                githubInstallationId: input.github.installationId,
-                githubRepositoryId: input.github.repositoryId,
-              }
-            : {}),
-        },
-      );
     });
   } catch (error) {
+    if (error instanceof NameTakenError) {
+      throw count === 1
+        ? new ValidationError({ name: "A library with that name exists." })
+        : new ActionError(
+            `${error.names.length === 1 ? "A library" : "Libraries"} named ${error.names.join(", ")} already exist${error.names.length === 1 ? "s" : ""}. Rename or delete ${error.names.length === 1 ? "it" : "them"}, or leave ${error.names.length === 1 ? "that repository" : "those repositories"} out. Nothing was added.`,
+          );
+    }
     if (isUniqueViolation(error))
       throw new ValidationError({ name: "A library with that name exists." });
     throw error;
   }
 
-  const queued = await queueSync(ctx, libraryId, "initial");
-  return { id: libraryId, queued };
+  const created = [];
+  for (const { id, library } of rows) {
+    created.push({ id, name: library.name, queued: await queueSync(ctx, id, "initial") });
+  }
+  return created;
+}
+
+class NameTakenError extends Error {
+  constructor(readonly names: string[]) {
+    super("library name taken");
+  }
 }
 
 /**
@@ -490,10 +545,6 @@ async function checkSource(
     await ctx.validateSource(type, { config, credential });
   } catch (error) {
     if (error instanceof ConnectorError) {
-      // Unauthenticated GitHub allows 60 requests an hour per address. Over it, the library
-      // is created unchecked: the worker checks the repository is public before reading
-      // anything, at every sync (D24, I-9), and fails the library if it is not.
-      if (type === "github_public" && error.kind === "rate_limited") return;
       if ((error.kind === "auth" || error.kind === "forbidden") && credential !== null) {
         throw new ValidationError({ credential: error.message });
       }
@@ -674,7 +725,7 @@ export async function replaceCredential(ctx: DashboardContext, libraryId: string
   const library = await loadForWrite(ctx, libraryId);
   if (library.status === "deleting") throw new ActionError("This library is being deleted.");
   if (!sourceDefinition(library.sourceType)?.credential) {
-    // Public GitHub, and GitHub through the Shoko app (D24): no token to replace.
+    // GitHub goes through the Shoko app (D24): no token to replace.
     throw new ActionError("This source does not use a token.");
   }
   const token = String(raw ?? "").trim();

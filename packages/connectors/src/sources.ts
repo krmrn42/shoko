@@ -1,6 +1,7 @@
 /**
- * What each source needs from the person connecting it (D4). The dashboard renders its
- * "add library" form from this; each connector reads the same keys from
+ * What each source needs from the person connecting it (D4, D25). The dashboard renders
+ * its connector gallery and, for the sources that still take a pasted token, their form
+ * from this; each connector reads the same keys from
  * `libraries.source_config` and the decrypted credential. Phase 3: owned jointly — the
  * connector agent may refine help text, but keys and types are a contract with the dashboard.
  */
@@ -26,35 +27,20 @@ export interface SourceDefinition {
   /** Null when the source needs no secret. Stored encrypted (D15), never in source_config. */
   credential: { label: string; help: string; placeholder?: string } | null;
   /**
-   * D24: the source is connected through the Shoko GitHub App (install or choose an
-   * installation, then pick a repository) instead of this form's fields.
+   * D24, D25: the source is connected through the Shoko GitHub App (install it or adjust
+   * an installation on GitHub, then tick repositories) instead of this form's fields.
    */
   connect?: "github_app";
 }
 
 export const SOURCES: SourceDefinition[] = [
   {
-    type: "github_public",
-    label: "Public GitHub repository",
-    summary: "Any public repository. Nothing to authorize.",
-    fields: [
-      {
-        key: "repo",
-        label: "Repository",
-        placeholder: "owner/name or a github.com URL",
-        required: true,
-        kind: "text",
-      },
-      { key: "ref", label: "Branch", placeholder: "default branch", required: false, kind: "text" },
-    ],
-    credential: null,
-  },
-  {
     type: "github",
-    label: "GitHub through the Shoko app",
-    summary: "Private and organization repositories. Install the Shoko GitHub App; no token.",
-    // Repository and branch come from the installation (D24): `installationId`,
-    // `repositoryId`, `repo` (owner/name when added) and optional `ref`.
+    label: "GitHub",
+    summary: "Repositories, through the Shoko GitHub App.",
+    // The repository comes from the installation (D24, D25): `installationId`,
+    // `repositoryId` and `repo` (owner/name when added). The branch is the repository's
+    // default branch; libraries added before D25 may carry a `ref`.
     fields: [],
     credential: null,
     connect: "github_app",

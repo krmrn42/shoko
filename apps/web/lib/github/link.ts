@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, lt, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
 import {
   authorizeUrl,
   exchangeCode,
@@ -13,7 +13,7 @@ import {
 import { schema } from "@shoko/db";
 import { audit } from "../dashboard/audit";
 import { ActionError, ValidationError, type DashboardContext } from "../dashboard/context";
-import { insertLibrary, librarySettings } from "../dashboard/libraries";
+import { insertLibraries, librarySettings } from "../dashboard/libraries";
 import { requireManage, requireVerifiedEmail } from "../dashboard/roles";
 
 /**
@@ -35,6 +35,13 @@ import { requireManage, requireVerifiedEmail } from "../dashboard/roles";
  *    same person in the same session and organization. The installation is linked to the
  *    organization (`github_installations`) in the same transaction, and the library's
  *    composite foreign key requires that link.
+ *
+ * D25: this is the only way a GitHub repository is added, public ones included, and the one
+ * path from the person's view: the GitHub tile goes to GitHub's installation page (install
+ * on a new account, or adjust the repositories of an installed one), GitHub's Setup URL
+ * comes back to `/api/github/setup`, which starts the authorization above. GitHub does not
+ * come back when the person changed nothing on an installed account, so the same
+ * authorization can be started directly (`/api/github/authorize`, "Continue").
  */
 
 const STATE_TTL_MS = 10 * 60_000;
@@ -61,7 +68,7 @@ export interface FlowResult {
 /** Fixed messages for the flow's failures; routes pass only the code in a redirect. */
 export const GITHUB_LINK_MESSAGES = {
   not_configured:
-    "This Shoko server is not set up for the GitHub App yet, so GitHub repositories other than public ones cannot be added.",
+    "This Shoko server is not set up for the Shoko GitHub App yet, so GitHub repositories cannot be added.",
   start_again: "That GitHub authorization is not valid any more. Start again.",
   denied: "GitHub authorization was cancelled. Nothing was linked.",
   exchange_failed: "GitHub did not confirm the authorization (it may have expired). Start again.",
@@ -69,7 +76,7 @@ export const GITHUB_LINK_MESSAGES = {
   not_your_installation: "Your GitHub account cannot see that installation.",
   unavailable: "GitHub could not be reached. Try again in a minute.",
   requested:
-    "GitHub sent your request to install the Shoko GitHub App to an owner of that GitHub organization. Once they approve it, use Choose from installed.",
+    "GitHub sent your request to install the Shoko GitHub App to an owner of that GitHub organization. Once they approve it, choose GitHub here again.",
   forbidden: "Only owners and admins can add libraries.",
   verify_email: "Verify your email address first: open the link we sent you.",
 } as const;
@@ -258,76 +265,115 @@ export async function githubChoices(
   return { ...(flow.result as unknown as FlowResult), installationHint: flow.installationHint };
 }
 
-/** Git's ref-name rules (git check-ref-format), enough to refuse nonsense before syncing. */
-const REF = /^(?!\/|.*(?:\/\/|\.\.|@\{|\/$|\.lock$|\.$))[^\s~^:?*[\\]{1,255}$/;
-const hasControl = (value: string) =>
-  [...value].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
+/** Most repositories one submission may add (the page lists at most 1,000 per installation). */
+export const MAX_REPOSITORIES_PER_SUBMISSION = 100;
 
-export interface CreateGithubLibraryInput {
+export interface CreateGithubLibrariesInput {
   flowId: string;
-  installationId: string;
-  repositoryId: string;
-  ref?: string;
-  name?: string;
+  /** The ticked repositories: GitHub's numeric ids, as the checklist posted them. */
+  repositories: Array<{ installationId: string; repositoryId: string }>;
   syncFrequency?: string;
-  groupIds?: string[];
-  everyone?: boolean;
 }
 
 /**
- * Add a library for a repository the person proved they can see through an installation
- * (D24). Links the installation to the organization in the same transaction.
+ * Add one library per ticked repository (D24, D25). Each must be in what the person's own
+ * GitHub authorization listed for this session; each installation used is linked to the
+ * organization in the same transaction. The name is `owner/repo`, the branch is the
+ * repository's default branch (no `ref` is stored: every full sync reads the default
+ * branch again), and the library is granted to Everyone. All or nothing: a selection that
+ * does not fit the plan, holds a repository that is already added, or a name that is
+ * taken adds no library.
  */
-export async function createGithubLibrary(
+export async function createGithubLibraries(
   ctx: DashboardContext,
-  input: CreateGithubLibraryInput,
+  input: CreateGithubLibrariesInput,
   now = new Date(),
 ) {
   await requireManage(ctx, "library.manage");
   await requireVerifiedEmail(ctx);
   const choices = await githubChoices(ctx, input.flowId, now);
   if (!choices) throw new GithubLinkError("start_again");
-  const installation = choices.installations.find((i) => String(i.id) === input.installationId);
-  if (!installation) {
+  const wanted = [
+    ...new Map(
+      input.repositories.map((r) => [`${r.installationId}:${r.repositoryId}`, r]),
+    ).values(),
+  ];
+  if (wanted.length === 0) {
+    throw new ValidationError({ repositories: "Tick at least one repository." });
+  }
+  if (wanted.length > MAX_REPOSITORIES_PER_SUBMISSION) {
     throw new ValidationError({
-      installationId: "Your GitHub account cannot see that installation. Choose one from the list.",
+      repositories: `Add up to ${MAX_REPOSITORIES_PER_SUBMISSION} repositories at a time. You selected ${wanted.length}.`,
     });
   }
-  if (installation.suspended) {
-    throw new ValidationError({
-      installationId: `The installation on ${installation.account.login} is suspended. Unsuspend it in GitHub first.`,
-    });
-  }
-  const repository = installation.repositories.find((r) => String(r.id) === input.repositoryId);
-  if (!repository) {
-    throw new ValidationError({
-      repositoryId: "Your GitHub account cannot see that repository in this installation.",
-    });
-  }
-  const ref = (input.ref ?? "").trim();
-  if (ref && (!REF.test(ref) || hasControl(ref)))
-    throw new ValidationError({ ref: "That is not a branch name." });
 
-  const name = (input.name ?? "").trim() || repository.fullName.split("/")[1]!;
-  if (name.length > 80) throw new ValidationError({ name: "Use 80 characters or fewer." });
-  const settings = await librarySettings(ctx, input);
+  const picked = wanted.map((choice) => {
+    const installation = choices.installations.find((i) => String(i.id) === choice.installationId);
+    if (!installation) {
+      throw new ValidationError({
+        repositories:
+          "Your GitHub account cannot see one of those installations. Nothing was added.",
+      });
+    }
+    if (installation.suspended) {
+      throw new ValidationError({
+        repositories: `The installation on ${installation.account.login} is suspended. Unsuspend it in GitHub first. Nothing was added.`,
+      });
+    }
+    const repository = installation.repositories.find((r) => String(r.id) === choice.repositoryId);
+    if (!repository) {
+      throw new ValidationError({
+        repositories:
+          "Your GitHub account cannot see one of those repositories in its installation. Nothing was added.",
+      });
+    }
+    return { installation, repository };
+  });
+  const settings = await librarySettings(ctx, {
+    syncFrequency: input.syncFrequency,
+    // D25: no "Who can read it" at creation. Everyone in the organization, the default the
+    // form had; grants are edited on the library's page.
+    everyone: true,
+  });
 
   const orgId = ctx.actor.organizationId;
-  return insertLibrary(ctx, {
-    name,
-    sourceType: "github",
-    sourceConfig: {
-      installationId: installation.id,
-      repositoryId: repository.id,
-      repo: repository.fullName,
-      ...(ref ? { ref } : {}),
-    },
-    credential: null,
+  const installations = [
+    ...new Map(picked.map((p) => [p.installation.id, p.installation])).values(),
+  ];
+  return insertLibraries(ctx, {
     ...settings,
-    github: {
-      installationId: installation.id,
-      repositoryId: repository.id,
-      link: async (tx) => {
+    libraries: picked.map(({ installation, repository }) => ({
+      name: repository.fullName,
+      sourceType: "github" as const,
+      sourceConfig: {
+        installationId: installation.id,
+        repositoryId: repository.id,
+        repo: repository.fullName,
+      },
+      credential: null,
+      github: { installationId: installation.id, repositoryId: repository.id },
+    })),
+    prepare: async (tx) => {
+      // One library per repository and organization. Under the plan lock, so two
+      // submissions cannot both add it.
+      const existing = await tx
+        .select({ repositoryId: schema.libraries.githubRepositoryId, name: schema.libraries.name })
+        .from(schema.libraries)
+        .where(
+          and(
+            eq(schema.libraries.organizationId, orgId),
+            inArray(
+              schema.libraries.githubRepositoryId,
+              picked.map((p) => p.repository.id),
+            ),
+          ),
+        );
+      if (existing.length > 0) {
+        throw new ValidationError({
+          repositories: `Already added: ${existing.map((e) => e.name).join(", ")}. Reload the page and try again. Nothing was added.`,
+        });
+      }
+      for (const installation of installations) {
         // One link per organization and installation (unique), race-free: insert, or
         // refresh the existing link with this new proof.
         const inserted = await tx
@@ -355,7 +401,7 @@ export async function createGithubLibrary(
               suspendedAt: null,
             })
             .where(and(eq(G.organizationId, orgId), eq(G.installationId, installation.id)));
-          return;
+          continue;
         }
         await audit(
           tx,
@@ -364,9 +410,44 @@ export async function createGithubLibrary(
           { type: "github_installation", id: String(installation.id) },
           { account: installation.account.login, githubLogin: choices.githubLogin },
         );
-      },
+      }
     },
   });
+}
+
+/**
+ * The repositories of this organization's GitHub libraries, by GitHub's repository id, for
+ * the checklist's "Added" marks. A library being deleted still holds its name, so it
+ * counts until the worker has removed it.
+ */
+export async function addedRepositories(ctx: DashboardContext) {
+  await requireManage(ctx, "library.manage");
+  const rows = await ctx.db
+    .select({
+      repositoryId: schema.libraries.githubRepositoryId,
+      libraryId: schema.libraries.id,
+      deleting: sql<boolean>`${schema.libraries.deletionRequestedAt} is not null`,
+    })
+    .from(schema.libraries)
+    .where(
+      and(
+        eq(schema.libraries.organizationId, ctx.actor.organizationId),
+        sql`${schema.libraries.githubRepositoryId} is not null`,
+      ),
+    );
+  return new Map(
+    rows.map((r) => [String(r.repositoryId), { libraryId: r.libraryId, deleting: r.deleting }]),
+  );
+}
+
+/** The GitHub accounts linked to this organization (D25: one connection each). */
+export async function linkedAccounts(ctx: DashboardContext) {
+  await requireManage(ctx, "library.manage");
+  return ctx.db
+    .select({ accountLogin: G.accountLogin, suspendedAt: G.suspendedAt, removedAt: G.removedAt })
+    .from(G)
+    .where(eq(G.organizationId, ctx.actor.organizationId))
+    .orderBy(sql`lower(${G.accountLogin})`);
 }
 
 /** The GitHub installation behind a library, for its page (D24). */

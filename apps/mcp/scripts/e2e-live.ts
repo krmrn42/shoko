@@ -67,7 +67,7 @@ try {
       id: `test-${randomBytes(8).toString("hex")}`,
       organizationId: flow.organizationId,
       name: "live-check",
-      sourceType: "github_public",
+      sourceType: "github",
       sourceConfig: { repo: "example/example" },
       embeddingProvider: "fake",
       embeddingModel: "fake",

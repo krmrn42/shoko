@@ -64,9 +64,9 @@ async function contextFor(returnTo: string, needOrganization: boolean): Promise<
 }
 
 /**
- * The connector's own check of a source's settings and token, with a time limit. Public
- * GitHub repositories are checked unauthenticated: web has no GitHub credential at all
- * (D24; the worker re-checks visibility with its own token before reading anything).
+ * The connector's own check of a source's settings and token, with a time limit. Never
+ * used for GitHub: web has no GitHub credential at all (D24), and a repository is added
+ * only from what the person's own authorization listed.
  */
 async function validateSource(
   type: SourceType,

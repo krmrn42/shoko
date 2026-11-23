@@ -2,22 +2,18 @@
  * D24: syncing GitHub libraries through the Shoko GitHub App. Real engine, connector and
  * access checks; GitHub's responses recorded. Every slice re-checks the installation and
  * mints a token for the one repository; uninstall, suspension and removal fail the library
- * with a clear message and read nothing; nothing falls back to another credential. Public
- * libraries use Shoko's own installation only while it covers public repositories only,
- * and never read a private repository.
+ * with a clear message and read nothing; nothing falls back to another credential. D25:
+ * there is no other way to read GitHub, so a library without an installation (added by
+ * public URL or with a pasted token earlier) fails without a single request.
  */
 import { generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import {
-  createConnector,
-  createPublicTokenSource,
-  GithubAppClient,
-  type FetchLike,
-} from "@shoko/connectors";
+import { createConnector, GithubAppClient, type FetchLike } from "@shoko/connectors";
 import { schema, type Database } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
-import { createGithubAccess } from "../src/github-access";
+import { createGithubAccess, LEGACY_GITHUB_LIBRARY } from "../src/github-access";
 import { runSyncSlice } from "../src/sync/engine";
 import { runTick } from "../src/tick";
 import { engineDeps, FakeSource, makeLibrary, makeOrg, silentLogger } from "./support";
@@ -38,15 +34,10 @@ const PEM = generateKeyPairSync("rsa", { modulusLength: 2048 })
   .privateKey.export({ type: "pkcs8", format: "pem" })
   .toString();
 const MINTED = "ghs_minted_for_this_slice";
-const OWN = "ghs_shoko_own_installation";
 
 interface World {
   installation: "ok" | "gone" | "suspended";
   repositoryInInstallation: boolean;
-  /** Shoko's own installation (1234) also covers a private repository. */
-  ownCoversPrivate: boolean;
-  /** Visibility of acme/docs as the API reports it. */
-  docsPrivate: boolean;
 }
 
 function githubWorld(world: World) {
@@ -80,33 +71,10 @@ function githubWorld(world: World) {
         repositories: [{ id: 501, full_name: "acme/handbook", private: true }],
       });
     }
-    if (p === "/app/installations/1234") {
-      return ok({
-        id: 1234,
-        app_id: 5879629,
-        account: { login: "stillshoko", id: 1, type: "Organization" },
-        repository_selection: "selected",
-        suspended_at: null,
-      });
-    }
-    if (p === "/app/installations/1234/access_tokens") {
-      return ok({
-        token: OWN,
-        expires_at: new Date(Date.now() + 3600_000).toISOString(),
-        permissions: { contents: "read", metadata: "read" },
-        repository_selection: "selected",
-        repositories: [
-          { id: 1, full_name: "stillshoko/public-access", private: false, visibility: "public" },
-          ...(world.ownCoversPrivate
-            ? [{ id: 2, full_name: "stillshoko/secret", private: true, visibility: "private" }]
-            : []),
-        ],
-      });
-    }
     const repo = /^\/repos\/(acme\/handbook|acme\/docs)(.*)$/.exec(p);
     if (repo) {
       const rest = repo[2]!;
-      const isPrivate = repo[1] === "acme/handbook" || world.docsPrivate;
+      const isPrivate = repo[1] === "acme/handbook";
       if (rest === "")
         return ok({
           default_branch: "main",
@@ -138,7 +106,6 @@ function setup(world: World) {
     db,
     logger: silentLogger,
     app,
-    publicTokens: createPublicTokenSource(app, 1234),
   });
   const deps = engineDeps(db, new FakeSource(), {
     connectorFor: (type) => createConnector(type, http),
@@ -168,8 +135,6 @@ async function appLibrary() {
 const ALL_OK: World = {
   installation: "ok",
   repositoryInInstallation: true,
-  ownCoversPrivate: false,
-  docsPrivate: false,
 };
 
 const libraryRow = async (id: string) =>
@@ -246,23 +211,40 @@ describe("a library through the Shoko GitHub App", () => {
     expect(deps.index.documents(lib.id)).toHaveLength(1);
   });
 
-  it("refuses a github library added with a personal access token before the app", async () => {
+  it("never reads for a library without an installation: a public URL or a pasted token from before (D25)", async () => {
     const org = await makeOrg(db);
-    const lib = await makeLibrary(db, org, {
+    // What migration 0014 leaves of a `github_public` library, and a pasted-token one.
+    const byUrl = await makeLibrary(db, org, {
+      sourceType: "github",
+      sourceConfig: { repo: "acme/docs" },
+    });
+    const byToken = await makeLibrary(db, org, {
       sourceType: "github",
       sourceConfig: { repo: "acme/handbook" },
+      credentialCiphertext: Buffer.alloc(40, 1),
+      credentialKeyId: "k1",
     });
     const { gh, deps } = setup(ALL_OK);
-    const out = await runSyncSlice(deps, {
-      organizationId: org,
-      libraryId: lib.id,
-      trigger: "manual",
-    });
-    expect(out).toMatchObject({
-      outcome: "failed",
-      error: expect.stringMatching(/no longer uses/),
-    });
+    for (const lib of [byUrl, byToken]) {
+      const out = await runSyncSlice(deps, {
+        organizationId: org,
+        libraryId: lib.id,
+        trigger: "manual",
+      });
+      expect(out).toMatchObject({ outcome: "failed", error: LEGACY_GITHUB_LIBRARY });
+      expect(await libraryRow(lib.id)).toMatchObject({
+        status: "error",
+        lastError: LEGACY_GITHUB_LIBRARY,
+      });
+    }
+    // Not one request: no anonymous read, no token of Shoko's own, no stored token.
     expect(gh.calls).toEqual([]);
+    // Migration 0014 writes the same text on the rows it converts.
+    const migration = readFileSync(
+      new URL("../../../packages/db/migrations/0014_connectors_github_only.sql", import.meta.url),
+      "utf8",
+    );
+    expect(migration).toContain(`'${LEGACY_GITHUB_LIBRARY}'`);
   });
 
   it("fails (and retries later) when the worker has no app, never reading another way", async () => {
@@ -275,7 +257,6 @@ describe("a library through the Shoko GitHub App", () => {
         db,
         logger: silentLogger,
         app: null,
-        publicTokens: createPublicTokenSource(null, null),
       }),
     });
     const out = await runSyncSlice(deps, {
@@ -288,59 +269,6 @@ describe("a library through the Shoko GitHub App", () => {
       error: expect.stringMatching(/not connected to its GitHub App/),
     });
     expect(gh.calls).toEqual([]);
-  });
-});
-
-describe("public libraries and Shoko's own installation", () => {
-  async function publicLibrary() {
-    const org = await makeOrg(db);
-    const lib = await makeLibrary(db, org, {
-      sourceType: "github_public",
-      sourceConfig: { repo: "acme/docs" },
-    });
-    return { org, lib };
-  }
-
-  it("reads a public repository with the own installation's token", async () => {
-    const { org, lib } = await publicLibrary();
-    const { gh, deps } = setup(ALL_OK);
-    expect(
-      await runSyncSlice(deps, { organizationId: org, libraryId: lib.id, trigger: "initial" }),
-    ).toMatchObject({ outcome: "succeeded" });
-    const repoCalls = gh.calls.filter((c) => c.path.startsWith("/repos/"));
-    expect(repoCalls.every((c) => c.auth === `Bearer ${OWN}`)).toBe(true);
-    // Never scoped to a customer installation.
-    expect(gh.calls.some((c) => c.path.startsWith("/app/installations/77"))).toBe(false);
-  });
-
-  it("never reads a private repository through a public library, even with the own token", async () => {
-    const { org, lib } = await publicLibrary();
-    const { gh, deps } = setup({ ...ALL_OK, docsPrivate: true });
-    const out = await runSyncSlice(deps, {
-      organizationId: org,
-      libraryId: lib.id,
-      trigger: "initial",
-    });
-    expect(out).toMatchObject({
-      outcome: "failed",
-      error: expect.stringMatching(/no longer public/),
-    });
-    // Only the visibility check: no listing, no content.
-    expect(gh.calls.filter((c) => c.path.startsWith("/repos/")).map((c) => c.path)).toEqual([
-      "/repos/acme/docs",
-    ]);
-    expect(deps.index.documents(lib.id)).toEqual([]);
-  });
-
-  it("does not use the own installation once it covers a private repository (unauthenticated instead)", async () => {
-    const { org, lib } = await publicLibrary();
-    const { gh, deps } = setup({ ...ALL_OK, ownCoversPrivate: true });
-    expect(
-      await runSyncSlice(deps, { organizationId: org, libraryId: lib.id, trigger: "initial" }),
-    ).toMatchObject({ outcome: "succeeded" });
-    const repoCalls = gh.calls.filter((c) => c.path.startsWith("/repos/"));
-    expect(repoCalls.length).toBeGreaterThan(0);
-    expect(repoCalls.every((c) => c.auth === "")).toBe(true);
   });
 });
 

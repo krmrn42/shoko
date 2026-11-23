@@ -7,9 +7,10 @@ import { requireManage } from "@/lib/dashboard/roles";
 export const dynamic = "force-dynamic";
 
 /**
- * "Install the Shoko GitHub App" (D24): to GitHub's install page. GitHub then sends the
- * browser to the setup URL (`/api/github/setup`), which starts the user authorization that
- * proves what the person can access. Nothing is linked here.
+ * The GitHub tile (D24, D25): to GitHub's installation page, where the person installs the
+ * app on a new account or changes the repositories of an installed one. GitHub then sends
+ * the browser to the setup URL (`/api/github/setup`), which starts the user authorization
+ * that proves what the person can access. Nothing is linked here.
  */
 export async function GET() {
   return githubStep("install", async (ctx) => {

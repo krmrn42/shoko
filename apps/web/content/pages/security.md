@@ -40,7 +40,7 @@ Shoko reads GitHub through its own GitHub App, [Shoko on GitHub](https://github.
 - Adding a library requires an owner or admin of your Shoko organization to authorize the app on GitHub, so that Shoko can see which installations and repositories their own GitHub account can access; they can only add repositories they can see themselves. That authorization is revoked as soon as the list is read, and never stored. A link someone sends you cannot connect their installation to your organization.
 - Every sync first checks that the installation still exists, is not suspended, and still covers the repository. If not, the sync fails with a message and reads nothing; no other credential is ever tried. GitHub also tells Shoko when an installation is removed or suspended, so libraries show it at once.
 - To revoke access, uninstall the app or remove repositories from it on GitHub (**Settings**, **Applications**, **Installed GitHub Apps**).
-- Public repositories are read without your involvement, with Shoko's own installation of the app (which covers only public repositories, to raise GitHub's rate limit) or without any credential. Every sync of a public library first checks that the repository is still public and stops if it is not.
+- There is no other way in. Shoko does not read GitHub anonymously or with a credential of its own: a public repository is read through an installation its owner made, like any other.
 
 ## Tokens and keys
 

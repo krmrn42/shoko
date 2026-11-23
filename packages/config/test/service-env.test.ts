@@ -48,7 +48,6 @@ const everything: Record<string, string> = {
   GITHUB_APP_CLIENT_SECRET: "client-secret-test",
   GITHUB_APP_WEBHOOK_SECRET: "w".repeat(32),
   GITHUB_APP_PRIVATE_KEY: "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n",
-  GITHUB_APP_OWN_INSTALLATION_ID: "1234",
   RESEND_API_KEY: "re_test",
   EMAIL_FROM: "Shoko <hello@stillshoko.com>",
   STRIPE_SECRET_KEY: "rk_live_test",
@@ -107,7 +106,6 @@ describe("SERVICE_ENV", () => {
     expect(worker.githubApp.app).toMatchObject({
       clientId: "Iv23liTestClient",
       appId: 5879629,
-      ownInstallationId: 1234,
     });
     expect(worker.githubApp.app!.privateKey).toContain("BEGIN RSA PRIVATE KEY");
     const mcp = parseConfig({ ...everything, SHOKO_SERVICE: "mcp" });
@@ -195,10 +193,17 @@ describe("infra/services.tf", () => {
   const secrets = (service: Service): string[] =>
     envKeys(block(tf.indexOf(`${service} = {`, tf.indexOf("\n  secret_env = {"))));
 
+  /**
+   * Variables the code stopped reading (D25) that infra/services.tf may still mount until
+   * its own change lands: unknown variables are ignored at start-up, so the order of the two
+   * deploys does not matter. Remove a name here once Terraform no longer has it.
+   */
+  const RETIRED = ["GITHUB_APP_OWN_INSTALLATION_ID"];
+
   it("mounts only declared variables, and what each service requires", () => {
     const image = ["NODE_ENV", "SHOKO_SERVICE"];
     for (const service of services) {
-      const mounted = [...plain(service), ...secrets(service)];
+      const mounted = [...plain(service), ...secrets(service)].filter((k) => !RETIRED.includes(k));
       expect(mounted.length, service).toBeGreaterThan(3);
       const undeclared = mounted.filter((k) => !(SERVICE_ENV[service] as string[]).includes(k));
       expect(undeclared, service).toEqual([]);

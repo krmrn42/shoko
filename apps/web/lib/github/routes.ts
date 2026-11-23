@@ -8,11 +8,11 @@ import { getDashboardContext } from "../dashboard/server";
 import { VERIFY_EMAIL_FIRST } from "../dashboard/roles";
 import { GithubLinkError, type GithubLinkErrorCode } from "./link";
 
-const BACK = "/app/libraries/new?source=github";
+const BACK = "/app/libraries/new";
 
 /** Where a failed step sends the browser: the add-library page with a fixed message code. */
 export function errorTarget(code: GithubLinkErrorCode): string {
-  return `${BACK}&github_error=${code}`;
+  return `${BACK}?github_error=${code}`;
 }
 
 /**

@@ -1,16 +1,14 @@
 /**
  * Live check of the Shoko GitHub App (D24) with its real private key. Skipped unless
  * SHOKO_LIVE_GITHUB_APP=1. Reads GITHUB_APP_CLIENT_ID, GITHUB_APP_ID and
- * GITHUB_APP_PRIVATE_KEY_FILE (or GITHUB_APP_PRIVATE_KEY), and optionally
- * GITHUB_APP_OWN_INSTALLATION_ID, from the environment or the worktree's .env.local; the
- * key is read by path and never printed.
+ * GITHUB_APP_PRIVATE_KEY_FILE (or GITHUB_APP_PRIVATE_KEY) from the environment or the
+ * worktree's .env.local; the key is read by path and never printed.
  *
  *   SHOKO_LIVE_GITHUB_APP=1 pnpm vitest run apps/worker/test/live-github-app.test.ts
  *
  * 1. Mints an app JWT and reads `GET /app`: the id, and permissions exactly contents and
  *    metadata read.
- * 2. Lists the installations (`GET /app/installations`) and reports, for Shoko's own one,
- *    whether it covers any non-public repository (it must not).
+ * 2. Lists the installations (`GET /app/installations`).
  * 3. An installation id that is not this app's is refused as uninstalled (404), at both
  *    the installation check and the token endpoint.
  * 4. If an installation exists, syncs its smallest repository end to end through the real
@@ -20,7 +18,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadLocalEnvFiles, parseConfig } from "@shoko/config";
 import {
   createConnector,
-  createPublicTokenSource,
   GithubAppClient,
   libraryAccess,
   READ_PERMISSIONS,
@@ -38,7 +35,6 @@ describe.skipIf(!live)("live: the Shoko GitHub App", () => {
   let db: Database;
   let close: () => Promise<void>;
   let app: GithubAppClient;
-  let ownInstallationId: number | null = null;
 
   beforeAll(async () => {
     loadLocalEnvFiles();
@@ -52,7 +48,6 @@ describe.skipIf(!live)("live: the Shoko GitHub App", () => {
         privateKey: settings.privateKey,
       },
     });
-    ownInstallationId = settings.ownInstallationId;
     const t = await setupTestDatabase();
     db = t.db;
     close = t.close;
@@ -67,7 +62,7 @@ describe.skipIf(!live)("live: the Shoko GitHub App", () => {
     console.info(`[live] app ${me.slug} (${me.id}), permissions ${JSON.stringify(me.permissions)}`);
   });
 
-  it("lists installations and checks Shoko's own one covers public repositories only", async () => {
+  it("lists installations", async () => {
     const installations = await app.installations();
     console.info(
       `[live] ${installations.length} installation(s): ${JSON.stringify(
@@ -79,20 +74,7 @@ describe.skipIf(!live)("live: the Shoko GitHub App", () => {
         })),
       )}`,
     );
-    const own =
-      installations.find((i) => i.id === ownInstallationId) ??
-      installations.find((i) => i.account?.login === "stillshoko");
-    if (!own) {
-      console.info(
-        "[live] Shoko's own installation does not exist: public repositories are read unauthenticated (owner action)",
-      );
-      return;
-    }
-    const source = createPublicTokenSource(app, own.id);
-    const token = await source.token();
-    console.info(
-      `[live] own installation ${own.id}: ${token ? "usable (public repositories only)" : `NOT used: ${source.status.reason}`}`,
-    );
+    expect(Array.isArray(installations)).toBe(true);
   });
 
   it("refuses an installation that does not exist (what an uninstall looks like)", async () => {
@@ -155,7 +137,6 @@ describe.skipIf(!live)("live: the Shoko GitHub App", () => {
         db,
         logger: silentLogger,
         app,
-        publicTokens: createPublicTokenSource(null, null),
       }),
       sliceBudgetMs: 120_000,
     });

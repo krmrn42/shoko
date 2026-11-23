@@ -18,7 +18,13 @@ beforeAll(async () => {
 });
 
 const MB = 1_000_000;
-const repo = (r: string) => ({ sourceType: "github_public", values: { repo: r } });
+/** A library the plain form can add (GitHub needs the app, D25), named after `r`. */
+const repo = (r: string) => ({
+  sourceType: "notion",
+  values: {},
+  credential: "ntn_test",
+  name: r.split("/")[1],
+});
 
 describe("organizations per person (H2)", () => {
   it("allows three, through the dashboard and Better Auth's endpoint alike", async () => {
@@ -103,7 +109,7 @@ describe("the free allowance is per person (H2)", () => {
         [1, 2].map((i) => ({
           organizationId: side,
           name: `extra-${i}`,
-          sourceType: "github_public" as const,
+          sourceType: "github" as const,
           embeddingProvider: "fake" as const,
           embeddingModel: "fake",
         })),

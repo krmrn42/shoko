@@ -92,10 +92,15 @@ async function team() {
   };
 }
 
+/**
+ * A library the plain form can add (Notion by pasted secret; GitHub needs the app, D25),
+ * named like the repository in `repo` unless a name is given.
+ */
 const publicRepo = (repo = "octo/hello", name?: string) => ({
-  sourceType: "github_public",
-  values: { repo },
-  name,
+  sourceType: "notion",
+  values: {},
+  credential: "ntn_test_secret",
+  name: name ?? repo.split("/")[1],
 });
 
 async function auditActions(orgId: string) {
@@ -110,7 +115,7 @@ describe("libraries", () => {
   it("creates a library, grants Everyone, enqueues the first sync and audits it", async () => {
     const t = await team();
     const { id, queued } = await createLibrary(t.asOwner, {
-      ...publicRepo("https://github.com/octo/hello.git"),
+      ...publicRepo(),
       everyone: true,
     });
     expect(queued).toBe(true);
@@ -124,9 +129,12 @@ describe("libraries", () => {
     expect(row).toMatchObject({
       name: "hello",
       status: "pending",
-      sourceConfig: { repo: "octo/hello" },
-      credentialCiphertext: null,
+      sourceType: "notion",
+      sourceConfig: {},
     });
+    // The pasted secret is stored encrypted (D15), never as given.
+    expect(row!.credentialCiphertext).toBeTruthy();
+    expect(Buffer.from(row!.credentialCiphertext!).toString()).not.toContain("ntn_test_secret");
     // Everyone holds every member, so the plain member can now read it.
     expect(
       await readableLibraryIds(db, { type: "user", id: t.member.userId, organizationId: t.orgId }),

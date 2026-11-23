@@ -133,8 +133,8 @@ describe("GitHub connector", () => {
       { path: "submodule", type: "commit", mode: "160000" },
       { path: "big.txt", size: 5_000_000 },
     ]);
-    const c = createGithubConnector("github_public", { fetch });
-    const page = await c.list(ctx({ repo: "acme/docs" }, null), null);
+    const c = createGithubConnector({ fetch });
+    const page = await c.list(ctx({ repo: "acme/docs" }), null);
     expect(page.cursor).toBeNull();
     expect(page.documents.map((d) => d.path)).toEqual(["README.md", "docs/guide.md", "big.txt"]);
     const guide = page.documents[1]!;
@@ -170,7 +170,7 @@ describe("GitHub connector", () => {
         }),
       ),
     );
-    const c = createGithubConnector("github", { fetch });
+    const c = createGithubConnector({ fetch });
     const first = await c.list(ctx({ repo: "acme/docs", ref: "main" }), null);
     expect(first.documents.map((d) => d.path)).toEqual(["README.md"]);
     expect(first.cursor).toMatchObject({ queue: [{ sha: "src", prefix: "src/" }] });
@@ -209,13 +209,13 @@ describe("GitHub connector", () => {
         return new Response(tgz);
       }),
     );
-    const c = createGithubConnector("github_public", { fetch });
+    const c = createGithubConnector({ fetch });
     const refs = [...Object.keys(files), "docs/lfs.md", "docs/deleted.md"].map((p) => ({
       sourceId: p,
       path: p,
       version: "stale",
     }));
-    const results = await collect(c.fetchMany!(ctx({ repo: "acme/docs" }, null), refs));
+    const results = await collect(c.fetchMany!(ctx({ repo: "acme/docs" }), refs));
     expect(results).toHaveLength(32);
     const byPath = new Map(results.map((r) => [r.ref.path, r.document]));
     expect(byPath.get("docs/page-3.md")).toMatchObject({
@@ -235,7 +235,7 @@ describe("GitHub connector", () => {
       }),
       on("GET", `${REPO}/git/blobs/gone`, () => json({ message: "Not Found" }, 404)),
     );
-    const c = createGithubConnector("github", { fetch });
+    const c = createGithubConnector({ fetch });
     const results = await collect(
       c.fetchMany!(ctx({ repo: "acme/docs" }), [
         { sourceId: "a.md", path: "a.md", version: "s1" },
@@ -246,19 +246,15 @@ describe("GitHub connector", () => {
     expect(calls).toHaveLength(2);
   });
 
-  it("explains a missing public repository, a refused installation token and an unknown branch", async () => {
+  it("explains a missing repository, a refused installation token and an unknown branch", async () => {
     const notFound = mockFetch(on("GET", /.*/, () => json({ message: "Not Found" }, 404)));
     await expect(
-      createGithubConnector("github_public", { fetch: notFound.fetch }).validate(
-        ctx({ repo: "acme/nope" }, null),
-      ),
-    ).rejects.toThrow(/not found on GitHub.*public/);
+      createGithubConnector({ fetch: notFound.fetch }).validate(ctx({ repo: "acme/nope" })),
+    ).rejects.toThrow(/not found through the Shoko GitHub App/);
 
     const badToken = mockFetch(on("GET", /.*/, () => json({ message: "Bad credentials" }, 401)));
     await expect(
-      createGithubConnector("github", { fetch: badToken.fetch }).validate(
-        ctx({ repo: "acme/docs" }),
-      ),
+      createGithubConnector({ fetch: badToken.fetch }).validate(ctx({ repo: "acme/docs" })),
     ).rejects.toMatchObject({
       // D24: an installation token minted moments ago; retry at the next sync.
       kind: "unavailable",
@@ -270,15 +266,13 @@ describe("GitHub connector", () => {
       on("GET", `${REPO}/commits/nope`, () => json({ message: "No commit found" }, 404)),
     );
     await expect(
-      createGithubConnector("github", { fetch: noBranch.fetch }).validate(
+      createGithubConnector({ fetch: noBranch.fetch }).validate(
         ctx({ repo: "acme/docs", ref: "nope" }),
       ),
     ).rejects.toThrow(/branch "nope"/);
 
     await expect(
-      createGithubConnector("github", { fetch: noBranch.fetch }).validate(
-        ctx({ repo: "acme/docs" }, null),
-      ),
+      createGithubConnector({ fetch: noBranch.fetch }).validate(ctx({ repo: "acme/docs" }, null)),
     ).rejects.toMatchObject({ kind: "auth", message: expect.stringMatching(/Shoko GitHub App/) });
   });
 
@@ -305,9 +299,9 @@ describe("GitHub connector", () => {
         }),
       ),
     );
-    const c = createGithubConnector("github_public", { fetch });
-    await c.validate(ctx({ repo: "acme/old-name" }, null));
-    const page = await c.list(ctx({ repo: "acme/old-name" }, null), null);
+    const c = createGithubConnector({ fetch });
+    await c.validate(ctx({ repo: "acme/old-name" }));
+    const page = await c.list(ctx({ repo: "acme/old-name" }), null);
     expect(page.documents.map((d) => d.path)).toEqual(["README.md"]);
     expect(calls.every((call) => call.url.hostname === "api.github.com")).toBe(true);
 
@@ -319,115 +313,8 @@ describe("GitHub connector", () => {
       ),
     );
     await expect(
-      createGithubConnector("github_public", { fetch: elsewhere.fetch }).validate(
-        ctx({ repo: "acme/docs" }, null),
-      ),
+      createGithubConnector({ fetch: elsewhere.fetch }).validate(ctx({ repo: "acme/docs" })),
     ).rejects.toThrow(/redirected the request to evil\.example/);
-  });
-
-  it("refuses a private repository as a public library", async () => {
-    const { fetch } = mockFetch(
-      on("GET", REPO, () => json({ default_branch: "main", private: true })),
-      on("GET", `${REPO}/commits/main`, () => json({ sha: "c1", commit: { tree: { sha: "t" } } })),
-    );
-    await expect(
-      createGithubConnector("github_public", { fetch }).validate(ctx({ repo: "acme/docs" }, null)),
-    ).rejects.toThrow(/is private/);
-  });
-
-  describe("a public library whose repository stopped being public (security review I-9)", () => {
-    // With Shoko's own installation token the API can still read a repository its owner can see,
-    // so a public library re-checks visibility on every run, with the token sent.
-    const madePrivate = (info: Record<string, unknown>) =>
-      mockFetch(
-        on("GET", REPO, () => json({ default_branch: "main", ...info })),
-        on("GET", `${REPO}/commits/main`, () =>
-          json({ sha: "c".repeat(40), commit: { tree: { sha: "t-root" } } }),
-        ),
-        on("GET", `${REPO}/git/trees/t-root`, () =>
-          json({
-            truncated: false,
-            tree: [{ path: "secret.md", mode: "100644", type: "blob", sha: "s", size: 5 }],
-          }),
-        ),
-      );
-
-    it.each([
-      { private: true, visibility: "private" },
-      { private: false, visibility: "internal" },
-      { private: true },
-    ])("lists nothing for %j, with a message for the owner", async (info) => {
-      const { fetch, calls } = madePrivate(info);
-      const c = createGithubConnector("github_public", { fetch, publicToken: "shoko-token" });
-      await expect(c.list(ctx({ repo: "acme/docs" }, null), null)).rejects.toMatchObject({
-        kind: "forbidden",
-        message: expect.stringMatching(/acme\/docs is no longer public on GitHub/),
-      });
-      expect(calls.map((call) => call.url.pathname)).toEqual([REPO]);
-      expect(calls[0]!.headers.authorization).toBe("Bearer shoko-token");
-    });
-
-    it("follows GitHub's 301 for a renamed repository and still sees that it is private", async () => {
-      const { fetch, calls } = mockFetch(
-        on(
-          "GET",
-          "/repos/acme/old-name",
-          () =>
-            new Response(null, {
-              status: 301,
-              headers: { location: "https://api.github.com/repositories/42" },
-            }),
-        ),
-        on("GET", "/repositories/42", () =>
-          json({ default_branch: "main", private: true, visibility: "private" }),
-        ),
-      );
-      const c = createGithubConnector("github_public", { fetch, publicToken: "shoko-token" });
-      await expect(c.list(ctx({ repo: "acme/old-name" }, null), null)).rejects.toMatchObject({
-        kind: "forbidden",
-        message: expect.stringMatching(/acme\/old-name is no longer public/),
-      });
-      expect(calls.map((call) => call.url.pathname)).toEqual([
-        "/repos/acme/old-name",
-        "/repositories/42",
-      ]);
-    });
-
-    it("stops a delta the same way, before asking for changes", async () => {
-      const { fetch, calls } = madePrivate({ private: true, visibility: "private" });
-      const c = createGithubConnector("github_public", { fetch, publicToken: "shoko-token" });
-      await expect(
-        c.listChanges!(
-          ctx({ repo: "acme/docs" }, null),
-          {
-            cursor: { branch: "main", commit: "c1", tree: "t1", etag: null },
-            lastSyncStartedAt: new Date(),
-          },
-          null,
-        ),
-      ).rejects.toMatchObject({ kind: "forbidden" });
-      expect(calls.map((call) => call.url.pathname)).toEqual([REPO]);
-    });
-
-    it("keeps listing a repository that is still public, with one repository request", async () => {
-      const { fetch, calls } = madePrivate({ private: false, visibility: "public" });
-      const page = await createGithubConnector("github_public", { fetch }).list(
-        ctx({ repo: "acme/docs" }, null),
-        null,
-      );
-      expect(page.documents.map((d) => d.path)).toEqual(["secret.md"]);
-      expect(calls.filter((call) => call.url.pathname === REPO)).toHaveLength(1);
-    });
-
-    it("does not check a private library, which reads with the customer's own token", async () => {
-      const { fetch, calls } = madePrivate({ private: true, visibility: "private" });
-      const page = await createGithubConnector("github", { fetch }).list(
-        ctx({ repo: "acme/docs", ref: "main" }),
-        null,
-      );
-      expect(page.documents).toHaveLength(1);
-      expect(calls.map((call) => call.url.pathname)).not.toContain(REPO);
-    });
   });
 
   it("waits for the primary rate limit reset when it is close, and reports it when far", async () => {
@@ -447,11 +334,11 @@ describe("GitHub connector", () => {
       on("GET", `${REPO}/commits/main`, () => json({ sha: "c1", commit: { tree: { sha: "t" } } })),
       on("GET", `${REPO}/git/trees/t`, () => json({ truncated: false, tree: [] })),
     );
-    await createGithubConnector("github_public", {
+    await createGithubConnector({
       fetch: close.fetch,
       sleep: s.sleep,
       now: () => now,
-    }).list(ctx({ repo: "acme/docs" }, null), null);
+    }).list(ctx({ repo: "acme/docs" }), null);
     expect(s.waits).toEqual([21_000]);
 
     const far = mockFetch(
@@ -463,11 +350,11 @@ describe("GitHub connector", () => {
       ),
     );
     await expect(
-      createGithubConnector("github_public", {
+      createGithubConnector({
         fetch: far.fetch,
         sleep: s.sleep,
         now: () => now,
-      }).list(ctx({ repo: "acme/docs" }, null), null),
+      }).list(ctx({ repo: "acme/docs" }), null),
     ).rejects.toMatchObject({ kind: "rate_limited", message: expect.stringMatching(/rate limit/) });
   });
 });

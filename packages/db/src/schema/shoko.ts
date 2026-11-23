@@ -56,7 +56,6 @@ export const principalType = pgEnum("principal_type", ["user", "agent"]);
 export const agentStatus = pgEnum("agent_status", ["active", "disabled"]);
 /** D4 launch connectors. Add new sources here (and a migration). */
 export const sourceType = pgEnum("source_type", [
-  "github_public",
   "github",
   "linear",
   "notion",

@@ -5,7 +5,7 @@
 export * from "./credentials";
 
 /** Mirrors the `source_type` enum in @shoko/db. Add a source there first (migration). */
-export type SourceType = "github_public" | "github" | "linear" | "notion" | "jira" | "confluence";
+export type SourceType = "github" | "linear" | "notion" | "jira" | "confluence";
 
 /** A document as listed by the source, before fetching its content. */
 export interface SourceDocumentRef {
@@ -96,7 +96,7 @@ export interface ConnectorContext {
   config: Record<string, unknown>;
   /**
    * Decrypted source token (worker only); for GitHub, a short-lived installation token the
-   * worker minted for this slice (D24). Null when the source is read without one.
+   * worker minted for this slice (D24).
    */
   credential: string | null;
   signal?: AbortSignal;

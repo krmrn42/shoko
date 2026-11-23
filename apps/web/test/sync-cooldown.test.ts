@@ -21,7 +21,12 @@ describe("manual sync cooldown", () => {
   it("free plan: once an hour per library, enforced on the server and shown", async () => {
     const u = await h.signUp("Cool");
     const ctx = h.ctxFor(u);
-    const lib = await createLibrary(ctx, { sourceType: "github_public", values: { repo: "o/a" } });
+    const lib = await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "a",
+    });
     h.jobs.enqueueSync.mockClear();
 
     await syncNow(ctx, lib.id);
@@ -42,7 +47,12 @@ describe("manual sync cooldown", () => {
   it("two clicks at once queue one sync", async () => {
     const u = await h.signUp("Race");
     const ctx = h.ctxFor(u);
-    const lib = await createLibrary(ctx, { sourceType: "github_public", values: { repo: "o/b" } });
+    const lib = await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "b",
+    });
     h.jobs.enqueueSync.mockClear();
     const results = await Promise.allSettled([syncNow(ctx, lib.id), syncNow(ctx, lib.id)]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
@@ -55,7 +65,12 @@ describe("manual sync cooldown", () => {
     await h.db
       .insert(schema.subscriptions)
       .values({ organizationId: u.organizationId, plan: "paid", state: "active" });
-    const lib = await createLibrary(ctx, { sourceType: "github_public", values: { repo: "o/c" } });
+    const lib = await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "c",
+    });
     await syncNow(ctx, lib.id);
     await expect(syncNow(ctx, lib.id)).rejects.toThrow(/every 5 minutes/);
     await ago(lib.id, 6);
@@ -65,7 +80,12 @@ describe("manual sync cooldown", () => {
   it("a queue failure gives the slot back", async () => {
     const u = await h.signUp("Queue");
     const ctx = h.ctxFor(u);
-    const lib = await createLibrary(ctx, { sourceType: "github_public", values: { repo: "o/d" } });
+    const lib = await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "d",
+    });
     h.jobs.enqueueSync.mockRejectedValueOnce(new Error("down"));
     await expect(syncNow(ctx, lib.id)).rejects.toThrow(/could not be queued/);
     await expect(syncNow(ctx, lib.id)).resolves.toBeUndefined();

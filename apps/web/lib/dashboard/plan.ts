@@ -25,10 +25,14 @@ export function allowedFrequencies(plan: PlanName): readonly SyncFrequency[] {
   return plan === "paid" ? ["daily", "hourly", "live"] : FREE_TIER.allowedFrequencies;
 }
 
-/** Why a new library cannot be added on this plan, or null when it can (D6). */
+/**
+ * Why `count` new libraries cannot be added on this plan, or null when they can (D6). A
+ * selection is refused whole (D25): the message says how many more fit.
+ */
 export async function addLibraryBlocker(
   db: Executor,
   organizationId: string,
+  count = 1,
 ): Promise<string | null> {
   if ((await planFor(db, organizationId)) === "paid") return null;
   // Security review H2: the free allowance is shared by all the free organizations their
@@ -42,5 +46,16 @@ export async function addLibraryBlocker(
   if (usage.storedBytes >= FREE_TIER.maxStoredBytes) {
     return `The free plan holds ${formatBytes(FREE_TIER.maxStoredBytes)} of text${where}, and it is full. Delete a library to add another.`;
   }
+  const left = FREE_TIER.maxLibraries - usage.libraries;
+  if (count > left) {
+    return `The free plan holds ${FREE_TIER.maxLibraries} libraries${where}, and ${usage.libraries} ${usage.libraries === 1 ? "is" : "are"} in use. You selected ${count}; select ${left === 1 ? "1" : `up to ${left}`}. Nothing was added.`;
+  }
   return null;
+}
+
+/** How many more libraries the plan lets this organization add; null when not limited. */
+export async function libraryRoom(db: Executor, organizationId: string): Promise<number | null> {
+  if ((await planFor(db, organizationId)) === "paid") return null;
+  const usage = await freePoolUsage(db, organizationId);
+  return Math.max(0, FREE_TIER.maxLibraries - usage.libraries);
 }

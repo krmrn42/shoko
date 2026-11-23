@@ -193,9 +193,9 @@ const envObject = z.object({
   ),
 
   /**
-   * D24: the Shoko GitHub App (https://github.com/apps/stillshoko). Everything is optional:
-   * without the app, private GitHub libraries cannot be added and public ones are read
-   * unauthenticated (60 requests an hour per IP).
+   * D24, D25: the Shoko GitHub App (https://github.com/apps/stillshoko), the only way
+   * GitHub repositories are read. Everything is optional: without the app, GitHub
+   * libraries cannot be added or synced.
    * - GITHUB_APP_SLUG (web): the install URL `https://github.com/apps/<slug>/installations/new`.
    * - GITHUB_APP_CLIENT_ID (web: user authorization; worker: the JWT issuer). Public.
    * - GITHUB_APP_CLIENT_SECRET (web only): exchanges the user authorization code.
@@ -203,9 +203,6 @@ const envObject = z.object({
    * - GITHUB_APP_ID (worker): checked against every installation GitHub returns.
    * - GITHUB_APP_PRIVATE_KEY (worker only): the PEM (or the PEM base64-encoded); locally
    *   GITHUB_APP_PRIVATE_KEY_FILE may name a file holding it instead.
-   * - GITHUB_APP_OWN_INSTALLATION_ID (worker): Shoko's own installation (on the
-   *   `stillshoko` organization, public repositories only), whose tokens read public
-   *   repositories for rate limit only.
    */
   GITHUB_APP_SLUG: z.preprocess(
     emptyToUndefined,
@@ -227,10 +224,6 @@ const envObject = z.object({
   GITHUB_APP_WEBHOOK_SECRET: z.preprocess(emptyToUndefined, z.string().trim().min(20).optional()),
   GITHUB_APP_PRIVATE_KEY: optionalString,
   GITHUB_APP_PRIVATE_KEY_FILE: optionalString,
-  GITHUB_APP_OWN_INSTALLATION_ID: z.preprocess(
-    emptyToUndefined,
-    z.coerce.number().int().positive().optional(),
-  ),
 
   RESEND_API_KEY: optionalString,
   EMAIL_FROM: z.preprocess(emptyToUndefined, z.string().default("Shoko <hello@stillshoko.com>")),
@@ -370,7 +363,6 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "GITHUB_APP_CLIENT_ID",
     "GITHUB_APP_PRIVATE_KEY",
     "GITHUB_APP_PRIVATE_KEY_FILE",
-    "GITHUB_APP_OWN_INSTALLATION_ID",
     // Daily usage to the Stripe meter (D18).
     "STRIPE_SECRET_KEY",
     "STRIPE_METER_EVENT_NAME",
@@ -555,7 +547,6 @@ export interface Config {
       appId: number | null;
       /** PEM. A getter: read (and, for a file, loaded) only when a token is minted. */
       readonly privateKey: string;
-      ownInstallationId: number | null;
     } | null;
     webhookSecret: string | null;
   };
@@ -792,7 +783,6 @@ export function parseConfig(
               get privateKey(): string {
                 return readPrivateKey(e.GITHUB_APP_PRIVATE_KEY, e.GITHUB_APP_PRIVATE_KEY_FILE);
               },
-              ownInstallationId: e.GITHUB_APP_OWN_INSTALLATION_ID ?? null,
             }
           : null,
       webhookSecret: e.GITHUB_APP_WEBHOOK_SECRET ?? null,

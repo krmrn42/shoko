@@ -4,8 +4,10 @@
  *   pnpm db:seed                 # every organization
  *   SEED_ORG_SLUG=ada-1a2b3c pnpm db:seed
  *
- * For each organization it ensures: a public GitHub library, an "Everyone" group holding
- * every member, and a grant of the library to that group. Idempotent.
+ * For each organization it ensures: a placeholder GitHub library, an "Everyone" group
+ * holding every member, and a grant of the library to that group. Idempotent. The library
+ * is a row to look at in the dashboard: it has no installation of the Shoko GitHub App, so
+ * it never syncs (D25). Add real repositories from Add library, GitHub.
  */
 import { and, eq } from "drizzle-orm";
 import { loadLocalEnvFiles } from "@shoko/config";
@@ -43,9 +45,8 @@ try {
       .values({
         organizationId: org.id,
         name: "shoko-example",
-        sourceType: "github_public",
-        // Keys follow the github_public form in @shoko/connectors (sources.ts).
-        sourceConfig: { repo: "modelcontextprotocol/modelcontextprotocol", ref: "main" },
+        sourceType: "github",
+        sourceConfig: { repo: "modelcontextprotocol/modelcontextprotocol" },
         syncFrequency: "daily",
         status: "pending",
         embeddingProvider: "fake",

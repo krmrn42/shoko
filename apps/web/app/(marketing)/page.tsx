@@ -20,13 +20,8 @@ const steps = [
 
 const sources: { name: string; how: string; href: string }[] = [
   {
-    name: "GitHub, public",
-    how: "A repository URL. Nothing to authorize.",
-    href: "/docs/sources/github",
-  },
-  {
-    name: "GitHub, private",
-    how: "Install the Shoko GitHub App. No token.",
+    name: "GitHub",
+    how: "Install the Shoko GitHub App, tick repositories. No token.",
     href: "/docs/sources/github",
   },
   { name: "Linear", how: "A personal API key.", href: "/docs/sources/linear" },
