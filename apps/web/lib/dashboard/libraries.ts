@@ -442,6 +442,7 @@ export async function insertLibraries(ctx: DashboardContext, input: NewLibraries
         }
       }
 
+      await input.prepare?.(tx);
       // The name is what agents see and must be unique in the organization. Checked here
       // so the message can name the library; the unique constraint stays the backstop.
       const taken = await tx
@@ -450,7 +451,6 @@ export async function insertLibraries(ctx: DashboardContext, input: NewLibraries
         .where(and(eq(L.organizationId, orgId), inArray(L.name, names)));
       if (taken.length > 0) throw new NameTakenError(taken.map((t) => t.name));
 
-      await input.prepare?.(tx);
       const grants = [...groupIds];
       if (input.everyone) grants.push(await ensureEveryoneGroup(tx, orgId, ctx.actor.userId));
       const unique = [...new Set(grants)];

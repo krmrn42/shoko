@@ -9,13 +9,18 @@ import { runSyncSlice } from "../src/sync/engine";
 import { makeLibrary, makeOrg, silentLogger } from "./support";
 
 /**
- * Live: syncs a small real public repository through the real GitHub connector into the
- * in-memory index. Skipped unless SHOKO_LIVE_GITHUB=1. Uses GITHUB_TOKEN when set,
- * otherwise GitHub's unauthenticated limit (60 requests/hour per IP; this test makes ~4).
- * SHOKO_LIVE_GITHUB_REPO picks another repository (default chalk/chalk).
+ * Live: syncs a small real repository through the real GitHub connector into the
+ * in-memory index. Skipped unless SHOKO_LIVE_GITHUB=1, which needs GITHUB_TOKEN (about 4
+ * requests). SHOKO_LIVE_GITHUB_REPO picks another repository (default chalk/chalk).
  */
 const live = process.env.SHOKO_LIVE_GITHUB === "1";
 const repo = process.env.SHOKO_LIVE_GITHUB_REPO ?? "chalk/chalk";
+/**
+ * A GitHub token for the test, handed to the engine the way the worker hands a library its
+ * installation token (the connector reads nothing without one, D25). Any token that can
+ * read the repository works here, for example `GITHUB_TOKEN=$(gh auth token)`.
+ */
+const token = process.env.GITHUB_TOKEN ?? "";
 
 describe.skipIf(!live)(`live GitHub sync of ${repo}`, () => {
   let db: Database;
@@ -30,12 +35,12 @@ describe.skipIf(!live)(`live GitHub sync of ${repo}`, () => {
 
   it("indexes text files at their repository paths and skips binaries and ignored files", async () => {
     const org = await makeOrg(db);
-    const lib = await makeLibrary(db, org, { sourceType: "github_public", sourceConfig: { repo } });
+    if (!token) throw new Error("SHOKO_LIVE_GITHUB=1 needs GITHUB_TOKEN");
+    const lib = await makeLibrary(db, org, { sourceType: "github", sourceConfig: { repo } });
     const index = new MemoryLibraryIndex();
-    const connector = createGithubConnector("github_public", {
-      publicToken: process.env.GITHUB_TOKEN ?? null,
-    });
-    await connector.validate({ config: { repo }, credential: null });
+    const connector = createGithubConnector();
+    await connector.validate({ config: { repo }, credential: token });
+    const resolveAccess = async () => ({ credential: token, config: { repo } });
 
     const outcome = await runSyncSlice(
       {
@@ -43,6 +48,7 @@ describe.skipIf(!live)(`live GitHub sync of ${repo}`, () => {
         logger: silentLogger,
         index,
         connectorFor: () => connector,
+        resolveAccess,
         enqueue: async () => {},
         encryptionKeys: [],
         sliceBudgetMs: 120_000,
@@ -75,6 +81,7 @@ describe.skipIf(!live)(`live GitHub sync of ${repo}`, () => {
         logger: silentLogger,
         index,
         connectorFor: () => connector,
+        resolveAccess,
         enqueue: async () => {},
         encryptionKeys: [],
         sliceBudgetMs: 120_000,

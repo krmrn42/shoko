@@ -45,8 +45,18 @@ describe("organization deletion (H1)", () => {
   it("keeps the organization until the worker has deleted every index, then removes it", async () => {
     const owner = await h.signUp("Owner");
     const ctx = h.ctxFor(owner);
-    const a = await createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name: "a" });
-    const b = await createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name: "b" });
+    const a = await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "a",
+    });
+    const b = await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "b",
+    });
     await seed(a.id);
     await seed(b.id);
     const orgName = (await orgRow(owner.organizationId))!.name;
@@ -82,7 +92,12 @@ describe("organization deletion (H1)", () => {
   it("account deletion takes the same path", async () => {
     const solo = await h.signUp("Solo");
     const ctx = h.ctxFor(solo);
-    const lib = await createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name: "c" });
+    const lib = await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "c",
+    });
     await seed(lib.id);
 
     await deleteAccount(ctx, solo.email);
@@ -111,7 +126,12 @@ describe("organization deletion (H1)", () => {
       apiKeyPepper: h.config.auth.apiKeyPepper,
     });
     await expect(verifier.verifyApiKey(key)).resolves.toMatchObject({ via: "api_key" });
-    await createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name: "d" });
+    await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "d",
+    });
 
     await deleteOrganization(ctx, (await orgRow(owner.organizationId))!.name);
 
@@ -128,7 +148,12 @@ describe("organization deletion (H1)", () => {
   it("the tick finishes a deletion whose job was lost", async () => {
     const owner = await h.signUp("Lost");
     const ctx = h.ctxFor(owner);
-    const lib = await createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name: "e" });
+    const lib = await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "e",
+    });
     await seed(lib.id);
     h.jobs.enqueueLibraryDeletion.mockRejectedValueOnce(new Error("queue down"));
     await deleteOrganization(ctx, (await orgRow(owner.organizationId))!.name);
@@ -157,7 +182,12 @@ describe("organization deletion (H1)", () => {
   it("the tick removes an organization whose last library went without finishing", async () => {
     const owner = await h.signUp("Crash");
     const ctx = h.ctxFor(owner);
-    const lib = await createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name: "i" });
+    const lib = await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "i",
+    });
     await deleteOrganization(ctx, (await orgRow(owner.organizationId))!.name);
     // As if the worker deleted namespace and row, then crashed before the organization.
     await h.db.delete(schema.libraries).where(eq(schema.libraries.id, lib.id));

@@ -265,7 +265,14 @@ describe("migration chain", () => {
       const legacy = { source: "github", legacy: true, installation: null };
       expect(libs).toEqual([
         { id: "lib-1", status: "error", bytes: 5, manual_sync_at: null, marked: false, ...legacy },
-        { id: "lib-2", status: "deleting", bytes: 0, manual_sync_at: null, marked: true, ...legacy },
+        {
+          id: "lib-2",
+          status: "deleting",
+          bytes: 0,
+          manual_sync_at: null,
+          marked: true,
+          ...legacy,
+        },
       ]);
       const { rows: sources } = await after.query<{ label: string }>(
         `SELECT enumlabel AS label FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid

@@ -9,10 +9,9 @@ import { runSyncSlice, type SyncDeps } from "../src/sync/engine";
 import { makeLibrary, makeOrg, silentLogger } from "./support";
 
 /**
- * Live, D14a: a delta between two tags of a real public repository must leave the same
- * index and manifest as a full sync of the second tag. Skipped unless SHOKO_LIVE_GITHUB=1.
- * Uses GITHUB_TOKEN when set, otherwise the unauthenticated limit (60 requests an hour per
- * IP, shared): about 10 requests, because changed files come from one tarball.
+ * Live, D14a: a delta between two tags of a real repository must leave the same index and
+ * manifest as a full sync of the second tag. Skipped unless SHOKO_LIVE_GITHUB=1, which
+ * needs GITHUB_TOKEN: about 10 requests, because changed files come from one tarball.
  *
  * Default chalk/chalk v5.6.2 -> v6.0.0: 17 files modified, 2 added, 1 deleted
  * (source/index.test-d.ts). Override with SHOKO_LIVE_GITHUB_REPO / _FROM / _TO.
@@ -21,6 +20,12 @@ const live = process.env.SHOKO_LIVE_GITHUB === "1";
 const repo = process.env.SHOKO_LIVE_GITHUB_REPO ?? "chalk/chalk";
 const from = process.env.SHOKO_LIVE_GITHUB_FROM ?? "v5.6.2";
 const to = process.env.SHOKO_LIVE_GITHUB_TO ?? "v6.0.0";
+/**
+ * A GitHub token for the test, handed to the engine the way the worker hands a library its
+ * installation token (the connector reads nothing without one, D25). Any token that can
+ * read the repository works here, for example `GITHUB_TOKEN=$(gh auth token)`.
+ */
+const token = process.env.GITHUB_TOKEN ?? "";
 
 describe.skipIf(!live)(`live GitHub delta of ${repo} ${from} -> ${to}`, () => {
   let db: Database;
@@ -35,8 +40,8 @@ describe.skipIf(!live)(`live GitHub delta of ${repo} ${from} -> ${to}`, () => {
 
   it("produces the same index and manifest as a full sync of the newer tag", async () => {
     let requests = 0;
-    const github = createGithubConnector("github_public", {
-      publicToken: process.env.GITHUB_TOKEN ?? null,
+    if (!token) throw new Error("SHOKO_LIVE_GITHUB=1 needs GITHUB_TOKEN");
+    const github = createGithubConnector({
       tarballThreshold: 1,
       fetch: (input, init) => {
         if (new URL(input).hostname === "api.github.com") requests++;
@@ -59,6 +64,7 @@ describe.skipIf(!live)(`live GitHub delta of ${repo} ${from} -> ${to}`, () => {
       logger: silentLogger,
       index,
       connectorFor: () => pinned,
+      resolveAccess: async (library) => ({ credential: token, config: library.sourceConfig }),
       enqueue: async () => {},
       encryptionKeys: [],
       sliceBudgetMs: 120_000,
@@ -68,7 +74,7 @@ describe.skipIf(!live)(`live GitHub delta of ${repo} ${from} -> ${to}`, () => {
     const config = { repo };
 
     // Library A: full at `from`, then a delta to `to`.
-    const a = await makeLibrary(db, org, { sourceType: "github_public", sourceConfig: config });
+    const a = await makeLibrary(db, org, { sourceType: "github", sourceConfig: config });
     const indexA = new MemoryLibraryIndex();
     const req = (id: string) => ({
       organizationId: org,
@@ -96,7 +102,7 @@ describe.skipIf(!live)(`live GitHub delta of ${repo} ${from} -> ${to}`, () => {
     expect(requests - beforeEmpty).toBe(1);
 
     // Library B: one full sync at `to`.
-    const b = await makeLibrary(db, org, { sourceType: "github_public", sourceConfig: config });
+    const b = await makeLibrary(db, org, { sourceType: "github", sourceConfig: config });
     const indexB = new MemoryLibraryIndex();
     expect((await runSyncSlice(deps(indexB), req(b.id))).outcome).toBe("succeeded");
 

@@ -203,9 +203,7 @@ describe("infra/services.tf", () => {
   it("mounts only declared variables, and what each service requires", () => {
     const image = ["NODE_ENV", "SHOKO_SERVICE"];
     for (const service of services) {
-      const mounted = [...plain(service), ...secrets(service)].filter(
-        (k) => !RETIRED.includes(k),
-      );
+      const mounted = [...plain(service), ...secrets(service)].filter((k) => !RETIRED.includes(k));
       expect(mounted.length, service).toBeGreaterThan(3);
       const undeclared = mounted.filter((k) => !(SERVICE_ENV[service] as string[]).includes(k));
       expect(undeclared, service).toEqual([]);

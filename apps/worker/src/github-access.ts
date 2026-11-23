@@ -49,11 +49,9 @@ export function createGithubAccess(deps: {
     const installationId = library.githubInstallationId;
     const repositoryId = library.githubRepositoryId;
     if (installationId === null || repositoryId === null) {
-      throw new ConnectorError(
-        "config",
-        LEGACY_GITHUB_LIBRARY,
-        { detail: "github library without installation" },
-      );
+      throw new ConnectorError("config", LEGACY_GITHUB_LIBRARY, {
+        detail: "github library without installation",
+      });
     }
     if (!deps.app) {
       throw new ConnectorError(
