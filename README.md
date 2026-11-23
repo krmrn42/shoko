@@ -29,10 +29,23 @@ Decisions, architecture and plan live in [`kb/`](kb/README.md). Conventions for 
 
 ## Run it locally
 
+A complete, seeded Shoko with every vendor faked, private to this checkout or worktree:
+
 ```sh
 pnpm install
-node scripts/dev-env.mjs          # writes .env.local with fresh local secrets
 docker compose up -d              # Postgres 18 on localhost:55432 (also creates shoko_test)
+pnpm stack up                     # own database, free ports, web + mcp + worker; prints URLs, accounts, an API key
+pnpm stack status
+pnpm stack mail new@fresh.test    # the latest email to an address (subject and links), from the web app's log
+pnpm stack down                   # stop and drop the database
+```
+
+It reads no `.env` file. Accounts (password `shoko-dev-password`): `owner@acme.test`, `admin@acme.test`, `member@acme.test` (no grant), `owner@other.test` (another organization); `new@fresh.test` is free for sign-up. State is in `.stack.json`, logs in `.stack/logs/`. The index is a local fake, so GitHub libraries cannot be added or synced there.
+
+To run against your own `.env.local` instead (real integrations, fixed ports):
+
+```sh
+node scripts/dev-env.mjs          # writes .env.local with fresh local secrets
 pnpm db:migrate
 pnpm dev                          # web :3100, mcp :3101, worker :3102
 ```
@@ -65,6 +78,8 @@ pnpm typecheck
 pnpm lint
 pnpm format:check
 pnpm test                         # needs Postgres (docker compose up -d); uses the shoko_test database
+pnpm test:coverage                # the same with coverage; fails under a floor in vitest.config.ts (CI runs this)
+pnpm coverage:changed             # changed lines against origin/main; fails under 90% in packages/*
 pnpm build                        # web, mcp, worker
 ```
 

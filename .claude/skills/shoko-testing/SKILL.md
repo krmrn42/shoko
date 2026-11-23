@@ -1,0 +1,57 @@
+---
+name: shoko-testing
+description: Shoko's testing baseline: which tests a change must bring, coverage expectations, frameworks and how end-to-end testing is done. Load when writing or judging tests.
+---
+
+# Testing baseline
+
+Goal: a reviewer who reads only the tests learns what the change promises, and a later change that breaks the promise fails CI. Tests prove behaviour, not lines.
+
+## What a change brings
+
+| Change | Required |
+|---|---|
+| Any logic | Vitest tests of behaviour through the public function or HTTP route, against real Postgres (`setupTestDatabase`, `fixtures`) |
+| A rule (limit, plan state, permission) | One test per row of the rule, including the boundary |
+| Anything that reads libraries or organization data | A test that a member without a grant and a member of another organization get nothing |
+| A bug fix | A regression test that fails on the base commit |
+| A security finding | The proof of concept turned into a test |
+| A migration | A case in `packages/db/test/migrations.test.ts` from the previous state with data |
+| A connector | Recorded HTTP with `mockFetch`: paging, rate limits, errors, delta, removals |
+| An env variable | `packages/config` test; `service-env.test.ts` must agree with Terraform |
+| UI | A `journey-tester` run with screenshots (desktop, phone, dark) attached to the PR |
+| Sync → search → MCP path | Engine tests against the in-memory index, and an MCP tool call on your stack. `scripts/e2e-local.sh` needs a real GitHub App installation and key: `release` or the owner runs it |
+
+## How
+
+- Vitest only. No mocking of the database or of our own packages. Outside services are faked at the HTTP edge (`mockFetch`, the in-memory turbopuffer, the fake embedder).
+- Tests never read `.env`; CI has none. Set `TEST_DATABASE_URL` yourself.
+- Live tests against real vendors stay behind their flags and are not part of CI; production is verified by the `release` agent.
+- A test that needs sleeping or retrying to pass is a defect to fix.
+
+## Order of work
+
+The order is the point: tests written after the code describe the code, not the promise.
+
+1. List the user journeys the change affects, before writing code. The list goes in the PR body.
+2. Write the tests of the core journeys first, happy path and edge cases, and see them fail.
+3. Implement until they pass.
+4. Add tests for the happy paths and edge cases still missing.
+5. Check coverage, add tests for the large gaps, and repeat until changed lines reach 90%.
+
+## Coverage
+
+```sh
+pnpm test:coverage       # whole suite with coverage; fails under a floor in vitest.config.ts (CI runs this)
+pnpm coverage:changed    # from that report: per changed file, the changed lines no test ran; fails under 90% in packages/*
+COVERAGE_FLOORS=off pnpm test:coverage packages/billing   # one package's tests while iterating, then coverage:changed
+```
+
+- Changed logic in `packages/*`: at least 90% of changed lines (CI enforces it with `coverage:changed` against `origin/main`), and every branch that encodes a rule in `access`, `auth` and `billing` (the reviewer checks this; no tool can tell a rule from another branch).
+- The floors in `vitest.config.ts` are a ratchet per package: raise them when coverage rises, never lower them. React pages and components are outside them; journeys prove those.
+- A filtered run under-reports code that other packages' tests exercise; the whole suite is the measure.
+- Coverage without assertions on outcomes does not count.
+
+## Before pushing
+
+`pnpm typecheck && pnpm lint && pnpm format:check && pnpm test:coverage && pnpm coverage:changed && pnpm build`, with no `.env` in play.
