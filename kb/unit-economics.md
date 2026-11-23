@@ -24,14 +24,14 @@ Every input is tagged:
 | 2 | turbopuffer writes | ≤ $2.00 per GB written; batch discount up to 50% at about 3.2 MB per request; 10 KB minimum per write | [P] https://turbopuffer.com/pricing |
 | 3 | turbopuffer queries | ≤ $1.00 per PB queried, at least 1.28 GB per query (about $1.28 per million queries) | [P] https://turbopuffer.com/pricing |
 | 4 | turbopuffer plan minimum | Launch $16 a month | [P] https://turbopuffer.com/pricing |
-| 5 | Voyage `voyage-4-lite` | $0.02 per million tokens; first 200M tokens free; Batch API 33% off (not used by the worker) | [P] https://docs.voyageai.com/docs/pricing |
+| 5 | Voyage `voyage-4-lite` | $0.02 per million tokens; first 200M tokens free; Batch API 33% off (not used by the worker; free tokens do not apply to it). Since the payment method (2026-11-22, owner action 11) tokens past the free 200M are billed to the card instead of the account being held at 3 requests and 10,000 tokens a minute; the price itself did not change | [P] https://docs.voyageai.com/docs/pricing, read again 2026-11-23: "$0.02" per million tokens and "The first 200 million tokens" free for `voyage-4-lite` |
 | 6 | Stripe fees | card 2.9% + $0.30; Billing 0.7% of billing volume; meter events included up to 100M a month | [P] https://stripe.com/billing/pricing |
 | 7 | Cloud Run | about $0.000024 per vCPU-second and $0.0000025 per GiB-second, request-based billing (CPU billed for the whole request); free tier about 180,000 vCPU-s a month | [P, not re-verified] https://cloud.google.com/run/pricing did not render on 2026-11-22; figures from `research/market-and-pricing.md` 3.2 and memory. The research file quotes $0.000018; the higher figure is used here |
 | 8 | Bytes written per byte of raw text | 3x to 6x (5.8x on the 26-document fixture; about 2x for content-only rows; 3-4x expected for real ~1.5 KB chunks) | [M] `research/turbopuffer-and-embeddings.md` §0.2 and §7 (`billable_logical_bytes_written`) |
-| 9 | Embedding throughput under the current Voyage cap | about 26 KB of raw text per minute at 10,000 tokens per minute | [M] stated in the billing brief from the owner's runs; `research/turbopuffer-and-embeddings.md` §7 measured the cap and estimated about 30 KB a minute |
-| 10 | Embedded tokens per GB of raw text | about 385M (= 10,000 tokens ÷ 26,000 bytes). Higher than the 250-300M of raw text because each chunk's embedded text adds title, path and the tail of the previous chunk | [M, derived from 9]; cross-check: 275M raw-text tokens [A, research §4] × 1.4 overlap |
+| 9 | Embedding throughput | No longer capped (2026-11-23): Voyage tier 1 allows 16M tokens and 2,000 requests a minute for `voyage-4-lite`, and the worker's own cap is removed (`36b76fc`), so embedding is not the bottleneck; measured sync speed is in [infra.md](infra.md), "Verified on 2026-11-23 UTC (Voyage cap, Stripe live…)". Under the old cap: about 26 KB of raw text per minute at 10,000 tokens per minute | [P] https://docs.voyageai.com/docs/rate-limits (tier 1: "Payment method added"), read 2026-11-23. [M] for the capped figure: stated in the billing brief from the owner's runs; `research/turbopuffer-and-embeddings.md` §7 measured the cap and estimated about 30 KB a minute |
+| 10 | Embedded tokens per GB of raw text | about 385M (= 10,000 tokens ÷ 26,000 bytes, from the capped runs in 9). Higher than the 250-300M of raw text because each chunk's embedded text adds title, path and the tail of the previous chunk | [M, derived from 9]; cross-check: 275M raw-text tokens [A, research §4] × 1.4 overlap |
 | 11 | Stored size per GB of raw text | central 3 GB-equivalent (512-dim f32 vectors 2,048 B per ~1.5 KB chunk = 1.37 GB, content 1 GB at 50%, attributes about 0.15 GB, plus margin); range 2 to 6 | [A] from the schema (D12) and [M] 8 |
-| 12 | Write batch discount in production | 50% (the engine sends up to 4 MB per write when Voyage is not rate-limited); about 5% while the account is capped (batches of about 19 KB) | [A] from `apps/worker/src/app.ts` `syncBatchBytes` and the discount formula in 2 |
+| 12 | Write batch discount in production | 50% (the engine sends up to 4 MB per write now that Voyage is not rate-limited, since 2026-11-23); it was about 5% while the account was capped (batches of about 19 KB) | [A] from `apps/worker/src/app.ts` `syncBatchBytes` and the discount formula in 2 |
 | 13 | Monthly churn (share of a library re-embedded and re-written per month) | daily 8%, hourly 12%, live 20% | [A] `research/market-and-pricing.md` 3.2: frequent syncs embed intermediate edits that a daily sync would collapse |
 | 14 | Average document size | 5 KB of text, so 200,000 documents per GB | [A] typical wiki page or issue with comments |
 | 15 | Cost of one sync that finds no change | GitHub (one tree listing, Postgres diff of 200,000 manifest rows): 20 vCPU-s per GB. Paginated sources (Confluence, Notion, Jira: about 100 items per request, 0.5 s per request including the connector's spacing): 2,000 requests, about 1,000 s per GB, billed as 1,000 vCPU-s + 500 GiB-s | [A] from the engine's full id-diff on every sync (D14) and the connectors' paging |
@@ -45,7 +45,7 @@ Embedding (10) × (5) plus writes (8) × (2) × (1 − 12).
 |---|---|---|---|---|---|---|
 | Low | 275M | $5.50 | 3 GB | $1.00 | $3.00 | **$8.50** |
 | Central | 385M | $7.70 | 4 GB | $1.00 | $4.00 | **$11.70** |
-| High | 440M | $8.80 | 6 GB | $2.00 (capped account, no discount) | $12.00 | **$20.80** |
+| High | 440M | $8.80 | 6 GB | $2.00 (no batch discount, as on the capped account before 2026-11-23) | $12.00 | **$20.80** |
 
 The first 200M Voyage tokens are free once per account, which covers about half a GB in total, not per customer.
 
@@ -95,8 +95,8 @@ The $16 turbopuffer minimum [P 4] plus about $2 of other idle cost (`spend.md`) 
 
 **A free organization that abuses re-syncs.** Pressing **Sync now** on unchanged content costs only the listing (about $0.0005 for 100 MB of GitHub, $0.0025 for 100 MB of a paginated source), because unchanged documents are skipped by version and hash. The expensive abuse is making content change on every sync, or deleting and re-adding a library, which re-embeds and re-writes all 100 MB: $1.17 per cycle (high $2.08).
 
-- Under the current Voyage cap (about 26 KB a minute [M 9]), 100 MB takes about 64 hours to embed, so one account can do about 11 cycles a month: about $13 a month (high $23).
-- Once a payment method lifts the cap (owner action in research §7), nothing limits it: 30 daily cycles is $35 a month (high $62), and a script could do far more.
+- Under the Voyage cap that applied until 2026-11-23 (about 26 KB a minute [M 9]), 100 MB took about 64 hours to embed, so one account could do about 11 cycles a month: about $13 a month (high $23).
+- **Since 2026-11-23 the cap is gone** (payment method, owner action 11), so embedding speed no longer limits it: 30 daily cycles would be $35 a month (high $62). What limits it now is what was built since this was written: each free person may index 150 MB of text and add 10 libraries a day, all free organizations together 200 MB a day (`FREE_DAILY_EMBED_BYTES`), and **Sync now** has a cooldown. Past the 200M free tokens every re-embedded GB is a real charge of about $7.70 [5, 10] on the card.
 
 **Change:** count the bytes a free organization re-indexes per day (already recorded as `usage_days.ingested_bytes`) and stop syncing for the day above about 2x the free allowance (200 MB); rate-limit **Sync now** and library re-creation on the free plan. Neither is built; both belong to the sync engine.
 

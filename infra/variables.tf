@@ -78,6 +78,8 @@ variable "optional_secrets_ready" {
   default = [
     "turbopuffer-api-key",
     "voyage-api-key",
+    "stripe-secret-key",
+    "stripe-webhook-secret",
     "github-app-private-key",
     "github-app-client-secret",
     "github-app-webhook-secret",
@@ -107,7 +109,7 @@ variable "github_app_client_id" {
 variable "github_app_own_installation_id" {
   description = "Shoko's own installation of the app on the stillshoko organization (public repositories only), for reading public repositories. Empty: unauthenticated."
   type        = string
-  default     = ""
+  default     = "184861636"
 }
 
 variable "embedding_provider" {
@@ -142,13 +144,13 @@ variable "free_daily_embed_bytes" {
 variable "stripe_price_id" {
   description = "STRIPE_PRICE_ID on web, from `pnpm stripe:setup` (kb/owner-actions.md). Empty = not set. Billing turns on only when the price, stripe-secret-key and stripe-webhook-secret are all present."
   type        = string
-  default     = ""
+  default     = "price_1Ueo0xDerdL0GpAc7tvXXrvQ"
 }
 
 variable "stripe_portal_configuration_id" {
   description = "STRIPE_PORTAL_CONFIGURATION_ID on web, from `pnpm stripe:setup`. Empty = Stripe's default portal configuration."
   type        = string
-  default     = ""
+  default     = "bpc_1Ueo0xDerdL0GpAcsrSuXi4d"
 }
 
 variable "stripe_automatic_tax" {
@@ -175,27 +177,29 @@ variable "worker_tick_paused" {
   default     = false
 }
 
-# The Voyage account has no payment method yet, so Voyage allows 3 requests and 10,000
-# tokens per minute. The worker paces its document embeddings to this. Once a payment method
-# is added, set both to null (kb/owner-actions.md).
+# Client-side Voyage limits for the worker's document embeddings. null = none: the account
+# has a payment method since 2026-11-22 (owner action 11; checked 2026-11-23 with a burst
+# against the production key, kb/infra.md), so Voyage's own tier limits apply and the
+# worker backs off on a 429. Set numbers again only if the account is ever capped (the
+# free tier without a payment method allows 3 requests and 10,000 tokens a minute).
 variable "voyage_requests_per_minute" {
   description = "VOYAGE_REQUESTS_PER_MINUTE on the worker; null = no client-side limit."
   type        = number
-  default     = 3
+  default     = null
   nullable    = true
 }
 
 variable "voyage_tokens_per_minute" {
   description = "VOYAGE_TOKENS_PER_MINUTE on the worker; null = no client-side limit."
   type        = number
-  default     = 10000
+  default     = null
   nullable    = true
 }
 
 variable "secret_generation" {
   description = "Bump after adding a new secret version: rolls new revisions of all services, which read `latest` at start."
   type        = number
-  default     = 2
+  default     = 3
 }
 
 # ---- Custom domain (domains.tf, D19) ----

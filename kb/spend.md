@@ -12,6 +12,8 @@ Caps: $30 to launch, $20 a month while there are no visitors.
 
 Total spent so far: **about $15** (the domain; every Google Cloud, Voyage, turbopuffer and Resend use so far is inside free tiers or the turbopuffer minimum, which has not been billed or confirmed yet). Against the $30 launch cap: about $15 left.
 
+**Usage-priced since 2026-11-23, not in the idle figure:** the Voyage account has a payment method (owner action 11), so embedding past the free 200M tokens is charged to the card at $0.02 per million `voyage-4-lite` tokens (https://docs.voyageai.com/docs/pricing, read 2026-11-23: "$0.02" per million, "The first 200 million tokens" free), about $7.70 per GB of text indexed (kb/unit-economics.md, inputs 5 and 10); before, the account was held at 3 requests and 10,000 tokens a minute instead. Stripe is live: no monthly fee, 2.9% + $0.30 per card charge and 0.7% of billing volume (https://stripe.com/billing/pricing, not re-read today), taken from what customers pay.
+
 ## Monthly run rate (expected at idle)
 
 | Item | $/month | Basis |
@@ -19,11 +21,11 @@ Total spent so far: **about $15** (the domain; every Google Cloud, Voyage, turbo
 | turbopuffer Launch plan minimum | 16.00 | Confirmed by the owner on 2026-11-22: Launch plan, $16 a month (owner action 2) |
 | Domain, spread over the year | 1.25 | |
 | Route 53 hosted zone | 0.50 | Created with the registration |
-| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.43 | Estimate with arithmetic in the 2026-11-22 and 2026-11-23 log entries (11 secret versions since the GitHub App, 5 above the free 6); no billing data in the CLI yet, and the $5 budget has sent no alert |
+| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.55 | Estimate with arithmetic in the 2026-11-22 and 2026-11-23 log entries (13 secret versions since Stripe went live, 7 above the free 6: 7 x $0.06 = $0.42, plus Scheduler at most $0.10 and the registry); no billing data in the CLI yet, and the $5 budget has sent no alert |
 | Neon, Cloudflare, Resend free tiers | 0.00 | |
-| **Total** | **about 18.20** | Against the $20 a month cap: about $1.80 of headroom |
+| **Total** | **about 18.30** | Against the $20 a month cap: about $1.70 of headroom |
 
-Not in the idle figure: embedding cost (about $5.50 per GB indexed with Voyage) and research usage on the existing turbopuffer account (a few test writes and queries on 2026-11-21, well under a cent).
+Not in the idle figure: embedding cost (Voyage, $0.02 per million tokens after the free 200M: about $5.50 to $8.80 per GB indexed, central $7.70, kb/unit-economics.md) and research usage on the existing turbopuffer account (a few test writes and queries on 2026-11-21, well under a cent).
 
 ## AI agent usage (not counted)
 
@@ -87,3 +89,4 @@ Separate budget (owner's rule above): never added to a total or compared with th
   - Cloud Run, Cloud Tasks, Scheduler, Cloud Logging: about a thousand requests, inside the free tiers; images built locally: $0.00.
   - Run rate unchanged: about $18 a month (turbopuffer $16 confirmed, domain and hosted zone, about $0.25 Google Cloud) against the $20 cap. Total spent so far about $15 against the $30 launch cap. The `claude -p` run is listed under "AI agent usage (not counted)".
 - 2026-11-23 (02:36 to 03:00 UTC) — GitHub App deploys (`4f1ef56`, `f18d2b5`; PRs #25, #23, #26) and their verification. Created: three secret containers with one version each (`github-app-private-key`, `github-app-client-secret`, `github-app-webhook-secret`), three accessor bindings; destroyed the empty `github-token` container. Standing cost: **+$0.18 a month** (11 enabled secret versions, 5 above the free 6, 5 x $0.06 = $0.30, was $0.12). No new service, queue, load balancer or min instance. One throwaway account, one 13-document library and one agent created and deleted; about 5 KB embedded (Voyage's free allowance, not checked on its dashboard); six image builds pushed (the registry keeps the last 5 versions). GitHub App: free. Run rate now about $0.43 a month on Google Cloud; the total at idle is about $18.20 against the $20 cap.
+- 2026-11-23 (03:30 to 04:02 UTC) — Voyage cap removed (`36b76fc`) and Stripe live billing turned on (`ba6e67f`), PR #28, and their verification. Created: two secret versions (`stripe-secret-key`, `stripe-webhook-secret`) and three accessor bindings. Standing cost: **+$0.12 a month** (13 enabled secret versions, 7 above the free 6, 7 x $0.06 = $0.42, was $0.30). No new service, queue, load balancer or min instance. Stripe: live products, prices, a meter, a portal configuration and a webhook endpoint ($0; Stripe has no monthly fee); no charge was made, so no fee; one $0 trial subscription for a throwaway customer is left and ends by itself on 2026-11-30. Voyage: the owner's first library (7.8 MB), `sindresorhus/ky` (1.2 MB), escape-string-regexp (5 KB), the limit check (about 90,000 tokens) and a few query embeddings: roughly 4M tokens by the 385M-per-GB estimate, inside the free 200M (not checked on Voyage's dashboard), $0.00; from now on usage past the free tokens is charged to the card. turbopuffer: three namespaces written, two of them deleted: inside the plan minimum. Resend: one verification email to a `@resend.dev` address. Six image builds pushed (the registry keeps the last 5 versions). Run rate now about $0.55 a month on Google Cloud; the total at idle is about $18.30 against the $20 cap.
