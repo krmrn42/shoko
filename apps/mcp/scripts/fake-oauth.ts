@@ -1,7 +1,7 @@
 /**
  * The fake OAuth provider of the local stack (issue #30): `FakeOAuthProvider` from
- * @shoko/connectors/testing over HTTP, with two accounts whose documents the `fake`
- * connector indexes. `pnpm stack up` starts it and points web and the worker at it
+ * @shoko/connectors/testing over HTTP, with three accounts whose documents the `fake`
+ * connector indexes (the third has spaces whose names collide). `pnpm stack up` starts it and points web and the worker at it
  * (FAKE_OAUTH_URL, FAKE_OAUTH_CLIENT_ID, FAKE_OAUTH_CLIENT_SECRET). Its root page is the
  * provider's "authorized applications" page: revoke a grant or expire the access tokens
  * there. Development only: it has no authentication and listens on localhost.
@@ -66,6 +66,26 @@ const FAKE_ACCOUNTS: FakeAccount[] = [
         name: "Notes",
         documents: [page("ideas", "Ideas", "A second workspace, for a second connection.")],
       },
+    ],
+  },
+  {
+    // Names that collide (issue #52): two spaces with one name, and two long names that
+    // differ only at the end. Every row of its picker must be addable, under its own name.
+    id: "acct-westwind",
+    name: "Westwind Trading Company International Holdings",
+    login: "dana@westwind.test",
+    spaces: [
+      { id: "sp-notes-1", name: "Meeting notes", documents: [page("mon", "Monday", "Standup.")] },
+      {
+        id: "3f6c0d5e-8a53-4c1b-9d0e-5b7a1c2d3e4f",
+        name: "Meeting notes",
+        documents: [page("tue", "Tuesday", "Planning.")],
+      },
+      ...["A", "B"].map((volume) => ({
+        id: `sp-volume-${volume.toLowerCase()}`,
+        name: `Platform engineering handbook and operating procedures for the whole company, edition twenty twenty six, volume ${volume}`,
+        documents: [page(`volume-${volume.toLowerCase()}`, `Volume ${volume}`, "Procedures.")],
+      })),
     ],
   },
 ];

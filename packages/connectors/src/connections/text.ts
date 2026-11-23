@@ -102,16 +102,23 @@ function fit(clusters: string[], max: number, from: "start" | "end"): string {
  * is shortened in the middle ("start…end"): names that differ only in their last
  * characters ("… volume A", "… volume B") stay different (issue #52, L5). Counted as the
  * name rule counts (UTF-16 units), cut between whole characters, so an emoji sequence is
- * never left half.
+ * never left half. A text that was shortened before (it holds a "…") loses more around
+ * that mark instead of getting a second one.
  */
 export function providerLabel(value: unknown, max = MAX_PROVIDER_LABEL): string {
   if (typeof value !== "string") return "";
   const line = cleaned(value).text.replace(/\s+/g, " ").trim();
   if (line.length <= max) return line;
   const clusters = [...graphemes.segment(line)].map((s) => s.segment);
+  const mark = clusters.indexOf("…");
+  const left = mark === -1 ? clusters : clusters.slice(0, mark);
+  const right = mark === -1 ? clusters : clusters.slice(clusters.lastIndexOf("…") + 1);
+  const size = (part: string[]) => part.reduce((n, cluster) => n + cluster.length, 0);
   const room = max - 1;
-  const start = fit(clusters, Math.ceil(room / 2), "start");
-  const end = fit(clusters, room - Math.ceil(room / 2), "end");
+  // Half each, unless one side is shorter than its half: then the other gets the rest.
+  const forStart = Math.min(size(left), Math.max(Math.ceil(room / 2), room - size(right)));
+  const start = fit(left, forStart, "start");
+  const end = fit(right, Math.min(size(right), room - forStart), "end");
   return `${start}…${end}`;
 }
 

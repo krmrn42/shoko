@@ -50,18 +50,20 @@ export function ConnectionResourcesForm({
               Error. {fieldErrors.resources}
             </p>
           ) : null}
-          <fieldset>
+          {/* min-w-0: a fieldset is otherwise as wide as its longest name. */}
+          <fieldset className="min-w-0">
             <legend className="mb-2 text-lg font-semibold">What to index</legend>
             <ul className="divide-y divide-line/15 border-y border-line">
               {resources.map((resource) => (
                 <li key={resource.id}>
-                  <label className="flex items-center gap-3 py-2.5">
+                  <label className="flex items-start gap-3 py-2.5">
                     {resource.added ? (
-                      <Checkbox checked disabled readOnly />
+                      <Checkbox className="mt-0.5" checked disabled readOnly />
                     ) : (
-                      <Checkbox name="resource" value={resource.id} />
+                      <Checkbox className="mt-0.5" name="resource" value={resource.id} />
                     )}
-                    <span className="min-w-0 flex-1 truncate font-mono text-sm">
+                    {/* Wrapped, never cut: the end of a long name is what tells two apart. */}
+                    <span className="min-w-0 flex-1 font-mono text-sm break-words">
                       {resource.library}
                     </span>
                     {resource.added ? <span className="shrink-0 text-xs">Added</span> : null}

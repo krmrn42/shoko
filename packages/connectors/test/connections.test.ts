@@ -711,6 +711,14 @@ describe("text a provider supplies (reviewer L2)", () => {
     // Issue #52 (L5): both ends are kept, so names that differ only at the end stay apart.
     expect(providerLabel(`${"a".repeat(120)} volume A`, 21)).toBe("aaaaaaaaaa…a volume A");
     expect(providerLabel("abcdefghij", 6)).toBe("abc…ij");
+    // Shortened twice (a resource's name, then the library name built from it): one mark.
+    const once = providerLabel(`${"a".repeat(60)}${"b".repeat(60)}`, 41);
+    expect(once).toBe(`${"a".repeat(20)}…${"b".repeat(20)}`);
+    expect(providerLabel(`Owner/${once}`, 31)).toBe(`Owner/${"a".repeat(9)}…${"b".repeat(15)}`);
+    expect(providerLabel(`${"x".repeat(40)}${once}`, 31)).toBe(
+      `${"x".repeat(15)}…${"b".repeat(15)}`,
+    );
+    expect(providerLabel("a…b…c and a long tail of words", 12)).toBe("a…l of words");
     // An emoji is two UTF-16 units: never cut in half, never over the cap.
     expect(providerLabel("😀".repeat(80))).toBe(`${"😀".repeat(25)}…${"😀".repeat(24)}`);
     expect(providerLabel("ab 😀", 4)).toBe("ab…");
