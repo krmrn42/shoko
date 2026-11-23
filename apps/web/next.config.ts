@@ -20,6 +20,14 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   devIndicators: false,
   typedRoutes: false,
+  // `next dev` prints every request's URL. Not the callbacks': their query carries an
+  // authorization code and a state (D24, D25). Production has no such log line; Cloud Run's
+  // request log keeps URLs, which is why a code is exchanged and a state spent at once.
+  logging: {
+    incomingRequests: {
+      ignore: [/^\/api\/github\/callback/, /^\/api\/connections\/[^/]+\/callback/],
+    },
+  },
   // Markdown content is read from disk by the raw-markdown route at request time.
   outputFileTracingIncludes: { "/**": ["./content/**/*"] },
   // Pages get these (and the CSP with its nonce) from proxy.ts; this covers build assets.

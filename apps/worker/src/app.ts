@@ -14,15 +14,18 @@ import { createStripeClient, stripeMeterSink } from "@shoko/billing/stripe";
 import type { Config } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
 import {
+  connectionProviders,
   createConnector,
   type Connector,
   type GithubAppClient,
+  type HttpDeps,
   type SourceType,
 } from "@shoko/connectors";
 import type { Database } from "@shoko/db";
 import { createJobs, type SyncJob } from "@shoko/jobs";
 import type { LibraryIndex } from "@shoko/search";
 import { isAuthorizedWorkerCall } from "./auth";
+import { createConnections } from "./connections";
 import { createGithubAccess, githubAppFromConfig } from "./github-access";
 import { embeddingPolicy } from "./library-index";
 import { deleteLibrary } from "./delete-library";
@@ -49,6 +52,11 @@ const deleteRequestSchema = z.object({
   libraryId: z.string().uuid(),
 });
 
+const revokeRequestSchema = z.object({
+  organizationId: z.string().min(1),
+  connectionId: z.string().uuid(),
+});
+
 export interface WorkerAppDeps {
   config: Config;
   db: Database;
@@ -62,6 +70,9 @@ export interface WorkerAppDeps {
   embedding?: EmbeddingPolicy;
   /** D24: the GitHub App client (tests; null: not configured); default from config. */
   githubApp?: GithubAppClient | null;
+  /** D25: how the worker calls connection providers (tests pass the fake's fetch). */
+  connectionsHttp?: HttpDeps;
+  enqueueRevocation?: (job: { organizationId: string; connectionId: string }) => Promise<void>;
   /** OIDC signing keys (tests). */
   oidcKeys?: JWTVerifyGetKey;
   /** Where daily usage goes (D18). Defaults to the Stripe meter when Stripe is configured. */
@@ -96,13 +107,31 @@ export function createWorkerApp(deps: WorkerAppDeps) {
   const { config, db, logger, index } = deps;
   const app = new Hono();
   const connectorFor = deps.connectorFor ?? ((type: SourceType) => createConnector(type));
+  // D25. Without the fake provider's configuration (production) this map has no `fake`:
+  // a `fake` library always has a connection (`libraries_fake_connection_ck`), so its sync
+  // stops in `resolveAccess` ("not set up") before any connector exists, and the fake
+  // connector's base URL only ever comes from this map, never from the library's row.
+  const providers = connectionProviders(config);
   // D24: GitHub libraries are read with installation tokens minted per slice.
-  const resolveAccess = createGithubAccess({
+  const githubAccess = createGithubAccess({
     db,
     logger,
     app: deps.githubApp !== undefined ? deps.githubApp : githubAppFromConfig(config),
     ...(deps.now ? { now: deps.now } : {}),
   });
+  // D25: libraries read through a connection get its access token, refreshed when due.
+  // Only this service decrypts connection tokens.
+  const connections = createConnections({
+    db,
+    logger,
+    providers,
+    encryptionKeys: config.tokenEncryption ? [config.tokenEncryption] : [],
+    encryptionKey: config.tokenEncryption,
+    ...(deps.connectionsHttp ? { http: deps.connectionsHttp } : {}),
+    ...(deps.now ? { now: deps.now } : {}),
+  });
+  const resolveAccess: typeof githubAccess = async (library) =>
+    (await connections.resolveAccess(library)) ?? githubAccess(library);
   const jobs = createJobs({ config });
   // H2: free-plan syncs go to TASKS_QUEUE_FREE when it is set, continuations included.
   const enqueue =
@@ -130,6 +159,7 @@ export function createWorkerApp(deps: WorkerAppDeps) {
   const identityKey = freeIdentityKey(config.tokenEncryption?.key);
   const freeOwnerFor = (organizationId: string) => freeOwnerOf(db, organizationId, identityKey);
   const enqueueDeletion = deps.enqueueDeletion ?? jobs.enqueueLibraryDeletion;
+  const enqueueRevocation = deps.enqueueRevocation ?? jobs.enqueueConnectionRevocation;
   const embedding = deps.embedding ?? embeddingPolicy(config);
   const batchBytes = syncBatchBytes(config);
   const meterSink =
@@ -205,6 +235,7 @@ export function createWorkerApp(deps: WorkerAppDeps) {
             enqueue,
             encryptionKeys: config.tokenEncryption ? [config.tokenEncryption] : [],
             resolveAccess,
+            accessRefused: connections.accessRefused,
             sliceBudgetMs: config.worker.sliceBudgetMs,
             maxFileBytes: MAX_FILE_BYTES,
             embedding,
@@ -231,6 +262,8 @@ export function createWorkerApp(deps: WorkerAppDeps) {
       logger,
       enqueue,
       enqueueDeletion,
+      enqueueRevocation,
+      connections,
       sliceBudgetMs: config.worker.sliceBudgetMs,
       ...(deps.now ? { now: deps.now } : {}),
     });
@@ -277,6 +310,30 @@ export function createWorkerApp(deps: WorkerAppDeps) {
         logger.info("library deletion", {
           organizationId: parsed.data.organizationId,
           libraryId: parsed.data.libraryId,
+          outcome,
+        });
+        return c.json({ outcome }, status);
+      },
+    );
+  });
+
+  app.post("/internal/revoke-connection", async (c) => {
+    const parsed = revokeRequestSchema.safeParse(await c.req.json().catch(() => undefined));
+    if (!parsed.success) {
+      return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
+    }
+    return run(
+      c,
+      "revoke-connection",
+      () => connections.revoke(parsed.data),
+      (outcome) => {
+        // `retry`: the provider could not be reached; Cloud Tasks and the tick ask again.
+        // `not_marked`: not a removed connection of that organization; refused.
+        const status = outcome === "retry" ? 503 : outcome === "not_marked" ? 409 : 200;
+        // One result line per request, ids only (never a token or an account name).
+        logger.info("connection revocation", {
+          organizationId: parsed.data.organizationId,
+          connectionId: parsed.data.connectionId,
           outcome,
         });
         return c.json({ outcome }, status);

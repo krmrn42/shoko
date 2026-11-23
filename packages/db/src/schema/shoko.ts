@@ -54,13 +54,29 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({
 
 export const principalType = pgEnum("principal_type", ["user", "agent"]);
 export const agentStatus = pgEnum("agent_status", ["active", "disabled"]);
-/** D4 launch connectors. Add new sources here (and a migration). */
+/**
+ * D4 launch connectors. Add new sources here (and a migration). `fake` is the reference
+ * source of the generic connection flow (issue #30): it exists only where the fake provider
+ * is configured, which production refuses (like the `fake` embedding provider).
+ */
 export const sourceType = pgEnum("source_type", [
   "github",
   "linear",
   "notion",
   "jira",
   "confluence",
+  "fake",
+]);
+/**
+ * D25: `needs_reauth` after the provider refused the grant (`invalid_grant`, or a 401 with
+ * a fresh token); `suspended` is GitHub's (#31); `removed` once an owner or admin removed
+ * the connection (its tokens are revoked and deleted by the worker).
+ */
+export const connectionStatus = pgEnum("connection_status", [
+  "active",
+  "needs_reauth",
+  "suspended",
+  "removed",
 ]);
 /** D5: the only pricing multiplier. "live" runs every 5 minutes until webhooks exist. */
 export const syncFrequency = pgEnum("sync_frequency", ["daily", "hourly", "live"]);
@@ -289,6 +305,124 @@ export const githubLinkFlows = pgTable(
   ],
 );
 
+/**
+ * D25, issue #30: one authorization at a provider for one external account (an Atlassian
+ * account, a Notion workspace, a Linear workspace; GitHub installations move here in #31).
+ * Many per provider per organization; two organizations may connect the same external
+ * account, each through its own admin's authorization, and neither sees the other's row.
+ * The row belongs to the organization, not to the person who made it (like agents' keys,
+ * D17).
+ *
+ * Tokens are AES-256-GCM ciphertexts under `TOKEN_ENCRYPTION_KEY` (D15), bound to this row
+ * and to their kind as additional data (`sealToken` in @shoko/connectors), so a ciphertext
+ * copied to another row, or the refresh token put in the access column, does not decrypt.
+ * Web writes them at the callback and never selects them; only the worker decrypts.
+ */
+export const connections = pgTable(
+  "connections",
+  {
+    id: id(),
+    organizationId: orgId(),
+    /** The provider descriptor's id (@shoko/connectors `connectionProviders`). */
+    provider: text("provider").notNull(),
+    /** The account at the provider, read with the token just issued; never from a URL. */
+    externalAccountId: text("external_account_id").notNull(),
+    displayName: text("display_name").notNull(),
+    status: connectionStatus("status").notNull().default("active"),
+    /** Granted scopes, space-separated: exactly the provider's fixed read-only set. */
+    scopes: text("scopes").notNull().default(""),
+    accessTokenCiphertext: bytea("access_token_ciphertext"),
+    refreshTokenCiphertext: bytea("refresh_token_ciphertext"),
+    tokenKeyId: text("token_key_id"),
+    accessExpiresAt: timestamp("access_expires_at", { withTimezone: true }),
+    refreshExpiresAt: timestamp("refresh_expires_at", { withTimezone: true }),
+    /** Sites, cloud ids, workspace name. Never a secret. */
+    providerMetadata: jsonb("provider_metadata")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    connectedByUserId: text("connected_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    /** Who authorized at the provider (their login or name there), at the last authorization. */
+    connectedByExternalLogin: text("connected_by_external_login"),
+    connectedAt: timestamp("connected_at", { withTimezone: true }).defaultNow().notNull(),
+    /** The last time an authorization proved the account (connect or reconnect). */
+    verifiedAt: timestamp("verified_at", { withTimezone: true }).defaultNow().notNull(),
+    lastRefreshedAt: timestamp("last_refreshed_at", { withTimezone: true }),
+    /**
+     * Set (committed on its own) just before the worker sends the refresh token to the
+     * provider and cleared in the transaction that stores the answer. Still set afterwards:
+     * the answer was lost (crash, timeout) and the tick retries with the same refresh
+     * token inside the provider's reuse window.
+     */
+    refreshAttemptedAt: timestamp("refresh_attempted_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    /** How often the worker tried to revoke the tokens of a removed connection. */
+    revokeAttempts: integer("revoke_attempts").notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("connections_id_org_uq").on(t.id, t.organizationId),
+    unique("connections_org_provider_account_uq").on(
+      t.organizationId,
+      t.provider,
+      t.externalAccountId,
+    ),
+    check(
+      "connections_token_key_id_ck",
+      sql`(${t.accessTokenCiphertext} IS NULL AND ${t.refreshTokenCiphertext} IS NULL) = (${t.tokenKeyId} IS NULL)`,
+    ),
+    index("connections_refresh_expires_idx")
+      .on(t.refreshExpiresAt)
+      .where(sql`refresh_token_ciphertext IS NOT NULL`),
+  ],
+);
+
+/**
+ * D25, issue #30: one run of "connect" or "reconnect" for a signed-in owner or admin (the
+ * generalisation of `github_link_flows`). The row holds the hashed `state` (bound to user,
+ * organization, session and provider, single use, 10 minutes) and the PKCE verifier until
+ * the callback; then what the authorization showed (`result`: the account and what can be
+ * indexed, never a token) for 30 minutes, for the picker.
+ */
+export const connectionFlows = pgTable(
+  "connection_flows",
+  {
+    id: id(),
+    organizationId: orgId(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sessionId: text("session_id").notNull(),
+    provider: text("provider").notNull(),
+    stateHash: text("state_hash").notNull(),
+    codeVerifier: text("code_verifier"),
+    /**
+     * At the start: the connection a reconnect must repair (null for a new connection).
+     * After the callback: the connection the authorization created or repaired.
+     */
+    connectionId: text("connection_id"),
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    createdAt: createdAt(),
+    /** The state's deadline until the callback, then the result's. */
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    /** When the callback used the state (once). */
+    usedAt: timestamp("used_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("connection_flows_state_uq").on(t.stateHash),
+    index("connection_flows_expires_idx").on(t.expiresAt),
+    foreignKey({
+      name: "connection_flows_connection_fk",
+      columns: [t.connectionId, t.organizationId],
+      foreignColumns: [connections.id, connections.organizationId],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const libraries = pgTable(
   "libraries",
   {
@@ -354,6 +488,12 @@ export const libraries = pgTable(
      */
     githubInstallationId: bigint("github_installation_id", { mode: "number" }),
     githubRepositoryId: bigint("github_repository_id", { mode: "number" }),
+    /**
+     * D25: the connection this library is read through (`connections`; the composite
+     * foreign key keeps it in the library's own organization). Such a library never has a
+     * pasted token: the worker reads it with the connection's access token and nothing else.
+     */
+    connectionId: text("connection_id"),
     createdByUserId: text("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -373,6 +513,25 @@ export const libraries = pgTable(
     check(
       "libraries_github_ids_ck",
       sql`(${t.githubInstallationId} IS NULL) = (${t.githubRepositoryId} IS NULL) AND (${t.githubInstallationId} IS NULL OR (${t.sourceType} = 'github' AND ${t.credentialCiphertext} IS NULL))`,
+    ),
+    index("libraries_connection_idx")
+      .on(t.connectionId)
+      .where(sql`connection_id IS NOT NULL`),
+    foreignKey({
+      name: "libraries_connection_fk",
+      columns: [t.connectionId, t.organizationId],
+      foreignColumns: [connections.id, connections.organizationId],
+    }),
+    check(
+      "libraries_connection_ck",
+      sql`${t.connectionId} IS NULL OR ${t.credentialCiphertext} IS NULL`,
+    ),
+    // The `fake` source exists only behind a connection of the fake provider: such a row
+    // can never carry its own base URL and token (reviewer, PR #45). Compared as text, so
+    // the migration that adds the enum value can add this check in the same transaction.
+    check(
+      "libraries_fake_connection_ck",
+      sql`${t.sourceType}::text <> 'fake' OR ${t.connectionId} IS NOT NULL`,
     ),
     unique("libraries_org_name_uq").on(t.organizationId, t.name),
     index("libraries_next_sync_idx").on(t.nextSyncAt),

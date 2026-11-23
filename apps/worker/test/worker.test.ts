@@ -1,11 +1,18 @@
 import { eq, sql } from "drizzle-orm";
 import { exportJWK, generateKeyPair, SignJWT, createLocalJWKSet } from "jose";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { parseConfig } from "@shoko/config";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseConfig, resetConfigForTests } from "@shoko/config";
 import { createLogger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
-import { createJobs, syncTaskId, type SyncJob } from "@shoko/jobs";
+import {
+  createJobs,
+  enqueueConnectionRevocation,
+  enqueueLibraryDeletion,
+  enqueueSync,
+  syncTaskId,
+  type SyncJob,
+} from "@shoko/jobs";
 import { createWorkerApp } from "../src/app";
 import { deleteLibrary } from "../src/delete-library";
 import { MemoryLibraryIndex } from "../src/memory-index";
@@ -454,6 +461,43 @@ describe("@shoko/jobs", () => {
     expect(JSON.parse(requests.at(-1)!.init.body as string).task.httpRequest.url).toBe(
       "https://worker.example.run.app/internal/delete-library",
     );
+
+    // D25: a removed connection's revocation, one task per connection per 5 minutes.
+    status = 200;
+    await jobs.enqueueConnectionRevocation({ organizationId: "o", connectionId: "c-1" });
+    const revocation = JSON.parse(requests.at(-1)!.init.body as string).task;
+    expect(revocation.name).toMatch(/\/tasks\/revoke-c-1-0$/);
+    expect(revocation.httpRequest.url).toBe(
+      "https://worker.example.run.app/internal/revoke-connection",
+    );
+    expect(JSON.parse(Buffer.from(revocation.httpRequest.body, "base64").toString())).toEqual({
+      organizationId: "o",
+      connectionId: "c-1",
+    });
+  });
+
+  it("the process-wide helpers enqueue from the environment's configuration", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      calls.push(url);
+      return new Response("{}", { status: 202 });
+    });
+    for (const [name, value] of Object.entries(baseEnv)) vi.stubEnv(name, value);
+    resetConfigForTests();
+    try {
+      await enqueueSync({ organizationId: "o", libraryId: "l", trigger: "manual" });
+      await enqueueLibraryDeletion({ organizationId: "o", libraryId: "l" });
+      await enqueueConnectionRevocation({ organizationId: "o", connectionId: "c" });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      resetConfigForTests();
+    }
+    expect(calls).toEqual([
+      "https://worker.example.run.app/sync",
+      "https://worker.example.run.app/internal/delete-library",
+      "https://worker.example.run.app/internal/revoke-connection",
+    ]);
   });
 
   it("names tasks so double clicks and repeated continuations dedupe", () => {

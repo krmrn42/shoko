@@ -50,6 +50,7 @@ export const libraryColumns = {
   createdAt: L.createdAt,
   hasCredential: sql<boolean>`${L.credentialCiphertext} is not null`,
   githubInstallationId: L.githubInstallationId,
+  connectionId: L.connectionId,
 };
 
 const FREQUENCIES: SyncFrequency[] = ["daily", "hourly", "live"];
@@ -59,13 +60,24 @@ function inOrg(ctx: DashboardContext, libraryId: string) {
 }
 
 /** Room for GitHub's longest `owner/repo` (39 + 1 + 100), the name of a GitHub library (D25). */
-const MAX_LIBRARY_NAME = 140;
+export const MAX_LIBRARY_NAME = 140;
 
-function validateLibraryName(raw: unknown): string {
+// Control and formatting characters, line and paragraph separators.
+const NOT_ONE_LINE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}]/u;
+
+/**
+ * The one rule for a library's name, on every path that creates or renames one (the
+ * forms, the GitHub checklist, a connection's picker; reviewer L2, PR #45): one line of
+ * 1 to 140 characters. Agents read it in `list_libraries` and in front of every search
+ * line, so it never holds a line break or an invisible character.
+ */
+export function validateLibraryName(raw: unknown): string {
   const name = String(raw ?? "").trim();
   if (!name) throw new ValidationError({ name: "Enter a name." });
   if (name.length > MAX_LIBRARY_NAME)
     throw new ValidationError({ name: `Use ${MAX_LIBRARY_NAME} characters or fewer.` });
+  if (NOT_ONE_LINE.test(name))
+    throw new ValidationError({ name: "Use one line of ordinary characters." });
   return name;
 }
 
@@ -367,6 +379,8 @@ export interface NewLibrary {
   credential: string | null;
   /** D24: the installation and repository of a `github` library. */
   github?: { installationId: number; repositoryId: number };
+  /** D25: the connection the library is read through (never together with a credential). */
+  connectionId?: string;
 }
 
 export interface NewLibraries {
@@ -393,8 +407,10 @@ export async function insertLibraries(ctx: DashboardContext, input: NewLibraries
   const { plan, frequency, groupIds } = input;
   const count = input.libraries.length;
   if (count === 0) return [];
-  const rows = input.libraries.map((library) => {
+  const rows = input.libraries.map((given) => {
     const id = crypto.randomUUID();
+    // Every creation path ends here, so the name rule holds for all of them.
+    const library = { ...given, name: validateLibraryName(given.name) };
     return {
       id,
       library,
@@ -403,7 +419,7 @@ export async function insertLibraries(ctx: DashboardContext, input: NewLibraries
         : null,
     };
   });
-  const names = input.libraries.map((l) => l.name);
+  const names = rows.map((row) => row.library.name);
 
   try {
     await ctx.db.transaction(async (tx) => {
@@ -466,6 +482,7 @@ export async function insertLibraries(ctx: DashboardContext, input: NewLibraries
           credentialKeyId: encrypted?.keyId ?? null,
           githubInstallationId: library.github?.installationId ?? null,
           githubRepositoryId: library.github?.repositoryId ?? null,
+          connectionId: library.connectionId ?? null,
           syncFrequency: frequency,
           status: "pending",
           embeddingProvider: ctx.config.embedding.provider,
@@ -499,6 +516,7 @@ export async function insertLibraries(ctx: DashboardContext, input: NewLibraries
                   githubRepositoryId: library.github.repositoryId,
                 }
               : {}),
+            ...(library.connectionId ? { connectionId: library.connectionId } : {}),
           },
         );
       }

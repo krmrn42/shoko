@@ -119,7 +119,7 @@ export function describeSourceConfig(
 }
 
 export function sourceLabel(type: string): string {
-  return sourceDefinition(type)?.label ?? type;
+  return sourceDefinition(type)?.label ?? sourceShortLabel(type);
 }
 
 /** Shorter labels for tables. */
@@ -130,6 +130,7 @@ export function sourceShortLabel(type: string): string {
     notion: "Notion",
     jira: "Jira",
     confluence: "Confluence",
+    fake: "Fake provider",
   };
   return short[type] ?? type;
 }

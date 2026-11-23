@@ -7,7 +7,8 @@
  * in the background on free ports, and seeds it (stack-seed.ts). Every vendor is switched
  * off or faked: the index is fake-turbopuffer.ts, embeddings are the fake embedder, email
  * goes to the web app's log (the console fallback), Stripe and the GitHub App are not
- * configured. No .env file takes part: every variable Shoko reads is set here, blank when
+ * configured. Sources connected by authorization (D25) are exercised with the fake OAuth
+ * provider (fake-oauth.ts): the "Fake provider" tile on Add library. No .env file takes part: every variable Shoko reads is set here, blank when
  * the stack does not need it, and a set variable is never overridden by a file.
  *
  * State is in `.stack.json` at the worktree root, logs in `.stack/logs`; both are ignored
@@ -55,7 +56,7 @@ const NAME = (() => {
 })();
 const DATABASE = `shoko_stack_${NAME}`;
 
-const SERVICES = ["turbopuffer", "web", "mcp", "worker"] as const;
+const SERVICES = ["turbopuffer", "oauth", "web", "mcp", "worker"] as const;
 type ServiceName = (typeof SERVICES)[number];
 
 interface State {
@@ -118,14 +119,14 @@ function portFree(port: number): Promise<boolean> {
 }
 
 /**
- * Four neighbouring free ports. The first candidate comes from the worktree's name, so a
+ * Five neighbouring free ports. The first candidate comes from the worktree's name, so a
  * worktree usually gets the same ports again and two worktrees rarely try the same ones.
  */
 async function freePorts(): Promise<number[]> {
   const start = parseInt(createHash("sha256").update(NAME).digest("hex").slice(0, 6), 16) % 2000;
   for (let i = 0; i < 2000; i++) {
     const base = 20_000 + ((start + i) % 2000) * 5;
-    const ports = [base, base + 1, base + 2, base + 3];
+    const ports = [base, base + 1, base + 2, base + 3, base + 4];
     if ((await Promise.all(ports.map(portFree))).every(Boolean)) return ports;
   }
   throw new StackError("No free ports between 20000 and 29999.");
@@ -193,6 +194,7 @@ function start(
 
 const HEALTH: Record<ServiceName, string> = {
   turbopuffer: "/local/v1/namespaces",
+  oauth: "/",
   web: "/api/health",
   mcp: "/health",
   worker: "/health",
@@ -254,6 +256,7 @@ function summary(state: State): string {
     `  web       ${state.urls.web}`,
     `  mcp       ${state.urls.mcp}/mcp`,
     `  worker    ${state.urls.worker}`,
+    `  provider  ${state.urls.oauth} (fake OAuth provider: revoke or expire its grants here)`,
     `  database  ${state.databaseUrl}`,
     `  logs      ${state.logs}`,
   ];
@@ -289,7 +292,13 @@ async function up() {
   await admin(`CREATE DATABASE "${DATABASE}"`);
   mkdirSync(LOGS, { recursive: true });
 
-  const [tpuf, web, mcp, worker] = (await freePorts()) as [number, number, number, number];
+  const [tpuf, web, mcp, worker, oauth] = (await freePorts()) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
   const databaseUrl = POSTGRES.replace(/\/[^/]*$/, `/${DATABASE}`);
   const own = {
     NODE_ENV: "development",
@@ -308,6 +317,10 @@ async function up() {
     // The SDK reads TURBOPUFFER_BASE_URL and substitutes {region}.
     TURBOPUFFER_API_KEY: "offline-fake",
     TURBOPUFFER_BASE_URL: `http://127.0.0.1:${tpuf}/{region}`,
+    // D25: the fake OAuth provider (fake-oauth.ts); web and the worker are its client.
+    FAKE_OAUTH_URL: `http://localhost:${oauth}`,
+    FAKE_OAUTH_CLIENT_ID: "shoko-stack",
+    FAKE_OAUTH_CLIENT_SECRET: randomBytes(24).toString("hex"),
   };
   const env = stackEnv(own);
   await runMigrations(databaseUrl);
@@ -318,6 +331,7 @@ async function up() {
     databaseUrl,
     urls: {
       turbopuffer: own.TURBOPUFFER_BASE_URL,
+      oauth: own.FAKE_OAUTH_URL,
       web: own.WEB_PUBLIC_URL,
       mcp: own.MCP_PUBLIC_URL,
       worker: own.WORKER_URL,
@@ -328,6 +342,16 @@ async function up() {
         "apps/mcp",
         [process.execPath, "--import", "tsx", "scripts/fake-turbopuffer.ts"],
         { ...env, PORT: String(tpuf) },
+      ),
+      oauth: start(
+        "oauth",
+        "apps/mcp",
+        [process.execPath, "--import", "tsx", "scripts/fake-oauth.ts"],
+        {
+          ...env,
+          PORT: String(oauth),
+          FAKE_OAUTH_REDIRECT_URI: `${own.WEB_PUBLIC_URL}/api/connections/fake/callback`,
+        },
       ),
       web: start("web", "apps/web", ["pnpm", "exec", "next", "dev", "--port", String(web)], env),
       mcp: start("mcp", "apps/mcp", ["pnpm", "exec", "tsx", "watch", "src/main.ts"], {
@@ -345,7 +369,7 @@ async function up() {
   writeState(state);
 
   try {
-    await waitHealthy(state, ["turbopuffer"], 60);
+    await waitHealthy(state, ["turbopuffer", "oauth"], 60);
     // The seed runs while the apps start: it needs only the database and the index.
     const seedLog = openSync(join(LOGS, "seed.log"), "w");
     const seeded = spawnSync(process.execPath, ["--import", "tsx", "scripts/stack-seed.ts"], {

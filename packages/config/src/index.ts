@@ -225,6 +225,24 @@ const envObject = z.object({
   GITHUB_APP_PRIVATE_KEY: optionalString,
   GITHUB_APP_PRIVATE_KEY_FILE: optionalString,
 
+  /**
+   * D25, issue #30: the fake OAuth provider that proves the generic connection flow in the
+   * local stack and in tests (`@shoko/connectors/testing`). All three or none; refused with
+   * NODE_ENV=production, and the URL must be on localhost. Real providers add their own
+   * `<PROVIDER>_OAUTH_CLIENT_ID` and `<PROVIDER>_OAUTH_CLIENT_SECRET` with their connector
+   * issue (#32 to #35). Web (code exchange) and the worker (refresh, revocation) read
+   * them; mcp never does.
+   */
+  FAKE_OAUTH_URL: optionalUrl,
+  FAKE_OAUTH_CLIENT_ID: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .regex(/^[A-Za-z0-9._-]{1,100}$/)
+      .optional(),
+  ),
+  FAKE_OAUTH_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().trim().min(16).optional()),
+
   RESEND_API_KEY: optionalString,
   EMAIL_FROM: z.preprocess(emptyToUndefined, z.string().default("Shoko <hello@stillshoko.com>")),
 
@@ -306,6 +324,10 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "GITHUB_APP_CLIENT_ID",
     "GITHUB_APP_CLIENT_SECRET",
     "GITHUB_APP_WEBHOOK_SECRET",
+    // D25: connection providers. Web exchanges the authorization code.
+    "FAKE_OAUTH_URL",
+    "FAKE_OAUTH_CLIENT_ID",
+    "FAKE_OAUTH_CLIENT_SECRET",
     "RESEND_API_KEY",
     "EMAIL_FROM",
     "STRIPE_SECRET_KEY",
@@ -363,6 +385,10 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "GITHUB_APP_CLIENT_ID",
     "GITHUB_APP_PRIVATE_KEY",
     "GITHUB_APP_PRIVATE_KEY_FILE",
+    // D25: connection providers. The worker refreshes and revokes.
+    "FAKE_OAUTH_URL",
+    "FAKE_OAUTH_CLIENT_ID",
+    "FAKE_OAUTH_CLIENT_SECRET",
     // Daily usage to the Stripe meter (D18).
     "STRIPE_SECRET_KEY",
     "STRIPE_METER_EVENT_NAME",
@@ -376,6 +402,15 @@ export function isLoopbackHttpUrl(value: string | undefined): boolean {
   try {
     const u = new URL(value);
     return u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Any URL on this machine (the fake OAuth provider of the local stack). */
+function isLoopbackUrl(value: string | undefined): boolean {
+  try {
+    return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(value ?? "").hostname);
   } catch {
     return false;
   }
@@ -459,6 +494,18 @@ function envSchemaFor(forced?: Service) {
           "STRIPE_SECRET_KEY",
           "a Stripe test key is refused with NODE_ENV=production (set STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION=1 only for a staging copy)",
         );
+      const fake = [env.FAKE_OAUTH_URL, env.FAKE_OAUTH_CLIENT_ID, env.FAKE_OAUTH_CLIENT_SECRET];
+      if (fake.some(Boolean)) {
+        if (env.NODE_ENV === "production")
+          issue("FAKE_OAUTH_URL", "the fake OAuth provider is not allowed in production");
+        else if (!fake.every(Boolean))
+          issue(
+            "FAKE_OAUTH_URL",
+            "the fake OAuth provider needs FAKE_OAUTH_URL, FAKE_OAUTH_CLIENT_ID and FAKE_OAUTH_CLIENT_SECRET together",
+          );
+        else if (!isLoopbackUrl(env.FAKE_OAUTH_URL))
+          issue("FAKE_OAUTH_URL", "must be on localhost");
+      }
       const tasks = [env.TASKS_QUEUE, env.TASKS_INVOKER_SA];
       if (tasks.some(Boolean) && !(tasks.every(Boolean) && env.GCP_PROJECT_ID)) {
         issue(
@@ -549,6 +596,14 @@ export interface Config {
       readonly privateKey: string;
     } | null;
     webhookSecret: string | null;
+  };
+  /**
+   * D25: OAuth clients of the connection providers this service is configured for, by
+   * provider id (`connectionProviders` in @shoko/connectors builds the descriptors). Only
+   * `fake` exists until the connector issues add theirs; null when not configured.
+   */
+  connections: {
+    fake: { baseUrl: string; clientId: string; clientSecret: string } | null;
   };
   cloudTasks: {
     project: string;
@@ -786,6 +841,16 @@ export function parseConfig(
             }
           : null,
       webhookSecret: e.GITHUB_APP_WEBHOOK_SECRET ?? null,
+    },
+    connections: {
+      fake:
+        e.FAKE_OAUTH_URL && e.FAKE_OAUTH_CLIENT_ID && e.FAKE_OAUTH_CLIENT_SECRET
+          ? {
+              baseUrl: e.FAKE_OAUTH_URL,
+              clientId: e.FAKE_OAUTH_CLIENT_ID,
+              clientSecret: e.FAKE_OAUTH_CLIENT_SECRET,
+            }
+          : null,
     },
     cloudTasks:
       e.GCP_PROJECT_ID && e.TASKS_QUEUE && e.TASKS_INVOKER_SA

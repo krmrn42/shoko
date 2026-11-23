@@ -3,6 +3,7 @@
  * per-request CSP nonce and security headers (L2), and the client-IP header Better Auth's
  * rate limiter keys on (L6).
  */
+import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLIENT_IP_HEADER } from "@shoko/auth/client-ip";
@@ -72,6 +73,63 @@ describe("proxy", () => {
       }),
     );
     expect(forwarded(res, CLIENT_IP_HEADER)).toBe("203.0.113.7");
+  });
+
+  it("never passes a URL that carries a credential on as a referrer (R5, D24, D25)", () => {
+    const policy = (path: string) =>
+      proxy(
+        new NextRequest(`https://stillshoko.com${path}`, { headers: { host: "stillshoko.com" } }),
+      ).headers.get("referrer-policy");
+    // An authorization code and state arrive in the query of a provider's redirect.
+    expect(policy("/api/connections/fake/callback?code=fkc_x&state=y")).toBe("no-referrer");
+    expect(policy("/api/connections/linear/callback?error=access_denied")).toBe("no-referrer");
+    expect(policy("/api/github/callback?code=x&state=y")).toBe("no-referrer");
+    expect(policy("/reset-password?token=abc")).toBe("no-referrer");
+    expect(policy("/accept-invitation/inv_1")).toBe("no-referrer");
+    // Everything else keeps the default, the start route and look-alike paths included.
+    for (const path of [
+      "/api/connections/fake/start",
+      "/api/connections/fake/callback/extra",
+      "/api/connections/callback",
+      "/app/libraries/new",
+    ]) {
+      expect(policy(path), path).toBe("strict-origin-when-cross-origin");
+    }
+  });
+
+  // Reviewer L3 (PR #45): Cloud Run's request log keeps URLs; infra/logging.tf drops the
+  // entries of the same URLs this proxy never passes on as a referrer.
+  it("infra/logging.tf drops the request-log entries of every URL that carries a credential", () => {
+    const tf = readFileSync(new URL("../../../infra/logging.tf", import.meta.url), "utf8");
+    const filter = tf.slice(
+      tf.indexOf('for field in ["httpRequest.requestUrl", "httpRequest.referer"]'),
+    );
+    const substrings = [...filter.matchAll(/\$\{field\}:\\"([^"\\]+)\\"/g)].map((m) => m[1]!);
+    const patterns = [...filter.matchAll(/\$\{field\}=~\\"([^"\\]+)\\"/g)].map(
+      (m) => new RegExp(m[1]!),
+    );
+    expect(substrings).toEqual(["token=", "/accept-invitation/", "/api/github/callback"]);
+    expect(patterns).toHaveLength(1);
+    const dropped = (url: string) =>
+      substrings.some((s) => url.includes(s)) || patterns.some((p) => p.test(url));
+    for (const url of [
+      "https://stillshoko.com/api/connections/linear/callback?code=abc&state=def",
+      "https://stillshoko.com/api/connections/atlassian/callback?error=access_denied&state=def",
+      "https://stillshoko.com/api/connections/fake/callback",
+      "https://stillshoko.com/api/github/callback?code=abc&state=def",
+      "https://stillshoko.com/reset-password?token=abc",
+      "https://stillshoko.com/accept-invitation/inv_1",
+    ]) {
+      expect(dropped(url), url).toBe(true);
+    }
+    // Ordinary requests, the start route among them, are still logged.
+    for (const url of [
+      "https://stillshoko.com/api/connections/linear/start?connection=c-1",
+      "https://stillshoko.com/app/libraries/new/connection?flow=f-1",
+      "https://stillshoko.com/app/libraries",
+    ]) {
+      expect(dropped(url), url).toBe(false);
+    }
   });
 
   it("does not redirect run.app or localhost hosts", () => {

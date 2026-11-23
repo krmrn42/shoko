@@ -342,7 +342,11 @@ describe("OAuth connect flow", () => {
       auth,
       headers: new Headers({ cookie: own.cookie, origin: WEB }),
       actor: { userId: own.userId, organizationId: own.organizationId },
-      jobs: { enqueueSync: async () => undefined, enqueueLibraryDeletion: async () => undefined },
+      jobs: {
+        enqueueSync: async () => undefined,
+        enqueueLibraryDeletion: async () => undefined,
+        enqueueConnectionRevocation: async () => undefined,
+      },
     };
     const connections = await listConnections(ctx);
     expect(connections.map((c) => c.clientId)).toEqual([own.clientId]);

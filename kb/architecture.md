@@ -124,7 +124,7 @@ erDiagram
     string principal_id
   }
   LIBRARY {
-    string source_type "github, linear, notion, jira, confluence"
+    string source_type "github, linear, notion, jira, confluence; fake (local stack only)"
     json   source_config "GitHub: installationId, repositoryId, repo; no branch (default branch)"
     bytes  credential_ciphertext "never for GitHub"
     bigint github_installation_id "FK with organization_id"
@@ -167,41 +167,66 @@ erDiagram
 
 A GitHub library exists only with an installation (D25): there is no public-by-URL source. A `github` row without `github_installation_id` is one added before D25 (migration 0014 converted `github_public` rows); it stays searchable and never syncs.
 
-### Connections (planned, D25, issues #29 and #30)
+### Connections (D25, issue #30)
 
-Not built yet. Every connector moves from a key pasted per library to a connection per external account, many per provider per organization. GitHub's `GITHUB_INSTALLATION` is the first connection and moves into this table in issue #31; `GITHUB_LINK_FLOW` becomes `CONNECTION_FLOW`; `LIBRARY.credential_ciphertext` is dropped after the last connector moves.
+Built: the tables, the generic flow, refresh and revocation, proven against a fake provider (`FAKE_OAUTH_*`, never in production). No real connector uses them yet: GitHub's `GITHUB_INSTALLATION` moves in with issue #31 (`GITHUB_LINK_FLOW` becomes `CONNECTION_FLOW`), the four pasted-key connectors with #32 to #35, and `LIBRARY.credential_ciphertext` is dropped after the last one.
 
 ```mermaid
 erDiagram
   ORGANIZATION ||--o{ CONNECTION : "many per provider"
   CONNECTION ||--o{ LIBRARY : "is read through"
   USER ||--o{ CONNECTION_FLOW : starts
-  CONNECTION_FLOW }o--o| CONNECTION : "reconnects"
+  CONNECTION_FLOW }o--o| CONNECTION : "reconnects, then names the result"
   CONNECTION {
-    string provider "github, atlassian, notion, linear"
-    string external_account_id "unique with organization and provider"
+    string provider "descriptor id: fake today; atlassian, notion, linear, github later"
+    string external_account_id "unique with organization and provider; read with the new token"
     string display_name
     string status "active, needs_reauth, suspended, removed"
-    string scopes "read-only, fixed per provider"
-    bytes access_token_ciphertext "AES-256-GCM, AAD = connection id; null for GitHub"
-    bytes refresh_token_ciphertext "rotated by the worker; null for GitHub"
+    string scopes "exactly the provider's read-only set"
+    bytes access_token_ciphertext "AES-256-GCM, AAD = connection id + kind"
+    bytes refresh_token_ciphertext "rotated by the worker"
     string token_key_id
     timestamp access_expires_at
     timestamp refresh_expires_at
-    json provider_metadata "Atlassian sites and cloud ids, workspace name; no secret"
+    json provider_metadata "sites, cloud ids; no secret"
     string connected_by_user_id
+    string connected_by_external_login
     timestamp verified_at
+    timestamp last_refreshed_at
+    timestamp refresh_attempted_at "set before a refresh, cleared with its answer"
+    timestamp removed_at
+    int revoke_attempts
   }
   CONNECTION_FLOW {
     string provider
-    string state_hash "sha256, single use, 10 min"
-    string code_verifier "PKCE where the provider supports it"
+    string state_hash "sha256, single use, 10 min; bound to user, organization, session, provider"
+    string code_verifier "PKCE where the provider supports it; until the callback"
     string session_id
-    json result "what the authorization showed, 30 min"
+    string connection_id "reconnect target, then the connection made"
+    json result "account and what can be indexed, 30 min; never a token"
   }
   LIBRARY {
-    string connection_id "FK with organization_id"
+    string connection_id "FK with organization_id; never with a pasted key"
   }
+```
+
+Which service touches what:
+
+```mermaid
+C4Container
+  title Connection tokens (D25)
+  Person(admin, "Owner or admin")
+  System_Ext(provider, "Provider", "authorization server and API")
+  Container(web, "web", "Next.js", "start and callback: exchanges the code, encrypts the tokens, never reads them back")
+  Container(worker, "worker", "Hono, private", "the only service that decrypts: refresh, sync, revoke")
+  Container(mcp, "mcp", "Hono", "no provider client, no encryption key")
+  ContainerDb(db, "Postgres", "connections: ciphertext only")
+  Rel(admin, web, "connect, reconnect, remove")
+  Rel(web, provider, "code exchange, identity, list (client id and secret)")
+  Rel(web, db, "writes ciphertext")
+  Rel(worker, db, "reads and rotates ciphertext under a per-connection lock")
+  Rel(worker, provider, "refresh, read, revoke (client id and secret)")
+  Rel(mcp, db, "never reads connections")
 ```
 
 `DOCUMENT` rows in Postgres hold only the manifest (path, hash, size) used for diffing and billing. Content lives in turbopuffer.
@@ -261,6 +286,55 @@ sequenceDiagram
   else finished
     K->>D: mark run complete, record usage
   end
+```
+
+Connecting a source by authorization (D25, issue #30), the generic flow every provider descriptor uses. Nothing in the provider's redirect is trusted as identity; the state is consumed before the provider is asked anything; the tokens reach Postgres only as ciphertext.
+
+```mermaid
+sequenceDiagram
+  participant U as Admin's browser
+  participant W as web
+  participant P as Provider
+  participant D as Postgres
+  participant T as Cloud Tasks
+  participant K as worker
+  U->>W: tile or Reconnect: GET /api/connections/{provider}/start[?connection=id]
+  W->>W: library.manage, verified address, not started by another site, rate limits
+  W->>D: flow row: sha256(state), PKCE verifier, user, org, session, provider, 10 min
+  W-->>U: redirect to the provider (fixed client, scopes, redirect URI; state; S256 challenge)
+  U->>P: consent
+  P-->>U: redirect /api/connections/{provider}/callback ?code&state[&iss]
+  U->>W: GET callback (Referrer-Policy: no-referrer)
+  W->>D: consume state once (same user, org, session, provider; not expired)
+  W->>P: token endpoint (code, verifier, client secret)
+  P-->>W: access token, refresh token, scope
+  W->>W: scopes must be exactly the read-only set
+  W->>P: who is this (identity), what can be indexed (with the new token)
+  W->>D: under the connection lock: insert, or replace the tokens of the same account (ciphertext bound to the row); reconnect must show the same account; libraries failed by the connection resume
+  W->>D: flow result (account, resources; no token), 30 min
+  W-->>U: picker
+  Note over W,P: any failure after the exchange: the tokens are revoked at the provider and a fixed message code is shown
+  U->>W: tick resources, submit
+  W->>D: one transaction: plan limits, each resource is in the result and not added, one library each with connection_id
+  W->>T: initial syncs
+  T->>K: POST /sync
+  K->>D: connection of the library (same organization)
+  alt access token expires within 5 minutes
+    K->>D: refresh_attempted_at (committed), then lock the connection and re-read
+    K->>P: refresh (refresh token, client secret)
+    P-->>K: new access token, rotated refresh token
+    K->>D: both ciphertexts in one transaction, attempt cleared
+  end
+  K->>P: read with the access token
+  alt invalid_grant, or 401 on a token renewed and checked
+    K->>D: connection needs_reauth; its libraries error with the Reconnect message; the index stays
+  end
+  U->>W: Remove (keep or delete the libraries)
+  W->>D: connection removed, libraries failed or marked for deletion
+  W->>T: revoke-connection
+  T->>K: POST /internal/revoke-connection
+  K->>P: revoke refresh and access token
+  K->>D: delete the ciphertexts (also when the provider did not confirm, after bounded retries)
 ```
 
 Connecting GitHub repositories through the Shoko GitHub App (D24, D25), the only way GitHub is read. The user token proves what the person can see and is then revoked; the installation token is minted by the worker for one repository at the start of every slice. Nothing is linked on the strength of the setup URL's `installation_id`. When the app is already installed on the chosen account and the person changes nothing, GitHub does not redirect; "continue to your repositories" in Shoko then calls `/api/github/authorize`, which enters the same flow at the authorization step.

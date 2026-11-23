@@ -4,8 +4,17 @@
  */
 import { describe, expect, it } from "vitest";
 import { createAuth } from "@shoko/auth";
+import { parseConfig } from "@shoko/config";
+import {
+  connectionProviders,
+  exchangeAuthorizationCode,
+  refreshAccessToken,
+  type HttpDeps,
+} from "@shoko/connectors";
+import { FakeOAuthProvider } from "@shoko/connectors/testing";
 import { createLogger } from "@shoko/config/logger";
 import { schema } from "@shoko/db";
+import { completeConnection, startConnection } from "../lib/connections/flow";
 import { reportRequestError, routeConsoleThroughLogger } from "../lib/server-logging";
 import { setupDashboardTest, WEB } from "./helpers";
 
@@ -132,5 +141,127 @@ describe("production log redaction (I7)", () => {
     const refusals = entries.filter((e) => /^Invalid (origin|callbackURL)/.test(e.message));
     expect(refusals.map((e) => e.severity)).toEqual(["WARN", "WARN"]);
     expect(entries.filter((e) => e.severity === "ERROR")).toEqual([]);
+  });
+
+  // D25, issue #30: no token, authorization code, state, verifier or client secret in any
+  // log line of the connection flow, whether the logger redacts (production) or not.
+  it("the connection flow logs no token, code, state or secret, even when a provider echoes them", async () => {
+    const h = await setupDashboardTest();
+    const ISSUER = "http://localhost:4010";
+    const SECRET = "fake-client-secret-0001";
+    const CALLBACK = `${WEB}/api/connections/fake/callback`;
+    const config = parseConfig({
+      DATABASE_URL: "postgres://unused/unused",
+      BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret-0001",
+      WORKER_SHARED_SECRET: "test-worker-secret-0001",
+      WEB_PUBLIC_URL: WEB,
+      MCP_PUBLIC_URL: "http://localhost:3998",
+      TOKEN_ENCRYPTION_KEY: h.config.tokenEncryption!.key.toString("base64"),
+      FAKE_OAUTH_URL: ISSUER,
+      FAKE_OAUTH_CLIENT_ID: "shoko-dev",
+      FAKE_OAUTH_CLIENT_SECRET: SECRET,
+    });
+    const fake = new FakeOAuthProvider({
+      issuer: ISSUER,
+      clients: [{ id: "shoko-dev", secret: SECRET, redirectUris: [CALLBACK] }],
+      accounts: [{ id: "acct", name: "Acme", login: "alice@acme.example", spaces: [] }],
+    });
+    const person = await h.signUp("Alice");
+    const secrets: string[] = [SECRET];
+    // A provider that answers its failures by echoing everything it was sent, and the
+    // tokens it would have issued: the worst an error body can do.
+    const echoing: HttpDeps = {
+      sleep: async () => undefined,
+      fetch: async (input, init) => {
+        const sent = typeof init?.body === "string" ? init.body : "";
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        const leaked = `fko_${"L".repeat(43)}`;
+        secrets.push(leaked);
+        return new Response(
+          JSON.stringify({
+            error: "server_exploded",
+            error_description: `request to ${String(input)} with ${sent} and ${headers.authorization}`,
+            access_token: leaked,
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      },
+    };
+
+    for (const redact of [true, false]) {
+      const lines: string[] = [];
+      const logger = createLogger("web", "debug", {}, (l) => lines.push(l), { redact });
+      /** What `connectionStep` (lib/connections/routes.ts) does with a failure. */
+      const step = async (name: string, body: () => Promise<unknown>) => {
+        try {
+          await body();
+        } catch (error) {
+          logger.error("connection step failed", { step: name, error });
+        }
+      };
+      const ctx = (http: HttpDeps) => ({
+        ...h.ctxFor(person),
+        config,
+        providerHttp: http,
+      });
+      const good = { fetch: fake.fetch, sleep: async () => undefined };
+
+      // A whole successful connection, then every way it fails.
+      const startUrl = new URL(await startConnection(ctx(good), "fake"));
+      const back = await fake.approve(startUrl.href);
+      const state = back.searchParams.get("state")!;
+      const code = back.searchParams.get("code")!;
+      secrets.push(state, code);
+      await step("callback", () => completeConnection(ctx(good), "fake", { code, state }));
+      await step("replay", () => completeConnection(ctx(good), "fake", { code, state }));
+
+      const second = new URL(await startConnection(ctx(good), "fake"));
+      const again = await fake.approve(second.href);
+      secrets.push(again.searchParams.get("state")!, again.searchParams.get("code")!);
+      await step("echo", () =>
+        completeConnection(ctx(echoing), "fake", {
+          code: again.searchParams.get("code")!,
+          state: again.searchParams.get("state")!,
+        }),
+      );
+      // The OAuth client's own errors, logged as the worker and the routes log them.
+      const provider = connectionProviders(config).get("fake")!;
+      for (const call of [
+        () => refreshAccessToken(provider, "fkr_" + "R".repeat(43), echoing),
+        () =>
+          exchangeAuthorizationCode(
+            provider,
+            { code: "fkc_" + "C".repeat(32), redirectUri: CALLBACK, codeVerifier: "v".repeat(43) },
+            echoing,
+          ),
+      ]) {
+        const error = await call().catch((e: unknown) => e);
+        logger.warn("connection refresh failed", { error, detail: (error as Error).message });
+      }
+      secrets.push("fkr_" + "R".repeat(43), "fkc_" + "C".repeat(32), "v".repeat(43));
+      // And an unexpected error that carries a credential in its message.
+      logger.error("connection step failed", {
+        error: new Error(`boom: Authorization: Bearer ${secrets[1]} refresh_token=${secrets[2]}`),
+      });
+
+      // Everything the provider issued and the database holds in the clear nowhere.
+      for (const call of fake.calls) {
+        for (const key of ["code", "code_verifier", "refresh_token", "client_secret", "token"]) {
+          if (call.params[key]) secrets.push(call.params[key]);
+        }
+        if (call.authorization) secrets.push(call.authorization.replace(/^\w+ /, ""));
+      }
+      const out = lines.join("\n");
+      expect(lines.length).toBeGreaterThan(3);
+      if (redact) {
+        for (const secret of secrets) expect(out, secret).not.toContain(secret);
+      } else {
+        // Unredacted (development): only the deliberately planted message may hold one.
+        const planted = lines.filter((l) => !l.includes("boom:")).join("\n");
+        for (const secret of secrets) expect(planted, secret).not.toContain(secret);
+      }
+      await h.t.truncateAll();
+      Object.assign(person, await h.signUp("Alice"));
+    }
   });
 });

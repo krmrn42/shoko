@@ -119,6 +119,75 @@ describe("SERVICE_ENV", () => {
     expect(SERVICE_ENV.worker).not.toContain("GITHUB_APP_WEBHOOK_SECRET");
   });
 
+  it("gives connection providers' clients to web and the worker, and nothing of them to mcp (D25)", () => {
+    // The fake provider stands for every provider: `<PROVIDER>_OAUTH_*` and, in fact, any
+    // variable that names an OAuth client or a provider secret.
+    const dev = {
+      ...everything,
+      NODE_ENV: "development",
+      STRIPE_SECRET_KEY: "",
+      TURBOPUFFER_NAMESPACE_PREFIX: "dev_lib_",
+      FAKE_OAUTH_URL: "http://localhost:4010",
+      FAKE_OAUTH_CLIENT_ID: "shoko-dev",
+      FAKE_OAUTH_CLIENT_SECRET: "fake-client-secret-0001",
+    };
+    const client = {
+      baseUrl: "http://localhost:4010",
+      clientId: "shoko-dev",
+      clientSecret: "fake-client-secret-0001",
+    };
+    expect(parseConfig({ ...dev, SHOKO_SERVICE: "web" }).connections.fake).toEqual(client);
+    expect(parseConfig({ ...dev, SHOKO_SERVICE: "worker" }).connections.fake).toEqual(client);
+    const mcp = parseConfig({ ...dev, SHOKO_SERVICE: "mcp" });
+    expect(mcp.connections).toEqual({ fake: null });
+    expect(mcp.tokenEncryption).toBeNull();
+    expect(mcp.githubApp).toMatchObject({ user: null, app: null, webhookSecret: null });
+    const providerSecret = /OAUTH|CLIENT_SECRET|WEBHOOK_SECRET|PRIVATE_KEY|TOKEN_ENCRYPTION/;
+    expect((SERVICE_ENV.mcp as string[]).filter((name) => providerSecret.test(name))).toEqual([]);
+    for (const service of ["web", "worker"] as const) {
+      expect(SERVICE_ENV[service]).toEqual(
+        expect.arrayContaining([
+          "FAKE_OAUTH_URL",
+          "FAKE_OAUTH_CLIENT_ID",
+          "FAKE_OAUTH_CLIENT_SECRET",
+        ]),
+      );
+    }
+  });
+
+  it("refuses the fake provider in production, half-configured, or off this machine", () => {
+    const fake = {
+      FAKE_OAUTH_URL: "http://localhost:4010",
+      FAKE_OAUTH_CLIENT_ID: "shoko-dev",
+      FAKE_OAUTH_CLIENT_SECRET: "fake-client-secret-0001",
+    };
+    for (const service of ["web", "worker"] as const) {
+      expect(() => parseConfig({ ...own(service), ...fake }, { service }), service).toThrow(
+        /FAKE_OAUTH_URL: the fake OAuth provider is not allowed in production/,
+      );
+    }
+    const dev = {
+      ...own("worker"),
+      NODE_ENV: "development",
+      STRIPE_SECRET_KEY: "",
+      TURBOPUFFER_NAMESPACE_PREFIX: "dev_lib_",
+    };
+    expect(() => parseConfig({ ...dev, ...fake }, { service: "worker" })).not.toThrow();
+    expect(() =>
+      parseConfig({ ...dev, ...fake, FAKE_OAUTH_CLIENT_SECRET: "" }, { service: "worker" }),
+    ).toThrow(/FAKE_OAUTH_URL, FAKE_OAUTH_CLIENT_ID and FAKE_OAUTH_CLIENT_SECRET together/);
+    // Not a URL at all: refused here too (this check runs even when the value is invalid).
+    expect(() =>
+      parseConfig({ ...dev, ...fake, FAKE_OAUTH_URL: "nonsense" }, { service: "worker" }),
+    ).toThrow(/FAKE_OAUTH_URL: must be on localhost/);
+    for (const url of ["https://provider.example", "http://localhost.evil.example"]) {
+      expect(() =>
+        parseConfig({ ...dev, ...fake, FAKE_OAUTH_URL: url }, { service: "worker" }),
+      ).toThrow(/FAKE_OAUTH_URL: must be on localhost/);
+    }
+    expect(parseConfig(dev, { service: "worker" }).connections.fake).toBeNull();
+  });
+
   it("declares every variable for at least one service, except the publishable key", () => {
     const declared = new Set(services.flatMap((s) => SERVICE_ENV[s] as string[]));
     const unused = Object.keys(everything).filter((k) => !declared.has(k));

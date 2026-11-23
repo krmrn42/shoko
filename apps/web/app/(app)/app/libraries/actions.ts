@@ -10,6 +10,8 @@ import {
   updateLibrary,
 } from "@/lib/dashboard/libraries";
 import { grantLibrary, revokeLibrary } from "@/lib/dashboard/groups";
+import { createConnectionLibraries } from "@/lib/connections/flow";
+import { removeConnection } from "@/lib/connections/manage";
 import { createGithubLibraries } from "@/lib/github/link";
 import { runAction, str, type ActionResult } from "@/lib/dashboard/server";
 import { sourceDefinition } from "@/lib/dashboard/sources";
@@ -73,6 +75,38 @@ export async function createGithubLibrariesAction(
     );
   }
   return result;
+}
+
+/** D25: the resources ticked after an authorization. One library each, all or nothing. */
+export async function createConnectionLibrariesAction(
+  _prev: ActionResult<Array<{ id: string; name: string; queued: boolean }>> | null,
+  form: FormData,
+) {
+  const result = await runAction("library.create_from_connection", (ctx) =>
+    createConnectionLibraries(ctx, {
+      flowId: str(form, "flow"),
+      resourceIds: form.getAll("resource").map(String).slice(0, 1000),
+      syncFrequency: str(form, "syncFrequency") || "daily",
+    }),
+  );
+  if (result.ok) {
+    const [only] = result.data;
+    redirect(
+      result.data.length === 1 && only
+        ? `/app/libraries/${only.id}?created=1`
+        : `/app/libraries?added=${result.data.length}`,
+    );
+  }
+  return result;
+}
+
+/** D25: remove a connection; its libraries are kept (failed) or deleted, as chosen. */
+export async function removeConnectionAction(connectionId: string, libraries: "keep" | "delete") {
+  return runAction("connection.remove", (ctx) =>
+    removeConnection(ctx, String(connectionId), {
+      libraries: libraries === "delete" ? "delete" : "keep",
+    }),
+  );
 }
 
 export async function syncNowAction(libraryId: string) {
