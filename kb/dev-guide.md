@@ -70,7 +70,7 @@ Internal packages are TypeScript source (`exports` point at `src/*.ts`); Next tr
 
 ## Activation and sign-up source (SQL)
 
-Read-only queries for production (`psql "$DATABASE_URL"`). Source tables: `mcp_tool_days` (successful MCP tool calls per organization, UTC day, tool and principal type; `principal_type` is `user` for OAuth, `agent` for API keys; errors, rate-limited and denied calls are not counted) and `users.signup_source`. Exclude your own and test accounts as needed.
+Read-only queries for production (`psql "$DATABASE_URL"`). Source tables: `mcp_tool_days` (successful MCP tool calls per organization, UTC day, tool and principal type; `principal_type` is `user` for OAuth, `agent` for API keys; errors, rate-limited and denied calls are not counted) and `users.signup_source`. Exclude your own and test accounts as needed. The standing smoke-test account (`sh+test@stillshoko.com`, infra.md "Production smoke test") makes agent calls after every release: the first two queries take `where organization_id not in (select organization_id from organization_states s join users u on u.id = s.created_by_user_id where u.email = 'sh+test@stillshoko.com')`, and the third excludes it below.
 
 Which organizations have had a successful tool call, and when was the first:
 
@@ -100,6 +100,7 @@ select coalesce(u.signup_source, '(none)') as source,
          where s.created_by_user_id = u.id)) as activated
 from users u
 where u.email not like '%@resend.dev'
+  and u.email <> 'sh+test@stillshoko.com'
 group by 1 order by 2 desc;
 ```
 

@@ -44,4 +44,4 @@ MCP: `POST <mcp url>/mcp` with `Authorization: Bearer <api key>`. `heron` occurs
 
 To have a journey checked independently, give the `journey-tester` agent the branch, the journey and the expected result.
 
-Production journeys belong to the `release` agent: throwaway `delivered+<tag>@resend.dev` account, verified through its real email, deleted afterwards.
+Production journeys belong to the `release` agent: sync, search and MCP with the standing smoke-test account (`kb/infra.md`, "Production smoke test"); sign-up and deletion with a throwaway `delivered+<tag>@resend.dev` account, verified through its real email, deleted afterwards.

@@ -21,6 +21,11 @@ locals {
     "stripe-secret-key",
     "stripe-webhook-secret",
     "worker-shared-secret", # local dev / CI only; not mounted in production (Cloud Run IAM fronts the worker)
+    # The standing production smoke-test account (kb/infra.md, "Production smoke test"): its
+    # password and its agent's shk_ key. Read by the release agent through gcloud only: never
+    # in local.mounted_secret_env, so no service account can read them.
+    "smoke-test-password",
+    "smoke-test-agent-key",
   ]
 
   secrets = {
