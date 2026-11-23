@@ -331,6 +331,15 @@ export const connections = pgTable(
     status: connectionStatus("status").notNull().default("active"),
     /** Granted scopes, space-separated: exactly the provider's fixed read-only set. */
     scopes: text("scopes").notNull().default(""),
+    /**
+     * Issue #52: the OAuth client (Shoko's app at the provider) the stored grant was issued
+     * to, written by web with the tokens. The worker presents the grant only as that
+     * client: a worker configured with another client fails loudly and changes nothing,
+     * because the provider's `invalid_grant` to a foreign client says nothing about the
+     * grant. Null only on rows stored before this column existed; the first refresh that
+     * works records it.
+     */
+    clientId: text("client_id"),
     accessTokenCiphertext: bytea("access_token_ciphertext"),
     refreshTokenCiphertext: bytea("refresh_token_ciphertext"),
     tokenKeyId: text("token_key_id"),
@@ -366,6 +375,8 @@ export const connections = pgTable(
   },
   (t) => [
     unique("connections_id_org_uq").on(t.id, t.organizationId),
+    // The target of `libraries_connection_provider_fk`.
+    unique("connections_id_org_provider_uq").on(t.id, t.organizationId, t.provider),
     unique("connections_org_provider_account_uq").on(
       t.organizationId,
       t.provider,
@@ -494,6 +505,13 @@ export const libraries = pgTable(
      * pasted token: the worker reads it with the connection's access token and nothing else.
      */
     connectionId: text("connection_id"),
+    /**
+     * Issue #52: the provider of that connection (`connections.provider`), stated on the
+     * library so the schema can tie a source to its provider: the composite foreign key
+     * makes it the connection's own provider, and a check per source says which provider
+     * that source is read through. Set exactly when `connectionId` is.
+     */
+    connectionProvider: text("connection_provider"),
     createdByUserId: text("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
@@ -526,12 +544,22 @@ export const libraries = pgTable(
       "libraries_connection_ck",
       sql`${t.connectionId} IS NULL OR ${t.credentialCiphertext} IS NULL`,
     ),
-    // The `fake` source exists only behind a connection of the fake provider: such a row
-    // can never carry its own base URL and token (reviewer, PR #45). Compared as text, so
-    // the migration that adds the enum value can add this check in the same transaction.
+    foreignKey({
+      name: "libraries_connection_provider_fk",
+      columns: [t.connectionId, t.organizationId, t.connectionProvider],
+      foreignColumns: [connections.id, connections.organizationId, connections.provider],
+    }),
+    check(
+      "libraries_connection_provider_ck",
+      sql`(${t.connectionId} IS NULL) = (${t.connectionProvider} IS NULL)`,
+    ),
+    // The `fake` source is read through a connection of the fake provider and nothing
+    // else, and that provider's connections read no other source: such a row can never
+    // carry its own base URL and token, nor borrow another provider's (reviewer, PR #45
+    // and issue #52). A connector's issue adds the same check for its source and provider.
     check(
       "libraries_fake_connection_ck",
-      sql`${t.sourceType}::text <> 'fake' OR ${t.connectionId} IS NOT NULL`,
+      sql`(${t.sourceType}::text = 'fake') = (COALESCE(${t.connectionProvider}, '') = 'fake')`,
     ),
     unique("libraries_org_name_uq").on(t.organizationId, t.name),
     index("libraries_next_sync_idx").on(t.nextSyncAt),

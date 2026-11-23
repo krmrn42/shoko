@@ -183,6 +183,7 @@ erDiagram
     string display_name
     string status "active, needs_reauth, suspended, removed"
     string scopes "exactly the provider's read-only set"
+    string client_id "the OAuth client the grant was issued to; the worker presents it only as that client"
     bytes access_token_ciphertext "AES-256-GCM, AAD = connection id + kind"
     bytes refresh_token_ciphertext "rotated by the worker"
     string token_key_id
@@ -207,6 +208,7 @@ erDiagram
   }
   LIBRARY {
     string connection_id "FK with organization_id; never with a pasted key"
+    string connection_provider "FK with connection_id and organization_id: the connection's provider; a check ties fake to fake"
   }
 ```
 
@@ -315,7 +317,7 @@ sequenceDiagram
   W-->>U: picker
   Note over W,P: any failure after the exchange: the tokens are revoked at the provider and a fixed message code is shown
   U->>W: tick resources, submit
-  W->>D: one transaction: plan limits, each resource is in the result and not added, one library each with connection_id
+  W->>D: one transaction: plan limits, each resource is in the result and not added, one library each with connection_id and its provider, under a name no other row or library has
   W->>T: initial syncs
   T->>K: POST /sync
   K->>D: connection of the library (same organization)
@@ -326,6 +328,14 @@ sequenceDiagram
     K->>D: both ciphertexts in one transaction, attempt cleared
   end
   K->>P: read with the access token
+  alt the worker's client is not the one the grant was issued to
+    K->>K: nothing is presented; the slice fails as try again, error line connection-client-mismatch
+  end
+  alt 401 on a token Shoko believed valid
+    K->>P: refresh, then who is this (identity) with the new token
+    P-->>K: accepted: the token had only been ended early
+    K->>T: the same run's next slice, at once; the library shows no error
+  end
   alt invalid_grant, or 401 on a token renewed and checked
     K->>D: connection needs_reauth; its libraries error with the Reconnect message; the index stays
   end

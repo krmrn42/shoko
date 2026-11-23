@@ -14,8 +14,32 @@ import {
 import { Button, cn } from "./primitives";
 
 // ---------------------------------------------------------------------------
-// Dialog: the native <dialog> element (focus trap, Escape and inert background for free)
+// Dialog: the native <dialog> element (Escape and an inert background for free)
 // ---------------------------------------------------------------------------
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Where Tab goes from `active` inside `container`, when it would otherwise leave it: the
+ * first control after the last, the last before the first (and from anything that is not
+ * one of the controls). Null: the browser's own order is right.
+ */
+function wrapFocus(
+  container: HTMLElement,
+  active: Element | null,
+  backwards: boolean,
+): HTMLElement | null {
+  const controls = [...container.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+    (el) => el.getClientRects().length > 0,
+  );
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  if (!first || !last) return container;
+  const inside = active instanceof HTMLElement && controls.includes(active);
+  if (backwards) return !inside || active === first ? last : null;
+  return !inside || active === last ? first : null;
+}
 
 export interface DialogProps {
   open: boolean;
@@ -39,13 +63,26 @@ export function Dialog({ open, onClose, title, description, children, footer }: 
     if (!open && el.open) el.close();
   }, [open]);
 
+  // A modal <dialog> makes the page inert, but Tab still leaves it for the browser's own
+  // controls (and, where there are none, the document). Keep it on the dialog's controls,
+  // for every dialog built on this one (issue #52).
+  const onKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
+    if (event.key !== "Tab" || !ref.current) return;
+    const target = wrapFocus(ref.current, document.activeElement, event.shiftKey);
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
+  };
+
   return (
     <dialog
       ref={ref}
+      tabIndex={-1}
       aria-labelledby={titleId}
       aria-describedby={description ? descId : undefined}
       onClose={onClose}
       onCancel={onClose}
+      onKeyDown={onKeyDown}
       className="m-auto w-full max-w-lg border border-line bg-bg p-0 text-fg"
     >
       <div className="space-y-4 p-6">

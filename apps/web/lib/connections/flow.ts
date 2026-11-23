@@ -15,6 +15,7 @@ import {
   sealToken,
   sha256Hex,
   type ConnectionIdentity,
+  type ConnectionLibrary,
   type ConnectionProvider,
   type ConnectionResource,
   type TokenSet,
@@ -110,6 +111,16 @@ export function connectionPickerTarget(flowId: string, repaired = false): string
   return `/app/libraries/new/connection?flow=${flowId}${repaired ? "&reconnected=1" : ""}`;
 }
 
+/**
+ * What the picker says after an authorization repaired a stopped connection. It offers to
+ * add more only when the page below it does (issue #52: not at the plan's limit).
+ */
+export function reconnectedText(options: { canAdd: boolean }): string {
+  return `Its libraries sync again; nothing was re-indexed from scratch.${
+    options.canAdd ? " You can add more below." : ""
+  }`;
+}
+
 /** The message for a code from the URL; null for anything that is not one of ours. */
 export function connectionErrorMessage(code: string | undefined): string | null {
   if (!code || !Object.hasOwn(CONNECTION_MESSAGES, code)) return null;
@@ -172,9 +183,10 @@ export async function startConnection(
   const orgId = ctx.actor.organizationId;
 
   let connectionId: string | null = null;
+  let repair = false;
   if (options.connectionId) {
     const [target] = await ctx.db
-      .select({ id: C.id })
+      .select({ id: C.id, status: C.status })
       .from(C)
       .where(
         and(
@@ -187,13 +199,16 @@ export async function startConnection(
     // Missing and another organization's answer alike.
     if (!target) throw new ConnectionError("start_again");
     connectionId = target.id;
+    repair = target.status !== "active";
   }
 
   // Connecting exists to add libraries. An organization that cannot add one (plan limit,
-  // unpaid) gets no new authorization: Shoko holds no grant it cannot use. Repairing or
-  // re-listing a connection it already has (`connectionId`) is not adding one, and stays
-  // possible. The page hides the tiles in the same case, so link and URL agree.
-  if (!connectionId && (await addLibraryBlocker(ctx.db, orgId))) {
+  // unpaid) gets no new authorization: Shoko holds no grant it cannot use. Repairing a
+  // connection that stopped is not adding one, and stays possible. Authorizing a working
+  // connection again only lists what it could add, so it is refused like a new one (issue
+  // #52). The page hides the tiles and "Add libraries" in the same cases, so what it
+  // offers and what the URL answers agree.
+  if (!repair && (await addLibraryBlocker(ctx.db, orgId))) {
     throw new ConnectionError("at_limit");
   }
 
@@ -464,6 +479,8 @@ async function storeConnection(
   const details = {
     displayName: identity.displayName,
     status: "active" as const,
+    // Whose grant these tokens are (issue #52): the worker presents them only as this client.
+    clientId: provider.client.id,
     scopes: (tokens.scopes ?? provider.scopes).join(" "),
     providerMetadata: identity.metadata,
     connectedByUserId: ctx.actor.userId,
@@ -576,17 +593,59 @@ async function resumeLibraries(ctx: DashboardContext, libraryIds: string[]): Pro
   }
 }
 
+/** What tells two resources of the same name apart: a short id as it is, else a short code. */
+function resourceTag(resource: ConnectionResource): string {
+  return /^[\w.-]{1,16}$/.test(resource.id) ? resource.id : sha256Hex(resource.id).slice(0, 8);
+}
+
+const fold = (name: string) => name.toLowerCase();
+
 /**
- * The library a resource becomes, its name cut to the library-name rule (the provider's
- * rule builds it from provider text; `insertLibraries` then validates it like any name).
+ * The library each listed resource becomes, under names that are distinct, stable and say
+ * which is which (issue #52, reviewer L5 on PR #45): every row the picker offers can be
+ * added, alone or together.
+ *
+ * - The name is the provider's (`owner/thing`), as one line of at most `MAX_LIBRARY_NAME`
+ *   characters, shortened in the middle so the end that tells two long names apart stays.
+ * - Resources of the listing that would still share a name (the same name in full, or the
+ *   same after shortening) all get their tag, "name (tag)": the id when it is short, a
+ *   code of the id otherwise. All of them, so a name does not depend on which was added
+ *   first.
+ * - A name some other library of the organization already has (another account that goes
+ *   by the same name, a rename) is avoided the same way; if the tagged name is taken too, a
+ *   code of the connection and the resource is used.
+ *
+ * `taken`: the folded names of the organization's libraries. Names are compared without
+ * case: two that differ only in case tell nobody which is which.
  */
-function libraryFor(
+function libraryNames(
   provider: ConnectionProvider,
-  resource: ConnectionResource,
   identity: ConnectionIdentity,
-) {
-  const library = provider.library(resource, identity);
-  return { ...library, name: providerLabel(library.name, MAX_LIBRARY_NAME) };
+  connectionId: string,
+  resources: ConnectionResource[],
+  taken: ReadonlySet<string>,
+): Map<string, ConnectionLibrary> {
+  const libraries = resources.map((resource) => provider.library(resource, identity));
+  const plain = libraries.map((library) => providerLabel(library.name, MAX_LIBRARY_NAME));
+  const shared = new Map<string, number>();
+  for (const name of plain) shared.set(fold(name), (shared.get(fold(name)) ?? 0) + 1);
+  const tagged = (name: string, tag: string) =>
+    `${providerLabel(name, MAX_LIBRARY_NAME - tag.length - 3)} (${tag})`;
+
+  const used = new Set<string>();
+  const out = new Map<string, ConnectionLibrary>();
+  resources.forEach((resource, i) => {
+    const full = libraries[i]!.name;
+    const free = (name: string) => !taken.has(fold(name)) && !used.has(fold(name));
+    let name = plain[i]!;
+    if (shared.get(fold(name))! > 1 || !free(name)) name = tagged(full, resourceTag(resource));
+    for (let n = 0; !free(name); n++) {
+      name = tagged(full, sha256Hex(`${connectionId}:${resource.id}:${n}`).slice(0, 8));
+    }
+    used.add(fold(name));
+    out.set(resource.id, { ...libraries[i]!, name });
+  });
+  return out;
 }
 
 export interface ConnectionChoices {
@@ -604,6 +663,22 @@ export async function connectionChoices(
   flowId: string,
   now = new Date(),
 ): Promise<ConnectionChoices | null> {
+  const choices = await choicesOf(ctx, flowId, now);
+  if (!choices) return null;
+  return {
+    provider: { id: choices.provider.id, label: choices.provider.label },
+    connection: choices.connection,
+    resources: choices.resources.map(({ id, name, library, added }) => ({
+      id,
+      name,
+      library: library.name,
+      added,
+    })),
+  };
+}
+
+/** As `connectionChoices`, with the provider and the whole library of each resource. */
+async function choicesOf(ctx: DashboardContext, flowId: string, now: Date) {
   await requireManage(ctx, "library.manage");
   if (!/^[0-9a-f-]{36}$/.test(flowId)) return null;
   const sessionId = await sessionIdOf(ctx);
@@ -626,24 +701,43 @@ export async function connectionChoices(
     .limit(1);
   const provider = flow ? providersOf(ctx).get(flow.provider) : undefined;
   if (!flow?.result || !flow.connectionId || !provider) return null;
+  const connectionId = flow.connectionId;
   const result = flow.result as unknown as FlowResult;
-  const added = new Set(
-    (
-      await ctx.db
-        .select({ resourceId: sql<string | null>`${L.sourceConfig}->>'resourceId'` })
-        .from(L)
-        .where(and(eq(L.organizationId, orgId), eq(L.connectionId, flow.connectionId)))
-    ).map((row) => row.resourceId),
+  // Every library of the organization: its name is taken, and one read through this
+  // connection marks its resource as added (and shows the name it has now).
+  const existing = await ctx.db
+    .select({
+      name: L.name,
+      connectionId: L.connectionId,
+      resourceId: sql<string | null>`${L.sourceConfig}->>'resourceId'`,
+    })
+    .from(L)
+    .where(eq(L.organizationId, orgId));
+  const added = new Map(
+    existing
+      .filter((row) => row.connectionId === connectionId && row.resourceId !== null)
+      .map((row) => [row.resourceId!, row.name]),
   );
   const identity: ConnectionIdentity = { ...result.identity, metadata: {} };
+  const names = libraryNames(
+    provider,
+    identity,
+    connectionId,
+    result.resources,
+    new Set(existing.map((row) => fold(row.name))),
+  );
   return {
-    provider: { id: provider.id, label: provider.label },
-    connection: { id: flow.connectionId, displayName: result.identity.displayName },
-    resources: result.resources.map((resource) => ({
-      ...resource,
-      library: libraryFor(provider, resource, identity).name,
-      added: added.has(resource.id),
-    })),
+    provider,
+    connection: { id: connectionId, displayName: result.identity.displayName },
+    resources: result.resources.map((resource) => {
+      const library = names.get(resource.id)!;
+      const has = added.get(resource.id);
+      return {
+        ...resource,
+        library: has === undefined ? library : { ...library, name: has },
+        added: has !== undefined,
+      };
+    }),
   };
 }
 
@@ -668,9 +762,9 @@ export async function createConnectionLibraries(
 ) {
   await requireManage(ctx, "library.manage");
   await requireVerifiedEmail(ctx);
-  const choices = await connectionChoices(ctx, input.flowId, now);
-  const provider = choices ? providersOf(ctx).get(choices.provider.id) : undefined;
-  if (!choices || !provider) throw new ConnectionError("start_again");
+  const choices = await choicesOf(ctx, input.flowId, now);
+  if (!choices) throw new ConnectionError("start_again");
+  const provider = choices.provider;
   const wanted = [...new Set(input.resourceIds)];
   if (wanted.length === 0) throw new ValidationError({ resources: "Tick at least one." });
   if (wanted.length > MAX_RESOURCES_PER_SUBMISSION) {
@@ -678,12 +772,6 @@ export async function createConnectionLibraries(
       resources: `Add up to ${MAX_RESOURCES_PER_SUBMISSION} at a time. You selected ${wanted.length}.`,
     });
   }
-  const identity: ConnectionIdentity = {
-    externalAccountId: "",
-    displayName: choices.connection.displayName,
-    externalLogin: null,
-    metadata: {},
-  };
   const picked = wanted.map((id) => {
     const resource = choices.resources.find((r) => r.id === id);
     if (!resource) {
@@ -691,7 +779,7 @@ export async function createConnectionLibraries(
         resources: `Your ${provider.label} authorization did not show one of those. Nothing was added.`,
       });
     }
-    return { resource, library: libraryFor(provider, resource, identity) };
+    return { resource, library: resource.library };
   });
   const settings = await librarySettings(ctx, {
     syncFrequency: input.syncFrequency,
@@ -707,7 +795,7 @@ export async function createConnectionLibraries(
       sourceType: library.sourceType,
       sourceConfig: { ...library.sourceConfig, resourceId: resource.id },
       credential: null,
-      connectionId,
+      connection: { id: connectionId, provider: provider.id },
     })),
     prepare: async (tx) => {
       // Under the plan lock: the connection is still this organization's and usable, and

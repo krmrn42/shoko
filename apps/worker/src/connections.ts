@@ -50,6 +50,19 @@ import type { LibraryAccessResult } from "./github-access";
  * its expiry that cannot be refreshed is still offered to the provider, whose answer
  * decides.
  *
+ * The class behind that rule: no configuration mistake on Shoko's side may be read as a
+ * withdrawn grant. So the provider's answer counts only when Shoko asked as the client the
+ * grant was issued to (`connections.client_id`, issue #52, reviewer L4): a provider
+ * answers `invalid_grant` to a refresh token of another client, however valid that client
+ * is. A worker configured with another client presents nothing (no refresh, no token
+ * handed to a connector, no revocation), fails as "try again later" and logs
+ * `connection-client-mismatch`. A row from before the client was recorded is presented,
+ * but a refusal is not believed until a refresh has worked and recorded the client.
+ *
+ * An access token the provider ended early (a 401 although Shoko's clock says it is
+ * valid) is renewed and checked in `accessRefused`, which answers `"renewed"`: the engine
+ * carries on with the same run, and the library shows no error (issue #52).
+ *
  * Revocation (`revoke`). Only for a connection an owner or admin removed (`removed`): the
  * tokens are revoked at the provider and the ciphertexts deleted. A provider that cannot
  * be reached is retried by the job and the tick, at most `REVOKE_ATTEMPTS` times within
@@ -150,6 +163,31 @@ export function createConnections(deps: ConnectionsDeps) {
     );
   };
 
+  /**
+   * This worker is configured with another client than the one the grant was issued to:
+   * nothing of the grant is presented (the provider would refuse it, and that refusal
+   * would say nothing about the grant). Null when the worker may present it.
+   */
+  const foreignClient = (
+    connection: Connection,
+    provider: ConnectionProvider,
+  ): ConnectorError | null => {
+    if (connection.clientId === null || connection.clientId === provider.client.id) return null;
+    logger.error("connection was authorized with another OAuth client than this worker's", {
+      alert: "connection-client-mismatch",
+      connectionId: connection.id,
+      organizationId: connection.organizationId,
+      provider: connection.provider,
+      issuedTo: connection.clientId,
+      configured: provider.client.id,
+    });
+    return new ConnectorError(
+      "unavailable",
+      "Shoko could not use this connection's stored authorization right now, so the library was not synced. Nothing was changed; Shoko will try again on the next sync.",
+      { detail: "connection issued to another OAuth client" },
+    );
+  };
+
   const unavailable = (label: string, detail: string) =>
     new ConnectorError(
       "unavailable",
@@ -227,6 +265,8 @@ export function createConnections(deps: ConnectionsDeps) {
         detail: `no client configured for provider ${seen.provider}`,
       });
     }
+    const foreign = foreignClient(seen, provider);
+    if (foreign) throw foreign;
     if (!force && !expiring(seen)) {
       try {
         const token = open(seen, "access");
@@ -249,6 +289,9 @@ export function createConnections(deps: ConnectionsDeps) {
       if (!connection) return new ConnectorError("config", "This connection no longer exists.");
       const stopped = refusal(connection);
       if (stopped) return stopped;
+      // Reconnected through another client while this waited for the lock.
+      const foreign = foreignClient(connection, provider);
+      if (foreign) return foreign;
 
       let current: string | null;
       let refreshToken: string | null;
@@ -277,6 +320,18 @@ export function createConnections(deps: ConnectionsDeps) {
       } catch (error) {
         if (!(error instanceof OAuthFlowError)) throw error;
         if (error.reason === "invalid_grant") {
+          if (connection.clientId === null) {
+            // Stored before the client was recorded: this may be another client's grant,
+            // and then the refusal says nothing. Believed only once a refresh has worked.
+            logger.error("connection refused, but the client it was issued to was never recorded", {
+              alert: "connection-client-unrecorded",
+              connectionId,
+              organizationId: connection.organizationId,
+              provider: provider.id,
+              configured: provider.client.id,
+            });
+            return unavailable(provider.label, "refresh invalid_grant, client not recorded");
+          }
           return markNeedsReauth(tx, connection, `refresh ${error.detail ?? "invalid_grant"}`);
         }
         // The provider is down, or refuses Shoko's client: the grant may be fine. The
@@ -303,6 +358,8 @@ export function createConnections(deps: ConnectionsDeps) {
           ),
           refreshTokenCiphertext: sealToken(rotated, connectionId, "refresh", deps.encryptionKey),
           tokenKeyId: deps.encryptionKey.keyId,
+          // The provider accepted this client for the grant: it is the grant's client.
+          clientId: provider.client.id,
           accessExpiresAt:
             tokens.expiresInMs === null ? null : new Date(at.getTime() + tokens.expiresInMs),
           // A provider that did not rotate keeps the old token's deadline.
@@ -341,10 +398,11 @@ export function createConnections(deps: ConnectionsDeps) {
    * `SyncDeps.accessRefused`: the source answered 401 to a token Shoko believed valid.
    * Renew it once (when there is a refresh token) and ask the provider who the token
    * belongs to. Refused again: the connection needs reconnecting. Accepted: the token was
-   * merely ended early, and the sync is retried. Returns the error the slice fails with;
-   * null for a library that is not read through a connection.
+   * merely ended early, and the answer is `"renewed"`: the same sync carries on with the
+   * token `resolveAccess` now returns. Otherwise the error the slice fails with; null for
+   * a library that is not read through a connection.
    */
-  async function accessRefused(library: Library): Promise<ConnectorError | null> {
+  async function accessRefused(library: Library): Promise<ConnectorError | "renewed" | null> {
     if (!library.connectionId) return null;
     try {
       const connection = await load(library);
@@ -372,11 +430,7 @@ export function createConnections(deps: ConnectionsDeps) {
           return markNeedsReauth(tx, current, `identity ${error.detail ?? "refused"}`);
         });
       }
-      return new ConnectorError(
-        "unavailable",
-        `${provider.label} refused Shoko's access once. Shoko renewed it and will try again on the next sync.`,
-        { detail: "401 with a token that verifies" },
-      );
+      return "renewed";
     } catch (error) {
       if (error instanceof ConnectorError) return error;
       throw error;
@@ -501,6 +555,8 @@ export function createConnections(deps: ConnectionsDeps) {
     // No client on this worker, or (below) a token its key does not open: a failure on
     // Shoko's side, so worth another attempt within the bounds, like an unreachable provider.
     if (!provider) return "retry";
+    // Another client's revocation is answered 200 and revokes nothing (RFC 7009).
+    if (foreignClient(connection, provider)) return "retry";
     if (!provider.revokeUrl) return "not_supported";
     const answers: RevokeOutcome[] = [];
     for (const kind of ["refresh", "access"] as const) {

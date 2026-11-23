@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { BackLink, Notice, PageHeader } from "@shoko/ui";
-import { connectionChoices } from "@/lib/connections/flow";
+import { connectionChoices, reconnectedText } from "@/lib/connections/flow";
 import { addLibraryBlocker, allowedFrequencies, libraryRoom, planFor } from "@/lib/dashboard/plan";
 import { requireMember } from "@/lib/dashboard/roles";
 import { getDashboardContext } from "@/lib/dashboard/server";
@@ -73,8 +73,9 @@ export default async function ConnectionLibrariesPage({
             tone="success"
             title={`Reconnected to ${choices.connection.displayName}.`}
           >
-            Its libraries sync again; nothing was re-indexed from scratch. You can add more below,
-            or go back to <Link href="/app/libraries">your libraries</Link>.
+            {/* At the plan's limit nothing can be added below, so it does not say so. */}
+            {reconnectedText({ canAdd: !blocker && choices.resources.some((r) => !r.added) })}{" "}
+            <Link href="/app/libraries">Back to your libraries</Link>.
           </Notice>
           <ClearQuery names={["reconnected"]} />
         </>
