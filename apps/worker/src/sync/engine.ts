@@ -106,6 +106,13 @@ export interface SyncDeps {
   resolveAccess?: (
     library: typeof schema.libraries.$inferSelect,
   ) => Promise<{ credential: string | null; config: Record<string, unknown> } | null>;
+  /**
+   * D25: the source refused the credential (a `ConnectorError` of kind `auth`). For a
+   * library read through a connection the worker renews and checks the token
+   * (connections.ts) and returns the error the slice fails with instead: "needs
+   * reconnecting", or "try again". Null: not its library, the connector's error stands.
+   */
+  accessRefused?: (library: typeof schema.libraries.$inferSelect) => Promise<ConnectorError | null>;
   embedding?: EmbeddingPolicy;
   /** Soft budget: no new work starts after it. */
   sliceBudgetMs: number;
@@ -807,10 +814,13 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       return { outcome: "continued", runId, nextSlice, ...(notBefore ? { notBefore } : {}) };
     }
     if (error instanceof ConnectorError) {
-      if (error.retryable) {
-        return await fail(error.message, error.retryAt ? { at: error.retryAt } : {});
+      const failure =
+        (error.kind === "auth" && deps.accessRefused ? await deps.accessRefused(library) : null) ??
+        error;
+      if (failure.retryable) {
+        return await fail(failure.message, failure.retryAt ? { at: failure.retryAt } : {});
       }
-      return await fail(error.message);
+      return await fail(failure.message);
     }
     // Unexpected (database, index, bug): keep the run alive for a retry, up to a limit.
     state.failures += 1;
