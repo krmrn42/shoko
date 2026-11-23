@@ -13,7 +13,7 @@ Goal: any agent can have a private, realistic Shoko running in a minute and prov
 pnpm stack up      # own database, free ports, migrations, seed, all three apps; prints URLs, accounts, API key
 pnpm stack status  # the same, plus whether each service is healthy (also in .stack.json)
 pnpm stack mail <address>   # latest email the web app sent to that address: subject and links
-pnpm stack up --stripe   # the same with Stripe test mode and a movable clock (kb/dev-guide.md, "Stripe test-mode run"); Stripe's webhooks do not arrive by themselves
+pnpm stack up --stripe   # the same with Stripe test mode and a movable clock (kb/dev-guide.md, "Stripe test-mode run"); the test key is read from `~/.config/shoko/stripe-test-key` or the file `STRIPE_TEST_KEY_FILE` names; Stripe's webhooks do not arrive by themselves
 pnpm stack down    # stop and drop the database
 ```
 
