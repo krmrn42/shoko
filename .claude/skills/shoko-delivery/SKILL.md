@@ -53,6 +53,10 @@ State the goal and why it matters, the issue, what is already known or ruled out
 | A commit swept in someone else's staged change | Stage explicit paths; check `git status` first |
 | Every agent rebuilt sign-up and link scraping to test the UI | `shoko-dev-stack` |
 | Status files conflicted in every parallel PR | Only the orchestrator and `release` edit them |
+| The owner paid real money to verify what Stripe test mode can show | Test mode by script first; live mode only for what differs there (keys, endpoint, Dashboard settings) |
+| "Secret updated" was reported, but no new version existed | Check the version list before relying on it |
+| Reviewer and journey-tester findings sent to the author one at a time | Run both on the same commit, send one combined list, re-examine the new commit |
+| Parallel agents ran tests in the shared `shoko_test` and wiped each other | Own test database per worktree |
 | gcloud used a default project that was being deleted | `--project stillshoko` always |
 
 ## Reporting to the owner
