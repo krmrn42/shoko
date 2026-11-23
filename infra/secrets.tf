@@ -26,6 +26,10 @@ locals {
     # in local.mounted_secret_env, so no service account can read them.
     "smoke-test-password",
     "smoke-test-agent-key",
+    # Optional, for `scripts/smoke-prod.sh --webhook`: a person's GitHub token that may add and
+    # remove a repository on the `testshoko` installation (GitHub offers that to no app). The
+    # script skips that part while the secret has no version.
+    "smoke-test-github-pat",
   ]
 
   secrets = {
