@@ -260,11 +260,17 @@ export function Td({ className, ...props }: TdHTMLAttributes<HTMLTableCellElemen
 
 export type NoticeTone = "info" | "success" | "error";
 
-const noticeLabel: Record<NoticeTone, string> = { info: "Note", success: "Done", error: "Error" };
+/** An info notice has no label: its title says what it is ("Check your email"). */
+const noticeLabel: Record<NoticeTone, string | null> = {
+  info: null,
+  success: "Done",
+  error: "Error",
+};
 
 /**
  * Inline notice. Tone is carried by words and weight: errors get a 2px border, bold
- * text and `role="alert"`; info and success are 1px with a plain label.
+ * text and `role="alert"`; success is 1px with a plain label; info is 1px with its title
+ * alone.
  */
 export function Notice({
   tone = "info",
@@ -287,7 +293,12 @@ export function Notice({
       )}
     >
       <p className={cn(tone === "error" ? "font-semibold" : "font-medium")}>
-        <span className="font-semibold">{noticeLabel[tone]}.</span> {title}
+        {noticeLabel[tone] ? (
+          <>
+            <span className="font-semibold">{noticeLabel[tone]}.</span>{" "}
+          </>
+        ) : null}
+        {title}
       </p>
       {children ? <div className="mt-1 text-muted">{children}</div> : null}
     </div>
