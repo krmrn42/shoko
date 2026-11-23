@@ -1,0 +1,60 @@
+---
+name: shoko-delivery
+description: How to drive a piece of Shoko work from the owner's request to production with agents: slicing, briefing, review, merge, release, and the pitfalls already paid for. Load when planning work or briefing an agent.
+---
+
+# Delivery
+
+Goal: the owner describes an outcome once; it reaches production verified, with the fewest round trips and no surprise for the owner or a customer.
+
+## Flow
+
+```mermaid
+flowchart LR
+  ask[Owner request] --> issue[Issue with acceptance criteria]
+  issue --> impl[implementer: PR]
+  impl --> jt[journey-tester, if UI]
+  impl --> rev[reviewer, if sensitive]
+  jt --> gate[merge-gate]
+  rev --> gate
+  gate -->|merged| rel[release: deploy and verify]
+  gate -->|failed| impl
+  rel --> report[Report to owner]
+```
+
+## Principles
+
+- **Settle the journey before building.** For anything a user sees, agree the flow with the owner in a few lines or a mock first. Rework came from building the mechanism before the journey was agreed.
+- **Issue first.** Problem, scope, out of scope, acceptance criteria, owner actions. The issue, not the PR text, is what the change is judged against.
+- **Small PRs against `main`.** Never base a PR on another PR, never deploy a branch: a branch deploy silently reverts whatever `main` gained since.
+- **One agent, one worktree, one scratch folder, one database.** Shared ones were overwritten.
+- **Parallel work must not share files.** Migrations, `packages/config`, `infra/` and kb status files are single-writer: sequence the agents that need them.
+- **Independent eyes.** The author never reviews or merges its own change. Give a reviewer the code and the goal, not your conclusion.
+- **Verify, do not assume**, including what the owner reports as finished and what an agent reports as passing. Ask for the evidence.
+- **Owner actions come last and complete.** Ask only once the code that needs them is deployed, with exact values and where to click, and batch them.
+- **Production stays inside the brief.** Name every external object an agent may create. Anything involving money, customer data or deletion is confirmed by the owner first.
+
+## Briefing an agent
+
+State the goal and why it matters, the issue, what is already known or ruled out, the files that only it may touch, what it must not touch, and what to report. Do not prescribe steps; the skills carry the standards. Ask for verified facts apart from inferences.
+
+## Pitfalls already paid for
+
+| Pitfall | Do instead |
+|---|---|
+| Two branches added a migration with the same number, or an older journal `when`; Drizzle skipped one silently | One migration writer at a time; check order after every merge of `main` |
+| A test passed locally through `.env` and failed in CI | Run the full check with no `.env` |
+| Six security review rounds on sign-up, each finding a sibling of the last fix | Threat-model auth flows before building; fix the class; turn each proof into a test; re-review the diff |
+| Pages claimed a vendor did not train on data; its default terms said otherwise | Cite vendor terms in `kb/research/` before claiming |
+| Free-tier rate limits made syncs look stuck | Check vendor tier limits before judging performance |
+| The owner hit a 404 on a route that was merged but not deployed | Deploy before handing the owner a step |
+| "Stripe is live" meant the account was active, not that setup had run | Check each item through the API |
+| An agent created live Stripe objects to trigger webhooks | List allowed external objects in the brief |
+| A commit swept in someone else's staged change | Stage explicit paths; check `git status` first |
+| Every agent rebuilt sign-up and link scraping to test the UI | `shoko-dev-stack` |
+| Status files conflicted in every parallel PR | Only the orchestrator and `release` edit them |
+| gcloud used a default project that was being deleted | `--project stillshoko` always |
+
+## Reporting to the owner
+
+Lead with the state and what is needed from them. Then what is live, what is verified and how, what is not, cost. Say NOT COMPLETE while anything is open.

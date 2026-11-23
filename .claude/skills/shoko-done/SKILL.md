@@ -1,0 +1,23 @@
+---
+name: shoko-done
+description: Shoko's definition of done for any change. Load before opening a pull request and when reviewing one.
+---
+
+# Definition of done
+
+Goal: after the merge and the next deploy, a customer can rely on the change and nobody has to come back to finish it.
+
+A change is done when all of these hold. Anything that does not is listed in the PR under "Not done", and the PR says NOT COMPLETE.
+
+1. **Intent.** Each acceptance criterion of the issue or brief is met by code in the diff, and you can point to the line and the test.
+2. **Tests** meet `shoko-testing`; the full check passes locally and in CI.
+3. **It works when used.** You ran it: the journey for UI, the script for the sync path, the request for an API. Screenshots or output are in the PR.
+4. **The product's words are true again** (`shoko-docs`). For every user-visible change decide, and state in the PR, what changes in:
+   - the marketing site (home, pricing, changelog): is this a reason to buy?
+   - help articles: can a user complete the task and recover from its errors?
+   - agent-facing text (`connect.md`, `llms.txt`, tool descriptions, server instructions, `server.json`)
+   - legal and security pages: does any claim change? (owner approves)
+5. **The knowledge base is true again.** Decision recorded or amended; `architecture.md` and `dev-guide.md` match the code. Status files (`plan.md`, `owner-actions.md`, `launch-checklist.md`, `infra.md`, `spend.md`) are edited only by the orchestrator and the `release` agent.
+6. **Safe.** No secret, no personal data, no weakened access or limit. Changes to auth, access, billing, secrets or the tenant boundary carry a `reviewer` verdict.
+7. **Operable.** New config is declared, mounted and documented; what the deploy must do (migration, secret, owner action) is written in the PR.
+8. **Honest PR.** Title says the outcome. Body: what and why, how verified, not done, deploy notes, issue link.

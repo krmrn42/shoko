@@ -7,7 +7,9 @@ coverage/
 .env.*
 !.env.example
 .DS_Store
-.claude/
+.claude/*
+!.claude/agents/
+!.claude/skills/
 .turbo/
 next-env.d.ts
 .legal
