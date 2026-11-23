@@ -10,7 +10,7 @@ WORKDIR /repo
 ARG WEB_PUBLIC_URL
 ARG MCP_PUBLIC_URL
 ENV WEB_PUBLIC_URL=$WEB_PUBLIC_URL MCP_PUBLIC_URL=$MCP_PUBLIC_URL
-COPY pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm fetch
 COPY . .
 RUN pnpm install --frozen-lockfile --offline --filter @shoko/web... \
