@@ -14,7 +14,7 @@ export default function ChangelogPage() {
       <div className="max-w-3xl">
         {changelog.map((e) => (
           <article
-            key={e.date}
+            key={`${e.date} ${e.title}`}
             className="border-t border-line py-8 md:grid md:grid-cols-[9rem_1fr]"
           >
             <time dateTime={e.date} className="mb-3 block font-mono text-sm text-muted md:mb-0">

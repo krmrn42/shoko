@@ -64,7 +64,7 @@ A document deleted in the source, or one the credential can no longer read, leav
 
 ## No training on your data
 
-Shoko does not use your content to train models.
+Shoko does not use your content to train models. Voyage AI, the embedding vendor, does not train on it either: Shoko has opted out of training on its Voyage account, and under Voyage's terms opted-out content is deleted after it is processed. See [subprocessors](/subprocessors).
 
 ## Indexed content is untrusted
 

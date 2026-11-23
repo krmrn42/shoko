@@ -40,3 +40,48 @@ describe("MCP response headers", () => {
     expect(local.headers.get("strict-transport-security")).toBeNull();
   });
 });
+
+describe("MCP public host (D19)", () => {
+  const runApp = "mcp-671821410117.us-central1.run.app";
+
+  it("redirects every path on another host to MCP_PUBLIC_URL, except /health", async () => {
+    const mcp = app("https://mcp.example");
+    const post = await mcp.request("/mcp", {
+      method: "POST",
+      headers: { host: runApp, authorization: "Bearer not-checked-here" },
+      body: "{}",
+    });
+    expect(post.status).toBe(308);
+    expect(post.headers.get("location")).toBe("https://mcp.example/mcp");
+    expect(post.headers.get("www-authenticate")).toBeNull();
+    expect(post.headers.get("x-content-type-options")).toBe("nosniff");
+
+    const prm = await mcp.request("/.well-known/oauth-protected-resource/mcp?x=1", {
+      headers: { host: runApp },
+    });
+    expect(prm.status).toBe(308);
+    expect(prm.headers.get("location")).toBe(
+      "https://mcp.example/.well-known/oauth-protected-resource/mcp?x=1",
+    );
+
+    const health = await mcp.request("/health", { headers: { host: runApp } });
+    expect(health.status).toBe(200);
+  });
+
+  it("serves the public host, and never redirects on plain http", async () => {
+    const onHost = await app("https://mcp.example").request(
+      "/.well-known/oauth-protected-resource/mcp",
+      {
+        headers: { host: "mcp.example" },
+      },
+    );
+    expect(onHost.status).toBe(200);
+    const local = await app("http://localhost:3101").request(
+      "/.well-known/oauth-protected-resource/mcp",
+      {
+        headers: { host: runApp },
+      },
+    );
+    expect(local.status).toBe(200);
+  });
+});
