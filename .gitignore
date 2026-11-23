@@ -13,3 +13,5 @@ coverage/
 .turbo/
 next-env.d.ts
 .legal
+.stack.json
+.stack/
