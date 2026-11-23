@@ -9,6 +9,7 @@ import {
   PageHeader,
   Section,
   TBody,
+  buttonClass,
   THead,
   Table,
   Td,
@@ -17,6 +18,7 @@ import {
 } from "@shoko/ui";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { getLibrary, libraryGroups, readersOf } from "@/lib/dashboard/libraries";
+import { libraryConnection } from "@/lib/connections/manage";
 import { libraryInstallation } from "@/lib/github/link";
 import { allowedFrequencies, planFor } from "@/lib/dashboard/plan";
 import { describeSourceConfig, sourceDefinition, sourceLabel } from "@/lib/dashboard/sources";
@@ -90,6 +92,13 @@ export default async function LibraryPage({
       ? await libraryInstallation(ctx, library.githubInstallationId)
       : null;
 
+  // D25: the connection this library is read through. Owners and admins only: a member
+  // who can read the library sees nothing about connections.
+  const connection =
+    library.connectionId !== null && canManage
+      ? await libraryConnection(ctx, library.connectionId)
+      : null;
+
   const facts = [
     {
       label: "Status",
@@ -120,6 +129,34 @@ export default async function LibraryPage({
     })),
     ...(def?.credential
       ? [{ label: "Token", value: library.hasCredential ? "Saved, encrypted" : "None" }]
+      : []),
+    ...(connection
+      ? [
+          {
+            label: "Access",
+            value: `${connection.providerLabel} connection ${connection.displayName}, read-only${
+              connection.status === "needs_reauth"
+                ? " (needs reconnecting)"
+                : connection.status === "removed"
+                  ? " (removed)"
+                  : connection.status === "suspended"
+                    ? " (suspended)"
+                    : ""
+            }. Remove the connection from Add library to revoke.`,
+          },
+          {
+            label: "Connected by",
+            value: `${connection.connectedByName ?? "a former member"}${
+              connection.connectedByExternalLogin
+                ? ` as ${connection.connectedByExternalLogin}`
+                : ""
+            }${
+              connection.connectedByName && !connection.connectedByStillMember
+                ? " (no longer a member)"
+                : ""
+            }, ${formatDateTime(connection.connectedAt)}`,
+          },
+        ]
       : []),
     ...(installation
       ? [
@@ -195,7 +232,18 @@ export default async function LibraryPage({
             ) : null}
           </Notice>
         ) : library.lastError ? (
-          <Notice tone="error" title={library.lastError} />
+          <Notice tone="error" title={library.lastError}>
+            {connection?.status === "needs_reauth" && connection.configured ? (
+              <p className="mt-3">
+                <a
+                  href={`/api/connections/${connection.provider}/start?connection=${connection.id}`}
+                  className={buttonClass("primary")}
+                >
+                  Reconnect
+                </a>
+              </p>
+            ) : null}
+          </Notice>
         ) : null}
 
         <Facts items={facts} />

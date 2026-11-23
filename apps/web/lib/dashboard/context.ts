@@ -1,7 +1,7 @@
 import type { Auth } from "@shoko/auth";
 import type { BillingGateway } from "@shoko/billing/stripe";
 import type { Config } from "@shoko/config";
-import type { HttpDeps, SourceType } from "@shoko/connectors";
+import type { ConnectionProvider, HttpDeps, SourceType } from "@shoko/connectors";
 import type { Database } from "@shoko/db";
 import type { SyncJob } from "@shoko/jobs";
 
@@ -20,6 +20,8 @@ export interface Actor {
 export interface Jobs {
   enqueueSync(job: SyncJob): Promise<void>;
   enqueueLibraryDeletion(job: { organizationId: string; libraryId: string }): Promise<void>;
+  /** D25: the worker revokes a removed connection's tokens at the provider and deletes them. */
+  enqueueConnectionRevocation(job: { organizationId: string; connectionId: string }): Promise<void>;
 }
 
 export interface DashboardContext {
@@ -43,6 +45,10 @@ export interface DashboardContext {
   billing?: BillingGateway | null;
   /** D24: how web calls GitHub for the app's user authorization (tests pass a fake fetch). */
   githubHttp?: HttpDeps;
+  /** D25: how web calls a connection provider at the callback (tests pass a fake fetch). */
+  providerHttp?: HttpDeps;
+  /** D25: the connection providers; default from configuration (tests add a second one). */
+  connectionProviders?: ReadonlyMap<string, ConnectionProvider>;
   validateSource?: (
     type: SourceType,
     source: { config: Record<string, unknown>; credential: string | null },

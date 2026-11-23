@@ -50,6 +50,7 @@ export const libraryColumns = {
   createdAt: L.createdAt,
   hasCredential: sql<boolean>`${L.credentialCiphertext} is not null`,
   githubInstallationId: L.githubInstallationId,
+  connectionId: L.connectionId,
 };
 
 const FREQUENCIES: SyncFrequency[] = ["daily", "hourly", "live"];
@@ -367,6 +368,8 @@ export interface NewLibrary {
   credential: string | null;
   /** D24: the installation and repository of a `github` library. */
   github?: { installationId: number; repositoryId: number };
+  /** D25: the connection the library is read through (never together with a credential). */
+  connectionId?: string;
 }
 
 export interface NewLibraries {
@@ -466,6 +469,7 @@ export async function insertLibraries(ctx: DashboardContext, input: NewLibraries
           credentialKeyId: encrypted?.keyId ?? null,
           githubInstallationId: library.github?.installationId ?? null,
           githubRepositoryId: library.github?.repositoryId ?? null,
+          connectionId: library.connectionId ?? null,
           syncFrequency: frequency,
           status: "pending",
           embeddingProvider: ctx.config.embedding.provider,
@@ -499,6 +503,7 @@ export async function insertLibraries(ctx: DashboardContext, input: NewLibraries
                   githubRepositoryId: library.github.repositoryId,
                 }
               : {}),
+            ...(library.connectionId ? { connectionId: library.connectionId } : {}),
           },
         );
       }

@@ -6,8 +6,12 @@ import { listGroups, EVERYONE } from "@/lib/dashboard/groups";
 import { addLibraryBlocker, allowedFrequencies, planFor } from "@/lib/dashboard/plan";
 import { requireMember } from "@/lib/dashboard/roles";
 import { first } from "@/lib/oauth";
+import { connectionErrorMessage, providersOf } from "@/lib/connections/flow";
+import { listSourceConnections } from "@/lib/connections/manage";
+import { formatDateTime } from "@/lib/format";
 import { GITHUB_LINK_MESSAGES, linkedAccounts } from "@/lib/github/link";
 import { AddLibraryForm } from "./add-library-form";
+import { ConnectionsList } from "./connections-list";
 import { ConnectorGallery, GALLERY_ORDER, type GalleryTile } from "./connector-gallery";
 
 export const metadata = { title: "Add library" };
@@ -93,7 +97,32 @@ export default async function NewLibraryPage({
 
   const githubAvailable = Boolean(ctx.config.githubApp.user);
   const accounts = githubAvailable ? await linkedAccounts(ctx) : [];
-  const error = githubError(first(params.github_error));
+  const error =
+    githubError(first(params.github_error)) ??
+    connectionErrorMessage(first(params.connection_error));
+  // D25, issue #30: the providers connected by authorization that this server has a client
+  // for (none in production until a connector's issue ships; the fake one in the stack).
+  const connections = await listSourceConnections(ctx);
+  const providerTiles = [...providersOf(ctx).values()].flatMap((provider) =>
+    provider.sourceTypes.map((type): GalleryTile => {
+      const connected = connections.filter((c) => c.provider === provider.id);
+      return {
+        source: {
+          type,
+          label: provider.label,
+          summary: "Connected by authorization.",
+          fields: [],
+          credential: null,
+        },
+        href: `/api/connections/${provider.id}/start`,
+        external: true,
+        note:
+          connected.length === 0
+            ? "Connect by authorization"
+            : `Connected: ${connected.map((c) => c.displayName).join(", ")}`,
+      };
+    }),
+  );
   const tiles = GALLERY_ORDER.flatMap((type): GalleryTile[] => {
     const source = SOURCES.find((s) => s.type === type);
     if (!source) return [];
@@ -127,7 +156,23 @@ export default async function NewLibraryPage({
       {header}
       <div className="space-y-6">
         {error ? <Notice tone="error" title={error} /> : null}
-        <ConnectorGallery tiles={tiles} />
+        <ConnectorGallery tiles={[...tiles, ...providerTiles]} />
+        {connections.length > 0 ? (
+          <ConnectionsList
+            connections={connections.map((c) => ({
+              id: c.id,
+              provider: c.provider,
+              providerLabel: c.providerLabel,
+              displayName: c.displayName,
+              status: c.status,
+              connectedBy: `${c.connectedByName ?? "a former member"}${
+                c.connectedByExternalLogin ? ` as ${c.connectedByExternalLogin}` : ""
+              }${c.connectedByName && !c.connectedByStillMember ? " (no longer a member)" : ""}, ${formatDateTime(c.connectedAt)}`,
+              libraries: c.libraries,
+              configured: c.configured,
+            }))}
+          />
+        ) : null}
         {githubAvailable ? (
           <p className="max-w-prose text-sm text-muted">
             GitHub opens the Shoko GitHub App on GitHub: install it on an account, or change which

@@ -7,7 +7,7 @@ import { getAuth } from "@shoko/auth";
 import { getConfig } from "@shoko/config";
 import { getDb } from "@shoko/db";
 import { createConnector, type SourceType } from "@shoko/connectors";
-import { enqueueLibraryDeletion, enqueueSync } from "@shoko/jobs";
+import { enqueueConnectionRevocation, enqueueLibraryDeletion, enqueueSync } from "@shoko/jobs";
 import { createLogger } from "@shoko/config/logger";
 import { getBillingGateway } from "../billing";
 import { ActionError, ValidationError, type DashboardContext } from "./context";
@@ -58,7 +58,7 @@ async function contextFor(returnTo: string, needOrganization: boolean): Promise<
     auth,
     headers: requestHeaders,
     actor: { userId: session.user.id, organizationId, sessionId: session.session.id },
-    jobs: { enqueueSync, enqueueLibraryDeletion },
+    jobs: { enqueueSync, enqueueLibraryDeletion, enqueueConnectionRevocation },
     validateSource,
   };
 }
