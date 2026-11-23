@@ -56,8 +56,8 @@ locals {
   }
 
   # D24: the GitHub App's public settings. web runs the install and user authorization
-  # (slug, client id); the worker signs app JWTs (client id as issuer, app id checked) and
-  # reads public repositories with Shoko's own installation. Empty values are left out.
+  # (slug, client id); the worker signs app JWTs (client id as issuer, app id checked).
+  # Empty values are left out.
   github_app_web_env = {
     for k, v in {
       GITHUB_APP_SLUG      = var.github_app_slug
@@ -66,9 +66,8 @@ locals {
   }
   github_app_worker_env = {
     for k, v in {
-      GITHUB_APP_ID                  = var.github_app_id
-      GITHUB_APP_CLIENT_ID           = var.github_app_client_id
-      GITHUB_APP_OWN_INSTALLATION_ID = var.github_app_own_installation_id
+      GITHUB_APP_ID        = var.github_app_id
+      GITHUB_APP_CLIENT_ID = var.github_app_client_id
     } : k => v if v != ""
   }
 

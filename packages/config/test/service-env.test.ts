@@ -194,11 +194,11 @@ describe("infra/services.tf", () => {
     envKeys(block(tf.indexOf(`${service} = {`, tf.indexOf("\n  secret_env = {"))));
 
   /**
-   * Variables the code stopped reading (D25) that infra/services.tf may still mount until
+   * Variables the code stopped reading that infra/services.tf may still mount until
    * its own change lands: unknown variables are ignored at start-up, so the order of the two
    * deploys does not matter. Remove a name here once Terraform no longer has it.
    */
-  const RETIRED = ["GITHUB_APP_OWN_INSTALLATION_ID"];
+  const RETIRED: string[] = [];
 
   it("mounts only declared variables, and what each service requires", () => {
     const image = ["NODE_ENV", "SHOKO_SERVICE"];
