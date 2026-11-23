@@ -409,9 +409,8 @@ export function isLoopbackHttpUrl(value: string | undefined): boolean {
 
 /** Any URL on this machine (the fake OAuth provider of the local stack). */
 function isLoopbackUrl(value: string | undefined): boolean {
-  if (!value) return false;
   try {
-    return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(value).hostname);
+    return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(value ?? "").hostname);
   } catch {
     return false;
   }

@@ -176,6 +176,10 @@ describe("SERVICE_ENV", () => {
     expect(() =>
       parseConfig({ ...dev, ...fake, FAKE_OAUTH_CLIENT_SECRET: "" }, { service: "worker" }),
     ).toThrow(/FAKE_OAUTH_URL, FAKE_OAUTH_CLIENT_ID and FAKE_OAUTH_CLIENT_SECRET together/);
+    // Not a URL at all: refused here too (this check runs even when the value is invalid).
+    expect(() =>
+      parseConfig({ ...dev, ...fake, FAKE_OAUTH_URL: "nonsense" }, { service: "worker" }),
+    ).toThrow(/FAKE_OAUTH_URL: must be on localhost/);
     for (const url of ["https://provider.example", "http://localhost.evil.example"]) {
       expect(() =>
         parseConfig({ ...dev, ...fake, FAKE_OAUTH_URL: url }, { service: "worker" }),
