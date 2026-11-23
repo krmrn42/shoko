@@ -8,6 +8,8 @@ import { describe, expect, it } from "vitest";
 import {
   assertGrantedScopes,
   authorizationUrl,
+  boundedIdentity,
+  boundedResources,
   connectionProviders,
   createConnector,
   exchangeAuthorizationCode,
@@ -16,6 +18,8 @@ import {
   openToken,
   pkceChallenge,
   providerGet,
+  providerId,
+  providerLabel,
   randomToken,
   refreshAccessToken,
   revokeToken,
@@ -534,10 +538,14 @@ describe("the provider descriptor and its API", () => {
     await expect(provider.resources("fko_unknown", s.http)).rejects.toMatchObject(
       failure("token_refused"),
     );
-    s.fake.failNext("/api/me", 500, 3);
-    await expect(provider.identity(tokens.accessToken, s.http)).rejects.toMatchObject(
-      failure("unavailable"),
-    );
+    // Only a 401 means the token is refused: 403 (permission, rate limit), 429 and 5xx
+    // say nothing about the grant.
+    for (const status of [500, 429, 403]) {
+      s.fake.failNext("/api/me", status, status === 403 ? 1 : 3);
+      await expect(provider.identity(tokens.accessToken, s.http)).rejects.toMatchObject(
+        failure("unavailable"),
+      );
+    }
     await expect(
       providerGet("Fake provider", `${ISSUER}/api/me`, "t", {
         fetch: async () => {
@@ -689,5 +697,75 @@ describe("token sealing", () => {
     const tampered = Buffer.from(sealed);
     tampered[tampered.length - 1]! ^= 1;
     expect(() => openToken(tampered, "conn-1", "refresh", "k1", [k1])).toThrow();
+  });
+});
+
+describe("text a provider supplies (reviewer L2)", () => {
+  it("a label is one printable line, capped by whole characters", () => {
+    expect(providerLabel("  Acme\r\n\tEngineering  ")).toBe("Acme Engineering");
+    expect(providerLabel("a\u0000b\u200Bc\u202Ed\u2028e\u2029f")).toBe("a b c d e f");
+    expect(providerLabel("x".repeat(500))).toHaveLength(100);
+    expect(providerLabel("x".repeat(500), 140)).toHaveLength(140);
+    // An emoji is two UTF-16 units: never cut in half, never over the cap.
+    expect(providerLabel("😀".repeat(80))).toBe("😀".repeat(50));
+    expect(providerLabel("ab 😀", 4)).toBe("ab");
+    for (const nothing of [undefined, null, 7, {}, "", " \n "]) {
+      expect(providerLabel(nothing)).toBe("");
+    }
+    expect(providerLabel("Ünïcödé 名前")).toBe("Ünïcödé 名前");
+  });
+
+  it("an id is kept exactly or refused", () => {
+    expect(providerId("T-123_abc")).toBe("T-123_abc");
+    expect(providerId("x".repeat(200))).toHaveLength(200);
+    for (const bad of ["", "x".repeat(201), "a\nb", "a\u200Bb", 7, null, undefined]) {
+      expect(providerId(bad), String(bad)).toBeNull();
+    }
+    // Checked twice: the pattern keeps no position between calls.
+    expect(providerId("a\nb")).toBeNull();
+    expect(providerId("a\nb")).toBeNull();
+  });
+
+  it("an identity and a resource list are bounded as a whole", () => {
+    expect(
+      boundedIdentity({
+        externalAccountId: "acct",
+        displayName: "\n",
+        externalLogin: " ",
+        metadata: { sites: ["a"] },
+      }),
+    ).toEqual({
+      externalAccountId: "acct",
+      displayName: "acct",
+      externalLogin: null,
+      metadata: { sites: ["a"] },
+    });
+    expect(
+      boundedIdentity({
+        externalAccountId: "acct",
+        displayName: "A",
+        externalLogin: "a@a",
+        metadata: { blob: "x".repeat(5000) },
+      })!.metadata,
+    ).toEqual({});
+    expect(
+      boundedIdentity({
+        externalAccountId: "",
+        displayName: "A",
+        externalLogin: null,
+        metadata: {},
+      }),
+    ).toBeNull();
+    expect(
+      boundedResources([
+        { id: "1", name: "One\nline" },
+        { id: "1", name: "again" },
+        { id: "", name: "no id" },
+        { id: "2", name: "" },
+      ]),
+    ).toEqual([
+      { id: "1", name: "One line" },
+      { id: "2", name: "2" },
+    ]);
   });
 });

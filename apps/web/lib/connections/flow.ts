@@ -2,11 +2,14 @@ import { and, eq, gt, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import {
   assertGrantedScopes,
   authorizationUrl,
+  boundedIdentity,
+  boundedResources,
   connectionFailureMessages,
   connectionProviders,
   exchangeAuthorizationCode,
   OAuthFlowError,
   pkceChallenge,
+  providerLabel,
   randomToken,
   revokeToken,
   sealToken,
@@ -21,8 +24,8 @@ import { lockConnection } from "@shoko/db/connections";
 import { consumeCounter } from "@shoko/db/counters";
 import { audit, type Tx } from "../dashboard/audit";
 import { ActionError, ValidationError, type DashboardContext } from "../dashboard/context";
-import { insertLibraries, librarySettings } from "../dashboard/libraries";
-import { planFor } from "../dashboard/plan";
+import { insertLibraries, librarySettings, MAX_LIBRARY_NAME } from "../dashboard/libraries";
+import { addLibraryBlocker, planFor } from "../dashboard/plan";
 import { requireManage, requireVerifiedEmail } from "../dashboard/roles";
 
 /**
@@ -80,6 +83,8 @@ export const CONNECTION_MESSAGES = {
   unavailable: "The provider could not be reached. Try again in a minute.",
   too_many: "Too many authorizations were started. Wait a few minutes and try again.",
   cross_site: "Start connecting from Add library in Shoko.",
+  at_limit:
+    "This organization cannot add another library right now, so nothing new was connected. Connections you already have can still be reconnected or removed.",
   forbidden: "Only owners and admins can connect sources.",
   verify_email: "Verify your email address first: open the link we sent you.",
 } as const;
@@ -97,9 +102,12 @@ export function connectionErrorTarget(code: ConnectionErrorCode): string {
   return `/app/libraries/new?connection_error=${code}`;
 }
 
-/** Where a finished authorization sends the browser: the picker for that flow. */
-export function connectionPickerTarget(flowId: string): string {
-  return `/app/libraries/new/connection?flow=${flowId}`;
+/**
+ * Where a finished authorization sends the browser: the picker for that flow, saying so
+ * when the authorization repaired a stopped connection.
+ */
+export function connectionPickerTarget(flowId: string, repaired = false): string {
+  return `/app/libraries/new/connection?flow=${flowId}${repaired ? "&reconnected=1" : ""}`;
 }
 
 /** The message for a code from the URL; null for anything that is not one of ours. */
@@ -179,6 +187,14 @@ export async function startConnection(
     // Missing and another organization's answer alike.
     if (!target) throw new ConnectionError("start_again");
     connectionId = target.id;
+  }
+
+  // Connecting exists to add libraries. An organization that cannot add one (plan limit,
+  // unpaid) gets no new authorization: Shoko holds no grant it cannot use. Repairing or
+  // re-listing a connection it already has (`connectionId`) is not adding one, and stays
+  // possible. The page hides the tiles in the same case, so link and URL agree.
+  if (!connectionId && (await addLibraryBlocker(ctx.db, orgId))) {
+    throw new ConnectionError("at_limit");
   }
 
   for (const [key, limit] of [
@@ -285,6 +301,21 @@ export async function completeConnection(
   providerId: string,
   input: { code: string; state: string; iss?: string | null | undefined; now?: Date },
 ): Promise<string> {
+  return (await finishConnection(ctx, providerId, input)).flowId;
+}
+
+export interface FinishedConnection {
+  flowId: string;
+  /** The authorization repaired a connection that had stopped (and how many libraries resume). */
+  repaired: { libraries: number } | null;
+}
+
+/** As `completeConnection`, also saying whether a stopped connection was repaired. */
+export async function finishConnection(
+  ctx: DashboardContext,
+  providerId: string,
+  input: { code: string; state: string; iss?: string | null | undefined; now?: Date },
+): Promise<FinishedConnection> {
   await requireManage(ctx, "library.manage");
   await requireVerifiedEmail(ctx);
   const provider = providerOf(ctx, providerId);
@@ -322,8 +353,13 @@ export async function completeConnection(
 
   try {
     assertGrantedScopes(provider, tokens.scopes);
-    const identity = await provider.identity(tokens.accessToken, http);
-    const resources = (await provider.resources(tokens.accessToken, http)).slice(0, MAX_RESOURCES);
+    // Everything the provider says about itself is bounded and made one line before it is
+    // stored or shown (reviewer L2): names reach library names, which agents read.
+    const identity = boundedIdentity(await provider.identity(tokens.accessToken, http));
+    if (!identity) throw new OAuthFlowError("unavailable", "identity without a usable account id");
+    const resources = boundedResources(
+      (await provider.resources(tokens.accessToken, http)).slice(0, MAX_RESOURCES),
+    );
     const stored = await ctx.db.transaction((tx) =>
       storeConnection(tx, ctx, provider, {
         tokens,
@@ -351,7 +387,10 @@ export async function completeConnection(
       })
       .where(eq(F.id, flow.id));
     await resumeLibraries(ctx, stored.resumed);
-    return flow.id;
+    return {
+      flowId: flow.id,
+      repaired: stored.wasStopped ? { libraries: stored.resumed.length } : null,
+    };
   } catch (error) {
     await forgetVerifier(ctx, flow.id);
     // Shoko keeps nothing of this authorization, so it withdraws it at the provider.
@@ -392,7 +431,7 @@ async function storeConnection(
     now: Date;
     reconnect: string | null;
   },
-): Promise<{ id: string; resumed: string[] }> {
+): Promise<{ id: string; resumed: string[]; wasStopped: boolean }> {
   const { tokens, identity, key, now } = input;
   const orgId = ctx.actor.organizationId;
   const sameAccount = and(
@@ -457,13 +496,22 @@ async function storeConnection(
     .returning({ id: C.id });
   if (inserted.length > 0) {
     await audit(tx, ctx.actor, "connection.connect", { type: "connection", id }, metadata);
-    return { id, resumed: [] };
+    return { id, resumed: [], wasStopped: false };
   }
 
   const [existing] = await tx.select({ id: C.id }).from(C).where(sameAccount).limit(1);
   if (!existing) throw new ConnectionError("start_again");
   // The worker may be refreshing this connection right now: wait for it, then replace.
   await lockConnection(tx, existing.id);
+  // Read again under the lock: the worker's revocation deletes a removed row nothing
+  // references, and may have done so while this waited. Then nothing is stored, the
+  // transaction rolls back and the new grant is withdrawn (reviewer's observation).
+  const [before] = await tx
+    .select({ status: C.status })
+    .from(C)
+    .where(and(eq(C.id, existing.id), eq(C.organizationId, orgId)))
+    .limit(1);
+  if (!before) throw new ConnectionError("start_again");
   await tx
     .update(C)
     .set({ ...details, ...sealed(existing.id) })
@@ -492,7 +540,11 @@ async function storeConnection(
     { type: "connection", id: existing.id },
     metadata,
   );
-  return { id: existing.id, resumed: resumed.map((r) => r.id) };
+  return {
+    id: existing.id,
+    resumed: resumed.map((r) => r.id),
+    wasStopped: before.status !== "active",
+  };
 }
 
 /** When the refresh token stops working, as far as the provider or its descriptor says. */
@@ -522,6 +574,19 @@ async function resumeLibraries(ctx: DashboardContext, libraryIds: string[]): Pro
       // `next_sync_at` is now: the tick enqueues it.
     }
   }
+}
+
+/**
+ * The library a resource becomes, its name cut to the library-name rule (the provider's
+ * rule builds it from provider text; `insertLibraries` then validates it like any name).
+ */
+function libraryFor(
+  provider: ConnectionProvider,
+  resource: ConnectionResource,
+  identity: ConnectionIdentity,
+) {
+  const library = provider.library(resource, identity);
+  return { ...library, name: providerLabel(library.name, MAX_LIBRARY_NAME) };
 }
 
 export interface ConnectionChoices {
@@ -576,7 +641,7 @@ export async function connectionChoices(
     connection: { id: flow.connectionId, displayName: result.identity.displayName },
     resources: result.resources.map((resource) => ({
       ...resource,
-      library: provider.library(resource, identity).name,
+      library: libraryFor(provider, resource, identity).name,
       added: added.has(resource.id),
     })),
   };
@@ -626,7 +691,7 @@ export async function createConnectionLibraries(
         resources: `Your ${provider.label} authorization did not show one of those. Nothing was added.`,
       });
     }
-    return { resource, library: provider.library(resource, identity) };
+    return { resource, library: libraryFor(provider, resource, identity) };
   });
   const settings = await librarySettings(ctx, {
     syncFrequency: input.syncFrequency,

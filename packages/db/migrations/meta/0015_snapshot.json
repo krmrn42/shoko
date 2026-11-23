@@ -1,5 +1,5 @@
 {
-  "id": "41cc8557-92de-4ecd-adb5-295e1b63ba26",
+  "id": "10457226-d96a-4b33-8c44-893f3bd1904a",
   "prevId": "7c297268-43aa-4787-8254-ad4900865d0c",
   "version": "7",
   "dialect": "postgresql",
@@ -3914,6 +3914,10 @@
         "libraries_connection_ck": {
           "name": "libraries_connection_ck",
           "value": "\"libraries\".\"connection_id\" IS NULL OR \"libraries\".\"credential_ciphertext\" IS NULL"
+        },
+        "libraries_fake_connection_ck": {
+          "name": "libraries_fake_connection_ck",
+          "value": "\"libraries\".\"source_type\"::text <> 'fake' OR \"libraries\".\"connection_id\" IS NOT NULL"
         },
         "libraries_credential_key_id_ck": {
           "name": "libraries_credential_key_id_ck",

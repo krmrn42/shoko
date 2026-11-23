@@ -374,6 +374,13 @@ describe("migration chain", () => {
       await expect(library("l-both", "o-a", "c-a", "'\\x01', 'k1'")).rejects.toThrow(
         /libraries_connection_ck/,
       );
+      // The fake source cannot exist without a connection (so never with its own URL and token).
+      await expect(
+        c.query(
+          `INSERT INTO libraries (id, organization_id, name, source_type, embedding_provider, embedding_model)
+           VALUES ('l-fake', 'o-a', 'l-fake', 'fake', 'fake', 'fake')`,
+        ),
+      ).rejects.toThrow(/libraries_fake_connection_ck/);
       await expect(
         c.query(
           `INSERT INTO connections (id, organization_id, provider, external_account_id, display_name)

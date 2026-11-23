@@ -11,6 +11,7 @@ import { listSourceConnections } from "@/lib/connections/manage";
 import { formatDateTime } from "@/lib/format";
 import { GITHUB_LINK_MESSAGES, linkedAccounts } from "@/lib/github/link";
 import { AddLibraryForm } from "./add-library-form";
+import { ClearQuery } from "../../_components/clear-query";
 import { ConnectionsList } from "./connections-list";
 import { ConnectorGallery, GALLERY_ORDER, type GalleryTile } from "./connector-gallery";
 
@@ -66,14 +67,52 @@ export default async function NewLibraryPage({
     planFor(ctx.db, ctx.actor.organizationId),
   ]);
 
+  const error =
+    githubError(first(params.github_error)) ??
+    connectionErrorMessage(first(params.connection_error));
+  const notice = error ? (
+    <>
+      {/* A cancelled authorization is the person's own choice, not a fault. */}
+      <Notice tone={first(params.connection_error) === "denied" ? "info" : "error"} title={error} />
+      <ClearQuery names={["connection_error", "github_error"]} />
+    </>
+  ) : null;
+  // D25, issue #30: the organization's connections. Listed whatever the plan says:
+  // reconnecting and removing are not adding a library.
+  const connections = await listSourceConnections(ctx);
+  const connectionsList = (canAdd: boolean) =>
+    connections.length > 0 ? (
+      <ConnectionsList
+        canAdd={canAdd}
+        connections={connections.map((c) => ({
+          id: c.id,
+          provider: c.provider,
+          providerLabel: c.providerLabel,
+          displayName: c.displayName,
+          status: c.status,
+          connectedBy: `${c.connectedByName ?? "a former member"}${
+            c.connectedByExternalLogin ? ` as ${c.connectedByExternalLogin}` : ""
+          }${c.connectedByName && !c.connectedByStillMember ? " (no longer a member)" : ""}, ${formatDateTime(c.connectedAt)}`,
+          libraries: c.libraries,
+          configured: c.configured,
+        }))}
+      />
+    ) : null;
+
   if (blocker) {
+    // No tile: nothing can be added, and a new connection would be a grant Shoko cannot
+    // use (`startConnection` refuses it too). What is connected stays manageable.
     return (
       <>
         {header}
-        <Notice title={blocker}>
-          <Link href="/app/libraries">Go to libraries</Link> or{" "}
-          <Link href="/app/billing">see usage</Link>.
-        </Notice>
+        <div className="space-y-6">
+          {notice}
+          <Notice title={blocker}>
+            <Link href="/app/libraries">Go to libraries</Link> or{" "}
+            <Link href="/app/billing">see usage</Link>.
+          </Notice>
+          {chosen ? null : connectionsList(false)}
+        </div>
       </>
     );
   }
@@ -97,12 +136,8 @@ export default async function NewLibraryPage({
 
   const githubAvailable = Boolean(ctx.config.githubApp.user);
   const accounts = githubAvailable ? await linkedAccounts(ctx) : [];
-  const error =
-    githubError(first(params.github_error)) ??
-    connectionErrorMessage(first(params.connection_error));
-  // D25, issue #30: the providers connected by authorization that this server has a client
-  // for (none in production until a connector's issue ships; the fake one in the stack).
-  const connections = await listSourceConnections(ctx);
+  // The providers connected by authorization that this server has a client for (none in
+  // production until a connector's issue ships; the fake one in the stack).
   const providerTiles = [...providersOf(ctx).values()].flatMap((provider) =>
     provider.sourceTypes.map((type): GalleryTile => {
       const connected = connections.filter((c) => c.provider === provider.id);
@@ -155,24 +190,9 @@ export default async function NewLibraryPage({
     <>
       {header}
       <div className="space-y-6">
-        {error ? <Notice tone="error" title={error} /> : null}
+        {notice}
         <ConnectorGallery tiles={[...tiles, ...providerTiles]} />
-        {connections.length > 0 ? (
-          <ConnectionsList
-            connections={connections.map((c) => ({
-              id: c.id,
-              provider: c.provider,
-              providerLabel: c.providerLabel,
-              displayName: c.displayName,
-              status: c.status,
-              connectedBy: `${c.connectedByName ?? "a former member"}${
-                c.connectedByExternalLogin ? ` as ${c.connectedByExternalLogin}` : ""
-              }${c.connectedByName && !c.connectedByStillMember ? " (no longer a member)" : ""}, ${formatDateTime(c.connectedAt)}`,
-              libraries: c.libraries,
-              configured: c.configured,
-            }))}
-          />
-        ) : null}
+        {connectionsList(true)}
         {githubAvailable ? (
           <p className="max-w-prose text-sm text-muted">
             GitHub opens the Shoko GitHub App on GitHub: install it on an account, or change which

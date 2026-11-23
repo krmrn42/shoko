@@ -213,8 +213,8 @@ export async function revokeToken(
 
 /**
  * A GET of the provider's API with a token, for a descriptor's `identity` and `resources`:
- * 401 and 403 mean the token was refused, anything else that is not 2xx is the provider
- * failing.
+ * 401 means the token was refused; anything else that is not 2xx (403 and 429 included)
+ * is the provider failing or limiting, and says nothing about the grant.
  */
 export async function providerGet<T>(
   service: string,
@@ -240,9 +240,11 @@ export async function providerGet<T>(
     if (error instanceof ConnectorError) throw new OAuthFlowError("unavailable", error.kind);
     throw error;
   }
-  if (res.status === 401 || res.status === 403) {
+  // Only 401 says "this token is not accepted". A 403 is a permission or a rate limit at
+  // real providers, and must never be read as a withdrawn grant.
+  if (res.status === 401) {
     await res.body?.cancel();
-    throw new OAuthFlowError("token_refused", `api ${res.status}`);
+    throw new OAuthFlowError("token_refused", "api 401");
   }
   const body = res.ok ? await readJson<T>(res) : undefined;
   if (body === undefined) {

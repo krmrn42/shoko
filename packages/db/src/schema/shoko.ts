@@ -526,6 +526,13 @@ export const libraries = pgTable(
       "libraries_connection_ck",
       sql`${t.connectionId} IS NULL OR ${t.credentialCiphertext} IS NULL`,
     ),
+    // The `fake` source exists only behind a connection of the fake provider: such a row
+    // can never carry its own base URL and token (reviewer, PR #45). Compared as text, so
+    // the migration that adds the enum value can add this check in the same transaction.
+    check(
+      "libraries_fake_connection_ck",
+      sql`${t.sourceType}::text <> 'fake' OR ${t.connectionId} IS NOT NULL`,
+    ),
     unique("libraries_org_name_uq").on(t.organizationId, t.name),
     index("libraries_next_sync_idx").on(t.nextSyncAt),
     index("libraries_deletion_requested_idx")

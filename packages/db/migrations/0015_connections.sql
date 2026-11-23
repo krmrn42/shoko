@@ -56,4 +56,5 @@ CREATE INDEX "connection_flows_expires_idx" ON "connection_flows" USING btree ("
 CREATE INDEX "connections_refresh_expires_idx" ON "connections" USING btree ("refresh_expires_at") WHERE refresh_token_ciphertext IS NOT NULL;--> statement-breakpoint
 ALTER TABLE "libraries" ADD CONSTRAINT "libraries_connection_fk" FOREIGN KEY ("connection_id","organization_id") REFERENCES "public"."connections"("id","organization_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "libraries_connection_idx" ON "libraries" USING btree ("connection_id") WHERE connection_id IS NOT NULL;--> statement-breakpoint
-ALTER TABLE "libraries" ADD CONSTRAINT "libraries_connection_ck" CHECK ("libraries"."connection_id" IS NULL OR "libraries"."credential_ciphertext" IS NULL);
+ALTER TABLE "libraries" ADD CONSTRAINT "libraries_connection_ck" CHECK ("libraries"."connection_id" IS NULL OR "libraries"."credential_ciphertext" IS NULL);--> statement-breakpoint
+ALTER TABLE "libraries" ADD CONSTRAINT "libraries_fake_connection_ck" CHECK ("libraries"."source_type"::text <> 'fake' OR "libraries"."connection_id" IS NOT NULL);

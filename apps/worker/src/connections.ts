@@ -36,13 +36,19 @@ import type { LibraryAccessResult } from "./github-access";
  * refresh token while the provider's reuse window (Atlassian 10 minutes, Linear 30) is
  * open. The tick also refreshes a connection whose refresh token would expire unused.
  *
- * Needs reconnecting. `invalid_grant`, an expired token that cannot be refreshed, a
- * ciphertext that does not open, or a token the provider refuses although Shoko just
- * renewed or checked it (`accessRefused`): the connection becomes `needs_reauth` and every
- * library of it fails with one message that names the Reconnect button. Nothing falls back
- * to any other credential; what was indexed stays searchable. A provider that is down, or
- * that refuses Shoko's own client, says nothing about the grant: the slice fails as
- * "try again later" and the same refresh token is used next time.
+ * Needs reconnecting. Only the provider's own answer moves a connection there: the token
+ * endpoint's `invalid_grant`, or a 401 to a token Shoko just renewed or checked
+ * (`accessRefused`). Then the connection becomes `needs_reauth` and every library of it
+ * fails with one message that names the Reconnect button. Nothing falls back to any other
+ * credential; what was indexed stays searchable.
+ *
+ * Everything else says nothing about the grant and changes no state (reviewer L1, PR #45):
+ * a ciphertext that does not open (a wrong or rotated `TOKEN_ENCRYPTION_KEY` on this
+ * worker), a missing key, a database or network failure, a provider that is down, limits
+ * (429) or forbids (403), or that refuses Shoko's own client. The slice fails as "try again
+ * later", loudly in the log, and the stored tokens are used again next time. A token past
+ * its expiry that cannot be refreshed is still offered to the provider, whose answer
+ * decides.
  *
  * Revocation (`revoke`). Only for a connection an owner or admin removed (`removed`): the
  * tokens are revoked at the provider and the ciphertexts deleted. A provider that cannot
@@ -124,6 +130,25 @@ export function createConnections(deps: ConnectionsDeps) {
         );
     }
   }
+
+  /**
+   * A stored token does not decrypt on this worker: a wrong or rotated key here, never a
+   * withdrawn grant. Nothing changes; the next slice with the right key reads on.
+   */
+  const unreadable = (connection: Connection) => {
+    logger.error("connection token does not decrypt with this worker's key", {
+      alert: "connection-token-unreadable",
+      connectionId: connection.id,
+      organizationId: connection.organizationId,
+      provider: connection.provider,
+      keyId: connection.tokenKeyId,
+    });
+    return new ConnectorError(
+      "unavailable",
+      "Shoko could not read this connection's stored authorization right now, so the library was not synced. Nothing was changed; Shoko will try again on the next sync.",
+      { detail: "token ciphertext does not open" },
+    );
+  };
 
   const unavailable = (label: string, detail: string) =>
     new ConnectorError(
@@ -207,7 +232,7 @@ export function createConnections(deps: ConnectionsDeps) {
         const token = open(seen, "access");
         if (token) return token;
       } catch {
-        // Falls through to the locked path, which marks the connection.
+        throw unreadable(seen);
       }
     }
     if (seen.refreshTokenCiphertext) {
@@ -231,7 +256,7 @@ export function createConnections(deps: ConnectionsDeps) {
         current = open(connection, "access");
         refreshToken = open(connection, "refresh");
       } catch {
-        return markNeedsReauth(tx, connection, "token ciphertext does not open");
+        return unreadable(connection);
       }
       // Another slice refreshed while this one waited for the lock.
       if (!force && current && !expiring(connection)) {
@@ -239,8 +264,10 @@ export function createConnections(deps: ConnectionsDeps) {
         return current;
       }
       if (!refreshToken) {
-        if (force && current) return current;
-        return markNeedsReauth(tx, connection, "access token expired, no refresh token");
+        // Nothing to renew with. Shoko's clock is not the provider's answer: the token is
+        // offered as it is, and a 401 comes back through `accessRefused`.
+        if (current) return current;
+        return unavailable(provider.label, "connection holds no token");
       }
       if (!deps.encryptionKey) return unavailable(provider.label, "no TOKEN_ENCRYPTION_KEY");
 
@@ -471,7 +498,9 @@ export function createConnections(deps: ConnectionsDeps) {
   /** Both tokens, the refresh token first; the worst answer counts. */
   async function revokeAtProvider(connection: Connection): Promise<RevokeOutcome> {
     const provider = deps.providers.get(connection.provider);
-    if (!provider) return "failed";
+    // No client on this worker, or (below) a token its key does not open: a failure on
+    // Shoko's side, so worth another attempt within the bounds, like an unreachable provider.
+    if (!provider) return "retry";
     if (!provider.revokeUrl) return "not_supported";
     const answers: RevokeOutcome[] = [];
     for (const kind of ["refresh", "access"] as const) {
@@ -479,7 +508,7 @@ export function createConnections(deps: ConnectionsDeps) {
       try {
         token = open(connection, kind);
       } catch {
-        answers.push("failed");
+        answers.push("retry");
         continue;
       }
       if (token) answers.push(await revokeToken(provider, token, `${kind}_token`, http));

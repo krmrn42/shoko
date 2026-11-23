@@ -107,6 +107,11 @@ export function createWorkerApp(deps: WorkerAppDeps) {
   const { config, db, logger, index } = deps;
   const app = new Hono();
   const connectorFor = deps.connectorFor ?? ((type: SourceType) => createConnector(type));
+  // D25. Without the fake provider's configuration (production) this map has no `fake`:
+  // a `fake` library always has a connection (`libraries_fake_connection_ck`), so its sync
+  // stops in `resolveAccess` ("not set up") before any connector exists, and the fake
+  // connector's base URL only ever comes from this map, never from the library's row.
+  const providers = connectionProviders(config);
   // D24: GitHub libraries are read with installation tokens minted per slice.
   const githubAccess = createGithubAccess({
     db,
@@ -119,7 +124,7 @@ export function createWorkerApp(deps: WorkerAppDeps) {
   const connections = createConnections({
     db,
     logger,
-    providers: connectionProviders(config),
+    providers,
     encryptionKeys: config.tokenEncryption ? [config.tokenEncryption] : [],
     encryptionKey: config.tokenEncryption,
     ...(deps.connectionsHttp ? { http: deps.connectionsHttp } : {}),

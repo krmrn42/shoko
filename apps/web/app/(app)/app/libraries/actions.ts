@@ -101,18 +101,11 @@ export async function createConnectionLibrariesAction(
 }
 
 /** D25: remove a connection; its libraries are kept (failed) or deleted, as chosen. */
-export async function removeConnectionAction(
-  connectionId: string,
-  _prev: ActionResult<{ libraries: number }> | null,
-  form: FormData,
-) {
-  return runAction(
-    "connection.remove",
-    (ctx) =>
-      removeConnection(ctx, connectionId, {
-        libraries: str(form, "libraries") === "delete" ? "delete" : "keep",
-      }),
-    { message: "Connection removed" },
+export async function removeConnectionAction(connectionId: string, libraries: "keep" | "delete") {
+  return runAction("connection.remove", (ctx) =>
+    removeConnection(ctx, String(connectionId), {
+      libraries: libraries === "delete" ? "delete" : "keep",
+    }),
   );
 }
 

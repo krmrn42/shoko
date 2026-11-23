@@ -50,7 +50,7 @@ afterAll(() => close());
 const ISSUER = "http://localhost:4010";
 const CALLBACK = "http://web.test/api/connections/fake/callback";
 const SECRET = "s".repeat(24);
-const config = parseConfig({
+const ENV = {
   DATABASE_URL: "postgres://x@localhost/x",
   BETTER_AUTH_SECRET: "x".repeat(40),
   WORKER_SHARED_SECRET: SECRET,
@@ -59,7 +59,8 @@ const config = parseConfig({
   FAKE_OAUTH_URL: ISSUER,
   FAKE_OAUTH_CLIENT_ID: "shoko-dev",
   FAKE_OAUTH_CLIENT_SECRET: "fake-client-secret-0001",
-});
+};
+const config = parseConfig(ENV);
 const key = config.tokenEncryption!;
 const provider: ConnectionProvider = connectionProviders(config).get("fake")!;
 const RECONNECT = reconnectMessage("Fake provider");
@@ -277,41 +278,102 @@ describe("access at the start of a slice", () => {
     expect(w.fake.calls.length).toBe(calls);
   });
 
-  it("an expired refresh token, an access token without one, and an unreadable ciphertext all need reconnecting", async () => {
+  it("an expired refresh token needs reconnecting; a token past its expiry without a refresh token is left to the provider's answer", async () => {
     const w = world();
     const org = await makeOrg(db);
-    // The refresh token lapsed at the provider.
+    // The refresh token lapsed at the provider: its token endpoint says invalid_grant.
     const first = await connect(w, org);
     w.fake.expireRefreshTokens();
     w.clock.now += 59 * MINUTE;
     await expect(
       w.connections.resolveAccess(await connectedLibrary(org, first.row.id, "one")),
     ).rejects.toMatchObject({ message: RECONNECT });
-    // A provider that issues no refresh token: the access token simply ends.
+    // A provider that issues no refresh token. Past the expiry Shoko recorded, the token is
+    // still offered (Shoko's clock is not the provider's answer), and nothing is marked.
     const otherOrg = await makeOrg(db);
     const second = await connect(w, otherOrg, {
       refreshTokenCiphertext: null,
       refreshExpiresAt: null,
     });
+    const library = await connectedLibrary(otherOrg, second.row.id, "two");
     w.clock.now += 61 * MINUTE;
-    const calls = w.fake.calls.length;
-    await expect(
-      w.connections.resolveAccess(await connectedLibrary(otherOrg, second.row.id, "two")),
-    ).rejects.toMatchObject({ message: RECONNECT });
-    expect(w.fake.calls.length).toBe(calls);
+    expect((await w.connections.resolveAccess(library))!.credential).toBe(
+      second.tokens.accessToken,
+    );
+    expect((await connectionRow(second.row.id))!.status).toBe("active");
+    // The provider then refuses it with a 401: that answer is what marks the connection.
+    expect(await w.connections.accessRefused(library)).toMatchObject({ message: RECONNECT });
     expect((await connectionRow(second.row.id))!.status).toBe("needs_reauth");
-    // A ciphertext copied from another connection's row does not decrypt (AAD), so the
-    // connection cannot be used: reconnecting writes fresh tokens.
-    const thirdOrg = await makeOrg(db);
-    const third = await connect(w, thirdOrg);
+  });
+
+  // Reviewer L1 (PR #45): one slice per connection by a worker with a wrong
+  // TOKEN_ENCRYPTION_KEY turned every tenant's connection into needs_reauth for good.
+  it("a failure on Shoko's side never marks a connection: a wrong key, a moved ciphertext, a missing key", async () => {
+    const w = world();
+    const wrongKey = { key: Buffer.alloc(32, 7), keyId: key.keyId };
+    const lines: string[] = [];
+    const worker = (keys: { key: Buffer; keyId: string } | null) =>
+      createConnections({
+        db,
+        logger: createLogger("worker", "debug", {}, (l) => lines.push(l), { redact: true }),
+        providers: new Map([[provider.id, provider]]),
+        encryptionKeys: keys ? [keys] : [],
+        encryptionKey: keys,
+        http: w.http,
+        now: w.now,
+      });
+    const tenants = [];
+    for (let i = 0; i < 3; i++) {
+      const org = await makeOrg(db);
+      const { row, tokens } = await connect(w, org);
+      tenants.push({ row, tokens, library: await connectedLibrary(org, row.id, `lib-${i}`) });
+    }
+    const calls = w.fake.calls.length;
+    // A deploy (or one tick) with the wrong key, with a valid token and with one due for
+    // refresh, through every entry: a slice, a refused token, the tick.
+    for (const clock of [0, 59 * MINUTE]) {
+      w.clock.now += clock;
+      for (const t of tenants) {
+        await expect(worker(wrongKey).resolveAccess(t.library)).rejects.toMatchObject({
+          kind: "unavailable",
+          retryable: true,
+          message: expect.stringMatching(/Nothing was changed/),
+        });
+        expect(await worker(wrongKey).accessRefused(t.library)).toMatchObject({
+          kind: "unavailable",
+        });
+        await expect(worker(null).resolveAccess(t.library)).rejects.toMatchObject({
+          kind: "unavailable",
+        });
+      }
+      expect(await worker(wrongKey).refreshDue()).toMatchObject({ refreshed: 0, needsReauth: 0 });
+    }
+    // The provider was never asked, nothing was marked, and it is loud in the log.
+    expect(w.fake.calls.length).toBe(calls);
+    for (const t of tenants) {
+      expect(await connectionRow(t.row.id)).toMatchObject({ status: "active", lastError: null });
+      expect(await libraryRow(t.library.id)).toMatchObject({ status: "ready", lastError: null });
+    }
+    const alerts = lines.map((l) => JSON.parse(l) as { severity: string; alert?: string });
+    expect(
+      alerts.some((a) => a.severity === "ERROR" && a.alert === "connection-token-unreadable"),
+    ).toBe(true);
+    // The key is put right: everything works again without anyone reconnecting.
+    for (const t of tenants) {
+      expect((await w.connections.resolveAccess(t.library))!.credential).toMatch(/^fko_/);
+      expect((await connectionRow(t.row.id))!.status).toBe("active");
+    }
+    // A ciphertext copied from another connection's row does not decrypt (AAD) either, and
+    // is the same kind of failure: not usable, not a withdrawn grant.
+    const [a, b] = tenants;
     await db
       .update(C)
-      .set({ accessTokenCiphertext: second.row.accessTokenCiphertext })
-      .where(eq(C.id, third.row.id));
-    await expect(
-      w.connections.resolveAccess(await connectedLibrary(thirdOrg, third.row.id, "three")),
-    ).rejects.toMatchObject({ message: RECONNECT });
-    expect((await connectionRow(third.row.id))!.status).toBe("needs_reauth");
+      .set({ accessTokenCiphertext: (await connectionRow(b!.row.id))!.accessTokenCiphertext })
+      .where(eq(C.id, a!.row.id));
+    await expect(w.connections.resolveAccess(a!.library)).rejects.toMatchObject({
+      kind: "unavailable",
+    });
+    expect((await connectionRow(a!.row.id))!.status).toBe("active");
   });
 
   it("a provider that is down does not cost the connection: the same refresh token is tried again", async () => {
@@ -460,10 +522,15 @@ describe("a token the provider refuses although it has not expired", () => {
     // Still accepted: the 401 was about something else. Retry later.
     expect(await w.connections.accessRefused(library)).toMatchObject({ kind: "unavailable" });
     expect((await connectionRow(row.id))!.status).toBe("active");
-    // The provider is down: nothing is concluded.
-    w.fake.failNext("/api/me", 503, 3);
-    expect(await w.connections.accessRefused(library)).toMatchObject({ kind: "unavailable" });
-    expect((await connectionRow(row.id))!.status).toBe("active");
+    // The provider is down, limits, or forbids (a 403 is a permission or a rate limit at
+    // real providers): nothing is concluded about the grant.
+    for (const status of [503, 429, 403]) {
+      // 503 and 429 are retried twice by the client; a 403 is answered once.
+      w.fake.failNext("/api/me", status, status === 403 ? 1 : 3);
+      expect(await w.connections.accessRefused(library)).toMatchObject({ kind: "unavailable" });
+      expect((await connectionRow(row.id))!.status).toBe("active");
+      expect(await libraryRow(library.id)).toMatchObject({ status: "ready", lastError: null });
+    }
     // Revoked: the check says so.
     w.fake.revokeGrants();
     expect(await w.connections.accessRefused(library)).toMatchObject({
@@ -630,7 +697,7 @@ describe("removing a connection", () => {
     expect(await connectionRow(row.id)).toBeUndefined();
   });
 
-  it("deletes the ciphertexts even when the revocation fails: after bounded retries, at once on a refusal, and when the provider is unknown", async () => {
+  it("deletes the ciphertexts even when the revocation fails: after bounded retries, and at once when the provider refuses", async () => {
     const w = world();
     const org = await makeOrg(db);
     const job = (connectionId: string) => ({ organizationId: org, connectionId });
@@ -676,17 +743,25 @@ describe("removing a connection", () => {
     expect(await wrongSecret.revoke(job(refused.row.id))).toBe("deleted_unrevoked");
     expect((await connectionRow(refused.row.id))!.accessTokenCiphertext).toBeNull();
 
-    // No client for the provider on this server, or a ciphertext that does not open.
+    // No client for the provider on this worker, or a ciphertext its key does not open:
+    // failures on Shoko's side, retried within the same bounds, then deleted all the same.
     const unknown = await connect(w, org, { externalAccountId: "acct-unknown", provider: "gone" });
     await keep(unknown.row.id);
-    expect(await w.connections.revoke(job(unknown.row.id))).toBe("deleted_unrevoked");
     const garbled = await connect(refusedWorld, org, { externalAccountId: "acct-garbled" });
     await keep(garbled.row.id);
     await db
       .update(C)
       .set({ refreshTokenCiphertext: Buffer.alloc(40, 1) })
       .where(eq(C.id, garbled.row.id));
-    expect(await refusedWorld.connections.revoke(job(garbled.row.id))).toBe("deleted_unrevoked");
+    for (const [connections, id] of [
+      [w.connections, unknown.row.id],
+      [refusedWorld.connections, garbled.row.id],
+    ] as const) {
+      expect(await connections.revoke(job(id))).toBe("retry");
+      expect((await connectionRow(id))!.accessTokenCiphertext).not.toBeNull();
+      expect(await connections.revoke(job(id))).toBe("retry");
+      expect(await connections.revoke(job(id))).toBe("deleted_unrevoked");
+    }
     const left = await db.select().from(C).where(eq(C.organizationId, org));
     expect(left.every((c) => c.accessTokenCiphertext === null && c.tokenKeyId === null)).toBe(true);
   });
@@ -899,6 +974,60 @@ describe("the worker's routes", () => {
       .where(and(eq(C.id, second.row.id)));
     w.fake.failNext("/oauth/revoke", 503, 100);
     expect((await post({ organizationId: org, connectionId: second.row.id })).status).toBe(503);
+  });
+
+  it("a worker without the fake provider's configuration (production) never runs the fake connector", async () => {
+    const w = world();
+    const org = await makeOrg(db);
+    const { row } = await connect(w, org);
+    // Even with a base URL planted in the library's own settings.
+    const library = await makeLibrary(db, org, {
+      sourceType: "fake",
+      connectionId: row.id,
+      sourceConfig: { spaceId: "sp-eng", baseUrl: "https://evil.example" },
+    });
+    // The schema refuses a `fake` library that has no connection at all.
+    await expect(
+      makeLibrary(db, org, {
+        sourceType: "fake",
+        sourceConfig: { spaceId: "sp-eng", baseUrl: "https://evil.example" },
+        credentialCiphertext: Buffer.from("x"),
+        credentialKeyId: "k1",
+      }),
+    ).rejects.toThrow();
+    const requests: string[] = [];
+    const http = {
+      fetch: async (input: string | URL) => {
+        requests.push(String(input));
+        return new Response("{}", { status: 500 });
+      },
+    };
+    const {
+      FAKE_OAUTH_URL: _u,
+      FAKE_OAUTH_CLIENT_ID: _i,
+      FAKE_OAUTH_CLIENT_SECRET: _s,
+      ...env
+    } = ENV;
+    const app = createWorkerApp({
+      config: parseConfig(env),
+      db,
+      logger: silentLogger,
+      index: new MemoryLibraryIndex(),
+      connectorFor: (type) => createConnector(type, http),
+      connectionsHttp: http,
+      enqueue: async () => undefined,
+    });
+    const res = await app.request("/sync", {
+      method: "POST",
+      headers: { authorization: `Bearer ${SECRET}`, "content-type": "application/json" },
+      body: JSON.stringify({ organizationId: org, libraryId: library.id, trigger: "manual" }),
+    });
+    expect(await res.json()).toMatchObject({
+      outcome: "failed",
+      error: expect.stringMatching(/not set up for fake/),
+    });
+    expect(requests).toEqual([]);
+    expect((await connectionRow(row.id))!.status).toBe("active");
   });
 
   it("POST /sync reads a connection library through the worker's own providers", async () => {

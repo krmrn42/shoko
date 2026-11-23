@@ -5,6 +5,7 @@ import { addLibraryBlocker, allowedFrequencies, libraryRoom, planFor } from "@/l
 import { requireMember } from "@/lib/dashboard/roles";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { first } from "@/lib/oauth";
+import { ClearQuery } from "../../../_components/clear-query";
 import { ConnectionResourcesForm } from "./connection-resources-form";
 
 export const metadata = { title: "Add libraries" };
@@ -65,8 +66,25 @@ export default async function ConnectionLibrariesPage({
         title={`Add from ${choices.connection.displayName}`}
         description={`Connected to ${choices.provider.label}. Tick what your agents should search. Each becomes a library. Read-only.`}
       />
-      {blocker ? <Notice className="mb-8" title={blocker} /> : null}
-      {choices.resources.length === 0 ? (
+      {first(params.reconnected) ? (
+        <>
+          <Notice
+            className="mb-8"
+            tone="success"
+            title={`Reconnected to ${choices.connection.displayName}.`}
+          >
+            Its libraries sync again; nothing was re-indexed from scratch. You can add more below,
+            or go back to <Link href="/app/libraries">your libraries</Link>.
+          </Notice>
+          <ClearQuery names={["reconnected"]} />
+        </>
+      ) : null}
+      {blocker ? (
+        <Notice title={blocker}>
+          <Link href="/app/libraries">Go to libraries</Link> or{" "}
+          <Link href="/app/billing">see usage</Link>.
+        </Notice>
+      ) : choices.resources.length === 0 ? (
         <Notice
           title={`${choices.provider.label} shows nothing to index for ${choices.connection.displayName}.`}
         />
@@ -76,7 +94,7 @@ export default async function ConnectionLibrariesPage({
           resources={choices.resources}
           frequencies={[...allowedFrequencies(plan)]}
           plan={plan}
-          room={blocker ? 0 : room}
+          room={room}
         />
       )}
     </>

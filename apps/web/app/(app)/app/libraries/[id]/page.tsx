@@ -99,6 +99,9 @@ export default async function LibraryPage({
       ? await libraryConnection(ctx, library.connectionId)
       : null;
 
+  // The connection stopped (needs reconnecting, removed, suspended): no sync can read.
+  const stopped = connection !== null && connection.status !== "active";
+
   const facts = [
     {
       label: "Status",
@@ -118,9 +121,11 @@ export default async function LibraryPage({
       label: "Next sync",
       value: deleting
         ? "—"
-        : library.nextSyncAt
-          ? formatRelative(library.nextSyncAt)
-          : "After the first sync",
+        : stopped
+          ? "Stopped"
+          : library.nextSyncAt
+            ? formatRelative(library.nextSyncAt)
+            : "After the first sync",
     },
     ...describeSourceConfig(library.sourceType, library.sourceConfig).map((c) => ({
       label: c.label,
@@ -134,15 +139,14 @@ export default async function LibraryPage({
       ? [
           {
             label: "Access",
-            value: `${connection.providerLabel} connection ${connection.displayName}, read-only${
-              connection.status === "needs_reauth"
-                ? " (needs reconnecting)"
-                : connection.status === "removed"
-                  ? " (removed)"
+            value:
+              connection.status === "removed"
+                ? `${connection.providerLabel} connection ${connection.displayName}, removed from Shoko. Shoko holds no authorization for it. Connect the same account again from Add library to sync this library.`
+                : connection.status === "needs_reauth"
+                  ? `${connection.providerLabel} connection ${connection.displayName}, read-only. It needs reconnecting.`
                   : connection.status === "suspended"
-                    ? " (suspended)"
-                    : ""
-            }. Remove the connection from Add library to revoke.`,
+                    ? `${connection.providerLabel} connection ${connection.displayName}, read-only. Suspended at ${connection.providerLabel}.`
+                    : `${connection.providerLabel} connection ${connection.displayName}, read-only. Remove the connection from Add library to revoke.`,
           },
           {
             label: "Connected by",
@@ -198,11 +202,17 @@ export default async function LibraryPage({
                 action={syncNowAction.bind(null, id)}
                 variant="primary"
                 pendingLabel="Queueing"
-                disabled={!!library.activeRun || !!nextManualSyncAt}
+                disabled={!!library.activeRun || !!nextManualSyncAt || stopped}
               >
                 Sync now
               </ActionButton>
-              {nextManualSyncAt && !library.activeRun ? (
+              {stopped ? (
+                <p className="text-xs text-muted">
+                  {connection?.status === "needs_reauth"
+                    ? "Reconnect first"
+                    : "Its connection stopped"}
+                </p>
+              ) : nextManualSyncAt && !library.activeRun ? (
                 <p className="text-xs text-muted">
                   Next manual sync from {nextManualSyncAt.toISOString().slice(11, 16)} UTC
                 </p>
@@ -284,7 +294,13 @@ export default async function LibraryPage({
                       <span className={r.status === "failed" ? "font-semibold" : undefined}>
                         {RUN_LABEL[r.status] ?? r.status}
                       </span>
-                      {r.error ? <span className="block text-xs text-muted">{r.error}</span> : null}
+                      {r.error ? (
+                        <span className="block text-xs text-muted">
+                          {/* The same text is the notice at the top: not repeated in a
+                              narrow column, where it made a very tall row on a phone. */}
+                          {r.error === library.lastError ? "See the message above." : r.error}
+                        </span>
+                      ) : null}
                     </Td>
                     <Td className="hidden sm:table-cell">
                       {KIND_LABEL[r.kind] ?? r.kind}
