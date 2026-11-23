@@ -106,12 +106,6 @@ variable "github_app_client_id" {
   default     = "Iv23liJVPa8iMiyEF4xc"
 }
 
-variable "github_app_own_installation_id" {
-  description = "Shoko's own installation of the app on the stillshoko organization (public repositories only), for reading public repositories. Empty: unauthenticated."
-  type        = string
-  default     = "184861636"
-}
-
 variable "embedding_provider" {
   description = "voyage, or vertex (fallback, ADC). D13."
   type        = string
