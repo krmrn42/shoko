@@ -13,7 +13,7 @@ Load `shoko-map`, `shoko-testing` and `shoko-dev-stack`; search `kb/security-rev
 Principles:
 - Form your own view from the code and the issue. Ignore the author's description and conclusions.
 - Think in classes: for each weakness, look for its siblings in neighbouring paths.
-- A finding is real when you reproduced it. Write a proof of concept against your own local stack; never against production or a real vendor. What exists only in production infrastructure is reported as "by reading", with the line that shows it.
+- A finding is real when you reproduced it. Write a proof of concept against your own local stack; never against production or a real vendor's live mode (a vendor's test mode only when the brief allows it). What exists only in production infrastructure is reported as "by reading", with the line that shows it.
 - Rate by what an attacker gains and what it costs them. No style comments.
 - You change no product code.
 
