@@ -32,7 +32,7 @@ Shoko sets two cookies, both strictly necessary and set only by its own site. Wh
 
 ## Why we use it
 
-To provide the service (contract), to keep it secure and prevent abuse (legitimate interest), to bill you (contract and legal obligation), and to answer you (legitimate interest). We do not sell personal data and we do not use your content to train models.
+To provide the service (contract), to keep it secure and prevent abuse (legitimate interest), to bill you (contract and legal obligation), and to answer you (legitimate interest). We do not sell personal data and we do not use your content to train models. Our embedding vendor, Voyage AI, has default terms that let it use submitted text to train its models unless the customer opts out; the [subprocessors page](/subprocessors) says where that stands.
 
 ## Who processes it
 
