@@ -319,7 +319,7 @@ describe("spending limit", () => {
       .values({
         organizationId: t.orgId,
         name: "docs",
-        sourceType: "github_public",
+        sourceType: "github",
         sourceConfig: { repo: "a/b" },
         embeddingProvider: "fake",
         embeddingModel: "fake",
@@ -530,7 +530,7 @@ describe("a paid plan that ends for non-payment (N7)", () => {
       await db.insert(schema.libraries).values({
         organizationId: t.orgId,
         name,
-        sourceType: "github_public",
+        sourceType: "github",
         sourceConfig: { repo: "a/b" },
         embeddingProvider: "fake",
         embeddingModel: "fake",
@@ -690,7 +690,7 @@ describe("deleting a paid organization or account cancels the subscription (N8)"
     await db.insert(schema.libraries).values({
       organizationId: t.orgId,
       name: "docs",
-      sourceType: "github_public",
+      sourceType: "github",
       sourceConfig: { repo: "a/b" },
       embeddingProvider: "fake",
       embeddingModel: "fake",

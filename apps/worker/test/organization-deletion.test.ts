@@ -45,8 +45,8 @@ describe("organization deletion (H1)", () => {
   it("keeps the organization until the worker has deleted every index, then removes it", async () => {
     const owner = await h.signUp("Owner");
     const ctx = h.ctxFor(owner);
-    const a = await createLibrary(ctx, { sourceType: "github_public", values: { repo: "o/a" } });
-    const b = await createLibrary(ctx, { sourceType: "github_public", values: { repo: "o/b" } });
+    const a = await createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name: "a" });
+    const b = await createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name: "b" });
     await seed(a.id);
     await seed(b.id);
     const orgName = (await orgRow(owner.organizationId))!.name;
@@ -82,7 +82,7 @@ describe("organization deletion (H1)", () => {
   it("account deletion takes the same path", async () => {
     const solo = await h.signUp("Solo");
     const ctx = h.ctxFor(solo);
-    const lib = await createLibrary(ctx, { sourceType: "github_public", values: { repo: "o/c" } });
+    const lib = await createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name: "c" });
     await seed(lib.id);
 
     await deleteAccount(ctx, solo.email);
@@ -111,7 +111,7 @@ describe("organization deletion (H1)", () => {
       apiKeyPepper: h.config.auth.apiKeyPepper,
     });
     await expect(verifier.verifyApiKey(key)).resolves.toMatchObject({ via: "api_key" });
-    await createLibrary(ctx, { sourceType: "github_public", values: { repo: "o/d" } });
+    await createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name: "d" });
 
     await deleteOrganization(ctx, (await orgRow(owner.organizationId))!.name);
 
@@ -128,7 +128,7 @@ describe("organization deletion (H1)", () => {
   it("the tick finishes a deletion whose job was lost", async () => {
     const owner = await h.signUp("Lost");
     const ctx = h.ctxFor(owner);
-    const lib = await createLibrary(ctx, { sourceType: "github_public", values: { repo: "o/e" } });
+    const lib = await createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name: "e" });
     await seed(lib.id);
     h.jobs.enqueueLibraryDeletion.mockRejectedValueOnce(new Error("queue down"));
     await deleteOrganization(ctx, (await orgRow(owner.organizationId))!.name);
@@ -157,7 +157,7 @@ describe("organization deletion (H1)", () => {
   it("the tick removes an organization whose last library went without finishing", async () => {
     const owner = await h.signUp("Crash");
     const ctx = h.ctxFor(owner);
-    const lib = await createLibrary(ctx, { sourceType: "github_public", values: { repo: "o/i" } });
+    const lib = await createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name: "i" });
     await deleteOrganization(ctx, (await orgRow(owner.organizationId))!.name);
     // As if the worker deleted namespace and row, then crashed before the organization.
     await h.db.delete(schema.libraries).where(eq(schema.libraries.id, lib.id));
@@ -186,8 +186,10 @@ describe("organization deletion (H1)", () => {
   it("never deletes a live library, in this or another organization", async () => {
     const owner = await h.signUp("Live");
     const lib = await createLibrary(h.ctxFor(owner), {
-      sourceType: "github_public",
-      values: { repo: "o/f" },
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "f",
     });
     await seed(lib.id);
     expect(
@@ -205,8 +207,10 @@ describe("organization deletion (H1)", () => {
   it("Better Auth's own organization delete endpoint is disabled", async () => {
     const owner = await h.signUp("Direct");
     const lib = await createLibrary(h.ctxFor(owner), {
-      sourceType: "github_public",
-      values: { repo: "o/g" },
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "g",
     });
     const res = await h.auth.handler(
       new Request(`${WEB}/api/auth/organization/delete`, {

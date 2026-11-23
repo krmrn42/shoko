@@ -99,6 +99,13 @@
       "when": 1795388947317,
       "tag": "0013_github_app",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795404921064,
+      "tag": "0014_connectors_github_only",
+      "breakpoints": true
     }
   ]
 }

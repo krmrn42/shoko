@@ -31,14 +31,16 @@ describe("what a member without a grant sees (L4)", () => {
     const asMember = h.ctxFor(member, owner.organizationId);
 
     const secret = await createLibrary(asOwner, {
-      sourceType: "github_public",
-      values: { repo: "octo/board-minutes" },
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
       name: "Board minutes",
       everyone: false,
     });
     const open = await createLibrary(asOwner, {
-      sourceType: "github_public",
-      values: { repo: "octo/handbook" },
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
       name: "Handbook",
       everyone: true,
     });

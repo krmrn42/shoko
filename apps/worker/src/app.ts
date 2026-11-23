@@ -17,7 +17,6 @@ import {
   createConnector,
   type Connector,
   type GithubAppClient,
-  type PublicTokenSource,
   type SourceType,
 } from "@shoko/connectors";
 import type { Database } from "@shoko/db";
@@ -61,8 +60,8 @@ export interface WorkerAppDeps {
   enqueueDeletion?: (job: { organizationId: string; libraryId: string }) => Promise<void>;
   /** D13 stamping and checks; defaults to the configured embedding provider. */
   embedding?: EmbeddingPolicy;
-  /** D24: the GitHub App client and public-token source (tests); default from config. */
-  github?: { app: GithubAppClient | null; publicTokens: PublicTokenSource };
+  /** D24: the GitHub App client (tests; null: not configured); default from config. */
+  githubApp?: GithubAppClient | null;
   /** OIDC signing keys (tests). */
   oidcKeys?: JWTVerifyGetKey;
   /** Where daily usage goes (D18). Defaults to the Stripe meter when Stripe is configured. */
@@ -98,12 +97,10 @@ export function createWorkerApp(deps: WorkerAppDeps) {
   const app = new Hono();
   const connectorFor = deps.connectorFor ?? ((type: SourceType) => createConnector(type));
   // D24: GitHub libraries are read with installation tokens minted per slice.
-  const github = deps.github ?? githubAppFromConfig(config, logger);
   const resolveAccess = createGithubAccess({
     db,
     logger,
-    app: github.app,
-    publicTokens: github.publicTokens,
+    app: deps.githubApp !== undefined ? deps.githubApp : githubAppFromConfig(config),
     ...(deps.now ? { now: deps.now } : {}),
   });
   const jobs = createJobs({ config });

@@ -8,15 +8,17 @@
 import { createHmac } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
-import { ForbiddenError } from "@shoko/access";
+import { ForbiddenError, readableLibraryIds } from "@shoko/access";
 import { parseConfig } from "@shoko/config";
 import { pkceChallenge } from "@shoko/connectors";
 import { schema } from "@shoko/db";
 import type { DashboardContext } from "../lib/dashboard/context";
 import { replaceCredential } from "../lib/dashboard/libraries";
+import { createLibrary } from "../lib/dashboard/libraries";
 import {
+  addedRepositories,
   completeGithubLink,
-  createGithubLibrary,
+  createGithubLibraries,
   githubChoices,
   GithubLinkError,
   startGithubLink,
@@ -155,7 +157,28 @@ async function link(ctx: DashboardContext, hint?: number) {
   return completeGithubLink(ctx, { code: "code-from-github", state });
 }
 
-beforeEach(() => h.t.truncateAll());
+/** One ticked repository: the checklist with a single box. */
+async function createGithubLibrary(
+  ctx: DashboardContext,
+  input: { flowId: string; installationId: string; repositoryId: string },
+) {
+  const [created] = await createGithubLibraries(ctx, {
+    flowId: input.flowId,
+    repositories: [{ installationId: input.installationId, repositoryId: input.repositoryId }],
+  });
+  return created!;
+}
+
+const tick = (installationId: number, ...repositoryIds: number[]) =>
+  repositoryIds.map((id) => ({
+    installationId: String(installationId),
+    repositoryId: String(id),
+  }));
+
+beforeEach(() => {
+  h.jobs.enqueueSync.mockClear();
+  return h.t.truncateAll();
+});
 
 describe("the link flow", () => {
   it("proves access with the user's own token, revokes it, and stores no token", async () => {
@@ -189,8 +212,6 @@ describe("the link flow", () => {
       flowId,
       installationId: "11",
       repositoryId: "502",
-      ref: "release",
-      everyone: true,
     });
     const [lib] = await h.db
       .select()
@@ -198,12 +219,14 @@ describe("the link flow", () => {
       .where(eq(schema.libraries.id, created.id));
     expect(lib).toMatchObject({
       sourceType: "github",
-      name: "api",
+      // D25: always `owner/repo`, and no branch: every full sync reads the default branch.
+      name: "acme/api",
       githubInstallationId: 11,
       githubRepositoryId: 502,
       credentialCiphertext: null,
-      sourceConfig: { installationId: 11, repositoryId: 502, repo: "acme/api", ref: "release" },
+      sourceConfig: { installationId: 11, repositoryId: 502, repo: "acme/api" },
     });
+    expect(lib!.sourceConfig).not.toHaveProperty("ref");
     const links = await h.db.select().from(schema.githubInstallations);
     expect(links).toEqual([
       expect.objectContaining({
@@ -230,11 +253,11 @@ describe("the link flow", () => {
     expect(choices!.installations.map((i) => i.id)).toEqual([11]);
     await expect(
       createGithubLibrary(ctx, { flowId, installationId: "666", repositoryId: "501" }),
-    ).rejects.toMatchObject({ fieldErrors: { installationId: expect.any(String) } });
+    ).rejects.toMatchObject({ fieldErrors: { repositories: expect.any(String) } });
     // A repository of another installation, or one the person cannot see, is refused too.
     await expect(
       createGithubLibrary(ctx, { flowId, installationId: "11", repositoryId: "999" }),
-    ).rejects.toMatchObject({ fieldErrors: { repositoryId: expect.any(String) } });
+    ).rejects.toMatchObject({ fieldErrors: { repositories: expect.any(String) } });
     expect(await h.db.select().from(schema.githubInstallations)).toEqual([]);
     expect(await h.db.select().from(schema.libraries)).toEqual([]);
   });
@@ -299,7 +322,7 @@ describe("the link flow", () => {
     expect((await githubChoices(ctx, flowId))!.installations).toEqual([]);
     await expect(
       createGithubLibrary(ctx, { flowId, installationId: "11", repositoryId: "501" }),
-    ).rejects.toMatchObject({ fieldErrors: { installationId: expect.any(String) } });
+    ).rejects.toMatchObject({ fieldErrors: { repositories: expect.any(String) } });
   });
 
   it("skips an installation whose repositories the person cannot list, keeping the others", async () => {
@@ -327,7 +350,7 @@ describe("the link flow", () => {
     ]);
     await expect(
       createGithubLibrary(ctx, { flowId, installationId: "12", repositoryId: "900" }),
-    ).rejects.toMatchObject({ fieldErrors: { repositoryId: expect.any(String) } });
+    ).rejects.toMatchObject({ fieldErrors: { repositories: expect.any(String) } });
   });
 
   it("has no token to replace on a GitHub library, even one added with a token before the app", async () => {
@@ -432,6 +455,189 @@ describe("the link flow", () => {
         embeddingModel: "fake",
       }),
     ).rejects.toThrow();
+  });
+});
+
+describe("the repository checklist (D25)", () => {
+  const BIG: GithubView = {
+    login: "alice-gh",
+    installations: [
+      {
+        id: 11,
+        account: "acme",
+        repositories: [1, 2, 3, 4, 5].map((n) => ({ id: 500 + n, full_name: `acme/r${n}` })),
+      },
+      {
+        id: 22,
+        account: "alice-gh",
+        repositories: [{ id: 901, full_name: "alice-gh/notes", private: false }],
+      },
+    ],
+  };
+  const libraries = (organizationId: string) =>
+    h.db
+      .select()
+      .from(schema.libraries)
+      .where(eq(schema.libraries.organizationId, organizationId))
+      .orderBy(schema.libraries.name);
+  const paid = (organizationId: string) =>
+    h.db.insert(schema.subscriptions).values({ organizationId, plan: "paid", state: "active" });
+
+  it("adds one library per ticked repository, across two GitHub accounts, readable by Everyone", async () => {
+    const alice = await person("Multi");
+    const member = await person("Teammate");
+    await h.join(member, alice.organizationId, "member");
+    const ctx = ctxOf(alice, github(BIG));
+    const flowId = await link(ctx, 22);
+    const created = await createGithubLibraries(ctx, {
+      flowId,
+      repositories: [...tick(11, 501, 503), ...tick(22, 901)],
+    });
+    expect(created.map((c) => c.name)).toEqual(["acme/r1", "acme/r3", "alice-gh/notes"]);
+    expect(created.every((c) => c.queued)).toBe(true);
+    expect(h.jobs.enqueueSync).toHaveBeenCalledTimes(3);
+
+    const rows = await libraries(alice.organizationId);
+    expect(rows.map((r) => [r.name, r.githubInstallationId, r.syncFrequency])).toEqual([
+      ["acme/r1", 11, "daily"],
+      ["acme/r3", 11, "daily"],
+      ["alice-gh/notes", 22, "daily"],
+    ]);
+    // Both accounts are linked to the one Shoko organization: two connections.
+    const links = await h.db.select().from(schema.githubInstallations);
+    expect(links.map((l) => [l.installationId, l.accountLogin]).sort()).toEqual([
+      [11, "acme"],
+      [22, "alice-gh"],
+    ]);
+    // No "Who can read it": Everyone, so a plain member reads all three.
+    expect(
+      (
+        await readableLibraryIds(h.db, {
+          type: "user",
+          id: member.userId,
+          organizationId: alice.organizationId,
+        })
+      ).sort(),
+    ).toEqual(rows.map((r) => r.id).sort());
+
+    // The checklist then shows them as added, and they cannot be added twice.
+    const added = await addedRepositories(ctx);
+    expect([...added.keys()].sort()).toEqual(["501", "503", "901"]);
+    await paid(alice.organizationId); // so the plan is not what refuses
+    await expect(
+      createGithubLibraries(ctx, { flowId, repositories: tick(11, 501, 502) }),
+    ).rejects.toMatchObject({
+      fieldErrors: { repositories: expect.stringMatching(/Already added: acme\/r1/) },
+    });
+    expect(await libraries(alice.organizationId)).toHaveLength(3);
+  });
+
+  it("refuses a selection larger than the free plan holds, whole, saying how many fit", async () => {
+    const alice = await person("Free");
+    const ctx = ctxOf(alice, github(BIG));
+    const flowId = await link(ctx);
+    await createGithubLibraries(ctx, { flowId, repositories: tick(11, 501) });
+    h.jobs.enqueueSync.mockClear();
+    const err = await createGithubLibraries(ctx, {
+      flowId,
+      repositories: tick(11, 502, 503, 504),
+    }).catch((e: unknown) => e);
+    expect((err as Error).message).toMatch(
+      /holds 3 libraries.*1 is in use.*selected 3.*up to 2.*Nothing was added/,
+    );
+    // All or nothing: no library, no link refresh side effects, no sync, no audit row.
+    expect((await libraries(alice.organizationId)).map((r) => r.name)).toEqual(["acme/r1"]);
+    expect(h.jobs.enqueueSync).not.toHaveBeenCalled();
+    const audits = await h.db.select().from(schema.auditLog);
+    expect(audits.filter((a) => a.action === "library.create")).toHaveLength(1);
+    // A selection that fits goes through.
+    await createGithubLibraries(ctx, { flowId, repositories: tick(11, 502, 503) });
+    expect(await libraries(alice.organizationId)).toHaveLength(3);
+  });
+
+  it("counts every repository of a selection against the free plan's 10 creations a day", async () => {
+    const alice = await person("Daily");
+    const ctx = ctxOf(alice, github(BIG));
+    const flowId = await link(ctx);
+    const remove = async () => {
+      await h.db
+        .delete(schema.libraries)
+        .where(eq(schema.libraries.organizationId, alice.organizationId));
+    };
+    // 3 + 3 + 3 = 9 creations today (deleted ones count).
+    for (let i = 0; i < 3; i++) {
+      await createGithubLibraries(ctx, { flowId, repositories: tick(11, 501, 502, 503) });
+      await remove();
+    }
+    const err = await createGithubLibraries(ctx, {
+      flowId,
+      repositories: tick(11, 501, 502),
+    }).catch((e: unknown) => e);
+    expect((err as Error).message).toMatch(/10 libraries a day.*1 is left today.*selected 2/);
+    expect(await libraries(alice.organizationId)).toEqual([]);
+    await createGithubLibraries(ctx, { flowId, repositories: tick(11, 501) });
+    expect(await libraries(alice.organizationId)).toHaveLength(1);
+  });
+
+  it("adds nothing when one name is taken, and names it", async () => {
+    const alice = await person("Names");
+    await paid(alice.organizationId);
+    const ctx = ctxOf(alice, github(BIG));
+    await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "acme/r2",
+    });
+    const flowId = await link(ctx);
+    const err = await createGithubLibraries(ctx, {
+      flowId,
+      repositories: tick(11, 501, 502),
+    }).catch((e: unknown) => e);
+    expect((err as Error).message).toMatch(
+      /A library named acme\/r2 already exists.*Nothing was added/,
+    );
+    expect((await libraries(alice.organizationId)).map((r) => r.name)).toEqual(["acme/r2"]);
+    expect(await h.db.select().from(schema.githubInstallations)).toEqual([]);
+  });
+
+  it("a paid organization adds a whole account at the chosen frequency; an empty selection is refused", async () => {
+    const alice = await person("Paid");
+    await paid(alice.organizationId);
+    const ctx = ctxOf(alice, github(BIG));
+    const flowId = await link(ctx);
+    await expect(createGithubLibraries(ctx, { flowId, repositories: [] })).rejects.toMatchObject({
+      fieldErrors: { repositories: expect.stringMatching(/at least one/) },
+    });
+    const created = await createGithubLibraries(ctx, {
+      flowId,
+      repositories: tick(11, 501, 502, 503, 504, 505),
+      syncFrequency: "hourly",
+    });
+    expect(created).toHaveLength(5);
+    expect((await libraries(alice.organizationId)).every((r) => r.syncFrequency === "hourly")).toBe(
+      true,
+    );
+  });
+
+  it("refuses hourly on the free plan, and a suspended installation", async () => {
+    const alice = await person("Susp");
+    const view: GithubView = {
+      login: "alice-gh",
+      installations: [
+        { ...BIG.installations[0]! },
+        { id: 33, account: "frozen", suspended: true, repositories: [] },
+      ],
+    };
+    const ctx = ctxOf(alice, github(view));
+    const flowId = await link(ctx);
+    await expect(
+      createGithubLibraries(ctx, { flowId, repositories: tick(11, 501), syncFrequency: "hourly" }),
+    ).rejects.toMatchObject({ fieldErrors: { syncFrequency: expect.any(String) } });
+    await expect(
+      createGithubLibraries(ctx, { flowId, repositories: tick(33, 1) }),
+    ).rejects.toMatchObject({ fieldErrors: { repositories: expect.stringMatching(/suspended/) } });
+    expect(await libraries(alice.organizationId)).toEqual([]);
   });
 });
 

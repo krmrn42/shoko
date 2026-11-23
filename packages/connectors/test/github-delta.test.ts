@@ -37,7 +37,7 @@ describe("GitHub delta", () => {
         json({ truncated: false, tree: [blob("a.md", "a")] }),
       ),
     );
-    const page = await createGithubConnector("github", { fetch }).list(
+    const page = await createGithubConnector({ fetch }).list(
       ctx({ repo: "acme/docs", ref: "main" }),
       null,
     );
@@ -53,7 +53,7 @@ describe("GitHub delta", () => {
           : json({ sha: "c1", commit: { tree: { sha: "t1" } } }),
       ),
     );
-    const c = createGithubConnector("github", { fetch });
+    const c = createGithubConnector({ fetch });
     // No ref configured: the branch comes from the cursor, so no default-branch lookup.
     const page = await c.listChanges!(ctx({ repo: "acme/docs" }), since(base), null);
     expect(page).toEqual({
@@ -73,13 +73,6 @@ describe("GitHub delta", () => {
     );
     expect(page2).toMatchObject({ upserts: [], deletes: [] });
     expect(calls).toHaveLength(2);
-
-    // A public library first checks the repository is still public (security review I-9).
-    const pub = createGithubConnector("github_public", { fetch });
-    expect(await pub.listChanges!(ctx({ repo: "acme/docs" }, null), since(base), null)).toEqual(
-      page,
-    );
-    expect(calls.slice(2).map((call) => call.url.pathname)).toEqual([REPO, `${REPO}/commits/main`]);
   });
 
   it("diffs the old and new trees: changes, additions, removals, renames, and the listing's rules", async () => {
@@ -113,7 +106,7 @@ describe("GitHub delta", () => {
         }),
       ),
     );
-    const page = await createGithubConnector("github", { fetch }).listChanges!(
+    const page = await createGithubConnector({ fetch }).listChanges!(
       ctx({ repo: "acme/docs", ref: "main" }),
       since(base),
       null,
@@ -165,7 +158,7 @@ describe("GitHub delta", () => {
         }),
       ),
     );
-    const page = await createGithubConnector("github", { fetch }).listChanges!(
+    const page = await createGithubConnector({ fetch }).listChanges!(
       ctx({ repo: "acme/docs", ref: "main" }),
       since(base),
       null,
@@ -194,7 +187,7 @@ describe("GitHub delta", () => {
         }),
       ),
     );
-    const page = await createGithubConnector("github", { fetch }).listChanges!(
+    const page = await createGithubConnector({ fetch }).listChanges!(
       ctx({ repo: "acme/docs", ref: "main" }),
       since(base),
       null,
@@ -219,7 +212,7 @@ describe("GitHub delta", () => {
       on("GET", /\/git\/trees\/t2\?recursive=1$/, () => json({ truncated: true, tree: [] })),
       on("GET", /\/compare\//, () => json(body, status)),
     );
-    const page = await createGithubConnector("github", { fetch }).listChanges!(
+    const page = await createGithubConnector({ fetch }).listChanges!(
       ctx({ repo: "acme/docs", ref: "main" }),
       since(base),
       null,
@@ -228,7 +221,7 @@ describe("GitHub delta", () => {
   });
 
   it("is unavailable without a base commit or when the remembered default branch is gone", async () => {
-    const c = createGithubConnector("github", {
+    const c = createGithubConnector({
       fetch: mockFetch(on("GET", `${REPO}/commits/main`, () => json({ message: "x" }, 404))).fetch,
     });
     expect(await c.listChanges!(ctx({ repo: "acme/docs" }), since(null), null)).toMatchObject({

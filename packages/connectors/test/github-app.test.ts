@@ -6,13 +6,7 @@
  */
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import {
-  ConnectorError,
-  createAppJwt,
-  createPublicTokenSource,
-  GithubAppClient,
-  libraryAccess,
-} from "../src/index";
+import { ConnectorError, createAppJwt, GithubAppClient, libraryAccess } from "../src/index";
 import { json, mockFetch, on, type Call } from "./helpers";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -195,99 +189,5 @@ describe("library access (sync-time check)", () => {
     )) as ConnectorError;
     expect(error.kind).toBe("unavailable");
     expect(error.retryable).toBe(true);
-  });
-});
-
-describe("Shoko's own installation for public repositories", () => {
-  const own = (over: { installation?: Record<string, unknown>; token?: Record<string, unknown> }) =>
-    mockFetch(
-      on("GET", "/app/installations/1234", () =>
-        json(
-          installation({ id: 1234, account: { login: "stillshoko", id: 1 }, ...over.installation }),
-        ),
-      ),
-      on("POST", "/app/installations/1234/access_tokens", () =>
-        json(
-          token({
-            token: "ghs_own",
-            repository_selection: "selected",
-            repositories: [
-              {
-                id: 1,
-                full_name: "stillshoko/public-access",
-                private: false,
-                visibility: "public",
-              },
-            ],
-            ...over.token,
-          }),
-        ),
-      ),
-    );
-
-  it("hands out a read-only token, cached until 10 minutes before it expires", async () => {
-    const gh = own({});
-    let now = NOW;
-    const source = createPublicTokenSource(client(gh.fetch), 1234, { now: () => now });
-    expect(await source.token()).toBe("ghs_own");
-    expect(await source.token()).toBe("ghs_own");
-    expect(gh.calls.filter((c) => c.method === "POST")).toHaveLength(1);
-    expect(gh.calls.find((c) => c.method === "POST")!.body).toEqual({
-      permissions: { contents: "read", metadata: "read" },
-    });
-    now += 51 * 60_000;
-    expect(await source.token()).toBe("ghs_own");
-    expect(gh.calls.filter((c) => c.method === "POST")).toHaveLength(2);
-    expect(source.status.reason).toBeNull();
-  });
-
-  it("gives no token when it could reach a private repository", async () => {
-    const refused: string[] = [];
-    for (const over of [
-      { installation: { repository_selection: "all" } },
-      {
-        token: {
-          repositories: [
-            { id: 1, full_name: "stillshoko/public-access", private: false, visibility: "public" },
-            { id: 2, full_name: "stillshoko/secret", private: true, visibility: "private" },
-          ],
-        },
-      },
-      {
-        token: {
-          repositories: [
-            { id: 3, full_name: "stillshoko/x", private: false, visibility: "internal" },
-          ],
-        },
-      },
-      { token: { repositories: undefined } },
-      { installation: { suspended_at: "2026-11-01T00:00:00Z" } },
-      { installation: { app_id: 42 } },
-    ]) {
-      const gh = own(over);
-      const source = createPublicTokenSource(client(gh.fetch), 1234, {
-        now: () => NOW,
-        onRefused: (r) => refused.push(r),
-      });
-      expect(await source.token()).toBeNull();
-      expect(source.status.reason).toBeTruthy();
-    }
-    expect(refused).toHaveLength(6);
-    expect(refused.join("\n")).toMatch(/all repositories/);
-    expect(refused.join("\n")).toMatch(/non-public/);
-  });
-
-  it("gives no token (unauthenticated reads) without an app, an installation id, or when it is gone", async () => {
-    expect(await createPublicTokenSource(null, 1234).token()).toBeNull();
-    const gh = own({});
-    expect(await createPublicTokenSource(client(gh.fetch), null).token()).toBeNull();
-    expect(gh.calls).toHaveLength(0);
-    const gone = mockFetch(on("GET", "/app/installations/1234", () => json({}, 404)));
-    const source = createPublicTokenSource(client(gone.fetch), 1234, { now: () => NOW });
-    expect(await source.token()).toBeNull();
-    expect(source.status.reason).toMatch(/does not exist/);
-    // It does not ask again on every sync: at most every 5 minutes.
-    expect(await source.token()).toBeNull();
-    expect(gone.calls).toHaveLength(1);
   });
 });

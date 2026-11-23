@@ -162,6 +162,7 @@ describe("migration chain", () => {
       "0011_signup_proofs",
       "0012_billing_credit_reset",
       "0013_github_app",
+      "0014_connectors_github_only",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -252,13 +253,30 @@ describe("migration chain", () => {
       ]);
       const { rows: libs } = await after.query(
         `SELECT id, status, stored_bytes::int AS bytes, manual_sync_at,
-                deletion_requested_at IS NOT NULL AS marked
+                deletion_requested_at IS NOT NULL AS marked, source_type::text AS source,
+                last_error LIKE 'This library was added before GitHub repositories went through the Shoko GitHub App%' AS legacy,
+                github_installation_id AS installation
            FROM libraries ORDER BY id`,
       );
       // 0007 (second security review N2): a library being deleted gets the deletion marker.
+      // 0014 (D25): a public repository added by URL becomes a `github` library without an
+      // installation, failed with the message to add it through the app; its rows and
+      // index stay. One already being deleted keeps that status.
+      const legacy = { source: "github", legacy: true, installation: null };
       expect(libs).toEqual([
-        { id: "lib-1", status: "limit_reached", bytes: 5, manual_sync_at: null, marked: false },
-        { id: "lib-2", status: "deleting", bytes: 0, manual_sync_at: null, marked: true },
+        { id: "lib-1", status: "error", bytes: 5, manual_sync_at: null, marked: false, ...legacy },
+        { id: "lib-2", status: "deleting", bytes: 0, manual_sync_at: null, marked: true, ...legacy },
+      ]);
+      const { rows: sources } = await after.query<{ label: string }>(
+        `SELECT enumlabel AS label FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid
+          WHERE t.typname = 'source_type' ORDER BY e.enumsortorder`,
+      );
+      expect(sources.map((r) => r.label)).toEqual([
+        "github",
+        "linear",
+        "notion",
+        "jira",
+        "confluence",
       ]);
       const { rows: keys } = await after.query(
         `SELECT id, to_char(expires_at, 'YYYY-MM-DD HH24:MI:SS') AS expires FROM jwkss ORDER BY id`,

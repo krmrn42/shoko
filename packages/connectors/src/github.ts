@@ -19,11 +19,13 @@ import { readTar } from "./tar";
 import { stringSetting } from "./util";
 
 /**
- * GitHub repositories (D4, D24): `github_public` reads any public repository, with a token
- * of Shoko's own GitHub App installation when the worker has one (rate limit only), else
- * unauthenticated; `github` reads a repository through the customer's installation of the
- * Shoko GitHub App, with an installation token the worker mints for that one repository
- * (`ctx.credential`, see github-app.ts). No customer token is ever pasted or stored.
+ * GitHub repositories (D24, D25): a `github` library reads one repository through the
+ * customer's installation of the Shoko GitHub App, with an installation token the worker
+ * mints for that one repository (`ctx.credential`, see github-app.ts). That is the only
+ * way in: public repositories go through an installation too, and no customer token is
+ * ever pasted or stored. The branch is `config.ref` when a library has one (libraries
+ * added before D25), otherwise the repository's default branch, read again at every full
+ * sync.
  *
  * Listing walks the git tree of the branch head (one recursive call, or per sub-tree when
  * GitHub truncates). `sourceId` and `path` are the repository path; `version` is the blob
@@ -49,11 +51,6 @@ const TARBALL_THRESHOLD = 25;
 const COMPARE_FILE_CAP = 300;
 
 export interface GithubOptions extends HttpDeps {
-  /**
-   * Token for `github_public` when the context carries none (live tests). The worker passes
-   * Shoko's own installation token as `ctx.credential` instead.
-   */
-  publicToken?: string | null;
   /** Fetch through one tarball from this many changed files (default 25). */
   tarballThreshold?: number;
 }
@@ -89,17 +86,9 @@ interface CompareFile {
   previous_filename?: string;
 }
 
-/** `GET /repos/{owner}/{repo}`, the fields Shoko reads. */
+/** `GET /repos/{owner}/{repo}`, the field Shoko reads. */
 interface RepoInfo {
   default_branch: string;
-  private?: boolean;
-  /** "public", "private" or "internal" (GitHub Enterprise). */
-  visibility?: string;
-}
-
-/** Public, by both fields GitHub reports (either one marking it otherwise counts). */
-function isPublicRepo(info: RepoInfo): boolean {
-  return info.private !== true && (info.visibility === undefined || info.visibility === "public");
 }
 
 interface TreeEntry {
@@ -158,17 +147,10 @@ function encodePath(path: string): string {
   return path.split("/").map(encodeURIComponent).join("/");
 }
 
-export function createGithubConnector(
-  type: "github" | "github_public",
-  options: GithubOptions = {},
-): Connector {
-  const isPublic = type === "github_public";
-
+export function createGithubConnector(options: GithubOptions = {}): Connector {
   function client(ctx: ConnectorContext) {
-    const token = isPublic
-      ? ctx.credential?.trim() || options.publicToken || null
-      : ctx.credential?.trim();
-    if (!isPublic && !token) {
+    const token = ctx.credential?.trim();
+    if (!token) {
       throw new ConnectorError(
         "auth",
         "This library has no access through the Shoko GitHub App. Add the repository again through the app.",
@@ -181,7 +163,7 @@ export function createGithubConnector(
         accept: "application/vnd.github+json",
         "x-github-api-version": "2022-11-28",
         "user-agent": "Shoko (stillshoko.com)",
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        authorization: `Bearer ${token}`,
       },
       rateLimitWait: githubRateLimitWait,
       // The tarball endpoint answers with a redirect to GitHub's download host, and a renamed
@@ -204,35 +186,22 @@ export function createGithubConnector(
     const body = await readJson<{ message?: string }>(res);
     const name = slug(repo);
     if (res.status === 401) {
-      return isPublic
-        ? new ConnectorError(
-            "unavailable",
-            "Shoko's own GitHub access is not working right now. Shoko will try again on the next sync.",
-            { detail: "401 with Shoko's own installation token" },
-          )
-        : new ConnectorError(
-            "unavailable",
-            "GitHub did not accept the Shoko GitHub App's access for this repository. Shoko will try again on the next sync.",
-            { detail: "401 with an installation token" },
-          );
+      return new ConnectorError(
+        "unavailable",
+        "GitHub did not accept the Shoko GitHub App's access for this repository. Shoko will try again on the next sync.",
+        { detail: "401 with an installation token" },
+      );
     }
     if (res.status === 404) {
-      return isPublic
-        ? new ConnectorError(
-            "not_found",
-            `${what} was not found on GitHub. Check the spelling, and that ${name} is public. For a private repository, add it through the Shoko GitHub App.`,
-          )
-        : new ConnectorError(
-            "not_found",
-            `${what} was not found through the Shoko GitHub App. Check that the branch exists and that the app's installation still includes ${name}.`,
-          );
+      return new ConnectorError(
+        "not_found",
+        `${what} was not found through the Shoko GitHub App. Check that the branch exists and that the app's installation still includes ${name}.`,
+      );
     }
     if (res.status === 403 || res.status === 451) {
       return new ConnectorError(
         "forbidden",
-        isPublic
-          ? `GitHub refused access to ${name}.`
-          : `GitHub refused access to ${name} through the Shoko GitHub App. An owner of the account may have to approve the app's permissions.`,
+        `GitHub refused access to ${name} through the Shoko GitHub App. An owner of the account may have to approve the app's permissions.`,
         { detail: `${res.status} ${body?.message ?? ""}`.trim() },
       );
     }
@@ -264,29 +233,10 @@ export function createGithubConnector(
     );
   }
 
-  /**
-   * Second security review I-9: a public library re-checks, at the start of every listing
-   * and every delta, that the repository is still public. Without it, a repository made
-   * private later would keep syncing whenever Shoko's own token can read it (D24: the own
-   * installation covers only public repositories, so this is the second wall).
-   * Nothing is listed or fetched when it is not.
-   */
-  async function assertStillPublic(http: HttpClient, ctx: ConnectorContext, repo: Repo) {
-    const info = await repoInfo(http, ctx, repo);
-    if (!isPublicRepo(info)) {
-      throw new ConnectorError(
-        "forbidden",
-        `${slug(repo)} is no longer public on GitHub, so Shoko stopped syncing it and added nothing from it. What was indexed while it was public stays searchable until you delete the library. To keep syncing it, delete this library and add the repository through the Shoko GitHub App.`,
-        { detail: `visibility ${info.visibility ?? (info.private ? "private" : "unknown")}` },
-      );
-    }
-    return info;
-  }
-
-  async function resolveHead(http: HttpClient, ctx: ConnectorContext, known?: RepoInfo) {
+  async function resolveHead(http: HttpClient, ctx: ConnectorContext) {
     const repo = repoOf(ctx);
     let branch = stringSetting(ctx.config, "ref") ?? repo.refHint;
-    if (!branch) branch = (known ?? (await repoInfo(http, ctx, repo))).default_branch;
+    if (!branch) branch = (await repoInfo(http, ctx, repo)).default_branch;
     const head = await headCommit(http, ctx, repo, branch, null);
     if (head === "not_modified") throw new Error("unreachable: no ETag was sent");
     return { repo, branch, ...head };
@@ -522,19 +472,10 @@ export function createGithubConnector(
   }
 
   return {
-    type,
+    type: "github",
 
     async validate(ctx) {
-      const http = client(ctx);
-      const repo = repoOf(ctx);
-      const info = isPublic ? await repoInfo(http, ctx, repo) : undefined;
-      if (info && !isPublicRepo(info)) {
-        throw new ConnectorError(
-          "config",
-          `${slug(repo)} is private. Add it through the Shoko GitHub App instead.`,
-        );
-      }
-      await resolveHead(http, ctx, info);
+      await resolveHead(client(ctx), ctx);
     },
 
     async list(ctx, cursor): Promise<ListPage> {
@@ -549,8 +490,7 @@ export function createGithubConnector(
           etag: c.etag ?? null,
         }) satisfies GithubDelta;
       if (!state) {
-        const info = isPublic ? await assertStillPublic(http, ctx, repo) : undefined;
-        const head = await resolveHead(http, ctx, info);
+        const head = await resolveHead(http, ctx);
         const { docs, queue } = await listTree(http, ctx, repo, head.branch, head.tree, "");
         const at = { branch: head.branch, commit: head.commit, tree: head.tree, etag: head.etag };
         return {
@@ -573,7 +513,6 @@ export function createGithubConnector(
     async listChanges(ctx, since): Promise<ChangesPage | DeltaUnavailable> {
       const http = client(ctx);
       const repo = repoOf(ctx);
-      if (isPublic) await assertStillPublic(http, ctx, repo);
       const base = since.cursor as Partial<GithubDelta> | null;
       if (!base?.commit || !base.branch) return { unavailable: "no base commit recorded" };
       const configured = stringSetting(ctx.config, "ref") ?? repo.refHint;

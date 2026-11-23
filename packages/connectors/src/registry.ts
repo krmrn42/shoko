@@ -16,10 +16,8 @@ export type ConnectorOptions = HttpDeps;
 export function createConnector(type: SourceType, options: ConnectorOptions = {}): Connector {
   const http = options;
   switch (type) {
-    case "github_public":
-      return createGithubConnector("github_public", http);
     case "github":
-      return createGithubConnector("github", http);
+      return createGithubConnector(http);
     case "linear":
       return createLinearConnector(http);
     case "notion":

@@ -18,6 +18,7 @@ import { listLibraries } from "@/lib/dashboard/libraries";
 import { addLibraryBlocker, planFor } from "@/lib/dashboard/plan";
 import { requireMember } from "@/lib/dashboard/roles";
 import { sourceShortLabel } from "@/lib/dashboard/sources";
+import { first } from "@/lib/oauth";
 import { FREQUENCY_LABEL, formatBytes, formatRelative } from "@/lib/format";
 import { AutoRefresh } from "../_components/auto-refresh";
 import { LibraryStatus } from "../_components/status";
@@ -40,6 +41,8 @@ export default async function LibrariesPage({
     addLibraryBlocker(ctx.db, ctx.actor.organizationId),
   ]);
   const canManage = me.can("library.manage");
+  // Only a count from the URL, shown as a number.
+  const added = /^\d{1,3}$/.test(first(params.added) ?? "") ? Number(first(params.added)) : 0;
   const busy = libraries.some(
     (l) =>
       l.status === "pending" || l.status === "syncing" || l.status === "deleting" || l.activeRun,
@@ -67,6 +70,11 @@ export default async function LibrariesPage({
       />
 
       <div className="space-y-6">
+        {added > 0 ? (
+          <Notice tone="success" title={`${added} libraries added.`}>
+            Their first syncs are queued. This page updates by itself.
+          </Notice>
+        ) : null}
         {params.deleted ? (
           <Notice tone="success" title="Library deleted.">
             Agents can no longer see it. Its index is being removed.
