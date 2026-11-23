@@ -41,6 +41,7 @@ Nothing calls the scheduler: for retries, scheduled syncs and recovery after a p
 
 - State the journey as the user's goal and the observable result ("a member without a grant cannot find the library by search").
 - Drive the real UI with Playwright as that account. Assert on what the user sees, not on the database.
+- Always headless: the owner works on this machine, and a browser window that opens takes over their screen. A script that launches Chromium through the Playwright library is headless by default; never pass `headless: false`. Use the browser tools only if they run headless, and read the log before the stack goes down.
 - Capture desktop, phone (390 px wide) and dark screenshots of each new or changed screen into your scratch folder, and look at them against the UI canon in `shoko-map`. Wait a moment after changing theme or viewport: a transition frame looks like a disabled control.
 - Check the browser console and the three app logs for errors. Under `next dev` the console repeats "Applying inline style violates the following Content Security Policy directive"; that one is known and not yours.
 - Report per step: did, saw, verdict. A journey you could not finish is a failure with its reason, never a pass.
