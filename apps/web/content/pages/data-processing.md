@@ -27,7 +27,7 @@ Described on the [security page](/security): read-only access to sources, per-li
 
 ## Instructions
 
-We process your content only on your instructions as given by your use of the service and these documents. We do not use it to train models, and we do not sell it.
+We process your content only on your instructions as given by your use of the service and these documents. We do not use it to train models, and we do not sell it. Voyage AI, which computes embeddings, does not train on it either: Shoko has opted out of training on its Voyage account, and under Voyage's terms opted-out content is deleted after it is processed; see the [subprocessors page](/subprocessors).
 
 ## Deletion and return
 

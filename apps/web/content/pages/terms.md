@@ -21,7 +21,7 @@ You must give accurate information and keep your credentials and API keys secret
 
 ## Your content
 
-You keep all rights in your content. You give us permission to copy, store, process and index it only to provide the service to you, including sending it to the subprocessors listed on the [subprocessors page](/subprocessors). We do not use your content to train models.
+You keep all rights in your content. You give us permission to copy, store, process and index it only to provide the service to you, including sending it to the subprocessors listed on the [subprocessors page](/subprocessors). We do not use your content to train models, and we have opted out of model training at our embedding vendor, Voyage AI; see the [subprocessors page](/subprocessors).
 
 You confirm that you may connect each source and share its content with everyone you grant a library to. Shoko does not copy per-page permissions from your sources: anyone granted a library can search all of it. Choosing what to index and whom to grant is your responsibility.
 
