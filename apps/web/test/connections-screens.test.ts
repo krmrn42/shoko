@@ -1,0 +1,726 @@
+/**
+ * D25, issue #29: what the connection screens rely on, against a real database and Better
+ * Auth, with the fake OAuth provider. The picker's names (a tag is only ever the
+ * resource's own, a hint a person can read, names that differ only invisibly), the
+ * connections list (removed ones with kept libraries, typed confirmation), the repair
+ * paths (where a reconnect ends, the plan's limit, another client), the libraries list and
+ * "Sync now" on a library whose connection stopped.
+ */
+import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { parseConfig } from "@shoko/config";
+import {
+  connectionRemovedMessage,
+  connectionSuspendedMessage,
+  fakeProvider,
+  reconnectMessage,
+  sha256Hex,
+} from "@shoko/connectors";
+import { FakeOAuthProvider, type FakeAccount } from "@shoko/connectors/testing";
+import { schema } from "@shoko/db";
+import {
+  completeConnection,
+  connectionChoices,
+  connectionPickerTarget,
+  connectionRepairedTarget,
+  createConnectionLibraries,
+  finishConnection,
+  startConnection,
+} from "../lib/connections/flow";
+import {
+  listSourceConnections,
+  removeConnection,
+  repairedConnection,
+} from "../lib/connections/manage";
+import type { DashboardContext } from "../lib/dashboard/context";
+import { createLibrary, listLibraries, syncNow, updateLibrary } from "../lib/dashboard/libraries";
+import { setupDashboardTest } from "./helpers";
+
+const h = await setupDashboardTest();
+afterAll(() => h.t.close());
+
+const ISSUER = "http://localhost:4010";
+const CLIENT = { id: "shoko-dev", secret: "fake-client-secret-0001" };
+const OTHER = { id: "shoko-next", secret: "another-client-secret-01" };
+const CALLBACK = "http://web.test/api/connections/fake/callback";
+
+const config = parseConfig({
+  DATABASE_URL: "postgres://unused/unused",
+  BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret-0001",
+  WORKER_SHARED_SECRET: "test-worker-secret-0001",
+  WEB_PUBLIC_URL: "http://web.test",
+  MCP_PUBLIC_URL: "http://localhost:3998",
+  TOKEN_ENCRYPTION_KEY: h.config.tokenEncryption!.key.toString("base64"),
+  FAKE_OAUTH_URL: ISSUER,
+  FAKE_OAUTH_CLIENT_ID: CLIENT.id,
+  FAKE_OAUTH_CLIENT_SECRET: CLIENT.secret,
+});
+
+type Space = FakeAccount["spaces"][number];
+const space = (id: string, name: string, parent?: string): Space => ({
+  id,
+  name,
+  ...(parent ? { parent } : {}),
+  documents: [],
+});
+const account = (id: string, name: string, spaces: Space[]): FakeAccount => ({
+  id,
+  name,
+  login: `${id}@example.test`,
+  spaces,
+});
+
+const ACME = account("acct-acme", "Acme", [
+  space("sp-eng", "Engineering"),
+  space("sp-ops", "Operations"),
+  space("sp-hr", "People"),
+]);
+
+function providerWith(accounts: FakeAccount[]) {
+  return new FakeOAuthProvider({
+    issuer: ISSUER,
+    clients: [
+      { ...CLIENT, redirectUris: [CALLBACK] },
+      { ...OTHER, redirectUris: [CALLBACK] },
+    ],
+    accounts,
+  });
+}
+
+async function person(name: string) {
+  const p = await h.signUp(name);
+  const session = await h.auth.api.getSession({ headers: p.headers });
+  return { ...p, sessionId: session!.session.id };
+}
+type Person = Awaited<ReturnType<typeof person>>;
+
+function ctxOf(
+  p: Person,
+  fake: FakeOAuthProvider,
+  organizationId = p.organizationId,
+): DashboardContext {
+  return {
+    ...h.ctxFor(p, organizationId),
+    config,
+    actor: { userId: p.userId, organizationId, sessionId: p.sessionId },
+    providerHttp: { fetch: fake.fetch, sleep: async () => undefined },
+  };
+}
+
+/** Start, allow at the provider, come back: the flow id and what the callback says. */
+async function authorize(
+  ctx: DashboardContext,
+  fake: FakeOAuthProvider,
+  options: { accountId?: string; connectionId?: string } = {},
+) {
+  const url = await startConnection(ctx, "fake", { connectionId: options.connectionId });
+  const back = await fake.approve(url, { accountId: options.accountId });
+  return finishConnection(ctx, "fake", {
+    code: back.searchParams.get("code")!,
+    state: back.searchParams.get("state")!,
+    iss: back.searchParams.get("iss"),
+  });
+}
+const connect = async (...args: Parameters<typeof authorize>) => (await authorize(...args)).flowId;
+
+/** The paid plan: no limit on the number of libraries. */
+const makePaid = (organizationId: string) =>
+  h.db.insert(schema.subscriptions).values({
+    organizationId,
+    plan: "paid",
+    stripeCustomerId: `cus_${organizationId.slice(0, 8)}`,
+    stripeSubscriptionId: `sub_${organizationId.slice(0, 8)}`,
+  });
+
+const C = schema.connections;
+const L = schema.libraries;
+const connectionOf = async (organizationId: string) =>
+  (await h.db.select().from(C).where(eq(C.organizationId, organizationId)))[0]!;
+const namesOf = async (ctx: DashboardContext, flowId: string) =>
+  Object.fromEntries(
+    (await connectionChoices(ctx, flowId))!.resources.map((r) => [r.id, r.library]),
+  );
+const tagOf = (name: string) => /\[([^[\]]*)\]$/.exec(name)?.[1] ?? null;
+const code = (id: string) => sha256Hex(id).slice(0, 8);
+
+beforeEach(() => {
+  for (const job of Object.values(h.jobs)) job.mockClear();
+  return h.t.truncateAll();
+});
+
+describe("a name's tag is only ever the resource's own (reviewer L6, PR #54)", () => {
+  const UUID = "3f6c0d5e-8a53-4c1b-9d0e-5b7a1c2d3e4f";
+
+  it("a resource named like another's tagged name cannot carry the other's id", async () => {
+    // The reviewer's proof: the forger's space is listed first.
+    const fake = providerWith([
+      account("acct-y", "Northwind", [
+        space("sp-forge", "Meeting notes [sp-1]"),
+        space("sp-1", "Meeting notes"),
+        space(UUID, "Meeting notes"),
+        space("SP-1", "meeting NOTES"),
+        // The format PR #54 used: no tag there any more, so nothing to forge.
+        space("sp-old", "Meeting notes (sp-1)"),
+        // Forging the code of a resource whose id is long, and an innocent bracket.
+        space("sp-forge-2", `Meeting notes [${code(UUID)}]`),
+        space("sp-q3", "Roadmap [Q3]"),
+      ]),
+    ]);
+    const alice = await person("Alice");
+    await makePaid(alice.organizationId);
+    const ctx = ctxOf(alice, fake);
+    const flowId = await connect(ctx, fake);
+    const names = await namesOf(ctx, flowId);
+
+    // The genuine resources carry their own id; the forgers carry theirs after the text
+    // they brought.
+    expect(names["sp-1"]).toBe("Northwind/Meeting notes [sp-1]");
+    expect(names["sp-forge"]).toBe("Northwind/Meeting notes [sp-1] [sp-forge]");
+    expect(names[UUID]).toBe(`Northwind/Meeting notes [${code(UUID)}]`);
+    expect(names["sp-forge-2"]).toBe(`Northwind/Meeting notes [${code(UUID)}] [sp-forge-2]`);
+    expect(names["sp-old"]).toBe("Northwind/Meeting notes (sp-1)");
+    // A name that merely ends in brackets gets its tag too: the rule has no exceptions.
+    expect(names["sp-q3"]).toBe("Northwind/Roadmap [Q3] [sp-q3]");
+    // The property, for every row: the tag is one of the resource's own.
+    const ids = Object.keys(names);
+    for (const id of ids) {
+      const own = [id, code(id)];
+      const tag = tagOf(names[id]!);
+      if (tag !== null) expect(own, `${id}: ${names[id]}`).toContain(tag);
+      for (const other of ids.filter((o) => o !== id && o.toLowerCase() !== id.toLowerCase())) {
+        expect(tag, `${id} carries ${other}`).not.toBe(other);
+        expect(tag, `${id} carries the code of ${other}`).not.toBe(code(other));
+      }
+    }
+    expect(new Set(Object.values(names).map((n) => n.toLowerCase())).size).toBe(ids.length);
+
+    // All of them can be added together, and keep those names.
+    const created = await createConnectionLibraries(ctx, { flowId, resourceIds: ids });
+    expect(created.map((c) => c.name).sort()).toEqual(Object.values(names).sort());
+    expect(await namesOf(ctx, flowId)).toEqual(names);
+  });
+
+  it("holds whatever the order of the listing, and when the forger is added first", async () => {
+    for (const forgerFirst of [true, false]) {
+      await h.t.truncateAll();
+      const spaces = [space("sp-forge", "Meeting notes [sp-1]"), space("sp-1", "Meeting notes")];
+      const fake = providerWith([
+        account("acct-y", "Northwind", forgerFirst ? spaces : spaces.reverse()),
+      ]);
+      const alice = await person("Alice");
+      const ctx = ctxOf(alice, fake);
+      const flowId = await connect(ctx, fake);
+      const names = await namesOf(ctx, flowId);
+      expect(names, String(forgerFirst)).toEqual({
+        "sp-forge": "Northwind/Meeting notes [sp-1] [sp-forge]",
+        // Alone under its name, so it needs no tag.
+        "sp-1": "Northwind/Meeting notes",
+      });
+      await createConnectionLibraries(ctx, { flowId, resourceIds: ["sp-forge"] });
+      const [added] = await createConnectionLibraries(ctx, { flowId, resourceIds: ["sp-1"] });
+      expect(added!.name).toBe("Northwind/Meeting notes");
+    }
+  });
+
+  it("a hint is not believed when it reads as another resource's id, and cannot close the tag early", async () => {
+    const fake = providerWith([
+      account("acct-y", "Northwind", [
+        space("sp-forge", "Meeting notes", "sp-1"), // its hint will be "in sp-1"
+        space("sp-1", "Meeting notes"),
+        space("sp-x", "Plans", "A] [sp-1"),
+        space("sp-y", "Plans"),
+      ]),
+    ]);
+    // The fake provider prefixes "in "; a provider that passed the parent through as it is:
+    const raw = fakeProvider({ baseUrl: ISSUER, clientId: CLIENT.id, clientSecret: CLIENT.secret });
+    const alice = await person("Alice");
+    const ctx: DashboardContext = {
+      ...ctxOf(alice, fake),
+      connectionProviders: new Map([
+        [
+          "fake",
+          {
+            ...raw,
+            resources: async (token, http) =>
+              (await raw.resources(token, http)).map((r) => ({
+                ...r,
+                ...(r.hint ? { hint: r.hint.replace(/^in /, "") } : {}),
+              })),
+          },
+        ],
+      ]),
+    };
+    const names = await namesOf(ctx, await connect(ctx, fake));
+    expect(names).toEqual({
+      // Its hint is exactly another listed resource's id: not used, its own id is.
+      "sp-forge": "Northwind/Meeting notes [sp-forge]",
+      "sp-1": "Northwind/Meeting notes [sp-1]",
+      // Brackets inside a hint are taken out, so the tag closes where Shoko closes it.
+      "sp-x": "Northwind/Plans [A sp-1]",
+      "sp-y": "Northwind/Plans [sp-y]",
+    });
+  });
+});
+
+describe("a tag a person can understand", () => {
+  it("says what the provider says tells two apart, and falls back to the id when that does not", async () => {
+    const fake = providerWith([
+      account("acct-w", "Westwind", [
+        space("sp-n1", "Meeting notes", "Engineering"),
+        space("sp-n2", "Meeting notes", "Sales"),
+        // The same parent twice: the hint tells nothing, the ids do.
+        space("sp-r1", "Roadmap", "Product"),
+        space("sp-r2", "Roadmap", "product"),
+        // One with a parent, one without.
+        space("sp-b1", "Budget", "Finance"),
+        space("sp-b2", "Budget"),
+        // No collision: no tag, whatever the parent.
+        space("sp-solo", "Handbook", "Company"),
+      ]),
+    ]);
+    const alice = await person("Alice");
+    await makePaid(alice.organizationId);
+    const ctx = ctxOf(alice, fake);
+    const flowId = await connect(ctx, fake);
+    const names = await namesOf(ctx, flowId);
+    expect(names).toEqual({
+      "sp-n1": "Westwind/Meeting notes [in Engineering]",
+      "sp-n2": "Westwind/Meeting notes [in Sales]",
+      "sp-r1": "Westwind/Roadmap [sp-r1]",
+      "sp-r2": "Westwind/Roadmap [sp-r2]",
+      "sp-b1": "Westwind/Budget [in Finance]",
+      "sp-b2": "Westwind/Budget [sp-b2]",
+      "sp-solo": "Westwind/Handbook",
+    });
+    // Stable when added one at a time, in either order.
+    for (const id of ["sp-n2", "sp-b2", "sp-n1", "sp-r2"]) {
+      const [created] = await createConnectionLibraries(ctx, { flowId, resourceIds: [id] });
+      expect(created!.name).toBe(names[id]);
+      expect(await namesOf(ctx, flowId)).toEqual(names);
+    }
+  });
+
+  it("two long names that differ at the end can be added in both orders", async () => {
+    const COMMON =
+      "Platform engineering handbook and operating procedures for the whole company, edition twenty twenty six, ";
+    for (const order of [
+      ["sp-a", "sp-b"],
+      ["sp-b", "sp-a"],
+    ]) {
+      await h.t.truncateAll();
+      const fake = providerWith([
+        account("acct-l", "Northwind Trading Company International Holdings", [
+          space("sp-a", `${COMMON}volume A`),
+          space("sp-b", `${COMMON}volume B`),
+        ]),
+      ]);
+      const alice = await person("Alice");
+      const ctx = ctxOf(alice, fake);
+      const flowId = await connect(ctx, fake);
+      const names = await namesOf(ctx, flowId);
+      expect(names["sp-a"]).toMatch(/volume A$/);
+      expect(names["sp-b"]).toMatch(/volume B$/);
+      for (const id of order) {
+        const [created] = await createConnectionLibraries(ctx, { flowId, resourceIds: [id] });
+        expect(created!.name, order.join()).toBe(names[id]);
+      }
+    }
+  });
+
+  it("a very long account name does not make every library name long", async () => {
+    const fake = providerWith([
+      account("acct-long", `Northwind ${"Trading ".repeat(11)}Holdings`, [
+        space("sp-eng", "Engineering"),
+      ]),
+    ]);
+    const alice = await person("Alice");
+    const ctx = ctxOf(alice, fake);
+    const flowId = await connect(ctx, fake);
+    const connection = await connectionOf(alice.organizationId);
+    // The connection keeps the account's name as the provider gave it (up to 100).
+    expect(connection.displayName.length).toBeGreaterThan(90);
+    const names = await namesOf(ctx, flowId);
+    expect(names["sp-eng"]).toMatch(/^Northwind Trading Tr…[a-zA-Z ]+ Holdings\/Engineering$/);
+    expect(names["sp-eng"]!.length).toBeLessThanOrEqual(40 + 1 + "Engineering".length);
+  });
+});
+
+describe("names that differ only in what nobody sees", () => {
+  const PERSIAN = "می‌خواهم";
+
+  it("are the same name in the picker: both rows get a tag", async () => {
+    const fake = providerWith([
+      account("acct-i", "Acme", [
+        space("sp-1", PERSIAN),
+        space("sp-2", PERSIAN.replace("‌", "")),
+        space("sp-3", "Notes"),
+        space("sp-4", "Ｎotes"), // a full-width N
+        space("sp-5", "Heart ❤️"),
+        space("sp-6", "Heart ❤"),
+      ]),
+    ]);
+    const alice = await person("Alice");
+    await makePaid(alice.organizationId);
+    const ctx = ctxOf(alice, fake);
+    const flowId = await connect(ctx, fake);
+    const names = await namesOf(ctx, flowId);
+    for (const id of Object.keys(names)) expect(names[id], id).toMatch(new RegExp(` \\[${id}\\]$`));
+    const created = await createConnectionLibraries(ctx, {
+      flowId,
+      resourceIds: Object.keys(names),
+    });
+    expect(created).toHaveLength(6);
+  });
+
+  it("are refused as taken when typed: on rename and on a form", async () => {
+    const alice = await person("Alice");
+    await makePaid(alice.organizationId);
+    const ctx = ctxOf(alice, providerWith([ACME]));
+    const make = (name: string) =>
+      createLibrary(ctx, { sourceType: "notion", values: {}, credential: "ntn_test", name });
+    await make(PERSIAN);
+    const second = await make("Team notes");
+    const third = await make("Other");
+    const taken = { fieldErrors: { name: "A library with that name exists." } };
+    for (const name of [
+      PERSIAN.replace("\u200C", ""), // without the non-joiner
+      "team NOTES",
+      "\uFF34eam notes", // a full-width T
+      "Team  notes",
+    ]) {
+      await expect(updateLibrary(ctx, third.id, { name }), name).rejects.toMatchObject(taken);
+      await expect(make(name), name).rejects.toMatchObject({
+        fieldErrors: { name: expect.stringMatching(/exists|taken|already/i) },
+      });
+    }
+    expect(await h.db.select().from(L)).toHaveLength(3);
+    // Its own name, written another way, is not "taken": a library can change its case.
+    await updateLibrary(ctx, second.id, { name: "TEAM notes" });
+    await updateLibrary(ctx, second.id, { name: "TEAM notes" });
+    expect((await h.db.select().from(L).where(eq(L.id, second.id)))[0]!.name).toBe("TEAM notes");
+  });
+
+  it("a refused name says which character, and where it is", async () => {
+    const alice = await person("Alice");
+    const ctx = ctxOf(alice, providerWith([ACME]));
+    const library = await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "Notes",
+    });
+    const refused = async (name: string) =>
+      updateLibrary(ctx, library.id, { name }).then(
+        () => "accepted",
+        (e: { fieldErrors?: { name?: string } }) => e.fieldErrors?.name ?? "another error",
+      );
+    expect(await refused("zero​width")).toBe(
+      'Use one line of visible characters. This name holds a zero-width space (U+200B) after "zero": remove it.',
+    );
+    expect(await refused("two\nlines")).toMatch(/a line break \(U\+000A\) after "two"/);
+    expect(await refused("‮abc")).toMatch(/a text-direction control \(U\+202E\) at its start/);
+    expect(await refused("١‍٢")).toMatch(/a zero-width joiner \(U\+200D\) after/);
+    expect(await refused("aㅤb")).toMatch(/a Hangul filler \(U\+3164\) after "a"/);
+    expect(await refused("ㅤ")).toMatch(/U\+3164/);
+  });
+});
+
+describe("the connections list", () => {
+  async function connected(resourceIds: string[] = ["sp-eng", "sp-ops"]) {
+    const alice = await person("Alice");
+    const fake = providerWith([ACME, account("acct-beta", "Beta", [space("sp-b", "Notes")])]);
+    const ctx = ctxOf(alice, fake);
+    const flowId = await connect(ctx, fake);
+    if (resourceIds.length > 0) await createConnectionLibraries(ctx, { flowId, resourceIds });
+    return { alice, fake, ctx, flowId, connection: await connectionOf(alice.organizationId) };
+  }
+
+  it("names the libraries of each connection, and says nothing of a client of its own", async () => {
+    const { ctx, fake, connection } = await connected();
+    await connect(ctx, fake, { accountId: "acct-beta" });
+    const list = await listSourceConnections(ctx);
+    expect(
+      list.map((c) => [c.displayName, c.status, c.libraryNames, c.libraries, c.otherClient]),
+    ).toEqual([
+      ["Acme", "active", ["Acme/Engineering", "Acme/Operations"], 2, false],
+      ["Beta", "active", [], 0, false],
+    ]);
+    expect(list[0]!.id).toBe(connection.id);
+    // Web never hands the page a token, a ciphertext or the client's id.
+    expect(Object.keys(list[0]!).filter((k) => /token|cipher|client/i.test(k))).toEqual([
+      "otherClient",
+    ]);
+  });
+
+  it("removing a connection that has libraries asks for the account's name, typed", async () => {
+    const { ctx, connection, alice } = await connected();
+    for (const confirmation of [undefined, "", "acme", "Acme Inc", "Fake provider: Acme"]) {
+      await expect(
+        removeConnection(ctx, connection.id, { libraries: "delete", confirmation }),
+        String(confirmation),
+      ).rejects.toMatchObject({
+        fieldErrors: {
+          confirmation: "Type Acme to confirm. 2 libraries are read through this connection.",
+        },
+      });
+    }
+    expect((await connectionOf(alice.organizationId)).status).toBe("active");
+    expect(h.jobs.enqueueConnectionRevocation).not.toHaveBeenCalled();
+    expect((await h.db.select().from(L)).every((l) => l.deletionRequestedAt === null)).toBe(true);
+    // Typed, with stray spaces around it.
+    expect(
+      await removeConnection(ctx, connection.id, { libraries: "keep", confirmation: " Acme " }),
+    ).toEqual({ libraries: 2 });
+  });
+
+  it("a connection nothing reads through needs no typing", async () => {
+    const { ctx, connection } = await connected([]);
+    expect(await removeConnection(ctx, connection.id, { libraries: "keep" })).toEqual({
+      libraries: 0,
+    });
+    expect(await listSourceConnections(ctx)).toEqual([]);
+  });
+
+  it("a removed connection with kept libraries stays listed until they are gone, and connecting it again is a repair even at the plan's limit", async () => {
+    const { ctx, fake, connection, alice } = await connected();
+    // The third library: the free plan is full.
+    await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "N",
+    });
+    await removeConnection(ctx, connection.id, { libraries: "keep", confirmation: "Acme" });
+    const [listed] = await listSourceConnections(ctx);
+    expect(listed).toMatchObject({
+      id: connection.id,
+      status: "removed",
+      libraries: 2,
+      libraryNames: ["Acme/Engineering", "Acme/Operations"],
+    });
+    // A new connection is refused at the limit; this one is repaired.
+    await expect(startConnection(ctx, "fake")).rejects.toMatchObject({ code: "at_limit" });
+    const finished = await authorize(ctx, fake, { connectionId: connection.id });
+    expect(finished).toMatchObject({ connectionId: connection.id, repaired: { libraries: 2 } });
+    expect(await connectionOf(alice.organizationId)).toMatchObject({
+      id: connection.id,
+      status: "active",
+    });
+    expect((await h.db.select().from(L)).map((l) => l.lastError)).toEqual([null, null, null]);
+
+    // Removed again, then its libraries deleted: nothing left to repair, so it is not listed.
+    await removeConnection(ctx, connection.id, { libraries: "keep", confirmation: "Acme" });
+    await h.db
+      .update(L)
+      .set({ deletionRequestedAt: new Date() })
+      .where(eq(L.connectionId, connection.id));
+    expect(await listSourceConnections(ctx)).toEqual([]);
+  });
+});
+
+describe("where an authorization ends", () => {
+  it("a new connection and Add libraries end on the picker; a repair ends on Libraries, which names it from the database", async () => {
+    const alice = await person("Alice");
+    const fake = providerWith([ACME]);
+    const ctx = ctxOf(alice, fake);
+    const first = await authorize(ctx, fake);
+    expect(first.repaired).toBeNull();
+    expect(connectionPickerTarget(first.flowId)).toBe(
+      `/app/libraries/new/connection?flow=${first.flowId}`,
+    );
+    await createConnectionLibraries(ctx, { flowId: first.flowId, resourceIds: ["sp-eng"] });
+    const again = await authorize(ctx, fake, { connectionId: first.connectionId });
+    expect(again).toMatchObject({ connectionId: first.connectionId, repaired: null });
+
+    await h.db.update(C).set({ status: "needs_reauth" }).where(eq(C.id, first.connectionId));
+    expect(await repairedConnection(ctx, first.connectionId)).toBeNull();
+    const repaired = await authorize(ctx, fake, { connectionId: first.connectionId });
+    expect(repaired.repaired).toEqual({ libraries: 0 });
+    expect(connectionRepairedTarget(repaired.connectionId)).toBe(
+      `/app/libraries?reconnected=${first.connectionId}`,
+    );
+    expect(await repairedConnection(ctx, first.connectionId)).toMatchObject({
+      id: first.connectionId,
+      displayName: "Acme",
+      providerLabel: "Fake provider",
+      libraries: 1,
+    });
+  });
+
+  it("the notice names nothing for a member, another organization, or an id that is not one", async () => {
+    const alice = await person("Alice");
+    const fake = providerWith([ACME]);
+    const ctx = ctxOf(alice, fake);
+    const { connectionId } = await authorize(ctx, fake);
+    const member = await person("Member");
+    await h.join(member, alice.organizationId, "member");
+    const bob = await person("Bob");
+    expect(
+      await repairedConnection(ctxOf(member, fake, alice.organizationId), connectionId),
+    ).toBeNull();
+    expect(await repairedConnection(ctxOf(bob, fake), connectionId)).toBeNull();
+    for (const id of ["", "1", "x".repeat(36), "<script>alert(1)</script>", `${connectionId} `]) {
+      expect(await repairedConnection(ctx, id), id).toBeNull();
+    }
+    expect(await repairedConnection(ctx, connectionId)).not.toBeNull();
+  });
+});
+
+describe("a connection whose grant belongs to another of Shoko's clients", () => {
+  /** A full free organization whose connection was made through `CLIENT`; web now has `OTHER`. */
+  async function changed() {
+    const alice = await person("Alice");
+    const fake = providerWith([ACME]);
+    const before = ctxOf(alice, fake);
+    const flowId = await connect(before, fake);
+    await createConnectionLibraries(before, {
+      flowId,
+      resourceIds: ["sp-eng", "sp-ops", "sp-hr"],
+    });
+    const ctx: DashboardContext = {
+      ...before,
+      connectionProviders: new Map([
+        ["fake", fakeProvider({ baseUrl: ISSUER, clientId: OTHER.id, clientSecret: OTHER.secret })],
+      ]),
+    };
+    return { alice, fake, before, ctx, connection: await connectionOf(alice.organizationId) };
+  }
+
+  it("can be authorized again at the plan's limit, which moves it to this server's client", async () => {
+    const { alice, fake, before, ctx, connection } = await changed();
+    // With the client it was made with, a working connection is not authorized again at
+    // the limit (issue #52)...
+    await expect(
+      startConnection(before, "fake", { connectionId: connection.id }),
+    ).rejects.toMatchObject({ code: "at_limit" });
+    expect((await listSourceConnections(before))[0]!.otherClient).toBe(false);
+    // ...but no sync can read through a grant of another client, so that one is a repair.
+    expect((await listSourceConnections(ctx))[0]).toMatchObject({
+      status: "active",
+      otherClient: true,
+    });
+    const finished = await authorize(ctx, fake, { connectionId: connection.id });
+    expect(finished.connectionId).toBe(connection.id);
+    expect(await connectionOf(alice.organizationId)).toMatchObject({
+      id: connection.id,
+      status: "active",
+      clientId: OTHER.id,
+    });
+    expect((await listSourceConnections(ctx))[0]!.otherClient).toBe(false);
+    // A new connection is still refused there.
+    await expect(startConnection(ctx, "fake")).rejects.toMatchObject({ code: "at_limit" });
+  });
+
+  it("a connection from before the client was recorded (migration 0017) is repaired by Reconnect, which records it", async () => {
+    const alice = await person("Alice");
+    const fake = providerWith([ACME]);
+    const ctx = ctxOf(alice, fake);
+    const { connectionId, flowId } = await authorize(ctx, fake);
+    await createConnectionLibraries(ctx, { flowId, resourceIds: ["sp-eng"] });
+    // What 0017 leaves of such a row.
+    await h.db
+      .update(C)
+      .set({ clientId: schema.UNRECORDED_CLIENT, status: "needs_reauth" })
+      .where(eq(C.id, connectionId));
+    expect((await listSourceConnections(ctx))[0]).toMatchObject({ status: "needs_reauth" });
+    const [row] = await listLibraries(ctx);
+    expect(row!.connection).toEqual({ id: connectionId, status: "needs_reauth", provider: "fake" });
+    const repaired = await authorize(ctx, fake, { connectionId });
+    expect(repaired.repaired).not.toBeNull();
+    expect(await connectionOf(alice.organizationId)).toMatchObject({
+      status: "active",
+      clientId: CLIENT.id,
+    });
+  });
+});
+
+describe("a library whose connection stopped", () => {
+  async function stopped(status: "needs_reauth" | "removed" | "suspended") {
+    const alice = await person("Alice");
+    const fake = providerWith([ACME]);
+    const ctx = ctxOf(alice, fake);
+    const flowId = await connect(ctx, fake);
+    const [library] = await createConnectionLibraries(ctx, { flowId, resourceIds: ["sp-eng"] });
+    const other = await createLibrary(ctx, {
+      sourceType: "notion",
+      values: {},
+      credential: "ntn_test",
+      name: "Notion",
+    });
+    const connection = await connectionOf(alice.organizationId);
+    await h.db.update(C).set({ status }).where(eq(C.id, connection.id));
+    await h.db.update(L).set({ status: "ready", lastSyncedAt: new Date() });
+    for (const job of Object.values(h.jobs)) job.mockClear();
+    return { alice, fake, ctx, connection, libraryId: library!.id, otherId: other.id };
+  }
+
+  it("Sync now is refused with the connection's own message, before a slot is used or anything is queued", async () => {
+    for (const [status, message] of [
+      ["needs_reauth", reconnectMessage("Fake provider")],
+      ["removed", connectionRemovedMessage("Fake provider")],
+      ["suspended", connectionSuspendedMessage("Fake provider")],
+    ] as const) {
+      await h.t.truncateAll();
+      const { ctx, libraryId, otherId } = await stopped(status);
+      await expect(syncNow(ctx, libraryId), status).rejects.toThrow(message);
+      expect(h.jobs.enqueueSync).not.toHaveBeenCalled();
+      const [row] = await h.db.select().from(L).where(eq(L.id, libraryId));
+      expect(row).toMatchObject({ manualSyncAt: null, status: "ready" });
+      expect(
+        (await h.db.select().from(schema.auditLog)).filter((a) => a.action === "library.sync"),
+      ).toEqual([]);
+      // A library that is not read through it syncs as ever.
+      await syncNow(ctx, otherId);
+      expect(h.jobs.enqueueSync).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("syncs by hand again once the connection works", async () => {
+    const { ctx, connection, libraryId } = await stopped("needs_reauth");
+    await h.db.update(C).set({ status: "active" }).where(eq(C.id, connection.id));
+    await syncNow(ctx, libraryId);
+    expect(h.jobs.enqueueSync).toHaveBeenCalledWith(
+      expect.objectContaining({ libraryId, trigger: "manual" }),
+    );
+  });
+
+  it("the libraries list tells owners and admins which connection stopped; a member who can read the library sees nothing of connections", async () => {
+    const { alice, fake, ctx, connection, libraryId, otherId } = await stopped("needs_reauth");
+    const rows = await listLibraries(ctx);
+    expect(rows.map((r) => [r.id, r.connection])).toEqual([
+      [libraryId, { id: connection.id, status: "needs_reauth", provider: "fake" }],
+      [otherId, null],
+    ]);
+    const member = await person("Member");
+    await h.join(member, alice.organizationId, "member");
+    const asMember = ctxOf(member, fake, alice.organizationId);
+    const seen = await listLibraries(asMember);
+    // Granted to Everyone at creation, so the member reads it.
+    expect(seen.map((r) => r.id)).toContain(libraryId);
+    expect(seen.every((r) => r.connection === null)).toBe(true);
+    await expect(syncNow(asMember, libraryId)).rejects.toThrow();
+    // Another organization's owner sees none of it.
+    const bob = await person("Bob");
+    expect(await listLibraries(ctxOf(bob, fake))).toEqual([]);
+  });
+
+  it("a reconnect that another account answers changes nothing", async () => {
+    const alice = await person("Alice");
+    const fake = providerWith([ACME, account("acct-beta", "Beta", [space("sp-b", "Notes")])]);
+    const ctx = ctxOf(alice, fake);
+    const { connectionId } = await authorize(ctx, fake);
+    await h.db.update(C).set({ status: "needs_reauth" }).where(eq(C.id, connectionId));
+    const url = await startConnection(ctx, "fake", { connectionId });
+    const back = await fake.approve(url, { accountId: "acct-beta" });
+    await expect(
+      completeConnection(ctx, "fake", {
+        code: back.searchParams.get("code")!,
+        state: back.searchParams.get("state")!,
+      }),
+    ).rejects.toMatchObject({ code: "different_account" });
+    expect(await connectionOf(alice.organizationId)).toMatchObject({
+      status: "needs_reauth",
+      displayName: "Acme",
+    });
+  });
+});
