@@ -1182,7 +1182,9 @@ function summary(seconds: number, left: string[]): boolean {
       `UNEXPECTED PASS: "${r.name}" states what issue #${r.issue} asks for and now holds. Remove its knownIssue mark in apps/mcp/scripts/stripe-e2e.ts so it is required from now on.`,
     );
   }
-  for (const r of known) out(`Known, not fixed (issue #${r.issue}): ${r.name}: ${r.error}`);
+  // This block is pasted into pull requests: no word GitHub reads as closing an issue
+  // ("fixed", "closes", "resolved") may stand before an issue number here.
+  for (const r of known) out(`Known and still open (issue #${r.issue}): ${r.name}: ${r.error}`);
   out(
     left.length
       ? `LEFT IN STRIPE: ${left.join(", ")}. They are this run's own: scripts/e2e-stripe-test.sh --cleanup removes them once they are two hours old; --cleanup --all removes them now, together with the objects of any run going on elsewhere.`
