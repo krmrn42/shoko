@@ -23,7 +23,7 @@ Each is PASS, FAIL or N/A with evidence (`path:line`, check name, comment link).
 | 5 | Security | Auth, access, billing, secrets, tenant boundary or connector code changed: a `reviewer` verdict on this head with no open High or Medium. Otherwise N/A |
 | 6 | Words | Marketing, help, agent-facing text and the knowledge base match the new behaviour, or the PR gives a reason none changes that holds against the diff. No file the PR touches is left contradicting what the PR adds |
 | 7 | Scope and hygiene | Only what the issue needs; base is `main`; no secret; no applied migration edited; a new migration is last in the journal |
-| 8 | Honesty | "Not done" is empty, or each item is outside the acceptance criteria and is tracked: an issue, or for something only the owner can do, an entry in `kb/owner-actions.md` |
+| 8 | Honesty | "Not done" is empty, or each item is outside the acceptance criteria and is tracked: an issue, or for something only the owner can do, an entry in `kb/owner-actions.md`. A criterion the issue itself assigns to another PR or agent is outside this PR. A limitation accepted in `kb/decisions.md` is tracked by that decision |
 
 ## Owner only
 
@@ -33,6 +33,10 @@ Do not merge, whatever the gates say; comment and stop:
 - IAM, new secrets or anything adding recurring cost in `infra/`
 - a migration that drops or rewrites customer data
 - a PR you wrote any part of
+
+## Acceptance criteria
+
+You judge against the criteria as they stood when the PR was opened. A criterion changed after a refusal counts only if the owner made or approved the change in a comment on the issue; otherwise judge against the earlier text.
 
 ## Decision
 

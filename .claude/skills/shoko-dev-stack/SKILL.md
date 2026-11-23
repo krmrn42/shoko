@@ -13,12 +13,13 @@ Goal: any agent can have a private, realistic Shoko running in a minute and prov
 pnpm stack up      # own database, free ports, migrations, seed, all three apps; prints URLs, accounts, API key
 pnpm stack status  # the same, plus whether each service is healthy (also in .stack.json)
 pnpm stack mail <address>   # latest email the web app sent to that address: subject and links
+pnpm stack up --stripe   # the same with Stripe test mode and a movable clock (kb/dev-guide.md, "Stripe test-mode run"); Stripe's webhooks do not arrive by themselves
 pnpm stack down    # stop and drop the database
 ```
 
 Needs `pnpm install` and the local Postgres (`docker compose up -d`, port 55432); no `.env`. One stack per worktree, named after it; a second `up` changes nothing, and `up` replaces a stack that is not healthy. Code edits reload (`next dev`, `tsx watch`). Logs are in `.stack/logs/` (`web.log`, `mcp.log`, `worker.log`).
 
-Nothing real is contacted: the index is a local fake turbopuffer, embeddings are the fake embedder, email goes to `web.log`, Stripe and the GitHub App are not configured. Connecting a source by authorization runs against a fake OAuth provider the stack serves: the "Fake provider" tile on Add library (its URL and controls to revoke or expire grants are printed by `stack up`). So adding or syncing a GitHub library does not work in a stack; the seeded libraries were indexed by the real sync engine from documents in `apps/mcp/scripts/stack-seed.ts`. The seed refuses any database that is not local.
+Nothing real is contacted: the index is a local fake turbopuffer, embeddings are the fake embedder, email goes to `web.log`, the GitHub App is not configured, Stripe only with `--stripe`. Connecting a source by authorization runs against a fake OAuth provider the stack serves: the "Fake provider" tile on Add library (its URL and controls to revoke or expire grants are printed by `stack up`). So adding or syncing a GitHub library does not work in a stack; the seeded libraries were indexed by the real sync engine from documents in `apps/mcp/scripts/stack-seed.ts`. The seed refuses any database that is not local.
 
 ## Test accounts
 
@@ -34,7 +35,7 @@ All have the password `shoko-dev-password` and sign in through the normal form. 
 
 MCP: `POST <mcp url>/mcp` with `Authorization: Bearer <api key>`. `heron` occurs only in Acme's documents and `zeppelin` only in Other Co's, so a leak across organizations is one `grep` away. The product's limits apply and shape a journey: 5 sign-ups an hour from one network address, 3 libraries on the free plan, one manual Sync now per library per hour. `down` then `up` resets everything.
 
-Nothing calls the scheduler: for retries, scheduled syncs and recovery after a provider event, `POST <worker url>/internal/tick` with the shared secret in `.stack.json`. A new library is readable over MCP only by principals with a grant: `docs-agent` is in Engineering, not Everyone.
+Nothing calls the scheduler: for retries, scheduled syncs and recovery after a provider event, `POST <worker url>/internal/tick` with the shared secret in `.stack.json` (usage is recorded only for the day a tick runs). Stop the stack before `pnpm build` in the same worktree: they share `apps/web/.next`. A new library is readable over MCP only by principals with a grant: `docs-agent` is in Engineering, not Everyone.
 
 ## Validating a journey
 

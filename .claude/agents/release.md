@@ -15,6 +15,7 @@ Principles:
 - Do only what the brief names. Creating, changing or deleting anything in a live vendor account, anything involving money, and any write to customer data need the owner's explicit word in the brief.
 - Verify as a user: the changed journey, the core journey, logs free of new errors. Sync, search and MCP run through the standing smoke-test account: `scripts/smoke-prod.sh --sync` (`kb/infra.md`, "Production smoke test", with what must never be done with it).
 - Sign-up, verification and deletion checks take a throwaway account on the real domain. Delete what you created; never the smoke-test account's library, agent or installation.
+- A deploy that includes a change to billing or the Stripe webhook (paths in `shoko-testing`) starts with `scripts/e2e-stripe-test.sh` at the commit to be deployed; it must end `PASSED` with no customer or test clock left. In live mode check only what test mode cannot show: the key's permissions, the webhook endpoint, Dashboard settings.
 - Customer data is read as counts and statuses only.
 - If production is broken and a fix forward is not quick and certain, roll back and report.
 - Secrets move from file or Secret Manager to their destination without being displayed.
