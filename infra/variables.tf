@@ -75,7 +75,13 @@ variable "mcp_public_url" {
 variable "optional_secrets_ready" {
   description = "Optional secret ids that have an enabled version and are mounted. Cloud Run fails to deploy a reference to a secret with no version."
   type        = set(string)
-  default     = ["turbopuffer-api-key", "voyage-api-key"]
+  default = [
+    "turbopuffer-api-key",
+    "voyage-api-key",
+    "github-app-private-key",
+    "github-app-client-secret",
+    "github-app-webhook-secret",
+  ]
 }
 
 # ---- GitHub App (D24; kb/infra.md "GitHub App") ----
@@ -189,7 +195,7 @@ variable "voyage_tokens_per_minute" {
 variable "secret_generation" {
   description = "Bump after adding a new secret version: rolls new revisions of all services, which read `latest` at start."
   type        = number
-  default     = 1
+  default     = 2
 }
 
 # ---- Custom domain (domains.tf, D19) ----
