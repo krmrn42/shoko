@@ -864,14 +864,34 @@ describe("what the routes rely on", () => {
   it("a refresh token's deadline comes from the provider's answer, else its descriptor, else is unknown", () => {
     const now = new Date("2026-11-22T00:00:00Z");
     const day = 86_400_000;
-    expect(refreshExpiry({ refreshTokenTtlMs: 30 * day }, { refreshToken: null, refreshExpiresInMs: null }, now)).toBeNull();
     expect(
-      refreshExpiry({ refreshTokenTtlMs: 30 * day }, { refreshToken: "r", refreshExpiresInMs: null }, now),
+      refreshExpiry(
+        { refreshTokenTtlMs: 30 * day },
+        { refreshToken: null, refreshExpiresInMs: null },
+        now,
+      ),
+    ).toBeNull();
+    expect(
+      refreshExpiry(
+        { refreshTokenTtlMs: 30 * day },
+        { refreshToken: "r", refreshExpiresInMs: null },
+        now,
+      ),
     ).toEqual(new Date(now.getTime() + 30 * day));
     expect(
-      refreshExpiry({ refreshTokenTtlMs: 30 * day }, { refreshToken: "r", refreshExpiresInMs: 90 * day }, now),
+      refreshExpiry(
+        { refreshTokenTtlMs: 30 * day },
+        { refreshToken: "r", refreshExpiresInMs: 90 * day },
+        now,
+      ),
     ).toEqual(new Date(now.getTime() + 90 * day));
-    expect(refreshExpiry({ refreshTokenTtlMs: null }, { refreshToken: "r", refreshExpiresInMs: null }, now)).toBeNull();
+    expect(
+      refreshExpiry(
+        { refreshTokenTtlMs: null },
+        { refreshToken: "r", refreshExpiresInMs: null },
+        now,
+      ),
+    ).toBeNull();
   });
 
   it("without an encryption key nothing can be connected", async () => {
@@ -879,9 +899,9 @@ describe("what the routes rely on", () => {
     const fake = provider();
     const ctx = { ...ctxOf(alice, fake), config: { ...config, tokenEncryption: null } };
     await expect(startConnection(ctx, "fake")).rejects.toMatchObject({ code: "not_configured" });
-    await expect(
-      completeConnection(ctx, "fake", { code: "c", state: "s" }),
-    ).rejects.toMatchObject({ code: "not_configured" });
+    await expect(completeConnection(ctx, "fake", { code: "c", state: "s" })).rejects.toMatchObject({
+      code: "not_configured",
+    });
     expect(fake.calls).toEqual([]);
   });
 });
@@ -906,9 +926,9 @@ describe("deleting the organization", () => {
     expect(after.every((c) => c.removedAt !== null)).toBe(true);
     expect(await h.db.select().from(schema.connectionFlows)).toEqual([]);
     expect(
-      h.jobs.enqueueConnectionRevocation.mock.calls.map(
-        (c) => (c as unknown as [{ connectionId: string }])[0].connectionId,
-      ).sort(),
+      h.jobs.enqueueConnectionRevocation.mock.calls
+        .map((c) => (c as unknown as [{ connectionId: string }])[0].connectionId)
+        .sort(),
     ).toEqual(before.map((c) => c.id).sort());
     expect(
       await h.db

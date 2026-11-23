@@ -223,7 +223,11 @@ describe("the authorization request and the code exchange", () => {
       exchangeAuthorizationCode(provider, input, answering({ token_type: "bearer" })),
     ).rejects.toMatchObject(failure("exchange_failed"));
     await expect(
-      exchangeAuthorizationCode(provider, input, answering({ access_token: "x", token_type: "mac" })),
+      exchangeAuthorizationCode(
+        provider,
+        input,
+        answering({ access_token: "x", token_type: "mac" }),
+      ),
     ).rejects.toMatchObject(failure("exchange_failed"));
     await expect(
       exchangeAuthorizationCode(provider, input, answering({ error: "invalid_request" }, 400)),
@@ -293,9 +297,9 @@ describe("refresh", () => {
     expect(third.refreshToken).not.toBe(second.refreshToken);
     // After the window a replayed refresh token ends the whole grant.
     s.clock.now += 2 * MINUTE;
-    await expect(
-      refreshAccessToken(provider, tokens.refreshToken!, s.http),
-    ).rejects.toMatchObject(failure("invalid_grant"));
+    await expect(refreshAccessToken(provider, tokens.refreshToken!, s.http)).rejects.toMatchObject(
+      failure("invalid_grant"),
+    );
     await expect(refreshAccessToken(provider, third.refreshToken!, s.http)).rejects.toMatchObject(
       failure("invalid_grant"),
     );
@@ -323,9 +327,9 @@ describe("refresh", () => {
     await expect(
       refreshAccessToken(provider, fine.tokens.refreshToken!, s.http),
     ).rejects.toMatchObject(failure("unavailable"));
-    expect((await refreshAccessToken(provider, fine.tokens.refreshToken!, s.http)).accessToken).toMatch(
-      /^fko_/,
-    );
+    expect(
+      (await refreshAccessToken(provider, fine.tokens.refreshToken!, s.http)).accessToken,
+    ).toMatch(/^fko_/);
     await expect(
       s.fake
         .handle(
@@ -356,9 +360,9 @@ describe("revocation", () => {
   it("revoking either token ends the grant; failures are told apart; no endpoint is not an error", async () => {
     const s = setup();
     const byRefresh = await grant(s);
-    expect(await revokeToken(provider, byRefresh.tokens.refreshToken!, "refresh_token", s.http)).toBe(
-      "revoked",
-    );
+    expect(
+      await revokeToken(provider, byRefresh.tokens.refreshToken!, "refresh_token", s.http),
+    ).toBe("revoked");
     expect(s.fake.accepts(byRefresh.tokens.accessToken)).toBe(false);
     const byAccess = await grant(s);
     expect(await revokeToken(provider, byAccess.tokens.accessToken, "access_token", s.http)).toBe(
@@ -379,9 +383,9 @@ describe("revocation", () => {
       "retry",
     );
     const wrongSecret = { ...provider, client: { id: CLIENT.id, secret: "not-the-secret-0000" } };
-    expect(
-      await revokeToken(wrongSecret, live.tokens.refreshToken!, "refresh_token", s.http),
-    ).toBe("failed");
+    expect(await revokeToken(wrongSecret, live.tokens.refreshToken!, "refresh_token", s.http)).toBe(
+      "failed",
+    );
     expect(s.fake.accepts(live.tokens.accessToken)).toBe(true);
     const calls = s.fake.calls.length;
     expect(
@@ -440,7 +444,9 @@ describe("the fake provider's authorization endpoint", () => {
     }
     // A client registered without PKCE may leave the challenge out.
     const plain = setup({ pkceRequired: false });
-    const back = await plain.fake.approve(query({ code_challenge: null, code_challenge_method: null }));
+    const back = await plain.fake.approve(
+      query({ code_challenge: null, code_challenge_method: null }),
+    );
     expect(back.searchParams.get("code")).toMatch(/^fkc_/);
   });
 
@@ -492,7 +498,9 @@ describe("the fake provider's authorization endpoint", () => {
     expect((await s.fake.handle(new Request(`${ISSUER}/nowhere`))).status).toBe(404);
     // The client's credentials may also come in the body, and a wrong secret is refused.
     const form = { token: "x", client_id: CLIENT.id };
-    expect((await post("/oauth/revoke", { ...form, client_secret: CLIENT.secret })).status).toBe(200);
+    expect((await post("/oauth/revoke", { ...form, client_secret: CLIENT.secret })).status).toBe(
+      200,
+    );
     expect((await post("/oauth/revoke", { ...form, client_secret: "wrong" })).status).toBe(401);
     expect((await post("/oauth/revoke", { token: "x" })).status).toBe(401);
   });
@@ -554,12 +562,11 @@ describe("the provider descriptor and its API", () => {
     ).toMatchObject({ displayName: "only-id", externalLogin: null });
     expect(
       await provider.resources("t", {
-        fetch: async () => new Response(JSON.stringify({ spaces: [{ id: 1 }, { id: "s", name: "S" }] })),
+        fetch: async () =>
+          new Response(JSON.stringify({ spaces: [{ id: 1 }, { id: "s", name: "S" }] })),
       }),
     ).toEqual([{ id: "s", name: "S" }]);
-    expect(
-      await provider.resources("t", { fetch: async () => new Response("{}") }),
-    ).toEqual([]);
+    expect(await provider.resources("t", { fetch: async () => new Response("{}") })).toEqual([]);
   });
 
   it("is registered only where it is configured", () => {
@@ -603,8 +610,10 @@ describe("the fake connector", () => {
     const document = await connector.fetch(c, first.documents[0]!);
     expect(document).toMatchObject({ sourceId: "a", content: "body a" });
     expect(await connector.fetch(c, { sourceId: "gone", path: "gone.md" })).toBeNull();
-    expect((await connector.list(ctx({ ...config, spaceId: "sp-empty" }, tokens.accessToken), null))
-      .documents).toEqual([]);
+    expect(
+      (await connector.list(ctx({ ...config, spaceId: "sp-empty" }, tokens.accessToken), null))
+        .documents,
+    ).toEqual([]);
     for (const call of s.fake.calls.filter((call) => call.path.startsWith("/api/"))) {
       expect(call.authorization).toBe(`Bearer ${tokens.accessToken}`);
     }

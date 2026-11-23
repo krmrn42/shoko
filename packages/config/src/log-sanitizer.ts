@@ -100,7 +100,8 @@ export function sanitizeValue(value: unknown, depth = 0): unknown {
   if (depth >= MAX_DEPTH) return "[object]";
   if (Array.isArray(value)) return value.slice(0, 50).map((v) => sanitizeValue(v, depth + 1));
   const out: Record<string, unknown> = {};
-  for (const [key, v] of Object.entries(value).slice(0, 50)) out[key] = sanitizeField(key, v, depth + 1);
+  for (const [key, v] of Object.entries(value).slice(0, 50))
+    out[key] = sanitizeField(key, v, depth + 1);
   return out;
 }
 

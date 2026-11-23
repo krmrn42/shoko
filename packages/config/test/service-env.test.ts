@@ -146,7 +146,11 @@ describe("SERVICE_ENV", () => {
     expect((SERVICE_ENV.mcp as string[]).filter((name) => providerSecret.test(name))).toEqual([]);
     for (const service of ["web", "worker"] as const) {
       expect(SERVICE_ENV[service]).toEqual(
-        expect.arrayContaining(["FAKE_OAUTH_URL", "FAKE_OAUTH_CLIENT_ID", "FAKE_OAUTH_CLIENT_SECRET"]),
+        expect.arrayContaining([
+          "FAKE_OAUTH_URL",
+          "FAKE_OAUTH_CLIENT_ID",
+          "FAKE_OAUTH_CLIENT_SECRET",
+        ]),
       );
     }
   });
