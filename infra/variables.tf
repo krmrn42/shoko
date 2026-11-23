@@ -193,7 +193,7 @@ variable "voyage_tokens_per_minute" {
 variable "secret_generation" {
   description = "Bump after adding a new secret version: rolls new revisions of all services, which read `latest` at start."
   type        = number
-  default     = 3
+  default     = 4
 }
 
 # ---- Custom domain (domains.tf, D19) ----
