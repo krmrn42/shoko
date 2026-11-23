@@ -32,13 +32,15 @@ All have the password `shoko-dev-password` and sign in through the normal form. 
 | `owner@other.test` | Owner of Other Co, with its own library `notes`: must see nothing of Acme |
 | `new@fresh.test` | Not registered: use for sign-up; read the verification link with `pnpm stack mail` and open it in the browser that signed up |
 
-MCP: `POST <mcp url>/mcp` with `Authorization: Bearer <api key>`. `heron` occurs only in Acme's documents and `zeppelin` only in Other Co's, so a leak across organizations is one `grep` away. The product's limits apply (5 sign-ups an hour from one network address); `down` then `up` resets everything.
+MCP: `POST <mcp url>/mcp` with `Authorization: Bearer <api key>`. `heron` occurs only in Acme's documents and `zeppelin` only in Other Co's, so a leak across organizations is one `grep` away. The product's limits apply and shape a journey: 5 sign-ups an hour from one network address, 3 libraries on the free plan, one manual Sync now per library per hour. `down` then `up` resets everything.
+
+Nothing calls the scheduler: for retries, scheduled syncs and recovery after a provider event, `POST <worker url>/internal/tick` with the shared secret in `.stack.json`. A new library is readable over MCP only by principals with a grant: `docs-agent` is in Engineering, not Everyone.
 
 ## Validating a journey
 
 - State the journey as the user's goal and the observable result ("a member without a grant cannot find the library by search").
 - Drive the real UI with Playwright as that account. Assert on what the user sees, not on the database.
-- Capture desktop, phone (390 px wide) and dark screenshots of each new or changed screen into your scratch folder, and look at them against the UI canon in `shoko-map`.
+- Capture desktop, phone (390 px wide) and dark screenshots of each new or changed screen into your scratch folder, and look at them against the UI canon in `shoko-map`. Wait a moment after changing theme or viewport: a transition frame looks like a disabled control.
 - Check the browser console and the three app logs for errors. Under `next dev` the console repeats "Applying inline style violates the following Content Security Policy directive"; that one is known and not yours.
 - Report per step: did, saw, verdict. A journey you could not finish is a failure with its reason, never a pass.
 
