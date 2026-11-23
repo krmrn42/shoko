@@ -56,6 +56,7 @@ describe("connections schema", () => {
             provider,
             externalAccountId: "acct",
             displayName: "Acct",
+            clientId: "shoko-dev",
           })
           .returning()
       )[0]!;
@@ -114,6 +115,7 @@ describe("connections schema", () => {
         provider: "fake",
         externalAccountId: "acct",
         displayName: "Acct",
+        clientId: "shoko-dev",
         connectedByUserId: user.id,
       })
       .returning();

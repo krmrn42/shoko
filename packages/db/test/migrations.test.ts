@@ -165,6 +165,7 @@ describe("migration chain", () => {
       "0014_connectors_github_only",
       "0015_connections",
       "0016_connection_client",
+      "0017_connection_client_required",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -361,8 +362,8 @@ describe("migration chain", () => {
 
       // The new rules, in the migrated database.
       await c.query(
-        `INSERT INTO connections (id, organization_id, provider, external_account_id, display_name)
-         VALUES ('c-a', 'o-a', 'fake', 'acct', 'Acct'), ('c-b', 'o-b', 'fake', 'acct', 'Acct')`,
+        `INSERT INTO connections (id, organization_id, provider, external_account_id, display_name, client_id)
+         VALUES ('c-a', 'o-a', 'fake', 'acct', 'Acct', 'x'), ('c-b', 'o-b', 'fake', 'acct', 'Acct', 'x')`,
       );
       const library = (id: string, org: string, connection: string, extra = "NULL, NULL") =>
         c.query(
@@ -384,8 +385,8 @@ describe("migration chain", () => {
       ).rejects.toThrow(/libraries_fake_connection_ck/);
       await expect(
         c.query(
-          `INSERT INTO connections (id, organization_id, provider, external_account_id, display_name)
-           VALUES ('c-dup', 'o-a', 'fake', 'acct', 'Again')`,
+          `INSERT INTO connections (id, organization_id, provider, external_account_id, display_name, client_id)
+           VALUES ('c-dup', 'o-a', 'fake', 'acct', 'Again', 'x')`,
         ),
       ).rejects.toThrow(/connections_org_provider_account_uq/);
       await expect(
@@ -464,15 +465,23 @@ describe("migration chain", () => {
           credential_key_id: null,
         },
       ]);
-      // Nothing can say which client obtained an existing grant: unknown, state untouched.
+      // Nothing can say which client obtained an existing grant. 0017: such a connection
+      // is asked to reconnect (that records the client) and holds no client's id meanwhile;
+      // its tokens and its libraries are untouched.
       const { rows: connections } = await c.query(
         `SELECT id, status, client_id, token_key_id FROM connections ORDER BY id`,
       );
       expect(connections).toEqual([
-        { id: "c-a", status: "active", client_id: null, token_key_id: "k1" },
-        { id: "c-b", status: "needs_reauth", client_id: null, token_key_id: null },
-        { id: "c-lin", status: "active", client_id: null, token_key_id: null },
+        { id: "c-a", status: "needs_reauth", client_id: "unrecorded", token_key_id: "k1" },
+        { id: "c-b", status: "needs_reauth", client_id: "unrecorded", token_key_id: null },
+        { id: "c-lin", status: "needs_reauth", client_id: "unrecorded", token_key_id: null },
       ]);
+      await expect(
+        c.query(
+          `INSERT INTO connections (id, organization_id, provider, external_account_id, display_name)
+           VALUES ('c-none', 'o-a', 'fake', 'other', 'No client')`,
+        ),
+      ).rejects.toThrow(/client_id/);
 
       // The new rules, in the migrated database (the reviewer's row on PR #45).
       const library = (id: string, source: string, connection: string, provider: string | null) =>
@@ -502,6 +511,50 @@ describe("migration chain", () => {
         c.query(`UPDATE connections SET provider = 'linear' WHERE id = 'c-a'`),
       ).rejects.toThrow(/libraries_connection_provider_fk/);
       await library("ok", "fake", "c-a", "fake");
+    } finally {
+      await c.end();
+      await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
+    }
+  });
+
+  it("0017 keeps the client of connections that have one, and leaves removed and suspended ones in their state", async () => {
+    const name = dbName("mig_step16");
+    await recreate(name);
+    await migrateTo(urlFor(fresh), migrationsFolder);
+    const through0016 = folderThrough("0016_connection_client");
+    tmpDirs.push(through0016);
+    await migrateTo(urlFor(name), through0016);
+    const c = new pg.Client({ connectionString: urlFor(name) });
+    await c.connect();
+    try {
+      await c.query(
+        `INSERT INTO organizations (id, name, slug, created_at) VALUES ('o-a', 'A', 'a', now())`,
+      );
+      // What a database of PR #54 can hold: connections made since (with their client)
+      // beside ones from before (without).
+      await c.query(
+        `INSERT INTO connections (id, organization_id, provider, external_account_id, display_name, status, client_id)
+         VALUES ('c-new', 'o-a', 'fake', 'a1', 'New', 'active', 'shoko-stack'),
+                ('c-old', 'o-a', 'fake', 'a2', 'Old', 'active', NULL),
+                ('c-gone', 'o-a', 'fake', 'a3', 'Gone', 'removed', NULL),
+                ('c-held', 'o-a', 'fake', 'a4', 'Held', 'suspended', NULL)`,
+      );
+      await c.query(
+        `INSERT INTO libraries (id, organization_id, name, source_type, embedding_provider, embedding_model, connection_id, connection_provider, status)
+         VALUES ('l-old', 'o-a', 'Old/Eng', 'fake', 'fake', 'fake', 'c-old', 'fake', 'ready')`,
+      );
+      await migrateTo(urlFor(name), migrationsFolder);
+      expect(await schemaOf(urlFor(name))).toEqual(await schemaOf(urlFor(fresh)));
+      const { rows } = await c.query(`SELECT id, status, client_id FROM connections ORDER BY id`);
+      expect(rows).toEqual([
+        { id: "c-gone", status: "removed", client_id: "unrecorded" },
+        { id: "c-held", status: "suspended", client_id: "unrecorded" },
+        { id: "c-new", status: "active", client_id: "shoko-stack" },
+        { id: "c-old", status: "needs_reauth", client_id: "unrecorded" },
+      ]);
+      // The library keeps what it has: what was indexed stays searchable.
+      const { rows: libraries } = await c.query(`SELECT id, status, last_error FROM libraries`);
+      expect(libraries).toEqual([{ id: "l-old", status: "ready", last_error: null }]);
     } finally {
       await c.end();
       await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));

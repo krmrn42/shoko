@@ -8,7 +8,15 @@ import {
   SYNC_INTERVAL_MS,
   type SyncFrequency,
 } from "@shoko/billing";
-import { ConnectorError, encryptCredential, isOneLine, type SourceType } from "@shoko/connectors";
+import {
+  ConnectorError,
+  connectionProviders,
+  connectionStoppedMessage,
+  encryptCredential,
+  nameKey,
+  refusedCharacter,
+  type SourceType,
+} from "@shoko/connectors";
 import { schema } from "@shoko/db";
 import { consumeCounter } from "@shoko/db/counters";
 import { audit, type Tx } from "./audit";
@@ -66,7 +74,7 @@ export const MAX_LIBRARY_NAME = 140;
  * The one rule for a library's name, on every path that creates or renames one (the
  * forms, the GitHub checklist, a connection's picker; reviewer L2, PR #45): one line of
  * 1 to 140 characters. Agents read it in `list_libraries` and in front of every search
- * line, so it never holds a line break or an invisible character (`isOneLine`, the same
+ * line, so it never holds a line break or an invisible character (`refusedCharacter`, the same
  * rule provider text is cleaned by: the joiners inside emoji and the scripts that spell
  * with them are ordinary writing and stay, issue #52).
  */
@@ -75,8 +83,42 @@ export function validateLibraryName(raw: unknown): string {
   if (!name) throw new ValidationError({ name: "Enter a name." });
   if (name.length > MAX_LIBRARY_NAME)
     throw new ValidationError({ name: `Use ${MAX_LIBRARY_NAME} characters or fewer.` });
-  if (!isOneLine(name)) throw new ValidationError({ name: "Use one line of ordinary characters." });
+  const refused = refusedCharacter(name);
+  if (refused) {
+    // Say which character, and where: it is usually one nobody can see (issue #29).
+    throw new ValidationError({
+      name: `Use one line of visible characters. This name holds ${refused.what} (${refused.codePoint}) ${
+        refused.after ? `after "${refused.after}"` : "at its start"
+      }: remove it.`,
+    });
+  }
   return name;
+}
+
+/**
+ * Which of `names` some library of the organization already goes by (other than
+ * `exceptId`). Compared by `nameKey` (issue #29): a name that differs from an existing one
+ * only in case or in characters nobody can see is the same name to a person and to an
+ * agent, whatever the database's exact-match constraint says.
+ */
+async function namesTaken(
+  db: Pick<DashboardContext["db"], "select">,
+  organizationId: string,
+  names: string[],
+  exceptId?: string,
+): Promise<string[]> {
+  const existing = await db
+    .select({ id: L.id, name: L.name })
+    .from(L)
+    .where(eq(L.organizationId, organizationId));
+  const keys = new Set(existing.filter((row) => row.id !== exceptId).map((r) => nameKey(r.name)));
+  const seen = new Set<string>();
+  return names.filter((name) => {
+    const key = nameKey(name);
+    const taken = keys.has(key) || seen.has(key);
+    seen.add(key);
+    return taken;
+  });
 }
 
 function isUniqueViolation(error: unknown): boolean {
@@ -121,16 +163,29 @@ export async function listLibraries(ctx: DashboardContext) {
           ? sql`false`
           : and(eq(L.organizationId, ctx.actor.organizationId), inArray(L.id, ids));
       })();
+  const C = schema.connections;
   const rows = await ctx.db
-    .select(libraryColumns)
+    .select({ ...libraryColumns, connectionStatus: C.status, connectionProvider: C.provider })
     .from(L)
+    .leftJoin(C, and(eq(C.id, L.connectionId), eq(C.organizationId, L.organizationId)))
     .where(where)
     .orderBy(sql`lower(${L.name})`);
   const runs = await activeRuns(
     ctx,
     rows.map((r) => r.id),
   );
-  return rows.map((r) => ({ ...r, activeRun: runs.get(r.id) ?? null }));
+  return rows.map(({ connectionStatus, connectionProvider, ...r }) => ({
+    ...r,
+    activeRun: runs.get(r.id) ?? null,
+    /**
+     * D25: the state of the connection the library is read through, for owners and admins
+     * only (a member sees libraries, never connections). Null: no connection.
+     */
+    connection:
+      me.isAdmin && r.connectionId && connectionStatus && connectionProvider
+        ? { id: r.connectionId, status: connectionStatus, provider: connectionProvider }
+        : null,
+  }));
 }
 
 export type LibraryRow = Awaited<ReturnType<typeof listLibraries>>[number];
@@ -462,11 +517,8 @@ export async function insertLibraries(ctx: DashboardContext, input: NewLibraries
       await input.prepare?.(tx);
       // The name is what agents see and must be unique in the organization. Checked here
       // so the message can name the library; the unique constraint stays the backstop.
-      const taken = await tx
-        .select({ name: L.name })
-        .from(L)
-        .where(and(eq(L.organizationId, orgId), inArray(L.name, names)));
-      if (taken.length > 0) throw new NameTakenError(taken.map((t) => t.name));
+      const taken = await namesTaken(tx, orgId, names);
+      if (taken.length > 0) throw new NameTakenError(taken);
 
       const grants = [...groupIds];
       if (input.everyone) grants.push(await ensureEveryoneGroup(tx, orgId, ctx.actor.userId));
@@ -627,6 +679,11 @@ export async function syncNow(ctx: DashboardContext, libraryId: string) {
   if (library.status === "deleting") throw new ActionError("This library is being deleted.");
   const runs = await activeRuns(ctx, [libraryId]);
   if (runs.has(libraryId)) throw new ActionError("A sync is already queued or running.");
+  // A library whose connection stopped cannot sync: say why here, with the connection's
+  // own message, instead of queueing a sync that fails at once and uses up the hourly
+  // slot (issue #29). The page disables the button in the same case.
+  const stopped = await stoppedConnectionMessage(ctx, libraryId);
+  if (stopped) throw new ActionError(stopped);
   const plan = await planFor(ctx.db, ctx.actor.organizationId);
   const slot = await claimManualSync(ctx, libraryId, plan);
   if (!slot.ok) {
@@ -642,6 +699,23 @@ export async function syncNow(ctx: DashboardContext, libraryId: string) {
     await ctx.db.update(L).set({ manualSyncAt: slot.previous }).where(inOrg(ctx, libraryId));
     throw new ActionError(QUEUE_ERROR);
   }
+}
+
+/** Why the library's connection lets no sync through; null when it works or there is none. */
+async function stoppedConnectionMessage(
+  ctx: DashboardContext,
+  libraryId: string,
+): Promise<string | null> {
+  const C = schema.connections;
+  const [row] = await ctx.db
+    .select({ status: C.status, provider: C.provider })
+    .from(L)
+    .innerJoin(C, and(eq(C.id, L.connectionId), eq(C.organizationId, L.organizationId)))
+    .where(inOrg(ctx, libraryId))
+    .limit(1);
+  if (!row) return null;
+  const providers = ctx.connectionProviders ?? connectionProviders(ctx.config);
+  return connectionStoppedMessage(row.status, providers.get(row.provider)?.label ?? row.provider);
 }
 
 /** Security review H2: how often "Sync now" (or a new token) may start a sync. */
@@ -703,7 +777,12 @@ export async function updateLibrary(
   const library = await loadForWrite(ctx, libraryId);
   if (library.status === "deleting") throw new ActionError("This library is being deleted.");
   const set: Partial<typeof L.$inferInsert> = {};
-  if (input.name !== undefined) set.name = validateLibraryName(input.name);
+  if (input.name !== undefined) {
+    set.name = validateLibraryName(input.name);
+    if ((await namesTaken(ctx.db, ctx.actor.organizationId, [set.name], libraryId)).length > 0) {
+      throw new ValidationError({ name: "A library with that name exists." });
+    }
+  }
   if (input.syncFrequency !== undefined) {
     const frequency = String(input.syncFrequency) as SyncFrequency;
     if (!FREQUENCIES.includes(frequency))

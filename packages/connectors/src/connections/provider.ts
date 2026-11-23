@@ -51,6 +51,11 @@ export interface ConnectionProvider {
   resources(accessToken: string, http?: HttpDeps): Promise<ConnectionResource[]>;
   /** The library a picked resource becomes. */
   library(resource: ConnectionResource, identity: ConnectionIdentity): ConnectionLibrary;
+  /**
+   * What the provider calls the things a connection can index ("team", "space",
+   * "project"), for the picker's wording. Default: "item".
+   */
+  readonly resourceNoun?: { readonly one: string; readonly many: string };
   /** Non-secret settings the worker hands the connector with the token (a base URL). */
   readonly connectorConfig?: Readonly<Record<string, unknown>>;
 }
@@ -69,6 +74,13 @@ export interface ConnectionIdentity {
 export interface ConnectionResource {
   id: string;
   name: string;
+  /**
+   * What tells this resource from another of the same name, in the provider's own words:
+   * its parent, its path, its key ("in Engineering", "ENG"). Optional. When two resources
+   * of a listing would get the same library name, the hint is what a person reads in the
+   * name's tag; without one the tag is the id or a code of it (issue #29).
+   */
+  hint?: string;
 }
 
 export interface ConnectionLibrary {

@@ -1,20 +1,18 @@
 import Link from "next/link";
 import { BackLink, Notice, PageHeader } from "@shoko/ui";
-import { connectionChoices, reconnectedText } from "@/lib/connections/flow";
+import { connectionChoices } from "@/lib/connections/flow";
 import { addLibraryBlocker, allowedFrequencies, libraryRoom, planFor } from "@/lib/dashboard/plan";
 import { requireMember } from "@/lib/dashboard/roles";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { first } from "@/lib/oauth";
-import { ClearQuery } from "../../../_components/clear-query";
 import { ConnectionResourcesForm } from "./connection-resources-form";
 
 export const metadata = { title: "Add libraries" };
 
 /**
- * D25, issue #30: tick what to index after an authorization. Lists only what the
+ * D25, issues #30 and #29: tick what to index after an authorization. Lists only what the
  * authorization showed, as the callback recorded it for this person, session and
- * organization (30 minutes). The minimal screen that drives the generic flow; the full
- * checklist (select all, filter, per-provider wording) is issue #29.
+ * organization (30 minutes), in the provider's own words for what it lists.
  */
 export default async function ConnectionLibrariesPage({
   searchParams,
@@ -59,45 +57,53 @@ export default async function ConnectionLibrariesPage({
       </>
     );
   }
+  const { provider, connection, resources } = choices;
+  const open = resources.filter((r) => !r.added).length;
   return (
     <>
       {back}
       <PageHeader
-        title={`Add from ${choices.connection.displayName}`}
-        description={`Connected to ${choices.provider.label}. Tick what your agents should search. Each becomes a library. Read-only.`}
+        title={`Add from ${connection.displayName}`}
+        description={`Tick the ${provider.noun.many} your agents should search. Each becomes a library. Read-only.`}
       />
-      {first(params.reconnected) ? (
-        <>
-          <Notice
-            className="mb-8"
-            tone="success"
-            title={`Reconnected to ${choices.connection.displayName}.`}
-          >
-            {/* At the plan's limit nothing can be added below, so it does not say so. */}
-            {reconnectedText({ canAdd: !blocker && choices.resources.some((r) => !r.added) })}{" "}
-            <Link href="/app/libraries">Back to your libraries</Link>.
+      <div className="space-y-8">
+        <p className="text-sm">
+          Connection:{" "}
+          <Link href={`/app/libraries/new#connection-${connection.id}`}>
+            {provider.label}: {connection.displayName}
+          </Link>
+          <span className="text-muted">. Connected.</span>
+        </p>
+        {blocker ? (
+          <Notice title={blocker}>
+            <Link href="/app/libraries">Go to libraries</Link> or{" "}
+            <Link href="/app/billing">see usage</Link>.
           </Notice>
-          <ClearQuery names={["reconnected"]} />
-        </>
-      ) : null}
-      {blocker ? (
-        <Notice title={blocker}>
-          <Link href="/app/libraries">Go to libraries</Link> or{" "}
-          <Link href="/app/billing">see usage</Link>.
-        </Notice>
-      ) : choices.resources.length === 0 ? (
-        <Notice
-          title={`${choices.provider.label} shows nothing to index for ${choices.connection.displayName}.`}
-        />
-      ) : (
-        <ConnectionResourcesForm
-          flow={flow}
-          resources={choices.resources}
-          frequencies={[...allowedFrequencies(plan)]}
-          plan={plan}
-          room={room}
-        />
-      )}
+        ) : resources.length === 0 ? (
+          <Notice
+            title={`${provider.label} shows no ${provider.noun.many} to index for ${connection.displayName}.`}
+          >
+            Give the account access to some at {provider.label}, then press Add libraries on the{" "}
+            <Link href={`/app/libraries/new#connection-${connection.id}`}>connection</Link> again.
+          </Notice>
+        ) : open === 0 ? (
+          <Notice
+            title={`Every ${provider.noun.one} of ${connection.displayName} is already a library.`}
+          >
+            <Link href="/app/libraries">Go to libraries</Link>.
+          </Notice>
+        ) : (
+          <ConnectionResourcesForm
+            flow={flow}
+            resources={resources}
+            noun={provider.noun}
+            account={connection.displayName}
+            frequencies={[...allowedFrequencies(plan)]}
+            plan={plan}
+            room={room}
+          />
+        )}
+      </div>
     </>
   );
 }

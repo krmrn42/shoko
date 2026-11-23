@@ -32,7 +32,7 @@ import { schema, type Database } from "@shoko/db";
 import { lockConnection } from "@shoko/db/connections";
 import { setupTestDatabase } from "@shoko/db/testing";
 import { createWorkerApp } from "../src/app";
-import { createConnections } from "../src/connections";
+import { createConnections, REVOKE_FOREIGN_CLIENT_WINDOW_MS } from "../src/connections";
 import { MemoryLibraryIndex } from "../src/memory-index";
 import { runSyncSlice } from "../src/sync/engine";
 import { runTick } from "../src/tick";
@@ -718,6 +718,44 @@ describe("syncing through a connection", () => {
     expect(await runSyncSlice(deps, request)).toMatchObject({ outcome: "succeeded" });
   });
 
+  // Issue #29: the same through the fake provider's own switch (the stack has it too), so
+  // the whole path is exercised: the connector's 401, the refresh, the identity check.
+  it("a provider that keeps refusing documents while its tokens verify: two renewals, then try again later, and the connection stays", async () => {
+    const w = world();
+    const org = await makeOrg(db);
+    const { row } = await connect(w, org);
+    const library = await connectedLibrary(org, row.id);
+    const index = new MemoryLibraryIndex();
+    const deps = engineDeps(db, new FakeSource(), {
+      index,
+      connectorFor: (type) => createConnector(type, w.http),
+      resolveAccess: w.connections.resolveAccess,
+      accessRefused: w.connections.accessRefused,
+      now: w.now,
+    });
+    const request = { organizationId: org, libraryId: library.id, trigger: "manual" as const };
+    w.fake.refuseDocuments = true;
+    const outcomes: string[] = [];
+    let job: object = {};
+    for (let i = 0; i < 5 && outcomes.at(-1) !== "failed"; i++) {
+      outcomes.push((await runSyncSlice(deps, { ...request, ...job })).outcome);
+      job = deps.jobs.at(-1) ?? {};
+    }
+    expect(outcomes).toEqual(["continued", "continued", "failed"]);
+    expect(refreshes(w)).toBe(3);
+    expect(w.fake.count("/api/me")).toBe(3);
+    expect((await connectionRow(row.id))!.status).toBe("active");
+    expect(await libraryRow(library.id)).toMatchObject({
+      status: "error",
+      lastError: expect.stringMatching(/kept refusing Shoko's access.*try again on the next sync/),
+    });
+    // The provider serves again: the next sync is an ordinary one.
+    w.fake.refuseDocuments = false;
+    expect(await runSyncSlice(deps, request)).toMatchObject({ outcome: "succeeded" });
+    expect(index.documents(library.id)).toHaveLength(3);
+    expect(await libraryRow(library.id)).toMatchObject({ status: "ready", lastError: null });
+  });
+
   it("a page that went through resets the count: a long sync whose token ends every slice still finishes", async () => {
     const w = world();
     const org = await makeOrg(db);
@@ -1285,25 +1323,55 @@ describe("a worker configured with another valid client of the provider", () => 
     expect(w.fake.count("/oauth/token", ["grant_type", "refresh_token"])).toBe(3);
   });
 
-  it("does not answer a removal with a revocation the provider would ignore: the tokens are kept for the right client", async () => {
+  it("a removal is not answered with a revocation the provider would ignore: no attempt is used up, and the tokens wait for the right client", async () => {
     const w = world();
     const org = await makeOrg(db);
-    const { row, tokens } = await connect(w, org);
+    const { row } = await connect(w, org);
     await db
       .update(C)
       .set({ status: "removed", removedAt: new Date(w.now()) })
       .where(eq(C.id, row.id));
     const calls = w.fake.calls.length;
-    expect(
-      await w.workerWith(otherClient).revoke({ organizationId: org, connectionId: row.id }),
-    ).toBe("retry");
+    const misdeployed = w.workerWith(otherClient);
+    // More often than the bound on a provider that cannot be reached (three attempts).
+    for (let i = 0; i < 5; i++) {
+      w.clock.now += 20 * MINUTE;
+      expect(await misdeployed.revoke({ organizationId: org, connectionId: row.id })).toBe("retry");
+    }
     expect(w.fake.calls.length).toBe(calls);
+    expect(await connectionRow(row.id)).toMatchObject({ revokeAttempts: 0 });
     expect((await connectionRow(row.id))!.accessTokenCiphertext).not.toBeNull();
-    expect(w.fake.accepts(tokens.accessToken)).toBe(true);
+    expect(w.fake.activeGrants()).toHaveLength(1);
+    // The right client is back: revoked at the provider, for real.
     expect(await w.connections.revoke({ organizationId: org, connectionId: row.id })).toBe(
       "revoked",
     );
-    expect(w.fake.accepts(tokens.accessToken)).toBe(false);
+    expect(w.fake.activeGrants()).toEqual([]);
+  });
+
+  it("a client changed for good does not keep a removed connection's tokens for ever: after a week they are deleted, unrevoked, with a warning", async () => {
+    const w = world();
+    const org = await makeOrg(db);
+    const { row } = await connect(w, org);
+    await connectedLibrary(org, row.id);
+    await db
+      .update(C)
+      .set({ status: "removed", removedAt: new Date(w.now()) })
+      .where(eq(C.id, row.id));
+    const lines: Array<Record<string, unknown>> = [];
+    const changed = w.workerWith(otherClient, lines);
+    w.clock.now += REVOKE_FOREIGN_CLIENT_WINDOW_MS - MINUTE;
+    expect(await changed.revoke({ organizationId: org, connectionId: row.id })).toBe("retry");
+    w.clock.now += 2 * MINUTE;
+    expect(await changed.revoke({ organizationId: org, connectionId: row.id })).toBe(
+      "deleted_unrevoked",
+    );
+    expect(await connectionRow(row.id)).toMatchObject({
+      accessTokenCiphertext: null,
+      refreshTokenCiphertext: null,
+    });
+    expect(lines.some((l) => l.alert === "connection-revoke-unconfirmed")).toBe(true);
+    expect(w.fake.count("/oauth/revoke")).toBe(0);
   });
 
   it("a reconnect through another client while a refresh waits for the lock: the refresh presents nothing", async () => {
@@ -1343,28 +1411,33 @@ describe("a worker configured with another valid client of the provider", () => 
     expect(await state(row.id, library.id)).toBe("active/ready");
   });
 
-  it("a connection stored before the client was recorded: a refusal is not believed, and the first refresh that works records the client", async () => {
+  // Issue #29 (from the review of PR #54): migration 0017 leaves such a row as "needs
+  // reconnecting" with a client that is nobody's, so Reconnect is offered and records it.
+  it("a connection from before the client was recorded asks to be reconnected, presents nothing meanwhile, and works once reconnected", async () => {
     const w = world();
     const org = await makeOrg(db);
-    const { row } = await connect(w, org, { clientId: null });
+    const { row } = await connect(w, org, {
+      clientId: schema.UNRECORDED_CLIENT,
+      status: "needs_reauth",
+    });
     const library = await connectedLibrary(org, row.id);
-    w.clock.now += 58 * MINUTE;
-    const lines: Array<Record<string, unknown>> = [];
-    // The provider answers `invalid_grant` to the other client (RFC 6749 section 5.2).
-    await expect(w.workerWith(otherClient, lines).resolveAccess(library)).rejects.toMatchObject({
+    const calls = w.fake.calls.length;
+    await expect(w.connections.resolveAccess(library)).rejects.toMatchObject({
+      kind: "auth",
+      message: RECONNECT,
+    });
+    expect(await w.connections.accessRefused(library)).toMatchObject({ message: RECONNECT });
+    // Even if something made it active again without an authorization: no client is
+    // "unrecorded", so nothing of it is presented.
+    await db.update(C).set({ status: "active" }).where(eq(C.id, row.id));
+    await expect(w.connections.resolveAccess(library)).rejects.toMatchObject({
       kind: "unavailable",
     });
-    expect(w.fake.count("/oauth/token", ["grant_type", "refresh_token"])).toBe(1);
-    expect(await state(row.id, library.id)).toBe("active/ready");
-    expect(lines.some((l) => l.alert === "connection-client-unrecorded")).toBe(true);
-    // The right client: it works, and from now on the row says whose grant it is.
+    expect(w.fake.calls.length).toBe(calls);
+    // Web's reconnect stores the client with the new tokens (apps/web/test).
+    await db.update(C).set({ clientId: provider.client.id }).where(eq(C.id, row.id));
     expect(await w.connections.resolveAccess(library)).toMatchObject({
       credential: expect.any(String),
     });
-    expect((await connectionRow(row.id))!.clientId).toBe("shoko-dev");
-    // So a grant the provider really withdrew is recognised again.
-    w.fake.revokeGrants();
-    expect(await w.connections.accessRefused(library)).toMatchObject({ message: RECONNECT });
-    expect(await state(row.id, library.id)).toBe("needs_reauth/error");
   });
 });

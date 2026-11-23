@@ -16,6 +16,7 @@ import {
   Th,
   Tr,
 } from "@shoko/ui";
+import { connectionStoppedMessage } from "@shoko/connectors";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { getLibrary, libraryGroups, readersOf } from "@/lib/dashboard/libraries";
 import { libraryConnection } from "@/lib/connections/manage";
@@ -101,6 +102,16 @@ export default async function LibraryPage({
 
   // The connection stopped (needs reconnecting, removed, suspended): no sync can read.
   const stopped = connection !== null && connection.status !== "active";
+  const stoppedMessage = connection
+    ? connectionStoppedMessage(connection.status, connection.providerLabel)
+    : null;
+  // One action repairs it: the same authorization, for the same account.
+  const repairLabel =
+    connection?.status === "needs_reauth"
+      ? "Reconnect"
+      : connection?.status === "removed"
+        ? "Connect again"
+        : null;
 
   const facts = [
     {
@@ -141,7 +152,7 @@ export default async function LibraryPage({
             label: "Access",
             value:
               connection.status === "removed"
-                ? `${connection.providerLabel} connection ${connection.displayName}, removed from Shoko. Shoko holds no authorization for it. Connect the same account again from Add library to sync this library.`
+                ? `${connection.providerLabel} connection ${connection.displayName}, removed from Shoko. Shoko holds no authorization for it. Connect the same account again to sync this library.`
                 : connection.status === "needs_reauth"
                   ? `${connection.providerLabel} connection ${connection.displayName}, read-only. It needs reconnecting.`
                   : connection.status === "suspended"
@@ -241,15 +252,16 @@ export default async function LibraryPage({
               </div>
             ) : null}
           </Notice>
-        ) : library.lastError ? (
-          <Notice tone="error" title={library.lastError}>
-            {connection?.status === "needs_reauth" && connection.configured ? (
+        ) : library.lastError || stoppedMessage ? (
+          // A stopped connection is said here even before a sync ran into it.
+          <Notice tone="error" title={library.lastError ?? stoppedMessage}>
+            {repairLabel && connection?.configured ? (
               <p className="mt-3">
                 <a
                   href={`/api/connections/${connection.provider}/start?connection=${connection.id}`}
                   className={buttonClass("primary")}
                 >
-                  Reconnect
+                  {repairLabel}
                 </a>
               </p>
             ) : null}
@@ -278,16 +290,18 @@ export default async function LibraryPage({
                   <Th>Started</Th>
                   <Th>Result</Th>
                   <Th className="hidden sm:table-cell">Kind</Th>
-                  <Th className="text-right">Added</Th>
-                  <Th className="text-right">Changed</Th>
-                  <Th className="text-right">Removed</Th>
+                  {/* On a phone the three counts share one column, so the table fits. */}
+                  <Th className="text-right sm:hidden">Changes</Th>
+                  <Th className="hidden text-right sm:table-cell">Added</Th>
+                  <Th className="hidden text-right sm:table-cell">Changed</Th>
+                  <Th className="hidden text-right sm:table-cell">Removed</Th>
                   <Th className="hidden text-right md:table-cell">Skipped</Th>
                 </Tr>
               </THead>
               <TBody>
                 {runs.map((r) => (
                   <Tr key={r.id}>
-                    <Td className="whitespace-nowrap">
+                    <Td className="sm:whitespace-nowrap">
                       {formatDateTime(r.startedAt ?? r.createdAt)}
                     </Td>
                     <Td>
@@ -306,9 +320,20 @@ export default async function LibraryPage({
                       {KIND_LABEL[r.kind] ?? r.kind}
                       <span className="block text-xs capitalize text-muted">{r.trigger}</span>
                     </Td>
-                    <Td className="text-right tabular-nums">{r.documentsAdded}</Td>
-                    <Td className="text-right tabular-nums">{r.documentsUpdated}</Td>
-                    <Td className="text-right tabular-nums">{r.documentsDeleted}</Td>
+                    <Td className="text-right text-xs tabular-nums sm:hidden">
+                      <span className="block whitespace-nowrap">{r.documentsAdded} added</span>
+                      <span className="block whitespace-nowrap">{r.documentsUpdated} changed</span>
+                      <span className="block whitespace-nowrap">{r.documentsDeleted} removed</span>
+                    </Td>
+                    <Td className="hidden text-right tabular-nums sm:table-cell">
+                      {r.documentsAdded}
+                    </Td>
+                    <Td className="hidden text-right tabular-nums sm:table-cell">
+                      {r.documentsUpdated}
+                    </Td>
+                    <Td className="hidden text-right tabular-nums sm:table-cell">
+                      {r.documentsDeleted}
+                    </Td>
                     <Td className="hidden text-right tabular-nums md:table-cell">
                       {r.documentsSkipped}
                     </Td>

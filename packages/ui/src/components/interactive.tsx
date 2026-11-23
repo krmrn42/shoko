@@ -112,6 +112,7 @@ export function ConfirmDialog({
   description,
   confirmLabel = "Delete",
   pending = false,
+  confirmDisabled = false,
   children,
 }: {
   open: boolean;
@@ -121,6 +122,8 @@ export function ConfirmDialog({
   description: ReactNode;
   confirmLabel?: string;
   pending?: boolean;
+  /** The confirming button waits for something in `children` (a typed name). */
+  confirmDisabled?: boolean;
   /** Options shown under the description, e.g. a checkbox that widens the action. */
   children?: ReactNode;
 }) {
@@ -135,7 +138,7 @@ export function ConfirmDialog({
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="danger" onClick={onConfirm} disabled={pending}>
+          <Button variant="danger" onClick={onConfirm} disabled={pending || confirmDisabled}>
             {pending ? "Working" : confirmLabel}
           </Button>
         </>

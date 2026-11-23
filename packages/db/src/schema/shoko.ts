@@ -318,6 +318,9 @@ export const githubLinkFlows = pgTable(
  * copied to another row, or the refresh token put in the access column, does not decrypt.
  * Web writes them at the callback and never selects them; only the worker decrypts.
  */
+/** `connections.client_id` of a row stored before the client was recorded (migration 0017). */
+export const UNRECORDED_CLIENT = "unrecorded";
+
 export const connections = pgTable(
   "connections",
   {
@@ -336,10 +339,11 @@ export const connections = pgTable(
      * to, written by web with the tokens. The worker presents the grant only as that
      * client: a worker configured with another client fails loudly and changes nothing,
      * because the provider's `invalid_grant` to a foreign client says nothing about the
-     * grant. Null only on rows stored before this column existed; the first refresh that
-     * works records it.
+     * grant. Always set (issue #29, migration 0017): a row from before the column existed
+     * holds `UNRECORDED_CLIENT`, which no client is, and was moved to `needs_reauth`, so
+     * its next authorization records the real one.
      */
-    clientId: text("client_id"),
+    clientId: text("client_id").notNull(),
     accessTokenCiphertext: bytea("access_token_ciphertext"),
     refreshTokenCiphertext: bytea("refresh_token_ciphertext"),
     tokenKeyId: text("token_key_id"),

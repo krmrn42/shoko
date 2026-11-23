@@ -4,6 +4,7 @@ import type { Logger } from "@shoko/config/logger";
 import {
   ConnectorError,
   connectionRemovedMessage,
+  connectionSuspendedMessage,
   OAuthFlowError,
   openToken,
   providerNotConfiguredMessage,
@@ -56,8 +57,9 @@ import type { LibraryAccessResult } from "./github-access";
  * answers `invalid_grant` to a refresh token of another client, however valid that client
  * is. A worker configured with another client presents nothing (no refresh, no token
  * handed to a connector, no revocation), fails as "try again later" and logs
- * `connection-client-mismatch`. A row from before the client was recorded is presented,
- * but a refusal is not believed until a refresh has worked and recorded the client.
+ * `connection-client-mismatch`. Every row has a client (migration 0017): one from before
+ * the column holds `UNRECORDED_CLIENT`, was moved to `needs_reauth`, and gets its client
+ * with the next authorization.
  *
  * An access token the provider ended early (a 401 although Shoko's clock says it is
  * valid) is renewed and checked in `accessRefused`, which answers `"renewed"`: the engine
@@ -67,7 +69,9 @@ import type { LibraryAccessResult } from "./github-access";
  * tokens are revoked at the provider and the ciphertexts deleted. A provider that cannot
  * be reached is retried by the job and the tick, at most `REVOKE_ATTEMPTS` times within
  * `REVOKE_WINDOW_MS` of the removal; after that, or at once when retrying cannot help, the
- * ciphertexts are deleted anyway and a warning is logged.
+ * ciphertexts are deleted anyway and a warning is logged. A worker with another client
+ * than the grant's asks the provider nothing and uses up no attempt: the tokens wait for
+ * the right client, for `REVOKE_FOREIGN_CLIENT_WINDOW_MS` at most.
  */
 
 /** Refresh when the access token has less than this left (issue #30). */
@@ -78,6 +82,14 @@ export const KEEP_ALIVE_MARGIN_MS = 7 * 24 * 60 * 60_000;
 const INTERRUPTED_AFTER_MS = 60_000;
 export const REVOKE_ATTEMPTS = 3;
 export const REVOKE_WINDOW_MS = 60 * 60_000;
+/**
+ * While this worker is known to hold another client than the grant's, a removed
+ * connection's tokens are kept this long for the right client to revoke them: an attempt
+ * with the wrong client is not an attempt. After it they are deleted unrevoked, like any
+ * revocation that cannot be confirmed (a client changed for good must not keep tokens, and
+ * an organization's deletion, waiting for ever).
+ */
+export const REVOKE_FOREIGN_CLIENT_WINDOW_MS = 7 * 24 * 60 * 60_000;
 
 const C = schema.connections;
 const L = schema.libraries;
@@ -136,11 +148,9 @@ export function createConnections(deps: ConnectionsDeps) {
           detail: "connection removed",
         });
       case "suspended":
-        return new ConnectorError(
-          "forbidden",
-          `The ${label} connection this library is read through is suspended at ${label}, so Shoko stopped syncing it. What was indexed stays searchable. Once it is unsuspended, the next sync continues.`,
-          { detail: "connection suspended" },
-        );
+        return new ConnectorError("forbidden", connectionSuspendedMessage(label), {
+          detail: "connection suspended",
+        });
     }
   }
 
@@ -172,7 +182,7 @@ export function createConnections(deps: ConnectionsDeps) {
     connection: Connection,
     provider: ConnectionProvider,
   ): ConnectorError | null => {
-    if (connection.clientId === null || connection.clientId === provider.client.id) return null;
+    if (connection.clientId === provider.client.id) return null;
     logger.error("connection was authorized with another OAuth client than this worker's", {
       alert: "connection-client-mismatch",
       connectionId: connection.id,
@@ -320,18 +330,6 @@ export function createConnections(deps: ConnectionsDeps) {
       } catch (error) {
         if (!(error instanceof OAuthFlowError)) throw error;
         if (error.reason === "invalid_grant") {
-          if (connection.clientId === null) {
-            // Stored before the client was recorded: this may be another client's grant,
-            // and then the refusal says nothing. Believed only once a refresh has worked.
-            logger.error("connection refused, but the client it was issued to was never recorded", {
-              alert: "connection-client-unrecorded",
-              connectionId,
-              organizationId: connection.organizationId,
-              provider: provider.id,
-              configured: provider.client.id,
-            });
-            return unavailable(provider.label, "refresh invalid_grant, client not recorded");
-          }
           return markNeedsReauth(tx, connection, `refresh ${error.detail ?? "invalid_grant"}`);
         }
         // The provider is down, or refuses Shoko's client: the grant may be fine. The
@@ -502,9 +500,14 @@ export function createConnections(deps: ConnectionsDeps) {
       }
       let result: ConnectionRevocation = "nothing_to_do";
       if (connection.accessTokenCiphertext || connection.refreshTokenCiphertext) {
-        const attempts = connection.revokeAttempts + 1;
         const answer = await revokeAtProvider(connection);
         const removedAt = connection.removedAt?.getTime() ?? 0;
+        // A wrong client on this worker: nothing was asked of the provider, so nothing is
+        // counted. The tick asks again until the right client is back, within the window.
+        if (answer === "foreign_client" && removedAt > now() - REVOKE_FOREIGN_CLIENT_WINDOW_MS) {
+          return "retry";
+        }
+        const attempts = connection.revokeAttempts + 1;
         if (
           answer === "retry" &&
           attempts < REVOKE_ATTEMPTS &&
@@ -550,13 +553,15 @@ export function createConnections(deps: ConnectionsDeps) {
   }
 
   /** Both tokens, the refresh token first; the worst answer counts. */
-  async function revokeAtProvider(connection: Connection): Promise<RevokeOutcome> {
+  async function revokeAtProvider(
+    connection: Connection,
+  ): Promise<RevokeOutcome | "foreign_client"> {
     const provider = deps.providers.get(connection.provider);
     // No client on this worker, or (below) a token its key does not open: a failure on
     // Shoko's side, so worth another attempt within the bounds, like an unreachable provider.
     if (!provider) return "retry";
     // Another client's revocation is answered 200 and revokes nothing (RFC 7009).
-    if (foreignClient(connection, provider)) return "retry";
+    if (foreignClient(connection, provider)) return "foreign_client";
     if (!provider.revokeUrl) return "not_supported";
     const answers: RevokeOutcome[] = [];
     for (const kind of ["refresh", "access"] as const) {

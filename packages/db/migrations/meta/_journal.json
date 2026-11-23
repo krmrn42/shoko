@@ -120,6 +120,13 @@
       "when": 1795424051530,
       "tag": "0016_connection_client",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1795426865822,
+      "tag": "0017_connection_client_required",
+      "breakpoints": true
     }
   ]
 }

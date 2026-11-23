@@ -9,12 +9,19 @@ import type { ConnectionIdentity, ConnectionResource } from "./provider";
  * altered: one that is empty, too long or not plain text is refused.
  */
 export const MAX_PROVIDER_LABEL = 100;
+/** What tells two resources of one name apart (a parent, a path): it goes into a name's tag. */
+export const MAX_PROVIDER_HINT = 40;
 export const MAX_PROVIDER_ID = 200;
 export const MAX_PROVIDER_METADATA_BYTES = 4000;
 
 // Control (Cc), format (Cf: zero-width, bidirectional marks and overrides, tag characters),
-// line and paragraph separators (Zl, Zp), surrogates and private use.
-const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}]/gu;
+// line and paragraph separators (Zl, Zp), surrogates and private use; and the characters
+// that are letters or symbols by category but draw nothing (Hangul fillers, the blank
+// braille pattern, Khmer's invisible vowels): a name could be made of them alone.
+const BLANK = ["115F", "1160", "3164", "FFA0", "2800", "17B4", "17B5"]
+  .map((hex) => `\\u${hex}`)
+  .join("");
+const UNPRINTABLE = new RegExp(`[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Cs}\\p{Co}${BLANK}]`, "gu");
 
 /**
  * Scripts whose spelling uses the zero-width joiner or non-joiner between letters: the
@@ -48,27 +55,32 @@ const JOINING_SCRIPTS = [
   .map((script) => `\\p{scx=${script}}`)
   .join("");
 
+// A letter or mark of one of those scripts. Not a digit or punctuation, and not the
+// tatweel (U+0640, a stretching stroke): a joiner beside those changes nothing a reader
+// sees, so it would only make two names that look alike (issue #29, from PR #54's review).
+const JOINED = `[[[\\p{L}\\p{M}]&&[${JOINING_SCRIPTS}]]--[\\u0640]]`;
+
 /**
  * Issue #52: the two format characters ordinary writing needs, and only where it needs
  * them. A zero-width joiner between two emoji (after the first one's variation selector or
- * skin tone) makes one emoji of them; a joiner or non-joiner between two characters of a
- * script above is part of a word. Anywhere else (between Latin letters, beside a space, at
- * an edge) it is an invisible character like any other, and refused.
+ * skin tone) makes one emoji of them; a joiner or non-joiner between two letters of a
+ * script above is part of a word. Anywhere else (between Latin letters, between digits,
+ * beside a space, at an edge) it is an invisible character like any other, and refused.
  */
 const KEPT_JOINER = new RegExp(
   `(?<=[\\p{Extended_Pictographic}\\p{Emoji_Modifier}\\uFE0F])\\u200D(?=\\p{Extended_Pictographic})` +
-    `|(?<=[${JOINING_SCRIPTS}])[\\u200C\\u200D](?=[${JOINING_SCRIPTS}])`,
-  "gu",
+    `|(?<=${JOINED})[\\u200C\\u200D](?=${JOINED})`,
+  "gv",
 );
 
-/** `value` with everything the one-line rule refuses turned into a space, and how many. */
-function cleaned(value: string): { text: string; refused: number } {
+/** `value` with everything the one-line rule refuses turned into a space, and where. */
+function cleaned(value: string): { text: string; refused: number[] } {
   const kept = new Set<number>();
   for (const match of value.matchAll(KEPT_JOINER)) kept.add(match.index);
-  let refused = 0;
+  const refused: number[] = [];
   const text = value.replace(UNPRINTABLE, (character, offset: number) => {
     if (kept.has(offset)) return character;
-    refused++;
+    refused.push(offset);
     return " ";
   });
   return { text, refused };
@@ -81,7 +93,68 @@ function cleaned(value: string): { text: string; refused: number } {
  * spell with them are kept (`KEPT_JOINER`).
  */
 export function isOneLine(value: string): boolean {
-  return cleaned(value).refused === 0;
+  return cleaned(value).refused.length === 0;
+}
+
+const REFUSED_NAMES: Record<number, string> = {
+  0x09: "a tab",
+  0x0a: "a line break",
+  0x0d: "a line break",
+  0xad: "a soft hyphen",
+  0x200b: "a zero-width space",
+  0x200c: "a zero-width non-joiner",
+  0x200d: "a zero-width joiner",
+  0x200e: "a left-to-right mark",
+  0x200f: "a right-to-left mark",
+  0x2028: "a line separator",
+  0x2029: "a paragraph separator",
+  0x2060: "a word joiner",
+  0x2800: "a blank braille pattern",
+  0x3164: "a Hangul filler",
+  0xfeff: "a byte order mark",
+};
+
+/**
+ * The first character of `value` the one-line rule refuses, for a message a person can act
+ * on (issue #29): what it is, its code point, and the visible text just before it. Null
+ * when the rule accepts `value`.
+ */
+export function refusedCharacter(
+  value: string,
+): { what: string; codePoint: string; after: string } | null {
+  const [index] = cleaned(value).refused;
+  if (index === undefined) return null;
+  const code = value.codePointAt(index)!;
+  const direction = (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
+  const what =
+    REFUSED_NAMES[code] ??
+    (direction
+      ? "a text-direction control"
+      : code >= 0xe0000 && code <= 0xe007f
+        ? "an invisible tag character"
+        : code < 0x20 || (code >= 0x7f && code < 0xa0)
+          ? "a control character"
+          : "an invisible character");
+  return {
+    what,
+    codePoint: `U+${code.toString(16).toUpperCase().padStart(4, "0")}`,
+    after: cleaned(value.slice(0, index)).text.trim().slice(-20),
+  };
+}
+
+/**
+ * What two names must differ in to count as different names (issue #29): compared without
+ * case, without compatibility variants (full-width letters, ligatures), and without the
+ * characters a reader cannot see (joiners, variation selectors, fillers). Two names with
+ * the same key look the same to a person and to an agent, whatever their bytes.
+ */
+export function nameKey(name: string): string {
+  return name
+    .normalize("NFKC")
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
 }
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -157,7 +230,12 @@ export function boundedResources(resources: ConnectionResource[]): ConnectionRes
     const id = providerId(resource.id);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    out.push({ id, name: providerLabel(resource.name) || providerLabel(id) });
+    const hint = providerLabel(resource.hint, MAX_PROVIDER_HINT);
+    out.push({
+      id,
+      name: providerLabel(resource.name) || providerLabel(id),
+      ...(hint ? { hint } : {}),
+    });
   }
   return out;
 }
