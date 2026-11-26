@@ -6,6 +6,8 @@
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { getPathMatch } from "next/dist/shared/lib/router/utils/path-match";
+import { prepareDestination } from "next/dist/shared/lib/router/utils/prepare-destination";
 import nextConfig from "../next.config";
 import {
   ACCESS_GROUP,
@@ -132,12 +134,55 @@ describe("settings sub-navigation", () => {
 });
 
 describe("the old Billing address", () => {
-  it("redirects /app/billing and everything under it to Settings, temporarily", async () => {
-    const redirects = await nextConfig.redirects!();
-    expect(redirects).toContainEqual({
-      source: "/app/billing/:path*",
-      destination: "/app/settings/billing/:path*",
-      permanent: false,
-    });
+  /** Where Next sends a request, using its own matcher for the configured rules. */
+  async function follow(url: string): Promise<string | null> {
+    const { pathname, searchParams } = new URL(url, "http://web.test");
+    const query = Object.fromEntries(searchParams);
+    for (const rule of await nextConfig.redirects!()) {
+      const params = getPathMatch(rule.source, { removeUnnamedParams: true, strict: true })(
+        pathname,
+      );
+      if (!params) continue;
+      expect(rule.permanent).toBe(false);
+      // As Next's router does: the request's query is carried into the destination.
+      const { parsedDestination } = prepareDestination({
+        appendParamsToQuery: false,
+        destination: rule.destination,
+        params,
+        query,
+      });
+      const search = new URLSearchParams(
+        parsedDestination.query as Record<string, string>,
+      ).toString();
+      return `${parsedDestination.pathname}${search ? `?${search}` : ""}`;
+    }
+    return null;
+  }
+
+  it.each([
+    ["/app/billing", "/app/settings/billing"],
+    ["/app/billing?checkout=cancelled", "/app/settings/billing?checkout=cancelled"],
+    [
+      "/app/billing?checkout=success&session_id=cs_test_a1B2",
+      "/app/settings/billing?checkout=success&session_id=cs_test_a1B2",
+    ],
+    ["/app/billing/invoices/2026", "/app/settings/billing/invoices/2026"],
+  ])("sends %s to %s", async (from, to) => {
+    expect(await follow(from)).toBe(to);
+  });
+
+  it.each([
+    "/app/billingx",
+    "/app/settings/billing",
+    "/app/settings/billing?checkout=cancelled",
+    "/app/settings",
+    "/app",
+    "/docs/billing",
+  ])("leaves %s alone", async (url) => {
+    expect(await follow(url)).toBeNull();
+  });
+
+  it("lands on a dashboard page", async () => {
+    expect(dashboardRoutes()).toContain(await follow("/app/billing"));
   });
 });

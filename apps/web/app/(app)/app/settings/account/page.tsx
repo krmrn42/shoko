@@ -21,7 +21,11 @@ export default async function AccountSettingsPage() {
 
   return (
     <div className="space-y-14">
-      <Section id="profile" title="Profile">
+      <Section
+        id="profile"
+        title="Profile"
+        actions={<SignOutButton variant="secondary" size="sm" />}
+      >
         <div className="max-w-xl space-y-8">
           <InlineTextForm
             action={updateProfileAction}
@@ -35,10 +39,6 @@ export default async function AccountSettingsPage() {
           </p>
           <PasswordForm action={changePasswordAction} />
         </div>
-      </Section>
-
-      <Section id="sign-out" title="Sign out" description="Signs you out of this browser.">
-        <SignOutButton variant="secondary" />
       </Section>
 
       <Section
