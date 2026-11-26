@@ -10,7 +10,10 @@ import { schema } from "@shoko/db";
 import {
   claimUnverifiedAccountForGoogle,
   findAccountByEmail,
+  GoogleIdentityBusyError,
+  isTransactionConflict,
   settleGoogleIdentity,
+  type GoogleSettlement,
 } from "./accounts";
 import type { EmailMessage } from "./email";
 import { addressKey } from "./address";
@@ -24,6 +27,7 @@ import {
   type CounterLedger,
 } from "./limits";
 import { parseSignupSource } from "./signup-source";
+import { cleanProviderImage, cleanProviderName } from "./text";
 
 /**
  * Sign in and sign up with Google (issue #62, D26), through Better Auth's Google provider.
@@ -110,8 +114,11 @@ export interface GoogleSignInOptions {
   logger: Logger;
   /** Shoko's public web URL (links in the notice below). */
   webUrl?: string;
-  /** Sends the "your Google account for Shoko changed" notice; never throws. */
-  notify?: (message: EmailMessage) => Promise<void>;
+  /** Sends a notice about the account's Google identity; never throws. */
+  notify?: (
+    kind: "google-identity-replaced" | "google-identity-moved",
+    message: EmailMessage,
+  ) => Promise<void>;
 }
 
 /**
@@ -271,9 +278,13 @@ async function holdAddressForCreation(
   address: string,
   refusal: Refusal,
 ): Promise<Refusal | undefined> {
-  const busy = await holdAddress(options, address, refusal);
-  if (busy) return busy;
-  return (await findAccountByEmail(options.db, address)) ? refusal : undefined;
+  const lost =
+    (await holdAddress(options, address, refusal)) ??
+    ((await findAccountByEmail(options.db, address)) ? refusal : undefined);
+  // The caller gives back what this request had already taken (F7): nothing is created.
+  const state = currentRequestState();
+  if (lost && state) state.addressHoldLost = true;
+  return lost;
 }
 
 /** Give the address back once the request that held it (rule 6) has answered. */
@@ -289,6 +300,12 @@ export async function releaseAddressInFlight(db: Database): Promise<void> {
 export async function googleSignupSource(): Promise<string | null> {
   const state = (await getOAuthState()) as { serverContext?: Record<string, unknown> } | null;
   return parseSignupSource(state?.serverContext?.signupSource);
+}
+
+/** The name of a Google profile as Shoko stores it; the address's local part when it has none. */
+function googleName(profile: GoogleProfile): string {
+  const local = typeof profile.email === "string" ? profile.email.split("@")[0] : "";
+  return cleanProviderName(profile.name) ?? cleanProviderName(local) ?? "";
 }
 
 /**
@@ -320,12 +337,36 @@ export async function claimForGoogle(
   if (!existing || typeof profile.sub !== "string" || !profile.sub) return;
   if (existing.emailVerified) {
     // Rule 5: this identity belongs with the account of the address it holds now.
-    const settled = await settleGoogleIdentity(options.db, { email, googleAccountId: profile.sub });
+    let settled: GoogleSettlement;
+    try {
+      settled = await settleGoogleIdentity(options.db, {
+        email,
+        googleAccountId: profile.sub,
+        newAccountId: randomUUID(),
+      });
+    } catch (error) {
+      // Two requests settling the same identities at once: one of them yields (F5).
+      if (!(error instanceof GoogleIdentityBusyError) && !isTransactionConflict(error)) throw error;
+      return refuse({ error: GOOGLE_SIGN_IN_ERRORS.inProgress, errorDescription: "" });
+    }
     if (settled.moved || settled.replaced) {
-      options.logger.info("google sign-in settled which account its identity belongs to", settled);
+      options.logger.info("google sign-in settled which account its identity belongs to", {
+        moved: settled.moved,
+        replaced: settled.replaced,
+      });
     }
     if (settled.replaced) {
-      await options.notify?.(googleIdentityReplacedEmail(email, options.webUrl ?? ""));
+      await options.notify?.(
+        "google-identity-replaced",
+        googleIdentityReplacedEmail(email, options.webUrl ?? ""),
+      );
+    }
+    if (settled.movedFrom) {
+      if (state) state.googleMoved = true;
+      await options.notify?.(
+        "google-identity-moved",
+        googleIdentityMovedEmail(settled.movedFrom, options.webUrl ?? ""),
+      );
     }
     return;
   }
@@ -337,8 +378,8 @@ export async function claimForGoogle(
     outcome = await claimUnverifiedAccountForGoogle(options.db, {
       email,
       googleAccountId: profile.sub,
-      name: (typeof profile.name === "string" && profile.name.trim()) || email.split("@")[0]!,
-      image: typeof profile.picture === "string" ? profile.picture : null,
+      name: googleName(profile),
+      image: cleanProviderImage(profile.picture),
       signupSource: await googleSignupSource(),
       newAccountId: randomUUID(),
     });
@@ -365,8 +406,22 @@ export function googleIdentityReplacedEmail(to: string, webUrl: string): EmailMe
     text: [
       "A Google account with this email address just signed in to your Shoko account. It is a different Google account from the one used before, so it took its place. What changed:",
       '- The earlier Google account can no longer open your Shoko account.\n- Every other browser was signed out.\n- The account\'s password, if it had one, was removed, and password links sent earlier no longer work. To sign in with a password again, open Settings and choose "Email me a link to set a password".',
-      `What did not change: API keys and connected AI applications that were set up earlier still work. Review them, and remove any you do not recognise, at ${webUrl}/app/agents (agents and their API keys) and ${webUrl}/app/connect (connected applications).`,
+      `What did not change: API keys and connected AI clients that were set up earlier still work. Review them, and remove any you do not recognise, at ${webUrl}/app/agents (agents and their API keys) and ${webUrl}/app/connect (connected clients).`,
       `If this was you (for example, your organization moved to a new Google Workspace), that is all. If it was not you, write to ${SUPPORT_ADDRESS}.`,
+    ].join("\n\n"),
+  };
+}
+
+/** What an account's address is told when the Google account that opened it moved elsewhere. */
+export function googleIdentityMovedEmail(to: string, webUrl: string): EmailMessage {
+  return {
+    to,
+    subject: "Continue with Google no longer opens your Shoko account for this address",
+    text: [
+      "The Google account that was used to sign in to the Shoko account for this email address now has a different email address. A Shoko account belongs to its address, so that Google account now opens the Shoko account of its new address, and no longer this one.",
+      "Nothing else about this account changed: its organizations, libraries, API keys and connected clients are as they were.",
+      `To sign in to this account, use this email address and its password. If it has no password (you only ever used Google), choose one at ${webUrl}/forgot-password: we send a link to this address.`,
+      `If you did not expect this, write to ${SUPPORT_ADDRESS}.`,
     ].join("\n\n"),
   };
 }
@@ -412,9 +467,14 @@ export function googleProviderConfig(config: Config, options: GoogleSignInOption
       // The redirect is the only way in: no Google ID token posted by a client.
       disableIdTokenSignIn: true,
       // Runs on every callback, before Better Auth looks the address up. Maps nothing.
+      // It also makes the name and picture Google asserts storable (text.ts): Better Auth
+      // would write them as they come.
       mapProfileToUser: async (profile: GoogleProfile) => {
         await claimForGoogle(options, profile);
-        return {};
+        return {
+          name: googleName(profile),
+          image: cleanProviderImage(profile.picture) ?? undefined,
+        };
       },
     },
   };

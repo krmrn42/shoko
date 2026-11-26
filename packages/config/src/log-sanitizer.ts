@@ -12,6 +12,17 @@ const URL_WITH_PATH = /\b(https?:\/\/[^\s/"'<>]+)(\/[^\s"'<>]*)?/g;
 /** Drizzle: `Failed query: <sql>\nparams: <values>`. */
 const QUERY_PARAMS = /(\bparams:)[\s\S]*$/i;
 /**
+ * The same block, for logs that are otherwise left as they are (redaction off): only after
+ * Drizzle's "Failed query:", so an ordinary message that happens to say "params:" keeps
+ * its text. And Postgres's own account of the offending values, which arrives as the
+ * `detail` of its error: `Key (email)=(a@b.c) already exists.`, `Failing row contains (…)`.
+ */
+const FAILED_QUERY_PARAMS = /(\bFailed query:[\s\S]*?\bparams:)[\s\S]*$/;
+const PG_KEY_DETAIL =
+  /(\bKey \([^)\n]*\)=)\([^\n]*\)( already exists| is not present in table| is still referenced)/g;
+const PG_ROW_DETAIL = /(\bFailing row contains )\([^\n]*\)/g;
+
+/**
  * D25, issue #30: credentials of the sources Shoko connects to. Three nets, because an
  * error message is not written for logs: an `Authorization` value; an OAuth parameter by
  * name (form or query `name=value` for all of them, JSON `"name":"value"` for the ones
@@ -39,7 +50,10 @@ const MAX_DEPTH = 3;
  * every message and error, whatever its `redact` setting.
  */
 export function stripQueryParams(text: string): string {
-  return text.replace(QUERY_PARAMS, "$1 [redacted]");
+  return text
+    .replace(FAILED_QUERY_PARAMS, "$1 [redacted]")
+    .replace(PG_KEY_DETAIL, "$1([redacted])$2")
+    .replace(PG_ROW_DETAIL, "$1([redacted])");
 }
 
 /**

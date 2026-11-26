@@ -40,6 +40,7 @@ import {
 } from "./accounts";
 import { requireAddressKey } from "./address";
 import { sitePath } from "./site-path";
+import { hasNul, isAcceptableImage, isAcceptableName } from "./text";
 import {
   SIGN_UP_PROOF_MAX_AGE_S,
   newSignUpSecret,
@@ -331,6 +332,11 @@ export function createAuth(options: CreateAuthOptions = {}) {
     // is refused here, and anything Shoko cannot key (over 254 characters, non-ASCII) too.
     const parsed = signUpBody.safeParse(ctx.body);
     if (!parsed.success) throw invalidBody();
+    // F3: a name or picture Shoko would not store is refused here, before any counter,
+    // hold or lookup, so the answer cannot depend on the address.
+    if (!isAcceptableName(parsed.data.name) || !isAcceptableImage(parsed.data.image)) {
+      throw invalidBody();
+    }
     const email = requireAddressKey(parsed.data.email);
     if (parsed.data.password.length < MIN_PASSWORD_LENGTH) {
       throw APIError.from("BAD_REQUEST", BASE_ERROR_CODES.PASSWORD_TOO_SHORT);
@@ -525,13 +531,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
     db,
     logger: authLogger,
     webUrl,
-    // A notice, not a step of signing in: a failed send is logged and the sign-in goes on.
-    notify: async (message: EmailMessage) => {
-      try {
-        await send(message);
-      } catch {
-        authLogger.error("email not sent", { kind: "google-identity-replaced" });
-      }
+    // A notice, not a step of signing in: sent through the delivery that retries account
+    // emails; if it still fails, that is logged (by `deliver`) and the sign-in goes on.
+    notify: async (
+      kind: "google-identity-replaced" | "google-identity-moved",
+      message: EmailMessage,
+    ) => {
+      await deliver(kind, message).catch(() => undefined);
     },
   };
 
@@ -548,7 +554,12 @@ export function createAuth(options: CreateAuthOptions = {}) {
       level: config.logLevel,
       log: (level, message, ...args) => {
         const error = args.find((a): a is Error => a instanceof Error);
-        authLogger[betterAuthLogLevel(level, message, error)](message, error ? { error } : {});
+        // K1: without a Google client, anyone's POST to /sign-in/social is "provider not
+        // found": a refusal. With one configured the same line is a fault, and stays one.
+        const refusedProvider = !config.google && message.startsWith("Provider not found");
+        authLogger[
+          refusedProvider && level === "error" ? "warn" : betterAuthLogLevel(level, message, error)
+        ](message, error ? { error } : {});
       },
     },
     database: drizzleAdapter(db, { provider: "pg", schema: authSchema, usePlural: true }),
@@ -878,6 +889,9 @@ export function createAuth(options: CreateAuthOptions = {}) {
             source[field] = path;
           }
         }
+        // F3: Postgres cannot store a NUL, and nothing here has a use for one. Refused on
+        // every endpoint before anything is counted or looked up.
+        if (hasNul(ctx.body) || hasNul(ctx.query)) throw invalidBody();
         // Gap C: while email is down, every email-sending request answers the same retry
         // message before anything is looked up or created (see email-delivery.ts).
         if (EMAIL_PATHS.has(ctx.path) && (await inEmailOutage(db))) throw emailNotSent();
@@ -938,6 +952,16 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // First touch, as for an email sign-up: checked here, carried in the signed state.
           const signupSource = parseSignupSource(body.signupSource);
           if (signupSource) await addOAuthServerContext({ signupSource });
+        }
+        // F3: the same for the profile a signed-in person edits through Better Auth.
+        if (ctx.path === "/update-user") {
+          const body = (ctx.body ?? {}) as { name?: unknown; image?: unknown };
+          if (
+            (body.name !== undefined && !isAcceptableName(body.name)) ||
+            !isAcceptableImage(body.image)
+          ) {
+            throw invalidBody();
+          }
         }
         // The provider's callback: the client address counts sign-ups (google.ts).
         if (ctx.path === "/callback/:id") {
@@ -1013,7 +1037,12 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // Only the account this sign-up created or re-claimed gets it bound (sign-up-proof.ts;
         // a re-claim bound it under the address lock already, R4).
         // The address this sign-up held while it created its account (google.ts, rule 6).
-        if (ctx.path === "/sign-up/email") await releaseAddressInFlight(db);
+        // One that lost it to another creator made nothing and sent nothing: every slot and
+        // budget it took goes back (F7).
+        if (ctx.path === "/sign-up/email") {
+          await releaseAddressInFlight(db);
+          if (requestState?.addressHoldLost && ownLedger?.length) await refundAll(db, ownLedger);
+        }
         if (ctx.path === "/sign-up/email" && !(ctx.context.returned instanceof Error)) {
           const state = requestState;
           const secret = state?.signUpSecret ?? newSignUpSecret();
@@ -1099,6 +1128,11 @@ export function createAuth(options: CreateAuthOptions = {}) {
           const location = headers instanceof Headers ? headers.get("location") : null;
           const instead = refusalRedirect(location, webUrl);
           if (instead) throw ctx.redirect(instead);
+          // F4: the Google account moved here from another Shoko account. A person landing
+          // on the dashboard's front page lands on Settings instead, which says so.
+          if (requestState?.googleMoved && location === "/app") {
+            throw ctx.redirect(`${webUrl}/app/settings?google=moved`);
+          }
         }
         // A verification link that signed nobody in (used, expired, malformed, or its address
         // was verified another way, by Google say) used to land on the page it named, which

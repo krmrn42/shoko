@@ -80,7 +80,12 @@ export const EMAIL_API_METHODS = [
   "resetPassword",
 ] as const;
 
-export type EmailKind = "verification" | "existing-account" | "password-reset";
+export type EmailKind =
+  | "verification"
+  | "existing-account"
+  | "password-reset"
+  | "google-identity-replaced"
+  | "google-identity-moved";
 
 /**
  * What became of an invitation's email: sent; over a limit in limits.ts (recipient, sender,
@@ -129,6 +134,10 @@ interface RequestState {
   clientIp?: string | null;
   /** Why Shoko refuses this Google identity, known before Better Auth answers (google.ts). */
   googleRefusal?: string;
+  /** This request lost the address to another creator (google.ts, rule 6): refund it. */
+  addressHoldLost?: boolean;
+  /** This Google sign-in moved its identity from another account (google.ts, rule 5). */
+  googleMoved?: boolean;
   /** The address this Google callback holds while it creates or links (google.ts, rule 6). */
   addressInFlight?: { key: string; windowMs: number; resetAt: Date };
   /** For a reset: whether a password hash is the one this reset sets (R4). */

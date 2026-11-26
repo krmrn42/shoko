@@ -94,18 +94,28 @@ export function googleSignInError(
 
 /**
  * What the sign-in page says for a `notice` code (not an error: nothing was refused).
- * `verification_link`: a verification link that signed nobody in. One text whatever the
- * reason (used, expired, malformed, or the address was verified another way), so the page
- * says nothing about whether an account exists.
+ * `verification_link`: a verification link that signed nobody in. One text, true whatever
+ * the reason (used, expired, altered, or the address was verified another way), so the
+ * page says nothing about whether an account exists or what state it is in.
  */
 export function signInNotice(code: string | null | undefined): GoogleSignInError | null {
   if (code !== "verification_link") return null;
   return {
-    title: "That verification link can no longer be used.",
+    title: "That verification link did not sign you in.",
     detail:
-      "It was already used, has expired, or the address was verified another way. Sign in below; if the address still needs verifying, sign-in offers to send a new link.",
+      "A link works once, for 24 hours, and only exactly as we sent it. Sign in below; if the address still needs verifying, sign-in offers to send a new link.",
   };
 }
+
+/**
+ * What Settings says after a Google sign-in that moved the Google account here from another
+ * Shoko account (the address of the Google account changed; @shoko/auth, google.ts).
+ */
+export const GOOGLE_MOVED_NOTICE: GoogleSignInError = {
+  title: "Continue with Google now opens this account.",
+  detail:
+    "Your Google account's email address changed, and a Shoko account belongs to its address. Your other Shoko account, the one for the earlier address, is unchanged but no longer opens with Google: sign in to it with that email address and its password. If it has no password, use Forgot password on the sign-in page; we emailed that address how.",
+};
 
 /** Query parameters added on the way back to the page; dropped when its query is carried on. */
 export const GOOGLE_ERROR_PARAMS: readonly string[] = ["error", "error_description", "notice"];

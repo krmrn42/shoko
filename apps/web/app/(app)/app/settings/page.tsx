@@ -1,6 +1,7 @@
 import { Badge, List, ListItem, Notice, PageHeader, Section } from "@shoko/ui";
 import { signInMethods } from "@/lib/dashboard/account";
 import { getDashboardContext } from "@/lib/dashboard/server";
+import { GOOGLE_MOVED_NOTICE } from "@/lib/google-sign-in";
 import {
   accountDeletionPlan,
   listMyOrganizations,
@@ -28,7 +29,13 @@ function plural(n: number, one: string, many: string) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-export default async function SettingsPage() {
+export default async function SettingsPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  // Set by the sign-in callback when the Google account moved here from another account.
+  const googleMoved = (await searchParams).google === "moved";
   const ctx = await getDashboardContext("/app/settings");
   const me = await requireMember(ctx);
   const [orgs, summary, deletion, methods, [user]] = await Promise.all([
@@ -106,6 +113,9 @@ export default async function SettingsPage() {
 
         <Section id="profile" title="Profile">
           <div className="max-w-xl space-y-8">
+            {googleMoved && methods.google ? (
+              <Notice title={GOOGLE_MOVED_NOTICE.title}>{GOOGLE_MOVED_NOTICE.detail}</Notice>
+            ) : null}
             <InlineTextForm
               action={updateProfileAction}
               name="name"

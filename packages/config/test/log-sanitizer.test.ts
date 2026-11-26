@@ -135,6 +135,48 @@ describe("the bound parameters of a failed query, with redaction off", () => {
     logger.error("boom", { error: new Error("could not reach alice@corp.example") });
     expect(text()).toContain("could not reach alice@corp.example");
   });
+
+  // Fourth review, F6.
+  it("are stripped wherever the error sits: nested objects, arrays, and Postgres's own detail", () => {
+    const { logger, text } = capture(false);
+    const detail = "Key (email)=(race1@gmail.com) already exists.";
+    logger.error("nested", { ctx: { error: failed(), deeper: { list: [failed(), "kept text"] } } });
+    logger.error("listed", { errors: [failed(), new Error("plain")] });
+    logger.error("postgres", {
+      detail,
+      pg: { detail, more: "Failing row contains (u1, Race One, race1@gmail.com, f)." },
+      fk: 'Key (user_id)=(Race One) is not present in table "users".',
+    });
+    for (const secret of ["Race One", "Second Line", "race1@gmail.com"]) {
+      expect(text()).not.toContain(secret);
+    }
+    expect(text()).toContain("Key (email)=([redacted]) already exists.");
+    expect(text()).toContain("Failing row contains ([redacted])");
+    expect(text()).toContain("kept text");
+    expect(text()).toContain("plain");
+    // Too deep to walk is not printed raw.
+    let deep: Record<string, unknown> = { error: failed() };
+    for (let i = 0; i < 10; i++) deep = { deep };
+    logger.error("deep", deep);
+    expect(text()).not.toContain("race1@gmail.com");
+  });
+
+  it("a message that merely says 'params:' keeps the rest of its line, and other values keep their type", () => {
+    const { logger, text } = capture(false);
+    const when = new Date("2026-11-26T00:00:00.000Z");
+    logger.info("request params: page=2, size=50; next step follows", {
+      note: "params: a=1, b=2 and then more words",
+      when,
+      count: 3,
+      ok: true,
+      nothing: null,
+    });
+    const line = JSON.parse(text()) as Record<string, unknown>;
+    expect(line.message).toBe("request params: page=2, size=50; next step follows");
+    expect(line.note).toBe("params: a=1, b=2 and then more words");
+    expect(line.when).toBe(when.toISOString());
+    expect(line).toMatchObject({ count: 3, ok: true, nothing: null });
+  });
 });
 
 describe("source credentials (D25, issue #30)", () => {

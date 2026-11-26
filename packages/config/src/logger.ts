@@ -44,6 +44,24 @@ function fullError(error: Error, depth = 0): Record<string, unknown> {
   };
 }
 
+/**
+ * A field outside production: as it is, except that errors and strings at any depth (to a
+ * bound) lose the bound parameters of a failed query and Postgres's echo of the values.
+ */
+function unredacted(value: unknown, depth = 0): unknown {
+  if (value instanceof Error) return fullError(value);
+  if (typeof value === "string") return stripQueryParams(value);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= 6) return "[nested too deep to log]";
+  if (Array.isArray(value)) return value.map((item) => unredacted(item, depth + 1));
+  // Dates, buffers and the like are logged as they always were.
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, unredacted(item, depth + 1)]),
+  );
+}
+
 export function createLogger(
   service: string,
   level: LogLevel = "info",
@@ -65,8 +83,7 @@ export function createLogger(
     for (const [key, value] of Object.entries(entry)) {
       if (key === "severity" || key === "time" || key === "service" || key === "message") continue;
       if (redact) entry[key] = sanitizeField(key, value);
-      else if (value instanceof Error) entry[key] = fullError(value);
-      else if (typeof value === "string") entry[key] = stripQueryParams(value);
+      else entry[key] = unredacted(value);
     }
     write(JSON.stringify(entry));
   };
