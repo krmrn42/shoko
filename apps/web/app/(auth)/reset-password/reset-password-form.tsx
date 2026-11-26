@@ -143,8 +143,8 @@ export function ResetPasswordForm({
       <div className="space-y-5">
         <Notice tone="success" title="Password set.">
           <p>
-            You can now sign in with your email address and this password, or with Google as before.
-            You are signed out everywhere, so sign in again.
+            You can now sign in with your email address and this password. You are signed out
+            everywhere, so sign in again.
           </p>
         </Notice>
         <Link href="/sign-in" className={cn(buttonClass("primary"), "w-full")}>

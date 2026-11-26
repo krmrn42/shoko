@@ -46,6 +46,18 @@ export async function hasPassword(db: Pick<Database, "select">, userId: string):
   return rows.some((r) => Boolean(r.password));
 }
 
+/** The providers of the account's rows: `credential` (a password), `google`. */
+export async function signInProviders(
+  db: Pick<Database, "select">,
+  userId: string,
+): Promise<string[]> {
+  const rows = await db
+    .select({ providerId: schema.accounts.providerId })
+    .from(schema.accounts)
+    .where(eq(schema.accounts.userId, userId));
+  return rows.map((r) => r.providerId);
+}
+
 /** The account registered for `email`, if any (emails are stored lower-cased). */
 export async function findAccountByEmail(
   db: Database,
@@ -319,20 +331,30 @@ export async function claimUnverifiedAccountForGoogle(
 }
 
 /**
- * One Google identity per account (second review of issue #62, N3). A Google account that
- * is authoritative for a verified Shoko account's address, but is not the Google account
- * linked to it, takes the old one's place: Google says this identity holds the address now,
- * and the one linked before no longer does (an address belongs to one Google account at a
- * time). In one transaction under the address lock the linked row is pointed at the new
- * identity and every session of the account is ended; the caller signs the new one in and
- * tells the address. Nothing happens when the account has no Google identity yet (Better
- * Auth links the first one), has this one already, or this identity belongs to another
- * account.
+ * One Google identity per account, and one account per Google identity (reviews of issue
+ * #62: N3, then R2 and R3). Called for a Google identity that is verified and authoritative
+ * for `email`, when a verified Shoko account exists at that address. In one transaction
+ * under the address lock:
+ *
+ * - `moved`: the identity is still linked to ANOTHER account (its address changed at Google
+ *   since). That stale link is removed; the other account is otherwise untouched and stays
+ *   reachable by its password or Forgot password. The identity now belongs with the account
+ *   of the address it holds today (Better Auth links it, or the next point repoints).
+ * - `replaced`: this account is linked to a DIFFERENT Google identity. Google says the
+ *   address is this identity's now (an address belongs to one Google account at a time), so
+ *   the link is pointed at it and everything the earlier holder could still sign in with
+ *   goes: every session, the account's password, and password links already sent. The caller
+ *   signs the new holder in and tells the address. API keys and connected applications are
+ *   NOT revoked: they belong to the organization's work, and the email says where to
+ *   review them.
+ *
+ * Nothing happens when the account has no Google identity yet (Better Auth links the first
+ * one) or already has this one.
  */
-export async function replaceGoogleIdentity(
+export async function settleGoogleIdentity(
   db: Database,
   input: { email: string; googleAccountId: string },
-): Promise<boolean> {
+): Promise<{ moved: boolean; replaced: boolean }> {
   const email = input.email.toLowerCase();
   return db.transaction(async (tx) => {
     await lockAddress(tx, email);
@@ -340,30 +362,35 @@ export async function replaceGoogleIdentity(
       sql`SELECT id FROM ${schema.users} WHERE email = ${email} AND email_verified = true FOR UPDATE`,
     );
     const userId = rows[0]?.id;
-    if (!userId) return false;
+    if (!userId) return { moved: false, replaced: false };
+    const identity = and(
+      eq(schema.accounts.providerId, "google"),
+      eq(schema.accounts.accountId, input.googleAccountId),
+    );
+    const [held] = await tx
+      .select({ id: schema.accounts.id, userId: schema.accounts.userId })
+      .from(schema.accounts)
+      .where(identity)
+      .limit(1);
+    if (held?.userId === userId) return { moved: false, replaced: false };
+    const moved = Boolean(held);
+    if (held) await tx.delete(schema.accounts).where(eq(schema.accounts.id, held.id));
     const [linked] = await tx
-      .select({ id: schema.accounts.id, accountId: schema.accounts.accountId })
+      .select({ id: schema.accounts.id })
       .from(schema.accounts)
       .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.providerId, "google")))
       .limit(1);
-    if (!linked || linked.accountId === input.googleAccountId) return false;
-    const elsewhere = await tx
-      .select({ id: schema.accounts.id })
-      .from(schema.accounts)
-      .where(
-        and(
-          eq(schema.accounts.providerId, "google"),
-          eq(schema.accounts.accountId, input.googleAccountId),
-        ),
-      )
-      .limit(1);
-    if (elsewhere.length > 0) return false;
+    if (!linked) return { moved, replaced: false };
     await tx
       .update(schema.accounts)
       .set({ accountId: input.googleAccountId, updatedAt: new Date() })
       .where(eq(schema.accounts.id, linked.id));
     await tx.delete(schema.sessions).where(eq(schema.sessions.userId, userId));
-    return true;
+    await tx
+      .delete(schema.accounts)
+      .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.providerId, "credential")));
+    await forgetResetTokens(tx, userId);
+    return { moved, replaced: true };
   });
 }
 

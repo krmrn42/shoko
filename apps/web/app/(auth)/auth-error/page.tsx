@@ -5,7 +5,19 @@ import { getSession } from "@/lib/auth";
 import { authErrorFor } from "@/lib/auth-error";
 import { first } from "@/lib/oauth";
 
-export const metadata = { title: "That did not work", robots: { index: false } };
+type Params = Promise<Record<string, string | string[] | undefined>>;
+
+const headingFor = (kind: string) =>
+  kind === "application" ? "Could not connect the application" : "That did not work";
+
+/** The tab says what the page says. */
+export async function generateMetadata({ searchParams }: { searchParams: Params }) {
+  const params = await searchParams;
+  return {
+    title: headingFor(authErrorFor(first(params.error), first(params.from)).kind),
+    robots: { index: false },
+  };
+}
 
 /**
  * Where Better Auth sends a browser with an error it has no better place for (see
@@ -13,20 +25,13 @@ export const metadata = { title: "That did not work", robots: { index: false } }
  * page. An error of the authorization server is about an application that asked to connect:
  * it is shown here, to a signed-in person too, and never passed over in silence.
  */
-export default async function AuthErrorPage({
-  searchParams,
-}: {
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
-}) {
-  const error = authErrorFor(first((await searchParams).error));
+export default async function AuthErrorPage({ searchParams }: { searchParams: Params }) {
+  const params = await searchParams;
+  const error = authErrorFor(first(params.error), first(params.from));
   if (error.kind === "sign-in") redirect(`/sign-in?error=${encodeURIComponent(error.code)}`);
   const session = await getSession();
   return (
-    <AuthFrame
-      title={
-        error.kind === "application" ? "Could not connect the application" : "That did not work"
-      }
-    >
+    <AuthFrame title={headingFor(error.kind)}>
       <Notice tone="error" title={error.title}>
         {error.detail}
       </Notice>

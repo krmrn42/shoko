@@ -41,7 +41,7 @@ const MESSAGES: Record<string, GoogleSignInError> = {
   google_address_changed: {
     title: "This Google account no longer matches your Shoko account.",
     detail:
-      "The email address of this Google account is not the address of the Shoko account it used to open. Sign in with your Shoko email address and password; Forgot password sets one if you have none.",
+      "The email address of this Google account is not the address of the Shoko account it used to open. Sign in to that account with its email address and password; Forgot password sets one if you have none. Or create a Shoko account with the Google account's present address: once that address is verified, Continue with Google opens the new account.",
   },
   google_sign_in_in_progress: {
     title: "Sign-in with Google was started twice.",

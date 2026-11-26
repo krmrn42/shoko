@@ -168,6 +168,61 @@ const slotOf = (ip: string) => ({
   amount: 0,
 });
 
+/**
+ * Run `run` with inserts into `hold` waiting until `release()`, and `reached` resolving when
+ * a row has been committed to `signal` (Postgres NOTIFY, delivered at commit): a
+ * deterministic interleaving of Better Auth's separate writes, with no sleeping or polling.
+ * For `accounts` only password credentials count; for `counters` only held addresses.
+ */
+async function paused(
+  tables: {
+    hold: "users" | "accounts" | "organizations";
+    signal: "users" | "accounts" | "counters";
+  },
+  run: (control: { reached: Promise<void>; release: () => Promise<void> }) => Promise<void>,
+) {
+  const only = (table: string) =>
+    table === "accounts"
+      ? "NEW.provider_id = 'credential'"
+      : table === "counters"
+        ? "NEW.key LIKE 'address-in-flight:%'"
+        : "true";
+  const LOCK = 620_062;
+  const client = await h.db.$client.connect();
+  let released = false;
+  const release = async () => {
+    if (released) return;
+    released = true;
+    await client.query(`SELECT pg_advisory_unlock(${LOCK})`);
+  };
+  try {
+    await client.query(`CREATE OR REPLACE FUNCTION test_hold() RETURNS trigger AS $$
+      BEGIN IF ${only(tables.hold)} THEN PERFORM pg_advisory_xact_lock(${LOCK}); END IF; RETURN NEW; END
+      $$ LANGUAGE plpgsql`);
+    await client.query(`CREATE OR REPLACE FUNCTION test_signal() RETURNS trigger AS $$
+      BEGIN IF ${only(tables.signal)} THEN PERFORM pg_notify('test_signal', ''); END IF; RETURN NEW; END
+      $$ LANGUAGE plpgsql`);
+    await client.query(
+      `CREATE TRIGGER test_hold BEFORE INSERT ON ${tables.hold} FOR EACH ROW EXECUTE FUNCTION test_hold()`,
+    );
+    await client.query(
+      `CREATE TRIGGER test_signal AFTER INSERT ON ${tables.signal} FOR EACH ROW EXECUTE FUNCTION test_signal()`,
+    );
+    await client.query("LISTEN test_signal");
+    const reached = new Promise<void>((resolve) => client.once("notification", () => resolve()));
+    await client.query(`SELECT pg_advisory_lock(${LOCK})`);
+    await run({ reached, release });
+  } finally {
+    await release();
+    await client.query("UNLISTEN test_signal");
+    await client.query(`DROP TRIGGER IF EXISTS test_hold ON ${tables.hold}`);
+    await client.query(`DROP TRIGGER IF EXISTS test_signal ON ${tables.signal}`);
+    await client.query("DROP FUNCTION IF EXISTS test_hold()");
+    await client.query("DROP FUNCTION IF EXISTS test_signal()");
+    client.release();
+  }
+}
+
 const usersWith = (email: string) =>
   h.db.select().from(schema.users).where(eq(schema.users.email, email.toLowerCase()));
 const accountsOf = (userId: string) =>
@@ -1487,45 +1542,21 @@ describe("a Google identity Google is not authoritative for (another provider's 
 // credential, then the organization from a hook), outside Shoko's address lock. A takeover
 // that lands between them must not leave anything the sign-up's author chose on the account.
 describe("a sign-up that is being written while its address signs in with Google", () => {
-  /** Make inserts into `table` slow, as a slow round trip to the database would. */
-  async function slow(table: "accounts" | "organizations", run: () => Promise<void>) {
-    await h.db.execute(
-      sql.raw(`CREATE OR REPLACE FUNCTION test_slow_insert() RETURNS trigger AS $$
-        BEGIN
-          ${table === "accounts" ? "IF NEW.provider_id = 'credential' THEN PERFORM pg_sleep(1.0); END IF;" : "PERFORM pg_sleep(1.0);"}
-          RETURN NEW;
-        END $$ LANGUAGE plpgsql`),
-    );
-    await h.db.execute(
-      sql.raw(
-        `CREATE TRIGGER test_slow_insert BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION test_slow_insert()`,
-      ),
-    );
-    try {
-      await run();
-    } finally {
-      await h.db.execute(sql.raw(`DROP TRIGGER test_slow_insert ON ${table}`));
-      await h.db.execute(sql`DROP FUNCTION test_slow_insert()`);
-    }
-  }
-  const signUp = (email: string, name: string, password: string) =>
-    new Browser().send("/api/auth/sign-up/email", {
+  const signUp = (email: string, name: string, password: string, browser = new Browser()) =>
+    browser.send("/api/auth/sign-up/email", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, email, password }),
     });
-  const until = async (ready: () => Promise<boolean>) => {
-    for (let i = 0; i < 300 && !(await ready()); i++) await new Promise((r) => setTimeout(r, 10));
-    expect(await ready()).toBe(true);
-  };
 
   it("between the user row and its password: nothing is taken over, and the password never works", async () => {
     const owner = person("Owner Mid Write");
     const victim = new Browser();
-    await slow("accounts", async () => {
+    // The sign-up's credential insert waits; its user row, once committed, is the signal.
+    await paused({ hold: "accounts", signal: "users" }, async ({ reached, release }) => {
       const back = google.choose(await victim.start(), { account: owner });
       const squat = signUp(owner.email, "Squatter", "squatter-password-123");
-      await until(async () => (await usersWith(owner.email)).length === 1);
+      await reached;
       const [claim] = await usersWith(owner.email);
       expect(await accountsOf(claim!.id)).toEqual([]);
       // The owner's callback arrives now.
@@ -1534,9 +1565,10 @@ describe("a sign-up that is being written while its address signs in with Google
       expect(landed.searchParams.get("error")).toBe(GOOGLE_SIGN_IN_ERRORS.inProgress);
       expect(await victim.session()).toBeNull();
       expect((await usersWith(owner.email))[0]).toEqual(claim);
-      expect((await squat).status).toBe(200);
       // No sign-up slot was spent on the refused attempt.
       expect((await consumeCounter(h.db, slotOf(victim.ip))).count).toBe(0);
+      await release();
+      expect((await squat).status).toBe(200);
     });
     // The sign-up is now a claim like any other: unverified, with its password.
     const [claim] = await usersWith(owner.email);
@@ -1553,17 +1585,16 @@ describe("a sign-up that is being written while its address signs in with Google
     await expect(h.signIn(owner.email, "squatter-password-123")).rejects.toThrow(/401/);
   });
 
-  it("between its password and its organization: the organization gets the owner's name, not the sign-up's", async () => {
+  it("between its password and its organization: the organization gets the owner's name, and no verification email goes out", async () => {
     const owner = person("Owner Before Org");
     const victim = new Browser();
-    await slow("organizations", async () => {
+    // The sign-up's organization insert waits; its committed credential is the signal.
+    await paused({ hold: "organizations", signal: "accounts" }, async ({ reached, release }) => {
       const back = google.choose(await victim.start(), { account: owner });
       const squat = signUp(owner.email, "Squatter Holdings", "squatter-password-123");
-      await until(async () => {
-        const [u] = await usersWith(owner.email);
-        return Boolean(u) && (await accountsOf(u!.id)).length === 1;
-      });
+      await reached;
       const [claim] = await usersWith(owner.email);
+      expect((await accountsOf(claim!.id)).map((a) => a.providerId)).toEqual(["credential"]);
       expect(
         await h.db.select().from(schema.members).where(eq(schema.members.userId, claim!.id)),
       ).toEqual([]);
@@ -1571,6 +1602,7 @@ describe("a sign-up that is being written while its address signs in with Google
       expect(new URL((await victim.send(back)).headers.get("location")!, WEB).pathname).toBe(
         "/app",
       );
+      await release();
       expect((await squat).status).toBe(200);
     });
     const [user] = await usersWith(owner.email);
@@ -1589,10 +1621,100 @@ describe("a sign-up that is being written while its address signs in with Google
       query: { disableCookieCache: true },
     });
     expect(session!.session.activeOrganizationId).toBe(organizations[0]!.id);
-    // The sign-up's verification link, in the squatter's browser, signs nobody in.
-    const link = h.linkFor(owner.email, "/verify-email");
-    const res = await new Browser().send(link);
-    expect(res.headers.getSetCookie().join(";")).not.toContain("session_token");
+    // Third review, R5: the sign-up's verification email was due after its writes; by then
+    // the address was verified, and its owner is not asked to verify it.
+    expect(h.outbox.filter((m) => m.to === owner.email)).toEqual([]);
+  });
+
+  // Third review, R1: the same address by email and through Google at the same moment.
+  it("two creators of one address: one inserts, the other gets the answer for an existing address, and no log names anyone", async () => {
+    const lines: string[] = [];
+    const logger = createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false });
+    const auth = createAuth({
+      config: h.config,
+      db: h.db,
+      nextjs: false,
+      logger,
+      sendEmail: async (m) => void h.outbox.push(m),
+    });
+    const racer = person("Race One");
+    const known = await h.signUp("Known");
+    // Google's user insert waits; the address it holds (rule 6) is the signal.
+    await paused({ hold: "users", signal: "counters" }, async ({ reached, release }) => {
+      const viaGoogle = Object.assign(new Browser(), { auth });
+      const back = google.choose(await viaGoogle.start(), { account: racer });
+      const callback = viaGoogle.send(back);
+      await reached;
+      expect(await usersWith(racer.email)).toEqual([]);
+      // The email sign-up for the same address arrives while Google's insert is pending.
+      const byEmail = Object.assign(new Browser(), { auth });
+      const res = await signUp(racer.email, "Race One", "a-long-test-password", byEmail);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { token: unknown; user: { email: string } };
+      // Exactly what a sign-up for an address that already has an account is told.
+      const existing = await signUp(known.email, "Known", "a-long-test-password", new Browser());
+      const same = (await existing.json()) as { token: unknown; user: Record<string, unknown> };
+      expect(Object.keys(body).sort()).toEqual(Object.keys(same).sort());
+      expect(Object.keys(body.user).sort()).toEqual(Object.keys(same.user).sort());
+      expect(body.token).toBe(same.token);
+      expect(byEmail.cookieNames).toEqual(new Browser().cookieNames.concat(["shoko-sign-up"]));
+      await release();
+      expect(new URL((await callback).headers.get("location")!, WEB).pathname).toBe("/app");
+    });
+    const users = await usersWith(racer.email);
+    expect(users).toHaveLength(1);
+    expect((await accountsOf(users[0]!.id)).map((a) => a.providerId)).toEqual(["google"]);
+    const entries = lines.map((l) => JSON.parse(l) as { severity: string; message: string });
+    expect(entries.filter((e) => e.severity === "ERROR")).toEqual([]);
+    expect(entries.map((e) => e.message)).not.toContain("Failed to create user");
+    expect(lines.join("\n")).not.toContain(racer.email);
+    expect(lines.join("\n")).not.toContain("Race One");
+    // The address is free again for whoever comes next.
+    expect(
+      Number(
+        (
+          await h.db.execute(
+            sql`select count(*)::int as n from counters where key like 'address-in-flight:%' and count > 0`,
+          )
+        ).rows[0]!.n,
+      ),
+    ).toBe(0);
+  });
+
+  it("two email sign-ups for one new address at the same moment: one account, both told to check their email", async () => {
+    const lines: string[] = [];
+    const auth = createAuth({
+      config: h.config,
+      db: h.db,
+      nextjs: false,
+      logger: createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false }),
+      sendEmail: async (m) => void h.outbox.push(m),
+    });
+    const email = `race-two-${randomBytes(3).toString("hex")}@example.test`;
+    await paused({ hold: "users", signal: "counters" }, async ({ reached, release }) => {
+      const first = signUp(
+        email,
+        "Race Two",
+        "a-long-test-password",
+        Object.assign(new Browser(), { auth }),
+      );
+      await reached;
+      const second = await signUp(
+        email,
+        "Race Two B",
+        "another-long-password",
+        Object.assign(new Browser(), { auth }),
+      );
+      expect(second.status).toBe(200);
+      await release();
+      expect((await first).status).toBe(200);
+    });
+    expect(await usersWith(email)).toHaveLength(1);
+    expect((await usersWith(email))[0]!.name).toBe("Race Two");
+    const entries = lines.map((l) => JSON.parse(l) as { severity: string });
+    expect(entries.filter((e) => e.severity === "ERROR")).toEqual([]);
+    expect(lines.join("\n")).not.toContain(email);
+    expect(lines.join("\n")).not.toContain("Race Two");
   });
 
   it("a user row that never got a password is not taken over; Forgot password repairs it", async () => {
@@ -1885,6 +2007,29 @@ describe("the Google identity of an account", () => {
     expect(await subOf(existing.userId)).toEqual(["google-sub-old"]);
     expect(await laptop.session()).not.toBeNull();
     expect(await password.session()).not.toBeNull();
+    // The earlier holder had asked for a reset link, and the account has an API key.
+    await new Browser().send("/api/auth/request-password-reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: existing.email }),
+    });
+    const earlierReset = new URL(h.linkFor(existing.email, "/reset-password")).searchParams.get(
+      "token",
+    );
+    const fx = fixtures(h.db);
+    const agent = await fx.agent(existing.organizationId);
+    const [apiKey] = await h.db
+      .insert(schema.agentApiKeys)
+      .values({
+        organizationId: existing.organizationId,
+        agentIdentityId: agent.id,
+        keyHash: randomBytes(16).toString("hex"),
+        start: "shk_test",
+        last4: "0000",
+        name: "kept",
+        createdByUserId: existing.userId,
+      })
+      .returning();
     h.outbox.length = 0;
     const before = await everything();
 
@@ -1892,14 +2037,30 @@ describe("the Google identity of an account", () => {
     const browser = new Browser();
     expect((await browser.google({ account: now })).pathname).toBe("/app");
     expect((await browser.session())!.user.id).toBe(existing.userId);
-    // One identity, the new one; nothing else about the account changed.
+    // One identity, the new one. What the earlier holder could sign in with is gone (third
+    // review, R2): the password, and the reset link they had asked for.
     expect(await subOf(existing.userId)).toEqual(["google-sub-new"]);
-    expect((await accountsOf(existing.userId)).map((a) => a.providerId).sort()).toEqual([
-      "credential",
-      "google",
-    ]);
+    expect((await accountsOf(existing.userId)).map((a) => a.providerId)).toEqual(["google"]);
     expect(await usersWith(existing.email)).toHaveLength(1);
-    expect({ ...(await everything()), sessions: 0 }).toEqual({ ...before, sessions: 0 });
+    expect({ ...(await everything()), sessions: 0 }).toEqual({
+      ...before,
+      accounts: before.accounts - 1,
+      sessions: 0,
+    });
+    await expect(h.signIn(existing.email)).rejects.toThrow(/401/);
+    const stale = await new Browser().send("/api/auth/reset-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: earlierReset, newPassword: "the-earlier-holders-new-pw" }),
+    });
+    expect(stale.status).toBe(400);
+    await expect(h.signIn(existing.email, "the-earlier-holders-new-pw")).rejects.toThrow(/401/);
+    // API keys and connected applications are not revoked (the owner's decision to change).
+    expect(
+      (
+        await h.db.select().from(schema.agentApiKeys).where(eq(schema.agentApiKeys.id, apiKey!.id))
+      )[0]!.revokedAt,
+    ).toBeNull();
     // Every session from before is gone; the new one is the only one.
     expect(await laptop.session()).toBeNull();
     expect(await password.session()).toBeNull();
@@ -1912,15 +2073,29 @@ describe("the Google identity of an account", () => {
         ).rows[0]!.n,
       ),
     ).toBe(1);
-    // The address is told, once, with no link but Forgot password.
+    // The address is told, once, and truthfully: what changed, what did not and where to
+    // look at it (pages that exist), and an address to write to.
     const notices = h.outbox.filter((m) => m.to === existing.email);
     expect(notices.map((m) => m.subject)).toEqual([
       "A different Google account now signs in to your Shoko account",
     ]);
-    expect(notices[0]!.text).toContain(`${WEB}/forgot-password`);
-    expect(notices[0]!.text).not.toMatch(/google-sub|token/i);
-    // The password still works, and the new identity returns without another notice.
-    await expect(h.signIn(existing.email)).resolves.toContain("session_token");
+    const told = notices[0]!.text;
+    expect(told).toMatch(/Every other browser was signed out/);
+    expect(told).toMatch(
+      /password, if it had one, was removed, and password links sent earlier no longer work/,
+    );
+    expect(told).toMatch(
+      /API keys and connected AI applications that were set up earlier still work/,
+    );
+    expect(told).toContain(`${WEB}/app/agents`);
+    expect(told).toContain(`${WEB}/app/connect`);
+    expect(told).toContain("support@stillshoko.com");
+    expect(told).not.toMatch(/nothing to do|reply to this email|google-sub/i);
+    // The new holder can set a password by emailed link, and returns without another notice.
+    h.outbox.length = 0;
+    const me = { ...existing, headers: browser.headers };
+    await sendSetPasswordLink(h.ctxFor(me));
+    expect(h.outbox.map((m) => m.subject)).toEqual(["Set a password for your Shoko account"]);
     h.outbox.length = 0;
     await new Browser().google({ account: now });
     expect(h.outbox).toEqual([]);
@@ -1952,7 +2127,42 @@ describe("the Google identity of an account", () => {
     expect((await back.session())!.user.id).toBe(existing.userId);
   });
 
-  it("does not move to another account: an identity linked elsewhere replaces nothing", async () => {
+  // Third review, R3: the identity belongs with the account of the address it holds now.
+  it("whose address changed opens the verified account at its new address; the old account keeps everything but the stale link", async () => {
+    const old = await h.signUp("OldAddress");
+    const sub = `google-sub-${randomBytes(4).toString("hex")}`;
+    await new Browser().google({ account: workspace("Mover", old.email, { sub }) });
+    // The person made, and verified, a Shoko account at the address their Google account has now.
+    const current = await h.signUp("NewAddress");
+    h.outbox.length = 0;
+    const before = await everything();
+    const browser = new Browser();
+    const landed = await browser.google({ account: workspace("Mover", current.email, { sub }) });
+    expect(landed.pathname).toBe("/app");
+    const session = await browser.session();
+    expect(session!.user.id).toBe(current.userId);
+    expect(session!.session.activeOrganizationId).toBe(current.organizationId);
+    expect(await subOf(current.userId)).toEqual([sub]);
+    // The old account: no Google identity any more, everything else as it was.
+    expect(await subOf(old.userId)).toEqual([]);
+    expect((await accountsOf(old.userId)).map((a) => a.providerId)).toEqual(["credential"]);
+    await expect(h.signIn(old.email)).resolves.toContain("session_token");
+    await expect(h.signIn(current.email)).resolves.toContain("session_token");
+    expect({ ...(await everything()), sessions: 0 }).toEqual({ ...before, sessions: 0 });
+    // Nothing was replaced on the new account (it had no Google identity), so no notice.
+    expect(h.outbox).toEqual([]);
+    // It keeps opening the new account, and never the old one.
+    const again = new Browser();
+    await again.google({ account: workspace("Mover", current.email, { sub }) });
+    expect((await again.session())!.user.id).toBe(current.userId);
+    // Back at the old address (Google says so again), it belongs there again.
+    const back = new Browser();
+    await back.google({ account: workspace("Mover", old.email, { sub }) });
+    expect((await back.session())!.user.id).toBe(old.userId);
+    expect(await subOf(current.userId)).toEqual([]);
+  });
+
+  it("whose new address has an account with another Google identity replaces that one, with the notice", async () => {
     const first = await h.signUp("Keeper");
     const second = await h.signUp("Target");
     await new Browser().google({
@@ -1962,16 +2172,40 @@ describe("the Google identity of an account", () => {
       account: workspace("Target", second.email, { sub: "sub-target" }),
     });
     h.outbox.length = 0;
-    // The first account's Google identity now claims the second account's address.
     const browser = new Browser();
-    const landed = await browser.google({
-      account: workspace("Keeper", second.email, { sub: "sub-keeper" }),
-    });
-    expect(landed.searchParams.get("error")).toBe(GOOGLE_SIGN_IN_ERRORS.addressChanged);
-    expect(await browser.session()).toBeNull();
-    expect(await subOf(first.userId)).toEqual(["sub-keeper"]);
-    expect(await subOf(second.userId)).toEqual(["sub-target"]);
-    expect(h.outbox).toEqual([]);
+    await browser.google({ account: workspace("Keeper", second.email, { sub: "sub-keeper" }) });
+    expect((await browser.session())!.user.id).toBe(second.userId);
+    expect(await subOf(first.userId)).toEqual([]);
+    expect(await subOf(second.userId)).toEqual(["sub-keeper"]);
+    expect(h.outbox.map((m) => m.to)).toEqual([second.email]);
+  });
+
+  it("reaches no account it is not authoritative for: not through a stale link, and not at an address Google does not manage", async () => {
+    const old = await h.signUp("StaysPut");
+    const sub = `google-sub-${randomBytes(4).toString("hex")}`;
+    await new Browser().google({ account: workspace("Stays", old.email, { sub }) });
+    const target = await h.signUp("NotYours");
+    const before = await everything();
+    for (const account of [
+      // The target's address, but Google is not authoritative for it (no hd).
+      { name: "Stays", email: target.email, sub },
+      // Not verified by Google.
+      workspace("Stays", target.email, { sub, emailVerified: false }),
+    ]) {
+      const browser = new Browser();
+      const landed = await browser.google({ account });
+      expect(landed.pathname).toBe("/sign-in");
+      expect(await browser.session()).toBeNull();
+    }
+    expect(await everything()).toEqual(before);
+    expect(await subOf(old.userId)).toEqual([sub]);
+    expect(await subOf(target.userId)).toEqual([]);
+    // An unverified pending sign-up at the new address is not a place to move to either.
+    const pending = await h.signUpUnverified("PendingTarget");
+    const refused = await new Browser().google({ account: workspace("Stays", pending, { sub }) });
+    expect(refused.pathname).toBe("/sign-in");
+    expect(await subOf(old.userId)).toEqual([sub]);
+    expect((await usersWith(pending))[0]!.emailVerified).toBe(false);
   });
 
   it("a failed notice does not stop the sign-in, and the database allows one Google identity per account", async () => {
@@ -2025,7 +2259,8 @@ describe("the emailed link for a first password", () => {
     await sendSetPasswordLink(h.ctxFor(me));
     const [mail] = h.outbox.filter((m) => m.to === account.email);
     expect(mail!.subject).toBe("Set a password for your Shoko account");
-    expect(mail!.text).toMatch(/sign in to Shoko with Google and have no password yet/);
+    expect(mail!.text).toMatch(/You have signed in to Shoko with Google and have no password yet/);
+    expect(mail!.text).not.toMatch(/keeps working/);
     // (The link's own path aside.)
     expect(mail!.text.replace(/https?:\/\/\S+/g, "")).not.toMatch(/reset|new password/i);
     const token = new URL(h.linkFor(account.email, "/reset-password")).searchParams.get("token")!;
@@ -2089,6 +2324,84 @@ describe("a verification link that can no longer be used", () => {
     // And a link that works still signs in and goes where it said.
     const fresh = await h.signUpUnverified("FreshLink");
     await expect(h.verifyEmail(fresh)).resolves.toContain("session_token");
+  });
+});
+
+// Third review, R6, R8, R11.
+describe("texts and links around an account without a password", () => {
+  it("the set-password email does not claim Google to an account that has none; neither says Google keeps working", async () => {
+    // A Google-only account whose identity then moved to the account of its new address:
+    // the old account has neither a password nor Google.
+    const old = person("Left Behind");
+    const sub = `google-sub-${randomBytes(4).toString("hex")}`;
+    await new Browser().google({ account: { ...old, sub } });
+    const current = await h.signUp("MovedTo");
+    await new Browser().google({ account: workspace("Left Behind", current.email, { sub }) });
+    const [left] = await usersWith(old.email);
+    expect(await accountsOf(left!.id)).toEqual([]);
+    h.outbox.length = 0;
+    await new Browser().send("/api/auth/request-password-reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: old.email }),
+    });
+    const [mail] = h.outbox.filter((m) => m.to === old.email);
+    expect(mail!.subject).toBe("Set a password for your Shoko account");
+    expect(mail!.text).toMatch(/Your Shoko account has no password yet/);
+    expect(mail!.text).not.toMatch(/Google/);
+    // Forgot password is the way back into it, as the refusal said.
+    const token = new URL(h.linkFor(old.email, "/reset-password")).searchParams.get("token")!;
+    expect(await resetLinkSetsFirstPassword(h.auth, token)).toBe(true);
+    const set = await new Browser().send("/api/auth/reset-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, newPassword: "left-behind-password" }),
+    });
+    expect(set.status).toBe(200);
+    await expect(h.signIn(old.email, "left-behind-password")).resolves.toContain("session_token");
+  });
+
+  it("'Send it again' after a wrong password on a verified Google-only account sends nothing and answers as for any address", async () => {
+    const account = person("Resend");
+    await new Browser().google({ account });
+    h.outbox.length = 0;
+    const resend = (email: string) =>
+      new Browser().send("/api/auth/send-verification-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, callbackURL: "/app" }),
+      });
+    const answers = [];
+    for (const email of [account.email, `nobody-${randomBytes(3).toString("hex")}@gmail.com`]) {
+      const res = await resend(email);
+      answers.push([res.status, await res.text()]);
+    }
+    expect(answers[0]).toEqual(answers[1]);
+    expect(answers[0]![0]).toBe(200);
+    expect(h.outbox).toEqual([]);
+    expect((await usersWith(account.email))[0]!.emailVerified).toBe(true);
+  });
+
+  it("a verification link with a return address that is not Shoko's gets the notice, not a 500", async () => {
+    const lines: string[] = [];
+    const auth = createAuth({
+      config: h.config,
+      db: h.db,
+      nextjs: false,
+      logger: createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false }),
+    });
+    for (const callback of ["//evil.example", "https://evil.example/x", "/\\evil.example", "app"]) {
+      const res = await auth.handler(
+        new Request(
+          `${WEB}/api/auth/verify-email?token=garbage&callbackURL=${encodeURIComponent(callback)}`,
+          { redirect: "manual" },
+        ),
+      );
+      expect(res.status, callback).toBe(302);
+      expect(res.headers.get("location"), callback).toBe(`${WEB}/sign-in?notice=verification_link`);
+    }
+    const entries = lines.map((l) => JSON.parse(l) as { severity: string });
+    expect(entries.filter((e) => e.severity === "ERROR")).toEqual([]);
   });
 });
 

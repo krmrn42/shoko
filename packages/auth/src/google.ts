@@ -10,7 +10,7 @@ import { schema } from "@shoko/db";
 import {
   claimUnverifiedAccountForGoogle,
   findAccountByEmail,
-  replaceGoogleIdentity,
+  settleGoogleIdentity,
 } from "./accounts";
 import type { EmailMessage } from "./email";
 import { addressKey } from "./address";
@@ -41,10 +41,12 @@ import { parseSignupSource } from "./signup-source";
  *    `email_verified` only says Google checked it when the Google account was made; the
  *    mailbox may have changed hands since, so such an identity opens, creates and replaces
  *    nothing, and the person is told to use email and a password.
- * 5. A returning Google account opens its Shoko account only while its address is still that
- *    account's address; an account has one Google identity, and a different one that is
- *    authoritative for the same address replaces it (`replaceGoogleIdentity`: every session
- *    ends and the address is told).
+ * 5. A Google account opens the Shoko account of the address it holds NOW. Linked to an
+ *    account whose address it no longer has, it is refused there; if a verified account
+ *    exists at its present address, that one opens and the stale link is removed. An account
+ *    has one Google identity, and a different one that is authoritative for the same address
+ *    replaces it (`settleGoogleIdentity`: sessions, the password and password links go, and
+ *    the address is told).
  * 6. A new account, or a first link, is one at a time per address (a double submit is told
  *    to try again, and counts once). Email sign-up takes part in this rule too, so two
  *    creators of one address never both insert.
@@ -234,9 +236,7 @@ export async function admitIdentity(
   };
   const address = addressKey(profile.email)!;
   if (source.action === "link-account") return holdAddress(options, address, busy);
-  return (
-    (await holdAddressForCreation(options, address, busy)) ?? signUpSlotRefusal(options, ip)
-  );
+  return (await holdAddressForCreation(options, address, busy)) ?? signUpSlotRefusal(options, ip);
 }
 
 /**
@@ -319,9 +319,12 @@ export async function claimForGoogle(
   const existing = await findAccountByEmail(options.db, email);
   if (!existing || typeof profile.sub !== "string" || !profile.sub) return;
   if (existing.emailVerified) {
-    // Rule 5: another Google account holds this address now.
-    if (await replaceGoogleIdentity(options.db, { email, googleAccountId: profile.sub })) {
-      options.logger.info("google sign-in replaced the account's earlier Google identity");
+    // Rule 5: this identity belongs with the account of the address it holds now.
+    const settled = await settleGoogleIdentity(options.db, { email, googleAccountId: profile.sub });
+    if (settled.moved || settled.replaced) {
+      options.logger.info("google sign-in settled which account its identity belongs to", settled);
+    }
+    if (settled.replaced) {
       await options.notify?.(googleIdentityReplacedEmail(email, options.webUrl ?? ""));
     }
     return;
@@ -351,12 +354,20 @@ export async function claimForGoogle(
   options.logger.info("google sign-in met a never-verified account at its address", { outcome });
 }
 
+/** Where a person writes when something is wrong with their account (the public pages' address). */
+export const SUPPORT_ADDRESS = "support@stillshoko.com";
+
 /** What the address is told when its Shoko account gets a different Google identity. */
 export function googleIdentityReplacedEmail(to: string, webUrl: string): EmailMessage {
   return {
     to,
     subject: "A different Google account now signs in to your Shoko account",
-    text: `A Google account with this email address just signed in to your Shoko account. It is a different Google account from the one used before, so it replaced that one: the earlier Google account can no longer open your Shoko account, and every other browser was signed out.\n\nIf this was you (for example, your organization moved to a new Google Workspace), there is nothing to do.\n\nIf it was not you, choose a new password at ${webUrl}/forgot-password (that signs out everyone), then reply to this email so we can help.`,
+    text: [
+      "A Google account with this email address just signed in to your Shoko account. It is a different Google account from the one used before, so it took its place. What changed:",
+      '- The earlier Google account can no longer open your Shoko account.\n- Every other browser was signed out.\n- The account\'s password, if it had one, was removed, and password links sent earlier no longer work. To sign in with a password again, open Settings and choose "Email me a link to set a password".',
+      `What did not change: API keys and connected AI applications that were set up earlier still work. Review them, and remove any you do not recognise, at ${webUrl}/app/agents (agents and their API keys) and ${webUrl}/app/connect (connected applications).`,
+      `If this was you (for example, your organization moved to a new Google Workspace), that is all. If it was not you, write to ${SUPPORT_ADDRESS}.`,
+    ].join("\n\n"),
   };
 }
 

@@ -278,7 +278,10 @@ function summary(state: State): string {
     `  mcp       ${state.urls.mcp}/mcp`,
     `  worker    ${state.urls.worker}`,
     `  provider  ${state.urls.oauth} (fake OAuth provider: revoke or expire its grants here)`,
-    `  google    ${state.urls.google} (fake Google: Continue with Google on sign-in leads here)`,
+    // Not with STACK_GOOGLE=off: web then has no Google client and nothing leads there.
+    state.env.GOOGLE_CLIENT_ID
+      ? `  google    ${state.urls.google} (fake Google: Continue with Google on sign-in leads here)`
+      : "  google    off (STACK_GOOGLE=off: web has no Google client)",
     `  database  ${state.databaseUrl}`,
     `  logs      ${state.logs}`,
   ];

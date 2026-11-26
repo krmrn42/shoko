@@ -28,6 +28,7 @@ import * as z from "zod";
 import {
   alignPersonalOrganization,
   hasPassword,
+  signInProviders,
   choosePasswordAndVerify,
   deleteUnverifiedAccount,
   findAccountByEmail,
@@ -583,13 +584,21 @@ export function createAuth(options: CreateAuthOptions = {}) {
               // An account made through Google has no password to reset: the same link
               // sets its first one, and the email says that (issue #62).
               const first = !(await hasPassword(db, user.id));
+              // True whatever the account's state: one that has a Google account linked "has
+              // signed in with Google" (whether that still works is not known here: its
+              // Google address may have changed); one that has neither only lacks a password.
+              const google = first && (await signInProviders(db, user.id)).includes("google");
               await deliver(
                 "password-reset",
                 first
                   ? {
                       to: user.email,
                       subject: "Set a password for your Shoko account",
-                      text: `Open this link to choose a password for Shoko:\n\n${link}\n\nYou sign in to Shoko with Google and have no password yet. With one you can also sign in with this email address; Google keeps working. Choosing it signs you out everywhere.\n\nThe link works for 1 hour, once. If you did not ask for it, ignore this email; nothing changes.`,
+                      text: `Open this link to choose a password for Shoko:\n\n${link}\n\n${
+                        google
+                          ? "You have signed in to Shoko with Google and have no password yet. With one you can sign in with this email address."
+                          : "Your Shoko account has no password yet. With one you can sign in with this email address."
+                      } Choosing it signs you out everywhere.\n\nThe link works for 1 hour, once. If you did not ask for it, ignore this email; nothing changes.`,
                     }
                   : {
                       to: user.email,
@@ -670,6 +679,10 @@ export function createAuth(options: CreateAuthOptions = {}) {
         await revokeEverythingFor(db, user.id);
       },
       sendVerificationEmail: async ({ user, url }) => {
+        // Third review, R5: this runs after the sign-up's writes, and the address may have
+        // been verified in between (taken over through Google). Nobody is asked to verify
+        // an address that is verified.
+        if ((await findAccountByEmail(db, user.email))?.emailVerified) return;
         // F1: a sign-up over its address's email budget sends nothing (it still re-claims a
         // never-verified account). Resends have their own budget (hooks.before).
         if (currentRequestState()?.signUpEmailAllowed === false) return;
@@ -741,9 +754,12 @@ export function createAuth(options: CreateAuthOptions = {}) {
                 (await googleSignupSource()),
             },
           }),
-          // After-hooks run once the sign-up transaction has committed, after the first
-          // session row exists. Create the personal organization, then make it active on
-          // the sessions created so far.
+          // Better Auth runs this after the writes of the request that created the user
+          // (it queues after-hooks to the end of its `runWithTransaction` block). There is no
+          // transaction around those writes: the drizzle adapter runs without one, so each is
+          // committed as it happens and anything may have changed in between (see
+          // `alignPersonalOrganization`). Create the personal organization, then make it
+          // active on the sessions created so far.
           after: async (user) => {
             // F1: the sign-up binds its browser's secret to this account (hooks.after).
             const state = currentRequestState();
@@ -889,6 +905,18 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // First touch, as for an email sign-up: checked here, carried in the signed state.
           const signupSource = parseSignupSource(body.signupSource);
           if (signupSource) await addOAuthServerContext({ signupSource });
+        }
+        // A verification link is one Shoko sent: its `callbackURL` is a path on this site
+        // (`safeVerificationCallback`). Anything else is not ours, and Better Auth answers
+        // some of those (`//host`) with a 500; they get the notice for a dead link instead.
+        if (ctx.path === "/verify-email") {
+          const callback = (ctx.query as { callbackURL?: unknown } | undefined)?.callbackURL;
+          if (
+            callback !== undefined &&
+            (typeof callback !== "string" || !/^\/(?![/\\])[^\\]*$/.test(callback))
+          ) {
+            throw ctx.redirect(`${webUrl}/sign-in?notice=verification_link`);
+          }
         }
         // The provider's callback: the client address counts sign-ups (google.ts).
         if (ctx.path === "/callback/:id") {
@@ -1073,6 +1101,16 @@ export function createAuth(options: CreateAuthOptions = {}) {
             const query = new URLSearchParams({ notice: "verification_link" });
             if (target.origin === new URL(webUrl).origin) query.set("next", target.pathname);
             throw ctx.redirect(`${webUrl}/sign-in?${query.toString()}`);
+          }
+        }
+        // An error of the authorization server that has no application address to go to
+        // lands on Shoko's error page; say there that it came from an application's request
+        // (the page words an unknown code accordingly). Only wording depends on it.
+        if (ctx.path.startsWith("/oauth2/")) {
+          const headers = (ctx.context.returned as { headers?: unknown } | undefined)?.headers;
+          const location = headers instanceof Headers ? headers.get("location") : null;
+          if (location?.startsWith(`${webUrl}${AUTH_ERROR_PATH}?`) && !location.includes("from=")) {
+            throw ctx.redirect(`${location}&from=application`);
           }
         }
         // Better Auth's leave endpoint runs no organization hook, so a member who left

@@ -1,9 +1,12 @@
 /**
  * Where Better Auth's error redirects land (second review of issue #62, N2): Shoko's
  * /auth-error, which tells an application's refused request to connect from a sign-in
- * callback it cannot place. Every code the installed packages can send there has a decision
- * in `lib/auth-error.ts`; the codes are read from the package source, so an upgrade that
- * adds one fails here.
+ * callback it cannot place. The codes the installed packages name as literals are read from
+ * their source, so an upgrade that adds one fails here. That is a floor, not the whole set:
+ * the authorization server also relays codes it computes (a `request=` object, say). Those
+ * are listed by hand from the OAuth and OpenID Connect registries, tried through the real
+ * endpoint below where a request can provoke them, and anything else the authorization
+ * server sends is marked `from=application` and gets the application wording.
  */
 import { readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -161,4 +164,66 @@ describe("an application's refused request to connect", () => {
       }
     },
   );
+
+  // Third review, R4: codes the authorization server computes, which no search of its
+  // source for literals finds.
+  it.each([
+    ["a request object (request=)", { request: "eyJhbGciOiJub25lIn0.e30." }],
+    [
+      "a request by reference (request_uri=)",
+      { request_uri: "https://client.example/request.jwt" },
+    ],
+    ["registration by request", { registration: "{}" }],
+  ])(
+    "with %s and an unknown client is an application error, marked as the authorization server's",
+    async (_what, extra) => {
+      const res = await authorize({ client_id: "no-such-client", ...extra });
+      expect(res.status).toBe(302);
+      const to = new URL(res.headers.get("location")!, WEB);
+      expect(`${to.origin}${to.pathname}`).toBe(`${WEB}${AUTH_ERROR_PATH}`);
+      expect(to.searchParams.get("from")).toBe("application");
+      const error = authErrorFor(to.searchParams.get("error"), to.searchParams.get("from"));
+      expect(error.kind).toBe("application");
+      expect(JSON.stringify(error)).not.toMatch(/google/i);
+      // Each of these codes has its own entry, not only the marked fallback.
+      expect(authErrorFor(to.searchParams.get("error")).kind).toBe("application");
+    },
+  );
+
+  it("a code on no list gets the application wording when the authorization server sent it, the neutral one otherwise", () => {
+    const marked = authErrorFor("brand_new_code_of_a_later_version", "application");
+    expect(marked).toMatchObject({
+      kind: "application",
+      title: "The application could not be connected.",
+    });
+    expect(authErrorFor("brand_new_code_of_a_later_version").kind).toBe("unknown");
+    expect(authErrorFor("brand_new_code_of_a_later_version", "sign-in").kind).toBe("unknown");
+    // A code both senders use is the application's when the authorization server sent it.
+    expect(authErrorFor("internal_server_error", "application").kind).toBe("application");
+    expect(authErrorFor("internal_server_error").kind).toBe("sign-in");
+    // The mark chooses between fixed texts; it cannot put words on the page.
+    expect(JSON.stringify(authErrorFor("x", "<script>"))).not.toContain("<script>");
+    for (const code of [
+      "request_not_supported",
+      "request_uri_not_supported",
+      "registration_not_supported",
+      "login_required",
+      "consent_required",
+      "interaction_required",
+      "invalid_request_uri",
+      "temporarily_unavailable",
+      "account_selection_required",
+    ]) {
+      expect(authErrorFor(code).kind, code).toBe("application");
+    }
+  });
+
+  it("the sign-in callback's redirects are not marked", async () => {
+    const res = await h.auth.handler(
+      new Request(`${WEB}/api/auth/callback/google?code=x&state=made-up`, { redirect: "manual" }),
+    );
+    const to = new URL(res.headers.get("location")!, WEB);
+    expect(to.pathname).toBe(AUTH_ERROR_PATH);
+    expect(to.searchParams.get("from")).toBeNull();
+  });
 });

@@ -119,7 +119,11 @@ export default async function SettingsPage() {
             {methods.password ? (
               <PasswordForm action={changePasswordAction} />
             ) : (
-              <SetPasswordForm action={sendSetPasswordLinkAction} email={user?.email ?? ""} />
+              <SetPasswordForm
+                action={sendSetPasswordLinkAction}
+                email={user?.email ?? ""}
+                google={methods.google}
+              />
             )}
           </div>
         </Section>

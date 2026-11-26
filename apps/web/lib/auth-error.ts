@@ -12,9 +12,13 @@
  *   state, a stale or foreign one) or the client gave it no page to return to. Those go on to
  *   the sign-in page, which has the words for them.
  *
- * The codes are the ones in the installed packages; `apps/web/test/auth-error.test.ts` reads
- * them from the package source and fails when one has no entry here. Any other code gets a
- * fallback that names neither Google nor an application. `error_description` is never shown.
+ * `apps/web/test/auth-error.test.ts` reads the codes the installed packages name as literals
+ * and fails when one has no entry here. That cannot find every code: the authorization
+ * server also relays codes it computes (from a `request=` object, say), so the standard
+ * OAuth and OpenID Connect ones are listed by hand, and a code that is on no list gets the
+ * application wording when the authorization server marked the redirect as its own
+ * (`from=application`), otherwise a fallback that names neither Google nor an application.
+ * `error_description` is never shown.
  */
 
 export interface AuthErrorText {
@@ -68,6 +72,44 @@ const APPLICATION: Record<string, AuthErrorText> = {
   unsupported_response_type: {
     title: "The application asked to connect in a way Shoko does not support.",
     detail: `Nothing was connected. ${START_AGAIN}`,
+  },
+  // RFC 9101 and OpenID Connect codes the authorization server relays for requests it does
+  // not take (`request=`, `request_uri=`, registration by request).
+  request_not_supported: {
+    title: "The application asked to connect in a way Shoko does not support.",
+    detail: `Nothing was connected. ${START_AGAIN}`,
+  },
+  request_uri_not_supported: {
+    title: "The application asked to connect in a way Shoko does not support.",
+    detail: `Nothing was connected. ${START_AGAIN}`,
+  },
+  registration_not_supported: {
+    title: "The application asked to connect in a way Shoko does not support.",
+    detail: `Nothing was connected. ${START_AGAIN}`,
+  },
+  invalid_request_uri: {
+    title: "The application's request to connect was not valid.",
+    detail: `Shoko could not read the request the application sent. Nothing was connected. ${START_AGAIN}`,
+  },
+  login_required: {
+    title: "The application was not connected.",
+    detail: `The application asked to connect without showing you a sign-in page, and you are not signed in. ${START_AGAIN}`,
+  },
+  consent_required: {
+    title: "The application was not connected.",
+    detail: `The application asked to connect without asking you, and you have not allowed it yet. ${START_AGAIN}`,
+  },
+  interaction_required: {
+    title: "The application was not connected.",
+    detail: `The application asked to connect without showing you a page, and one is needed. ${START_AGAIN}`,
+  },
+  account_selection_required: {
+    title: "The application was not connected.",
+    detail: `The application asked to connect without showing you a page, and one is needed. ${START_AGAIN}`,
+  },
+  temporarily_unavailable: {
+    title: "Shoko could not connect the application.",
+    detail: `Something failed on our side. Nothing was connected. ${START_AGAIN}`,
   },
   unsupported_prompt_select_account: {
     title: "The application asked to connect in a way Shoko does not support.",
@@ -128,11 +170,23 @@ const UNKNOWN: AuthErrorText = {
     "Nothing was changed. If you were signing in, start again from the sign-in page. If you were connecting an application, start again from the application.",
 };
 
-/** What /auth-error does with an `error` code. */
-export function authErrorFor(code: string | null | undefined): AuthError {
-  if (code && SIGN_IN.has(code)) return { kind: "sign-in", code };
+/** For a code this file does not list, when the authorization server says it sent it. */
+const UNKNOWN_APPLICATION: AuthErrorText = {
+  title: "The application could not be connected.",
+  detail: `The application's request to connect was not accepted. Nothing was connected. ${START_AGAIN}`,
+};
+
+/**
+ * What /auth-error does with an `error` code. `from` is the `from` query parameter:
+ * @shoko/auth adds `from=application` to the redirects of the `/oauth2/*` endpoints, so a
+ * code not listed here still gets the application wording. Anyone can write that parameter;
+ * it chooses between fixed texts and nothing else.
+ */
+export function authErrorFor(code: string | null | undefined, from?: string | null): AuthError {
   if (code && Object.hasOwn(APPLICATION, code))
     return { kind: "application", ...APPLICATION[code]! };
+  if (from === "application") return { kind: "application", ...UNKNOWN_APPLICATION };
+  if (code && SIGN_IN.has(code)) return { kind: "sign-in", code };
   return { kind: "unknown", ...UNKNOWN };
 }
 
