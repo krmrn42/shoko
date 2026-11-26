@@ -649,9 +649,13 @@ describe("the gate, row by row", () => {
   const lines: string[] = [];
   /** Outside a request nothing gives the address back (rule 6), so each call starts free. */
   const gate = async (identity: IdentityToAdmit, ip = "10.62.20.1", free = true) => {
-    if (free) await h.db.execute(sql`delete from counters where key like 'google-in-flight:%'`);
+    if (free) await h.db.execute(sql`delete from counters where key like 'address-in-flight:%'`);
     // A returning sign-in is for an account Better Auth found: give it one at that address.
     const address = String(identity.source.oauth?.profile?.email ?? "").toLowerCase();
+    // A new account is for an address that has none.
+    if (identity.source.action === "create-user" && address.includes("@")) {
+      await h.db.delete(schema.users).where(eq(schema.users.email, address));
+    }
     if (identity.source.action === "sign-in" && address.includes("@")) {
       await h.db
         .insert(schema.users)
@@ -827,7 +831,7 @@ describe("the gate, row by row", () => {
     expect(
       await admitIdentity(
         { db: h.db, logger: createLogger("auth", "error", {}, () => undefined) },
-        fromGoogle("create-user"),
+        fromGoogle("create-user", { email: "no-address-seen@gmail.com", email_verified: true }),
         null,
       ),
     ).toBeUndefined();

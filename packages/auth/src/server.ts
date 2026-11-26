@@ -90,7 +90,7 @@ import {
   googleSignupSource,
   pointGoogleAtFake,
   refusalRedirect,
-  releaseGoogleInFlight,
+  releaseAddressInFlight,
   type IdentityToAdmit,
 } from "./google";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
@@ -963,6 +963,8 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // verified account (stored nowhere then), so the answer is the same for every address.
         // Only the account this sign-up created or re-claimed gets it bound (sign-up-proof.ts;
         // a re-claim bound it under the address lock already, R4).
+        // The address this sign-up held while it created its account (google.ts, rule 6).
+        if (ctx.path === "/sign-up/email") await releaseAddressInFlight(db);
         if (ctx.path === "/sign-up/email" && !(ctx.context.returned instanceof Error)) {
           const state = requestState;
           const secret = state?.signUpSecret ?? newSignUpSecret();
@@ -1042,7 +1044,7 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // Issue #62: the provider's callback has answered. Give back the address it held,
         // and when Better Auth refused to link before Shoko's gate was asked, say why.
         if (ctx.path === "/callback/:id") {
-          await releaseGoogleInFlight(db);
+          await releaseAddressInFlight(db);
           // A redirect is a thrown Better Call error that carries the response headers.
           const headers = (ctx.context.returned as { headers?: unknown } | undefined)?.headers;
           const location = headers instanceof Headers ? headers.get("location") : null;

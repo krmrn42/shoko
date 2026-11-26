@@ -33,6 +33,16 @@ const MAX_MESSAGE = 500;
 const MAX_DEPTH = 3;
 
 /**
+ * The bound parameters of a failed query, removed. This one is not a production-only rule
+ * (third review of issue #62, R1): a failed `insert into "users"` carries a person's name
+ * and address, and a development or staging log is a log too. Every logger applies it to
+ * every message and error, whatever its `redact` setting.
+ */
+export function stripQueryParams(text: string): string {
+  return text.replace(QUERY_PARAMS, "$1 [redacted]");
+}
+
+/**
  * Remove bound parameters, source credentials (see above), email addresses, and the path
  * and query of every URL.
  */

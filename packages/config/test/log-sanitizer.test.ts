@@ -90,10 +90,50 @@ describe("production logs (redact on)", () => {
 });
 
 describe("development logs (redact off)", () => {
-  it("keep the full error for debugging", () => {
+  it("keep the full error for debugging, except a failed query's bound parameters", () => {
     const { logger, text } = capture(false);
     logger.error("failed", { error: errors()[0] });
-    expect(text()).toContain("s3cret-param");
+    expect(text()).toContain("Failed query: insert into");
+    expect(text()).toContain("users_email_unique");
+    expect(text()).not.toContain("s3cret-param");
+  });
+});
+
+// Third review of issue #62, R1: a failed `insert into "users"` carries a name and an
+// address. Development and staging logs are logs too.
+describe("the bound parameters of a failed query, with redaction off", () => {
+  const failed = (cause?: Error) =>
+    Object.assign(
+      new Error(
+        'Failed query: insert into "users" ("id", "name", "email") values ($1, $2, $3)\nparams: u1,Race One\nSecond Line,race1@gmail.com',
+        cause ? { cause } : undefined,
+      ),
+      { name: "DrizzleQueryError", params: ["u1", "Race One", "race1@gmail.com"] },
+    );
+
+  it("never reach the log: not in the message, the stack, the cause, a string field or the line itself", () => {
+    const { logger, text } = capture(false);
+    logger.error("Failed to create user", { error: failed() });
+    logger.error("Failed to create user", {
+      error: new Error("wrapped", { cause: failed(new Error("duplicate key value")) }),
+    });
+    logger.warn(String(failed().message));
+    logger.info("note", { detail: failed().message, nested: { kept: "as it is" } });
+    for (const secret of ["Race One", "Second Line", "race1@gmail.com"]) {
+      expect(text()).not.toContain(secret);
+    }
+    // What helps debugging stays: the statement, the frames, the cause.
+    expect(text()).toContain('insert into \\"users\\"');
+    expect(text()).toContain("params: [redacted]");
+    expect(text()).toContain("duplicate key value");
+    expect(text()).toMatch(/\\n\s+at /);
+    expect(text()).toContain("as it is");
+  });
+
+  it("leave every other error as it was", () => {
+    const { logger, text } = capture(false);
+    logger.error("boom", { error: new Error("could not reach alice@corp.example") });
+    expect(text()).toContain("could not reach alice@corp.example");
   });
 });
 

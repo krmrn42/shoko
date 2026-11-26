@@ -130,7 +130,7 @@ interface RequestState {
   /** Why Shoko refuses this Google identity, known before Better Auth answers (google.ts). */
   googleRefusal?: string;
   /** The address this Google callback holds while it creates or links (google.ts, rule 6). */
-  googleInFlight?: { key: string; windowMs: number; resetAt: Date };
+  addressInFlight?: { key: string; windowMs: number; resetAt: Date };
   /** For a reset: whether a password hash is the one this reset sets (R4). */
   resetPasswordCheck?: (hash: string) => Promise<boolean>;
 }

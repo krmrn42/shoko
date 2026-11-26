@@ -46,7 +46,8 @@ import { parseSignupSource } from "./signup-source";
  *    authoritative for the same address replaces it (`replaceGoogleIdentity`: every session
  *    ends and the address is told).
  * 6. A new account, or a first link, is one at a time per address (a double submit is told
- *    to try again, and counts once).
+ *    to try again, and counts once). Email sign-up takes part in this rule too, so two
+ *    creators of one address never both insert.
  * 7. A new account takes a sign-up slot of its network and of the global brake, like an
  *    email sign-up (limits.ts). Returning sign-ins take none.
  *
@@ -189,7 +190,16 @@ export async function admitIdentity(
   { user, source }: IdentityToAdmit,
   ip: string | null,
 ): Promise<Refusal | undefined> {
-  if (source.method === "email-password") return undefined;
+  if (source.method === "email-password") {
+    // Email sign-up has its own gate for everything else (server.ts, `beforeSignUp`). Here
+    // only rule 6: Better Auth refuses the sign-up as it does for an address that already
+    // has an account, so the browser gets the same "check your email" answer.
+    if (source.action !== "create-user") return undefined;
+    const address = addressKey(user.email);
+    return address
+      ? holdAddressForCreation(options, address, { error: "address_in_use", errorDescription: "" })
+      : undefined;
+  }
   const profile = source.oauth?.profile as GoogleProfile | undefined;
   if (source.method !== "oauth" || source.oauth?.providerId !== GOOGLE_PROVIDER_ID || !profile) {
     return {
@@ -217,27 +227,61 @@ export async function admitIdentity(
           errorDescription: "This Google account's address is not this Shoko account's address.",
         };
   }
-  // Rule 6. A second callback for the same address while the first is creating or linking
-  // would meet half-written rows; it is refused before it can spend a slot.
-  const key = `google-in-flight:${addressKey(profile.email)}`;
-  const held = await consumeCounter(options.db, { key, windowMs: IN_FLIGHT_MS, max: 1 });
-  if (!held.allowed) {
-    return {
-      error: GOOGLE_SIGN_IN_ERRORS.inProgress,
-      errorDescription: "Sign-in with Google is already in progress for this address.",
-    };
-  }
+  // Rule 6.
+  const busy = {
+    error: GOOGLE_SIGN_IN_ERRORS.inProgress,
+    errorDescription: "Sign-in with Google is already in progress for this address.",
+  };
+  const address = addressKey(profile.email)!;
+  if (source.action === "link-account") return holdAddress(options, address, busy);
+  return (
+    (await holdAddressForCreation(options, address, busy)) ?? signUpSlotRefusal(options, ip)
+  );
+}
+
+/**
+ * Rule 6: one request at a time creates an account for, or first links, an address. The
+ * holder is recorded on the request and gives the address back when it has answered
+ * (`releaseAddressInFlight`); a counter with a short life, so a crashed request cannot hold
+ * an address for long. Taken before any sign-up slot, so a refused second request spends
+ * nothing.
+ */
+async function holdAddress(
+  { db }: GoogleSignInOptions,
+  address: string,
+  refusal: Refusal,
+): Promise<Refusal | undefined> {
+  const key = `address-in-flight:${address}`;
+  const held = await consumeCounter(db, { key, windowMs: IN_FLIGHT_MS, max: 1 });
+  if (!held.allowed) return refusal;
   const state = currentRequestState();
-  if (state) state.googleInFlight = { key, windowMs: IN_FLIGHT_MS, resetAt: held.resetAt };
-  return source.action === "create-user" ? signUpSlotRefusal(options, ip) : undefined;
+  if (state) state.addressInFlight = { key, windowMs: IN_FLIGHT_MS, resetAt: held.resetAt };
+  return undefined;
+}
+
+/**
+ * The same for a request about to INSERT the user row, by email sign-up or through Google:
+ * every creator holds the address first and then looks once more whether an account
+ * appeared since Better Auth looked (third review, R1). Two creators for one address can
+ * therefore never both insert, so none fails on the unique address, with the failed
+ * statement, the person's name and address, in an error log.
+ */
+async function holdAddressForCreation(
+  options: GoogleSignInOptions,
+  address: string,
+  refusal: Refusal,
+): Promise<Refusal | undefined> {
+  const busy = await holdAddress(options, address, refusal);
+  if (busy) return busy;
+  return (await findAccountByEmail(options.db, address)) ? refusal : undefined;
 }
 
 /** Give the address back once the request that held it (rule 6) has answered. */
-export async function releaseGoogleInFlight(db: Database): Promise<void> {
+export async function releaseAddressInFlight(db: Database): Promise<void> {
   const state = currentRequestState();
-  const held = state?.googleInFlight;
+  const held = state?.addressInFlight;
   if (!state || !held) return;
-  state.googleInFlight = undefined;
+  state.addressInFlight = undefined;
   await refundCounter(db, held);
 }
 
