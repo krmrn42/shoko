@@ -11,7 +11,7 @@ Four steps. The only part that takes time is the first sync of a large library.
 
 [Sign up]({{web}}/sign-up) in one of two ways. Either way your account comes with an organization, and everything you add below belongs to it.
 
-- **Continue with Google.** Choose your Google account and you are in: no password and no verification email. Shoko asks Google only for your name, email address and picture.
+- **Continue with Google.** Choose your Google account and you are in: no password and no verification email. It works for Gmail addresses and for Google Workspace accounts; with a Google account on any other email address, use email and password. Shoko asks Google only for your name, email address and picture.
 - **Email and password.** Open the link we email you in the same browser: it verifies your address and signs you in. Opened on another device, it asks you to choose your password there first. You cannot sign in until the address is verified. Forgot your password? Use **Forgot password?** on the sign-in page.
 
 Both ways open the same account when the address is the same: if you signed up with an email and password, **Continue with Google** with that address signs you in to that account.

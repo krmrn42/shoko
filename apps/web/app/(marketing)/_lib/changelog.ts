@@ -4,8 +4,8 @@ export const changelog: { date: string; title: string; body: string[] }[] = [
     date: "2026-11-26",
     title: "Sign in with Google",
     body: [
-      "Create an account or sign in with Continue with Google: no password to choose and no verification email to wait for. Shoko asks Google only for your name, email address and picture, and keeps no Google token.",
-      "If you already have an account with the same address, Google opens that account. An account made through Google can set a password later in Settings.",
+      "Create an account or sign in with Continue with Google: no password to choose and no verification email to wait for. It works for Gmail addresses and Google Workspace accounts. Shoko asks Google only for your name, email address and picture, and keeps no Google token.",
+      "If you already have an account with the same address, Google opens that account. An account made through Google can add a password later: Settings emails a link to choose one.",
     ],
   },
   {

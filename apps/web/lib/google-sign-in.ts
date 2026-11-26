@@ -62,7 +62,7 @@ for (const code of ["state_mismatch", "state_not_found", "please_restart_the_pro
 /** Without a Google client: whatever the code, no word of Google. */
 const WITHOUT_GOOGLE: GoogleSignInError = {
   title: "That link did not work.",
-  detail: "Nothing was changed. Sign in below.",
+  detail: "Nothing was changed. Try again below.",
 };
 
 const FALLBACK: GoogleSignInError = {
