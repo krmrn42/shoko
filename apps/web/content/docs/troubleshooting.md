@@ -12,6 +12,14 @@ description: Fixes for sign-in loops, empty library lists, failed syncs and miss
 - The verification link took you to "Choose your password": you opened it in a different browser or device from the one you signed up in (or someone else signed up with your address). Choose a password there; that verifies the address and signs you in on that device. Opened in the browser you signed up in, the link signs you in directly.
 - An invitation said "We did not email it": too many invitations went out recently from you, your organization or to that address. Copy the link from the Members page and send it yourself.
 - Forgot the password: **Forgot password?** on the sign-in page. The link works once, for 1 hour. Setting a new password signs you out everywhere.
+- You signed up with **Continue with Google** and have no password: keep using **Continue with Google**. To also sign in with your email address, open **Settings**, then **Profile**, and press **Set password**; it does not ask for a current password, because there is none. **Forgot password?** works too.
+- **Continue with Google** brought you back to sign-in with a message. Nothing was created; what to do depends on the message:
+  - "Sign-in with Google was cancelled.": you pressed Cancel at Google. Press **Continue with Google** again.
+  - "Google has not verified this email address.": Shoko signs you in with Google only for an address Google has verified. Verify the address in your Google account, choose another Google account, or create a Shoko account with your email and a password.
+  - "Shoko cannot use this email address.": the address has more than 254 characters, or letters outside unaccented English ones. Choose another Google account, or sign up with a different address.
+  - "Too many accounts were created from your network.": at most 5 new accounts an hour can be created from one network. Try again in an hour. Signing in to an account you already have is not limited this way.
+  - "This address has a Shoko account that is waiting for email verification.": use **Forgot password?** to choose a password for it; after that **Continue with Google** opens the same account.
+  - "Sign-in with Google did not work.": Google or Shoko failed. Try again, or sign in with your email and password.
 
 ## The agent gets a 401 or keeps asking me to sign in
 
