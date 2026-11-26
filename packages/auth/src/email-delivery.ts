@@ -125,6 +125,8 @@ interface RequestState {
   signUpSecret?: string;
   /** The request reached the sign-up endpoint (its answer gets the timing floor). */
   signUpAttempt?: boolean;
+  /** A Google callback whose profile says Google has not verified the address (google.ts). */
+  googleEmailUnverified?: boolean;
   /** For a reset: whether a password hash is the one this reset sets (R4). */
   resetPasswordCheck?: (hash: string) => Promise<boolean>;
 }

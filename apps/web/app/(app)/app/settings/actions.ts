@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { changePassword, updateProfile } from "@/lib/dashboard/account";
+import { changePassword, setPassword, updateProfile } from "@/lib/dashboard/account";
 import {
   createOrganization,
   deleteAccount,
@@ -51,6 +51,13 @@ export async function changePasswordAction(_prev: ActionResult | null, form: For
       }),
     { message: "Password changed" },
   );
+}
+
+/** Issue #62: the first password of an account that signs in with Google. */
+export async function setPasswordAction(_prev: ActionResult | null, form: FormData) {
+  return runAction("user.password", (ctx) => setPassword(ctx, { next: str(form, "next") }), {
+    message: "Password set",
+  });
 }
 
 export async function deleteOrgAction(_prev: ActionResult | null, form: FormData) {

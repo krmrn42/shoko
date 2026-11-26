@@ -243,6 +243,17 @@ const envObject = z.object({
   ),
   FAKE_OAUTH_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().trim().min(16).optional()),
 
+  /**
+   * Issue #62: sign in and sign up with Google (Better Auth's Google provider). Both or
+   * neither; without them the sign-in pages show no Google button and nothing else changes.
+   * Only web reads them. FAKE_GOOGLE_URL points the provider at the fake Google of the local
+   * stack and of tests (`@shoko/auth/testing`): refused with NODE_ENV=production, and it
+   * must be on localhost.
+   */
+  GOOGLE_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().trim().max(200).optional()),
+  GOOGLE_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().trim().max(200).optional()),
+  FAKE_GOOGLE_URL: optionalUrl,
+
   RESEND_API_KEY: optionalString,
   EMAIL_FROM: z.preprocess(emptyToUndefined, z.string().default("Shoko <hello@stillshoko.com>")),
 
@@ -328,6 +339,10 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "FAKE_OAUTH_URL",
     "FAKE_OAUTH_CLIENT_ID",
     "FAKE_OAUTH_CLIENT_SECRET",
+    // Issue #62: sign-in with Google. Web is the only OAuth client of Google.
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+    "FAKE_GOOGLE_URL",
     "RESEND_API_KEY",
     "EMAIL_FROM",
     "STRIPE_SECRET_KEY",
@@ -506,6 +521,22 @@ function envSchemaFor(forced?: Service) {
         else if (!isLoopbackUrl(env.FAKE_OAUTH_URL))
           issue("FAKE_OAUTH_URL", "must be on localhost");
       }
+      if (Boolean(env.GOOGLE_CLIENT_ID) !== Boolean(env.GOOGLE_CLIENT_SECRET))
+        issue(
+          "GOOGLE_CLIENT_ID",
+          "sign-in with Google needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET together",
+        );
+      if (env.FAKE_GOOGLE_URL) {
+        if (env.NODE_ENV === "production")
+          issue("FAKE_GOOGLE_URL", "the fake Google is not allowed in production");
+        else if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET)
+          issue(
+            "FAKE_GOOGLE_URL",
+            "the fake Google needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET too",
+          );
+        else if (!isLoopbackUrl(env.FAKE_GOOGLE_URL))
+          issue("FAKE_GOOGLE_URL", "must be on localhost");
+      }
       const tasks = [env.TASKS_QUEUE, env.TASKS_INVOKER_SA];
       if (tasks.some(Boolean) && !(tasks.every(Boolean) && env.GCP_PROJECT_ID)) {
         issue(
@@ -605,6 +636,12 @@ export interface Config {
   connections: {
     fake: { baseUrl: string; clientId: string; clientSecret: string } | null;
   };
+  /**
+   * Issue #62: the OAuth client for sign-in with Google; null when not configured (no
+   * button, no provider). `fakeUrl` is the local fake Google's base URL, never set in
+   * production.
+   */
+  google: { clientId: string; clientSecret: string; fakeUrl: string | null } | null;
   cloudTasks: {
     project: string;
     location: string;
@@ -852,6 +889,14 @@ export function parseConfig(
             }
           : null,
     },
+    google:
+      e.GOOGLE_CLIENT_ID && e.GOOGLE_CLIENT_SECRET
+        ? {
+            clientId: e.GOOGLE_CLIENT_ID,
+            clientSecret: e.GOOGLE_CLIENT_SECRET,
+            fakeUrl: e.FAKE_GOOGLE_URL ?? null,
+          }
+        : null,
     cloudTasks:
       e.GCP_PROJECT_ID && e.TASKS_QUEUE && e.TASKS_INVOKER_SA
         ? {

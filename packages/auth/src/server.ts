@@ -79,6 +79,13 @@ import {
   LIBRARIES_READ_SCOPE,
   OAUTH_SCOPES,
 } from "./constants";
+import {
+  admitIdentity,
+  googleProviderConfig,
+  pointGoogleAtFake,
+  unverifiedEmailRedirect,
+  type IdentityToAdmit,
+} from "./google";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
 import { revokeToken } from "./revocation";
 import { parseSignupSource } from "./signup-source";
@@ -169,10 +176,13 @@ async function removeFromAllGroups(
  * Better Auth logs a request it refuses for its Origin or a callback/redirect URL at error
  * level ("Invalid origin: https://evil.example", origin-check middleware). Anyone can send such
  * a request, so it is a refusal, not a fault: it goes out as a warning, keeping the error level
- * for things that are broken (production check, 2026-11-22).
+ * for things that are broken (production check, 2026-11-22). The same goes for a provider
+ * callback with a state this browser did not start, and for a Google sign-in Better Auth
+ * refuses to link (issue #62). A code the provider rejects stays an error: it is also what a
+ * wrong client secret looks like.
  */
 const REFUSED_REQUEST_MESSAGE =
-  /^(Invalid (origin|callbackURL|redirectURL|errorCallbackURL|newUserCallbackURL): |Blocked cross-site navigation login attempt)/;
+  /^(Invalid (origin|callbackURL|redirectURL|errorCallbackURL|newUserCallbackURL): |Blocked cross-site navigation login attempt|State not found|Failed to parse state|account_not_linked$)/;
 
 export function betterAuthLogLevel<L extends "debug" | "info" | "warn" | "error">(
   level: L,
@@ -443,6 +453,9 @@ export function createAuth(options: CreateAuthOptions = {}) {
     endpoints: { choosePasswordWithLink: choosePassword },
   } satisfies BetterAuthPlugin;
 
+  // Issue #62: sign-in with Google, when its OAuth client is configured (google.ts).
+  const googleSignIn = { db, logger: authLogger };
+
   const auth = betterAuth({
     appName: "Shoko",
     baseURL: webUrl,
@@ -602,6 +615,21 @@ export function createAuth(options: CreateAuthOptions = {}) {
       additionalFields: {
         signupSource: { type: "string", required: false, input: true, returned: false },
       },
+      // Issue #62: the gate for every identity a provider asserts (a new account, a link to
+      // an existing one, a returning sign-in). Better Auth refuses when it returns an error,
+      // and when it throws.
+      validateUserInfo: (data, ctx) =>
+        admitIdentity(googleSignIn, data as IdentityToAdmit, ctx.headers),
+    },
+    socialProviders: googleProviderConfig(config, googleSignIn),
+    account: {
+      // Shoko keeps no Google token (see databaseHooks.account), so there is nothing to
+      // refresh on a returning sign-in.
+      updateAccountOnSignIn: false,
+      // A Google account is linked to the existing account with the same address when both
+      // sides verified it (google.ts). No provider is "trusted": that setting would link on
+      // an address the provider has not verified. Never across different addresses.
+      accountLinking: { enabled: true, allowDifferentEmails: false },
     },
     databaseHooks: {
       user: {
@@ -653,6 +681,23 @@ export function createAuth(options: CreateAuthOptions = {}) {
       },
       account: {
         create: {
+          // Issue #62: Shoko asks a sign-in provider who the person is and nothing else, so
+          // the provider's tokens are not stored (Better Auth would keep the access token
+          // and the ID token in the account row).
+          before: async (account) => {
+            if (account.providerId === "credential") return;
+            return {
+              data: {
+                ...account,
+                accessToken: null,
+                refreshToken: null,
+                idToken: null,
+                accessTokenExpiresAt: null,
+                refreshTokenExpiresAt: null,
+                scope: null,
+              },
+            };
+          },
           // Review 5, B: the creating sign-up's proof is bound right after its credential
           // exists, under the address lock, and only to the exact hash it created.
           after: async (account) => {
@@ -736,6 +781,18 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // waiting for verification (it told a squatter when the owner had signed up). The
         // password is still checked against the stored hash, so the timing matches too.
         if (ctx.path === "/sign-in/email") await refuseUnverifiedSignIn(ctx);
+        // Issue #62: sign-in with Google goes through the redirect to Google only. Better
+        // Auth would also accept a Google ID token posted by the client; nothing of Shoko's
+        // sends one, so that way in is closed.
+        if (
+          ctx.path === "/sign-in/social" &&
+          (ctx.body as { idToken?: unknown } | undefined)?.idToken !== undefined
+        ) {
+          throw new APIError("BAD_REQUEST", {
+            code: "ID_TOKEN_NOT_SUPPORTED",
+            message: "Sign in through the Continue with Google button.",
+          });
+        }
         // H2: inviting people needs a verified email, also through Better Auth's own
         // endpoint (the dashboard checks it too).
         if (ctx.path === "/organization/invite-member") {
@@ -879,6 +936,15 @@ export function createAuth(options: CreateAuthOptions = {}) {
             ...(signedIn ? { signedIn: true } : {}),
             disconnectToken: await createDisconnectToken(db, reset.resetUserId),
           });
+        }
+        // Issue #62: a Google account with an unverified address that met an existing
+        // account is refused by Better Auth before Shoko's gate; say why (google.ts).
+        if (ctx.path === "/callback/:id") {
+          // A redirect is a thrown Better Call error that carries the response headers.
+          const headers = (ctx.context.returned as { headers?: unknown } | undefined)?.headers;
+          const location = headers instanceof Headers ? headers.get("location") : null;
+          const instead = unverifiedEmailRedirect(location, webUrl);
+          if (instead) throw ctx.redirect(instead);
         }
         // Better Auth's leave endpoint runs no organization hook, so a member who left
         // would keep their group rows and get them back if invited again.
@@ -1030,8 +1096,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
   // on the request having reached the sign-up endpoint (hooks.before marks it), not on the
   // URL's spelling.
   const signUpMinimumMs = options.signUpMinimumMs ?? (config.isProduction ? SIGN_UP_MINIMUM_MS : 0);
+  // Issue #62: in the local stack and in tests the Google provider talks to the fake Google.
+  const ready = config.google?.fakeUrl ? pointGoogleAtFake(auth, config.google) : Promise.resolve();
+  // Awaited by every request; a failure answers there rather than as an unhandled rejection.
+  ready.catch(() => undefined);
   auth.handler = (request: Request) =>
     withNewEmailState(async () => {
+      await ready;
       const started = Date.now();
       const response = await handler(request);
       const wait = started + signUpMinimumMs - Date.now();

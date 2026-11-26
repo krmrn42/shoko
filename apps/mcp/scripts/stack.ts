@@ -8,7 +8,10 @@
  * off or faked: the index is fake-turbopuffer.ts, embeddings are the fake embedder, email
  * goes to the web app's log (the console fallback), Stripe and the GitHub App are not
  * configured. Sources connected by authorization (D25) are exercised with the fake OAuth
- * provider (fake-oauth.ts): the "Fake provider" tile on Add library. No .env file takes part: every variable Shoko reads is set here, blank when
+ * provider (fake-oauth.ts): the "Fake provider" tile on Add library. Sign-in with Google
+ * (issue #62) runs against the fake Google (fake-google.ts): "Continue with Google" on
+ * sign-in and sign-up (`STACK_GOOGLE=off pnpm stack up` starts web without a Google client,
+ * as a deployment that has none). No .env file takes part: every variable Shoko reads is set here, blank when
  * the stack does not need it, and a set variable is never overridden by a file.
  *
  * `up --stripe` is the one exception, and opt-in: billing runs against Stripe **test mode**.
@@ -70,7 +73,7 @@ const NAME = (() => {
 })();
 const DATABASE = `shoko_stack_${NAME}`;
 
-const SERVICES = ["turbopuffer", "oauth", "web", "mcp", "worker"] as const;
+const SERVICES = ["turbopuffer", "oauth", "google", "web", "mcp", "worker"] as const;
 type ServiceName = (typeof SERVICES)[number];
 
 interface State {
@@ -136,17 +139,17 @@ function portFree(port: number): Promise<boolean> {
 }
 
 /**
- * Five neighbouring free ports. The first candidate comes from the worktree's name, so a
+ * Six neighbouring free ports. The first candidate comes from the worktree's name, so a
  * worktree usually gets the same ports again and two worktrees rarely try the same ones.
  */
 async function freePorts(): Promise<number[]> {
-  const start = parseInt(createHash("sha256").update(NAME).digest("hex").slice(0, 6), 16) % 2000;
-  for (let i = 0; i < 2000; i++) {
-    const base = 20_000 + ((start + i) % 2000) * 5;
-    const ports = [base, base + 1, base + 2, base + 3, base + 4];
+  const start = parseInt(createHash("sha256").update(NAME).digest("hex").slice(0, 6), 16) % 1600;
+  for (let i = 0; i < 1600; i++) {
+    const base = 20_000 + ((start + i) % 1600) * 6;
+    const ports = [base, base + 1, base + 2, base + 3, base + 4, base + 5];
     if ((await Promise.all(ports.map(portFree))).every(Boolean)) return ports;
   }
-  throw new StackError("No free ports between 20000 and 29999.");
+  throw new StackError("No free ports between 20000 and 29599.");
 }
 
 /** Whether `pid` is a process this stack started (its environment names the stack). */
@@ -212,6 +215,7 @@ function start(
 const HEALTH: Record<ServiceName, string> = {
   turbopuffer: "/local/v1/namespaces",
   oauth: "/",
+  google: "/",
   web: "/api/health",
   mcp: "/health",
   worker: "/health",
@@ -274,6 +278,7 @@ function summary(state: State): string {
     `  mcp       ${state.urls.mcp}/mcp`,
     `  worker    ${state.urls.worker}`,
     `  provider  ${state.urls.oauth} (fake OAuth provider: revoke or expire its grants here)`,
+    `  google    ${state.urls.google} (fake Google: Continue with Google on sign-in leads here)`,
     `  database  ${state.databaseUrl}`,
     `  logs      ${state.logs}`,
   ];
@@ -322,7 +327,8 @@ async function up(withStripe: boolean) {
   await admin(`CREATE DATABASE "${DATABASE}"`);
   mkdirSync(LOGS, { recursive: true });
 
-  const [tpuf, web, mcp, worker, oauth] = (await freePorts()) as [
+  const [tpuf, web, mcp, worker, oauth, google] = (await freePorts()) as [
+    number,
     number,
     number,
     number,
@@ -330,6 +336,11 @@ async function up(withStripe: boolean) {
     number,
   ];
   const databaseUrl = POSTGRES.replace(/\/[^/]*$/, `/${DATABASE}`);
+  const googleClient = {
+    FAKE_GOOGLE_URL: `http://localhost:${google}`,
+    GOOGLE_CLIENT_ID: "shoko-stack.apps.googleusercontent.test",
+    GOOGLE_CLIENT_SECRET: randomBytes(24).toString("hex"),
+  };
   const own = {
     NODE_ENV: "development",
     LOG_LEVEL: "info",
@@ -351,6 +362,10 @@ async function up(withStripe: boolean) {
     FAKE_OAUTH_URL: `http://localhost:${oauth}`,
     FAKE_OAUTH_CLIENT_ID: "shoko-stack",
     FAKE_OAUTH_CLIENT_SECRET: randomBytes(24).toString("hex"),
+    // Issue #62: the fake Google (fake-google.ts); web is its client, unless STACK_GOOGLE=off.
+    ...(process.env.STACK_GOOGLE === "off"
+      ? { FAKE_GOOGLE_URL: "", GOOGLE_CLIENT_ID: "", GOOGLE_CLIENT_SECRET: "" }
+      : googleClient),
     ...(stripe ? { ...stripe.settings, SHOKO_FAKE_CLOCK_FILE: CLOCK_FILE } : {}),
   };
   const env = stackEnv(own);
@@ -372,6 +387,7 @@ async function up(withStripe: boolean) {
     urls: {
       turbopuffer: own.TURBOPUFFER_BASE_URL,
       oauth: own.FAKE_OAUTH_URL,
+      google: googleClient.FAKE_GOOGLE_URL,
       web: own.WEB_PUBLIC_URL,
       mcp: own.MCP_PUBLIC_URL,
       worker: own.WORKER_URL,
@@ -393,6 +409,17 @@ async function up(withStripe: boolean) {
           FAKE_OAUTH_REDIRECT_URI: `${own.WEB_PUBLIC_URL}/api/connections/fake/callback`,
         },
       ),
+      google: start(
+        "google",
+        "apps/mcp",
+        [process.execPath, "--import", "tsx", "scripts/fake-google.ts"],
+        {
+          ...env,
+          ...googleClient,
+          PORT: String(google),
+          FAKE_GOOGLE_REDIRECT_URI: `${own.WEB_PUBLIC_URL}/api/auth/callback/google`,
+        },
+      ),
       web: start("web", "apps/web", ["pnpm", "exec", "next", "dev", "--port", String(web)], billed),
       mcp: start("mcp", "apps/mcp", ["pnpm", "exec", "tsx", "watch", "src/main.ts"], {
         ...env,
@@ -410,7 +437,7 @@ async function up(withStripe: boolean) {
   writeState(state);
 
   try {
-    await waitHealthy(state, ["turbopuffer", "oauth"], 60);
+    await waitHealthy(state, ["turbopuffer", "oauth", "google"], 60);
     // The seed runs while the apps start: it needs only the database and the index.
     const seedLog = openSync(join(LOGS, "seed.log"), "w");
     const seeded = spawnSync(process.execPath, ["--import", "tsx", "scripts/stack-seed.ts"], {
