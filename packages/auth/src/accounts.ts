@@ -202,7 +202,14 @@ export async function deleteUnverifiedAccount(db: Database, userId: string): Pro
   });
 }
 
-export type GoogleClaimOutcome = "claimed" | "nothing-to-claim" | "holds-data";
+export type GoogleClaimOutcome = "claimed" | "nothing-to-claim" | "holds-data" | "being-created";
+
+/**
+ * How long a user row without its password credential counts as a sign-up still being
+ * written. Better Auth inserts the user, then the credential, as two statements (its
+ * drizzle adapter runs without a transaction), normally milliseconds apart.
+ */
+export const SIGN_UP_BEING_CREATED_MS = 60_000;
 
 /**
  * A Google sign-in for an address whose Shoko account nobody verified (issue #62): make that
@@ -217,6 +224,16 @@ export type GoogleClaimOutcome = "claimed" | "nothing-to-claim" | "holds-data";
  * Nothing happens (and Better Auth refuses to link, `account_not_linked`) when the account
  * holds something (`unverifiedAccountHoldings`) or the Google account already belongs to
  * someone else.
+ *
+ * A claim is taken over only WITH its password credential (second review, N1). The email
+ * sign-up that makes a claim inserts the user row and then the credential, outside this
+ * lock; taking over a user row whose credential has not landed yet would verify the
+ * address and then let that credential, a password its unproven author chose, attach to the
+ * verified account. The user row is locked FOR UPDATE here, and an insert of its credential
+ * needs a key lock on that row, so the two cannot interleave: either the credential is
+ * there and is deleted in this transaction, or it is not and nothing is taken over
+ * ("being-created" while the row is young: the caller says to try again; "holds-data" for
+ * an old row that never got one, which Forgot password repairs).
  */
 export async function claimUnverifiedAccountForGoogle(
   db: Database,
@@ -233,8 +250,9 @@ export async function claimUnverifiedAccountForGoogle(
   const email = input.email.toLowerCase();
   return db.transaction(async (tx) => {
     await lockAddress(tx, email);
-    const { rows } = await tx.execute<{ id: string }>(
-      sql`SELECT id FROM ${schema.users} WHERE email = ${email} AND email_verified = false FOR UPDATE`,
+    const { rows } = await tx.execute<{ id: string; young: boolean }>(
+      sql`SELECT id, created_at > now() - make_interval(secs => ${SIGN_UP_BEING_CREATED_MS / 1000}) AS young
+            FROM ${schema.users} WHERE email = ${email} AND email_verified = false FOR UPDATE`,
     );
     const userId = rows[0]?.id;
     if (!userId) return "nothing-to-claim";
@@ -251,6 +269,13 @@ export async function claimUnverifiedAccountForGoogle(
     const { holdsNothing, created } = await unverifiedAccountHoldings(tx, userId);
     if (!holdsNothing || taken.length > 0) return "holds-data";
     const now = new Date();
+    const credentials = await tx
+      .select({ id: schema.accounts.id })
+      .from(schema.accounts)
+      .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.providerId, "credential")));
+    if (credentials.length === 0) {
+      return rows[0]!.young ? "being-created" : "holds-data";
+    }
     await tx.delete(schema.accounts).where(eq(schema.accounts.userId, userId));
     await tx
       .update(schema.users)
@@ -281,6 +306,45 @@ export async function claimUnverifiedAccountForGoogle(
       updatedAt: now,
     });
     return "claimed";
+  });
+}
+
+/**
+ * The personal organization of a new account is created after its user row, by a hook that
+ * holds the name the sign-up asked for. If the account was taken over in between (by Google,
+ * or re-claimed by another sign-up), that name is one an unproven party chose (second
+ * review, N1). Under the address lock, so it cannot interleave with a takeover: rename the
+ * organization to what the user row says now. Returns whether it was renamed.
+ */
+export async function alignPersonalOrganization(
+  db: Database,
+  input: { userId: string; organizationId: string },
+): Promise<boolean> {
+  const [first] = await db
+    .select({ email: schema.users.email })
+    .from(schema.users)
+    .where(eq(schema.users.id, input.userId))
+    .limit(1);
+  if (!first) return false;
+  return db.transaction(async (tx) => {
+    await lockAddress(tx, first.email);
+    const [user] = await tx
+      .select({ name: schema.users.name, email: schema.users.email })
+      .from(schema.users)
+      .where(eq(schema.users.id, input.userId))
+      .limit(1);
+    if (!user) return false;
+    const renamed = await tx
+      .update(schema.organizations)
+      .set({ name: personalOrganizationFor(user).name })
+      .where(
+        and(
+          eq(schema.organizations.id, input.organizationId),
+          sql`${schema.organizations.name} <> ${personalOrganizationFor(user).name}`,
+        ),
+      )
+      .returning({ id: schema.organizations.id });
+    return renamed.length > 0;
   });
 }
 

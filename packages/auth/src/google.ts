@@ -257,6 +257,11 @@ export async function claimForGoogle(
     // Only a claim that became an account keeps the slot.
     if (outcome !== "claimed") await refundAll(options.db, ledger);
   }
+  // A sign-up for this address is being written this moment: nothing was taken over, and the
+  // person is told to try again (by then it is a claim like any other).
+  if (outcome === "being-created") {
+    refuse({ error: GOOGLE_SIGN_IN_ERRORS.inProgress, errorDescription: "" });
+  }
   options.logger.info("google sign-in met a never-verified account at its address", { outcome });
 }
 

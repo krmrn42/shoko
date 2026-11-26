@@ -26,6 +26,7 @@ import { authSchema, getDb, schema, type Database } from "@shoko/db";
 import { and, eq, isNull } from "drizzle-orm";
 import * as z from "zod";
 import {
+  alignPersonalOrganization,
   choosePasswordAndVerify,
   deleteUnverifiedAccount,
   findAccountByEmail,
@@ -712,6 +713,12 @@ export function createAuth(options: CreateAuthOptions = {}) {
                 keepCurrentActiveOrganization: true,
               },
             });
+            // N1 (second review of issue #62): this hook runs after the sign-up's inserts,
+            // and the account may have been taken over or re-claimed since; the organization
+            // gets the name the user row has now, not the one this sign-up asked for.
+            if (created?.id) {
+              await alignPersonalOrganization(db, { userId: user.id, organizationId: created.id });
+            }
             if (created?.id) {
               await db
                 .update(schema.sessions)

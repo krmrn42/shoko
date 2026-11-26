@@ -1462,6 +1462,137 @@ describe("a Google identity Google is not authoritative for (another provider's 
   });
 });
 
+// Second review, N1: Better Auth writes a sign-up as separate statements (user, then
+// credential, then the organization from a hook), outside Shoko's address lock. A takeover
+// that lands between them must not leave anything the sign-up's author chose on the account.
+describe("a sign-up that is being written while its address signs in with Google", () => {
+  /** Make inserts into `table` slow, as a slow round trip to the database would. */
+  async function slow(table: "accounts" | "organizations", run: () => Promise<void>) {
+    await h.db.execute(
+      sql.raw(`CREATE OR REPLACE FUNCTION test_slow_insert() RETURNS trigger AS $$
+        BEGIN
+          ${table === "accounts" ? "IF NEW.provider_id = 'credential' THEN PERFORM pg_sleep(1.0); END IF;" : "PERFORM pg_sleep(1.0);"}
+          RETURN NEW;
+        END $$ LANGUAGE plpgsql`),
+    );
+    await h.db.execute(
+      sql.raw(
+        `CREATE TRIGGER test_slow_insert BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION test_slow_insert()`,
+      ),
+    );
+    try {
+      await run();
+    } finally {
+      await h.db.execute(sql.raw(`DROP TRIGGER test_slow_insert ON ${table}`));
+      await h.db.execute(sql`DROP FUNCTION test_slow_insert()`);
+    }
+  }
+  const signUp = (email: string, name: string, password: string) =>
+    new Browser().send("/api/auth/sign-up/email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, email, password }),
+    });
+  const until = async (ready: () => Promise<boolean>) => {
+    for (let i = 0; i < 300 && !(await ready()); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(await ready()).toBe(true);
+  };
+
+  it("between the user row and its password: nothing is taken over, and the password never works", async () => {
+    const owner = person("Owner Mid Write");
+    const victim = new Browser();
+    await slow("accounts", async () => {
+      const back = google.choose(await victim.start(), { account: owner });
+      const squat = signUp(owner.email, "Squatter", "squatter-password-123");
+      await until(async () => (await usersWith(owner.email)).length === 1);
+      const [claim] = await usersWith(owner.email);
+      expect(await accountsOf(claim!.id)).toEqual([]);
+      // The owner's callback arrives now.
+      const landed = new URL((await victim.send(back)).headers.get("location")!, WEB);
+      expect(landed.pathname).toBe("/sign-in");
+      expect(landed.searchParams.get("error")).toBe(GOOGLE_SIGN_IN_ERRORS.inProgress);
+      expect(await victim.session()).toBeNull();
+      expect((await usersWith(owner.email))[0]).toEqual(claim);
+      expect((await squat).status).toBe(200);
+      // No sign-up slot was spent on the refused attempt.
+      expect((await consumeCounter(h.db, slotOf(victim.ip))).count).toBe(0);
+    });
+    // The sign-up is now a claim like any other: unverified, with its password.
+    const [claim] = await usersWith(owner.email);
+    expect(claim!.emailVerified).toBe(false);
+    expect((await accountsOf(claim!.id)).map((a) => a.providerId)).toEqual(["credential"]);
+    await expect(h.signIn(owner.email, "squatter-password-123")).rejects.toThrow(/401/);
+    // "Press Continue with Google once more": the owner gets the account, the password goes.
+    expect((await victim.google({ account: owner })).pathname).toBe("/app");
+    const [user] = await usersWith(owner.email);
+    expect(user).toMatchObject({ id: claim!.id, emailVerified: true, name: "Owner Mid Write" });
+    expect((await accountsOf(user!.id)).map((a) => [a.providerId, a.password])).toEqual([
+      ["google", null],
+    ]);
+    await expect(h.signIn(owner.email, "squatter-password-123")).rejects.toThrow(/401/);
+  });
+
+  it("between its password and its organization: the organization gets the owner's name, not the sign-up's", async () => {
+    const owner = person("Owner Before Org");
+    const victim = new Browser();
+    await slow("organizations", async () => {
+      const back = google.choose(await victim.start(), { account: owner });
+      const squat = signUp(owner.email, "Squatter Holdings", "squatter-password-123");
+      await until(async () => {
+        const [u] = await usersWith(owner.email);
+        return Boolean(u) && (await accountsOf(u!.id)).length === 1;
+      });
+      const [claim] = await usersWith(owner.email);
+      expect(
+        await h.db.select().from(schema.members).where(eq(schema.members.userId, claim!.id)),
+      ).toEqual([]);
+      // The owner's callback arrives now: the claim has its credential, so it is taken over.
+      expect(new URL((await victim.send(back)).headers.get("location")!, WEB).pathname).toBe(
+        "/app",
+      );
+      expect((await squat).status).toBe(200);
+    });
+    const [user] = await usersWith(owner.email);
+    expect(user).toMatchObject({ emailVerified: true, name: "Owner Before Org" });
+    expect((await accountsOf(user!.id)).map((a) => a.providerId)).toEqual(["google"]);
+    const organizations = await h.db
+      .select({ name: schema.organizations.name, id: schema.organizations.id })
+      .from(schema.organizations)
+      .innerJoin(schema.members, eq(schema.members.organizationId, schema.organizations.id))
+      .where(eq(schema.members.userId, user!.id));
+    expect(organizations.map((o) => o.name)).toEqual(["Owner Before Org"]);
+    await expect(h.signIn(owner.email, "squatter-password-123")).rejects.toThrow(/401/);
+    // The owner's session, made before the organization existed, is in it.
+    const session = await h.auth.api.getSession({
+      headers: victim.headers,
+      query: { disableCookieCache: true },
+    });
+    expect(session!.session.activeOrganizationId).toBe(organizations[0]!.id);
+    // The sign-up's verification link, in the squatter's browser, signs nobody in.
+    const link = h.linkFor(owner.email, "/verify-email");
+    const res = await new Browser().send(link);
+    expect(res.headers.getSetCookie().join(";")).not.toContain("session_token");
+  });
+
+  it("a user row that never got a password is not taken over; Forgot password repairs it", async () => {
+    const email = `broken-${randomBytes(3).toString("hex")}@gmail.com`;
+    const old = new Date(Date.now() - 5 * 60_000);
+    await h.db.insert(schema.users).values({
+      id: `broken-${randomBytes(4).toString("hex")}`,
+      name: "Broken",
+      email,
+      emailVerified: false,
+      createdAt: old,
+      updatedAt: old,
+    });
+    const [row] = await usersWith(email);
+    const landed = await new Browser().google({ account: { name: "Owner", email } });
+    expect(landed.searchParams.get("error")).toBe("account_not_linked");
+    expect((await usersWith(email))[0]).toEqual(row);
+    expect(await accountsOf(row!.id)).toEqual([]);
+  });
+});
+
 // Review L2: a double submit.
 describe("two callbacks at once for one identity", () => {
   it("make one account, count once, log no error and no address, and the loser gets a clean answer", async () => {
