@@ -7,11 +7,21 @@ import { createHash, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { createAuth, type Auth } from "@shoko/auth";
-import { GOOGLE_SIGN_IN_ERRORS } from "@shoko/auth/google";
-import { SIGNUPS_PER_IP_PER_HOUR, recordRejectedAddress } from "@shoko/auth/limits";
+import {
+  GOOGLE_SIGN_IN_ERRORS,
+  admitIdentity,
+  pointGoogleAtFake,
+  type IdentityToAdmit,
+} from "@shoko/auth/google";
+import {
+  SIGNUPS_PER_HOUR,
+  SIGNUPS_PER_IP_PER_HOUR,
+  recordRejectedAddress,
+} from "@shoko/auth/limits";
 import { FakeGoogle, type FakeGoogleAccount, type FakeGoogleChoice } from "@shoko/auth/testing";
 import { createLogger } from "@shoko/config/logger";
 import { schema } from "@shoko/db";
+import { consumeCounter } from "@shoko/db/counters";
 import { fixtures } from "@shoko/db/testing";
 import { changePassword, setPassword, signInMethods } from "../lib/dashboard/account";
 import { ActionError, ValidationError } from "../lib/dashboard/context";
@@ -55,6 +65,10 @@ beforeEach(async () => {
 /** A browser: its cookies, and the address its requests come from. */
 class Browser {
   private readonly jar = new Map<string, string>();
+  /** Names of the cookies this browser holds. */
+  get cookieNames(): string[] {
+    return [...this.jar.keys()].sort();
+  }
   constructor(
     readonly ip = `10.62.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`,
   ) {}
@@ -165,6 +179,15 @@ describe("the request Shoko sends to Google", () => {
     expect(url.searchParams.get("prompt")).toBe("select_account");
     expect(url.searchParams.has("include_granted_scopes")).toBe(false);
     expect(url.searchParams.has("access_type")).toBe(false);
+  });
+
+  // What the privacy page must be able to say about cookies.
+  it("sets one short-lived cookie for the trip to Google, gone once the person is signed in", async () => {
+    const browser = new Browser();
+    const url = await browser.start();
+    expect(browser.cookieNames).toEqual(["better-auth.state"]);
+    await browser.send(google.choose(url, { account: person("Cookie") }));
+    expect(browser.cookieNames).toEqual(["better-auth.session_token"]);
   });
 
   it("does not accept a Google ID token posted by a client: the redirect is the only way in", async () => {
@@ -451,6 +474,122 @@ describe("sign-up limits apply to accounts made through Google", () => {
     for (let i = 0; i < 3; i++) await recordRejectedAddress(h.db, ip);
     const landed = await new Browser(ip).google({ account: person("Blocked") });
     expect(landed.searchParams.get("error")).toBe(GOOGLE_SIGN_IN_ERRORS.tooManySignUps);
+  });
+});
+
+describe("the gate, row by row", () => {
+  const lines: string[] = [];
+  const gate = (identity: IdentityToAdmit, ip = "10.62.20.1") =>
+    admitIdentity(
+      { db: h.db, logger: createLogger("auth", "debug", {}, (l) => lines.push(l)) },
+      identity,
+      new Headers({ "x-shoko-client-ip": ip }),
+    );
+  const fromGoogle = (
+    action: IdentityToAdmit["source"]["action"],
+    profile: Record<string, unknown> = { email: "row@gmail.test", email_verified: true },
+    emailVerified: boolean | null = true,
+  ): IdentityToAdmit => ({
+    user: { email: "row@gmail.test", emailVerified },
+    source: { action, method: "oauth", oauth: { providerId: "google", profile } },
+  });
+
+  it("admits a verified Google identity for each action, and email sign-up (which has its own gate)", async () => {
+    for (const action of ["create-user", "link-account", "sign-in"] as const) {
+      expect(await gate(fromGoogle(action))).toBeUndefined();
+    }
+    expect(
+      await gate({
+        user: { email: "anyone@example.test", emailVerified: false },
+        source: { action: "create-user", method: "email-password" },
+      }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ["another OAuth provider", { method: "oauth", oauth: { providerId: "github" } }],
+    ["OAuth without a provider", { method: "oauth" }],
+    ["a magic link", { method: "magic-link" }],
+    ["an anonymous user", { method: "anonymous" }],
+    ["an SSO assertion", { method: "sso-oidc" }],
+  ])("refuses %s, whatever it asserts", async (_what, source) => {
+    for (const action of ["create-user", "link-account", "sign-in"] as const) {
+      expect(
+        await gate({
+          user: { email: "row@gmail.test", emailVerified: true },
+          source: { action, ...source },
+        }),
+      ).toMatchObject({ error: GOOGLE_SIGN_IN_ERRORS.providerNotAllowed });
+    }
+  });
+
+  it.each([
+    ["the claim is false", { email: "row@gmail.test", email_verified: false }, true],
+    ["the claim is a string", { email: "row@gmail.test", email_verified: "true" }, true],
+    ["Better Auth read it as unverified", { email: "row@gmail.test", email_verified: true }, false],
+    ["Better Auth has no value", { email: "row@gmail.test", email_verified: true }, null],
+  ] as const)("refuses an address not verified by Google: %s", async (_why, profile, parsed) => {
+    for (const action of ["create-user", "link-account", "sign-in"] as const) {
+      expect(await gate(fromGoogle(action, profile, parsed))).toMatchObject({
+        error: GOOGLE_SIGN_IN_ERRORS.emailNotVerified,
+      });
+    }
+  });
+
+  it("the global brake: over the hourly total a network gets 1 new account, and an alert is logged", async () => {
+    await consumeCounter(h.db, {
+      key: "signup-global",
+      windowMs: 60 * 60_000,
+      max: Number.MAX_SAFE_INTEGER,
+      amount: SIGNUPS_PER_HOUR,
+    });
+    lines.length = 0;
+    expect(await gate(fromGoogle("create-user"), "10.62.21.1")).toBeUndefined();
+    expect(await gate(fromGoogle("create-user"), "10.62.21.1")).toMatchObject({
+      error: GOOGLE_SIGN_IN_ERRORS.tooManySignUps,
+    });
+    // Signing in and linking are not sign-ups.
+    expect(await gate(fromGoogle("sign-in"), "10.62.21.1")).toBeUndefined();
+    expect(await gate(fromGoogle("link-account"), "10.62.21.1")).toBeUndefined();
+    const alerts = lines.map((l) => JSON.parse(l) as { alert?: string; severity: string });
+    expect(alerts.filter((a) => a.alert === "signup-brake")).toHaveLength(1);
+    expect(lines.join("\n")).not.toContain("row@gmail.test");
+  });
+
+  it("without a client address a new account is still counted against the global total", async () => {
+    const before = await consumeCounter(h.db, {
+      key: "signup-global",
+      windowMs: 60 * 60_000,
+      max: Number.MAX_SAFE_INTEGER,
+      amount: 0,
+    });
+    expect(
+      await admitIdentity(
+        { db: h.db, logger: createLogger("auth", "error", {}, () => undefined) },
+        fromGoogle("create-user"),
+        undefined,
+      ),
+    ).toBeUndefined();
+    const after = await consumeCounter(h.db, {
+      key: "signup-global",
+      windowMs: 60 * 60_000,
+      max: Number.MAX_SAFE_INTEGER,
+      amount: 0,
+    });
+    expect(after.count).toBe(before.count + 1);
+  });
+});
+
+describe("pointing the provider at the fake", () => {
+  it("does nothing without FAKE_GOOGLE_URL, and fails loudly when there is no Google provider", async () => {
+    const providers: unknown[] = [];
+    const none = { $context: Promise.resolve({ socialProviders: providers }) };
+    await expect(
+      pointGoogleAtFake(none, { clientId: "id", clientSecret: "secret", fakeUrl: null }),
+    ).resolves.toBeUndefined();
+    await expect(
+      pointGoogleAtFake(none, { clientId: "id", clientSecret: "secret", fakeUrl: FAKE }),
+    ).rejects.toThrow(/not configured/);
   });
 });
 
