@@ -11,6 +11,8 @@ import { deleteUnverifiedAccount, reclaimNeverVerifiedAccount } from "@shoko/aut
 import {
   GOOGLE_SIGN_IN_ERRORS,
   admitIdentity,
+  claimForGoogle,
+  googleIsAuthoritative,
   pointGoogleAtFake,
   type IdentityToAdmit,
 } from "@shoko/auth/google";
@@ -735,6 +737,26 @@ describe("the gate, row by row", () => {
       if (admitted) expect(answer).toBeUndefined();
       else expect(answer).toMatchObject({ error: GOOGLE_SIGN_IN_ERRORS.notAuthoritative });
     }
+  });
+
+  it("the rule by itself: never authoritative without a verified claim or without an address", () => {
+    expect(googleIsAuthoritative({ email: "row@gmail.com", email_verified: false })).toBe(false);
+    expect(googleIsAuthoritative({ email: "row@gmail.com" })).toBe(false);
+    expect(googleIsAuthoritative({ email_verified: true, hd: "corp.example" })).toBe(false);
+    expect(googleIsAuthoritative({ email: 7, email_verified: true, hd: "corp.example" })).toBe(
+      false,
+    );
+    expect(googleIsAuthoritative({ email: "row@gmail.com", email_verified: true })).toBe(true);
+  });
+
+  it("a profile without Google's account id takes over nothing", async () => {
+    const email = await h.signUpUnverified("NoSub");
+    const [claim] = await usersWith(email);
+    await claimForGoogle(
+      { db: h.db, logger: createLogger("auth", "error", {}, () => undefined) },
+      { email, email_verified: true, hd: "example.test", name: "No Sub" },
+    );
+    expect((await usersWith(email))[0]).toEqual(claim);
   });
 
   it("one new account or first link per address at a time; a returning sign-in never waits", async () => {
