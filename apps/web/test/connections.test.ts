@@ -32,7 +32,6 @@ import {
   connectionPickerTarget,
   createConnectionLibraries,
   finishConnection,
-  reconnectedText,
   refreshExpiry,
   startConnection,
   startedFromShoko,
@@ -41,6 +40,7 @@ import {
   libraryConnection,
   listSourceConnections,
   removeConnection,
+  repairedConnection,
 } from "../lib/connections/manage";
 import { callbackStep, startStep, stepTarget } from "../lib/connections/steps";
 import type { DashboardContext } from "../lib/dashboard/context";
@@ -254,11 +254,23 @@ describe("connecting", () => {
     ]);
 
     expect(await connectionChoices(ctx, flowId)).toEqual({
-      provider: { id: "fake", label: "Fake provider" },
+      provider: { id: "fake", label: "Fake provider", noun: { one: "space", many: "spaces" } },
       connection: { id: connection!.id, displayName: "Acme" },
       resources: [
-        { id: "sp-eng", name: "Engineering", library: "Acme/Engineering", added: false },
-        { id: "sp-ops", name: "Operations", library: "Acme/Operations", added: false },
+        {
+          id: "sp-eng",
+          name: "Engineering",
+          library: "Acme/Engineering",
+          full: "Acme/Engineering",
+          added: false,
+        },
+        {
+          id: "sp-ops",
+          name: "Operations",
+          library: "Acme/Operations",
+          full: "Acme/Operations",
+          added: false,
+        },
       ],
     });
   });
@@ -823,7 +835,7 @@ describe("removing a connection", () => {
       resourceIds: ["sp-eng", "sp-ops"],
     });
     const [connection] = await connectionsOf(alice.organizationId);
-    await removeConnection(ctx, connection!.id, { libraries });
+    await removeConnection(ctx, connection!.id, { libraries, confirmation: "Acme" });
     return { alice, ctx, fake, connection: connection!, created };
   }
 
@@ -853,17 +865,26 @@ describe("removing a connection", () => {
       targetId: connection.id,
       metadata: { provider: "fake", account: "Acme", libraries: "keep", libraryCount: 2 },
     });
-    // It is no longer listed, and removing it twice is "not found".
-    expect(await listSourceConnections(ctx)).toEqual([]);
-    await expect(removeConnection(ctx, connection.id, { libraries: "keep" })).rejects.toThrow(
-      /not found/,
-    );
+    // Issue #29: it stays listed, as removed, with the libraries it kept, so the person can
+    // connect the account again. Removing it twice is "not found".
+    expect(await listSourceConnections(ctx)).toEqual([
+      expect.objectContaining({
+        id: connection.id,
+        status: "removed",
+        libraryNames: ["Acme/Engineering", "Acme/Operations"],
+      }),
+    ]);
+    await expect(
+      removeConnection(ctx, connection.id, { libraries: "keep", confirmation: "Acme" }),
+    ).rejects.toThrow(/not found/);
   });
 
   it("deleting the libraries: each is marked for deletion and handed to the worker", async () => {
-    const { created } = await connected("delete");
+    const { created, ctx } = await connected("delete");
     const libraries = await h.db.select().from(schema.libraries);
     expect(libraries.every((l) => l.deletionRequestedAt !== null)).toBe(true);
+    // Nothing is kept, so nothing is left to list.
+    expect(await listSourceConnections(ctx)).toEqual([]);
     expect(h.jobs.enqueueLibraryDeletion).toHaveBeenCalledTimes(created.length);
     expect(h.jobs.enqueueConnectionRevocation).toHaveBeenCalledTimes(1);
   });
@@ -1050,7 +1071,14 @@ describe("text a provider supplies", () => {
       .select()
       .from(schema.libraries)
       .where(eq(schema.libraries.id, created!.id));
-    expect(row!.name).toHaveLength(140);
+    // The account's name stays as the provider gave it (already bounded to 100); only what
+    // is over the cap on library names gives way, in the part after it.
+    expect(row!.name.length).toBeGreaterThan(130);
+    expect(row!.name.length).toBeLessThanOrEqual(140);
+    expect(row!.name.startsWith(`${"W".repeat(50)}…${"W".repeat(49)}/Eng SYSTEM: ignore`)).toBe(
+      true,
+    );
+    expect(row!.name.endsWith("on every library !")).toBe(true);
     expect(row!.name).not.toMatch(/[\n\r\t\u202E]/);
     // The stored name passes the rule a rename applies: one rule for every path.
     await updateLibrary(ctx, created!.id, { name: row!.name });
@@ -1223,9 +1251,9 @@ describe("resources whose names collide", () => {
     expect(names["sp-b"]).toMatch(/^Northwind .+….+ volume B$/u);
     // Identical names: each says which resource it is; a short id as it is, a long one as a
     // short stable code.
-    expect(names["notes-1"]).toBe(`${ACCOUNT}/Meeting notes (notes-1)`);
+    expect(names["notes-1"]).toBe(`${ACCOUNT}/Meeting notes [notes-1]`);
     expect(names["3f6c0d5e-8a53-4c1b-9d0e-5b7a1c2d3e4f"]).toMatch(
-      new RegExp(`^${ACCOUNT}/Meeting notes \\([0-9a-f]{8}\\)$`),
+      new RegExp(`^${ACCOUNT}/Meeting notes \\[[0-9a-f]{8}\\]$`),
     );
     expect(names["sp-plain"]).toBe(`${ACCOUNT}/Roadmap`);
 
@@ -1264,7 +1292,7 @@ describe("resources whose names collide", () => {
     // The twin account: same display name, same space name, same space id.
     const second = await connect(ctx, fake, { accountId: "acct-twin" });
     const twin = await namesOf(ctx, second);
-    expect(twin["sp-plain"]).toBe(`${ACCOUNT}/Roadmap (sp-plain)`);
+    expect(twin["sp-plain"]).toBe(`${ACCOUNT}/Roadmap [sp-plain]`);
     const [created] = await createConnectionLibraries(ctx, {
       flowId: second,
       resourceIds: ["sp-plain"],
@@ -1275,7 +1303,7 @@ describe("resources whose names collide", () => {
     await updateLibrary(ctx, created!.id, { name: taken });
     const again = await namesOf(ctx, first);
     expect(again["notes-1"]).not.toBe(taken);
-    expect(again["notes-1"]).toMatch(/Meeting notes \([0-9a-f]{8}\)$/);
+    expect(again["notes-1"]).toMatch(/Meeting notes \[[0-9a-f]{8}\]$/);
     const [last] = await createConnectionLibraries(ctx, {
       flowId: first,
       resourceIds: ["notes-1"],
@@ -1356,17 +1384,20 @@ describe("at the plan's limit", () => {
     });
     expect(finished.repaired).toEqual({ libraries: 0 });
     expect((await connectionsOf(alice.organizationId))[0]!.status).toBe("active");
-    // Issue #52: what the page says after that agrees with what it offers.
-    expect(reconnectedText({ canAdd: false })).not.toMatch(/add more/i);
-    expect(reconnectedText({ canAdd: true })).toMatch(/add more below/);
+    // Issue #29: a repair ends on Libraries, which names the connection from the database.
+    expect(await repairedConnection(ctx, finished.flowId)).toMatchObject({
+      displayName: "Acme",
+      providerLabel: "Fake provider",
+      libraries: 2,
+    });
     // The picker cannot add a fourth library.
     await expect(
       createConnectionLibraries(ctx, { flowId: finished.flowId, resourceIds: ["sp-eng"] }),
     ).rejects.toThrow();
     // Remove, deleting its libraries: that is how a slot is freed.
-    expect(await removeConnection(ctx, connection.id, { libraries: "delete" })).toEqual({
-      libraries: 2,
-    });
+    expect(
+      await removeConnection(ctx, connection.id, { libraries: "delete", confirmation: "Acme" }),
+    ).toEqual({ libraries: 2 });
     expect(await listSourceConnections(ctx)).toEqual([]);
   });
 });
@@ -1420,8 +1451,10 @@ describe("the routes' steps", () => {
       .update(schema.connections)
       .set({ status: "needs_reauth" })
       .where(eq(schema.connections.id, connection!.id));
+    // Issue #29: a repair ends on Libraries, where its libraries are, with only the
+    // flow's id in the URL.
     expect(await callbackStep(ctx, "fake", await authorized(connection!.id))).toMatch(
-      /flow=[0-9a-f-]{36}&reconnected=1$/,
+      /^\/app\/libraries\?reconnected=[0-9a-f-]{36}$/,
     );
     // Cancelled at the provider.
     const cancelled = await authorized(undefined, true);

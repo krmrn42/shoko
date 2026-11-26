@@ -14,6 +14,28 @@ export function connectionRemovedMessage(providerLabel: string): string {
   return `The ${providerLabel} connection this library was read through was removed from Shoko, so Shoko stopped syncing it and holds no authorization for it any more. What was indexed stays searchable until you delete the library. To sync it again, connect the same ${providerLabel} account from Add library.`;
 }
 
+/** The provider suspended the connection (GitHub does this to an installation). */
+export function connectionSuspendedMessage(providerLabel: string): string {
+  return `The ${providerLabel} connection this library is read through is suspended at ${providerLabel}, so Shoko stopped syncing it. What was indexed stays searchable. Once it is unsuspended, the next sync continues.`;
+}
+
+/** Why a library of a connection in this state cannot sync; null while the connection works. */
+export function connectionStoppedMessage(
+  status: "active" | "needs_reauth" | "suspended" | "removed",
+  providerLabel: string,
+): string | null {
+  switch (status) {
+    case "active":
+      return null;
+    case "needs_reauth":
+      return reconnectMessage(providerLabel);
+    case "removed":
+      return connectionRemovedMessage(providerLabel);
+    case "suspended":
+      return connectionSuspendedMessage(providerLabel);
+  }
+}
+
 /** The server has no client for this provider (configuration), so nothing can be read. */
 export function providerNotConfiguredMessage(providerLabel: string): string {
   return `This Shoko server is not set up for ${providerLabel} right now, so the library was not synced. Shoko will try again on the next sync.`;

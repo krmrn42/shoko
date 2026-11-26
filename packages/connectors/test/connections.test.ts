@@ -11,8 +11,15 @@ import {
   boundedIdentity,
   boundedResources,
   isOneLine,
+  nameKey,
+  refusedCharacter,
   connectionProviders,
+  connectionRemovedMessage,
+  connectionStoppedMessage,
+  connectionSuspendedMessage,
   createConnector,
+  createFakeConnector,
+  reconnectMessage,
   exchangeAuthorizationCode,
   fakeProvider,
   OAuthFlowError,
@@ -63,7 +70,7 @@ function setup(options: { pkceRequired?: boolean; reuseWindowMs?: number } = {})
               content: `body ${id}`,
             })),
           },
-          { id: "sp-empty", name: "Empty", documents: [] },
+          { id: "sp-empty", name: "Empty", parent: "Archive", documents: [] },
         ],
       },
       { id: "acct-beta", name: "Beta", login: "alice@beta", spaces: [] },
@@ -525,8 +532,10 @@ describe("the provider descriptor and its API", () => {
     const resources = await provider.resources(tokens.accessToken, s.http);
     expect(resources).toEqual([
       { id: "sp-eng", name: "Engineering" },
-      { id: "sp-empty", name: "Empty" },
+      // The folder a space is in is what tells it from another of the same name.
+      { id: "sp-empty", name: "Empty", hint: "in Archive" },
     ]);
+    expect(provider.resourceNoun).toEqual({ one: "space", many: "spaces" });
     expect(provider.library(resources[0]!, identity)).toEqual({
       name: "Acme/Engineering",
       sourceType: "fake",
@@ -678,6 +687,45 @@ describe("the fake connector", () => {
   });
 });
 
+describe("what a stopped connection says", () => {
+  it("one text per state, and none while it works", () => {
+    expect(connectionStoppedMessage("active", "Linear")).toBeNull();
+    expect(connectionStoppedMessage("needs_reauth", "Linear")).toBe(reconnectMessage("Linear"));
+    expect(connectionStoppedMessage("removed", "Linear")).toBe(connectionRemovedMessage("Linear"));
+    expect(connectionStoppedMessage("suspended", "Linear")).toBe(
+      connectionSuspendedMessage("Linear"),
+    );
+    expect(connectionSuspendedMessage("Linear")).toMatch(/suspended at Linear.*stays searchable/);
+  });
+});
+
+describe("a source that refuses while the provider vouches for the token", () => {
+  it("the fake provider's switch: documents answer 401, the account and the listing of spaces do not", async () => {
+    const s = setup();
+    const { tokens } = await grant(s);
+    s.fake.refuseDocuments = true;
+    expect((await provider.identity(tokens.accessToken, s.http)).externalAccountId).toBe(
+      "acct-acme",
+    );
+    expect(await provider.resources(tokens.accessToken, s.http)).toHaveLength(2);
+    const source = {
+      config: { baseUrl: ISSUER, spaceId: "sp-eng" },
+      credential: tokens.accessToken,
+      signal: new AbortController().signal,
+    };
+    await expect(createFakeConnector(s.http).list(source, null)).rejects.toMatchObject({
+      kind: "auth",
+    });
+    // The switch on its settings page turns it off again.
+    await s.fake.handle(new Request(`${ISSUER}/settings/refuse`, { method: "POST" }));
+    expect(s.fake.refuseDocuments).toBe(false);
+    expect((await createFakeConnector(s.http).list(source, null)).documents).toHaveLength(2);
+    expect(await (await s.fake.handle(new Request(`${ISSUER}/`))).text()).toMatch(
+      /Refuse every request for documents/,
+    );
+  });
+});
+
 describe("token sealing", () => {
   const k1 = { key: randomBytes(32), keyId: "k1" };
   const k2 = { key: randomBytes(32), keyId: "k2" };
@@ -704,7 +752,9 @@ describe("token sealing", () => {
 describe("text a provider supplies (reviewer L2)", () => {
   it("a label is one printable line, shortened in the middle by whole characters", () => {
     expect(providerLabel("  Acme\r\n\tEngineering  ")).toBe("Acme Engineering");
-    expect(providerLabel("a\u0000b\u200Bc\u202Ed\u2028e\u2029f")).toBe("a b c d e f");
+    expect(providerLabel("a\u0000b\u200Bc\u202Ed\u2028e\u2029f")).toBe("a bcd e f");
+    // What separated words leaves a space; what has no width leaves nothing.
+    expect(providerLabel("co\u00ADop\u200B store\ttoday")).toBe("coop store today");
     expect(providerLabel("x".repeat(500))).toHaveLength(100);
     expect(providerLabel("x".repeat(500), 140)).toHaveLength(140);
     expect(providerLabel("x".repeat(100))).toBe("x".repeat(100));
@@ -770,12 +820,107 @@ describe("text a provider supplies (reviewer L2)", () => {
       "a\uE000b", // private use
     ];
     for (const text of refused) expect(isOneLine(text), JSON.stringify(text)).toBe(false);
-    expect(providerLabel("ig\u200Cnore")).toBe("ig nore");
+    expect(providerLabel("ig\u200Cnore")).toBe("ignore");
     expect(providerLabel(`${family}\u200D\u200D`)).toBe(family);
     // Asked twice: the patterns keep no position between calls.
     expect(isOneLine(family)).toBe(true);
     expect(isOneLine(family)).toBe(true);
     expect(isOneLine("plain words, 123 (ok) é 名前")).toBe(true);
+  });
+
+  // Issue #29, from the review of PR #54: what only makes two names look alike is refused
+  // or folded away.
+  it("refuses a joiner that changes nothing a reader sees, and letters that draw nothing", () => {
+    const refused = [
+      "\u0661\u200D\u0662", // between Arabic-Indic digits
+      "\u0640\u200C\u0640", // between tatweels
+      "\u0628\u200C\u0640", // a letter and a tatweel
+      "\u0628\u200C\u060C", // a letter and a comma
+      "a\u3164b", // Hangul filler
+      "\u3164",
+      "a\u2800b", // blank braille pattern
+      "a\u115Fb",
+      "a\u1160b",
+      "a\uFFA0b",
+      "a\u17B4b",
+    ];
+    for (const text of refused) expect(isOneLine(text), JSON.stringify(text)).toBe(false);
+    // Review of PR #58: marks and selectors that are letters or marks by category and
+    // drawn as nothing. A name never holds one, so none can hide after a tag.
+    const ignorable = [
+      "tag [sp-1]\uFE0F", // the emoji selector where no emoji is
+      "a\uFE00b",
+      "a\u034Fb", // combining grapheme joiner
+      "a\u180Bb", // Mongolian free variation selector
+      "a\u{E0100}b", // variation selector supplement
+      "1\uFE0F", // a keycap's selector without its keycap
+    ];
+    for (const text of ignorable) expect(isOneLine(text), JSON.stringify(text)).toBe(false);
+    expect(providerLabel("Meeting notes [sp-1]\uFE0F\u034F")).toBe("Meeting notes [sp-1]");
+    expect(refusedCharacter("x]\uFE0F")).toEqual({
+      what: "a variation selector",
+      codePoint: "U+FE0F",
+      after: "x]",
+    });
+    expect(refusedCharacter("a\u034Fb")).toMatchObject({ what: "a combining grapheme joiner" });
+    // Where an emoji needs its selector, it stays.
+    for (const text of [
+      "I \u2764\uFE0F docs",
+      "step 1\uFE0F\u20E3",
+      "\u{1F3F3}\uFE0F\u200D\u{1F308}",
+    ]) {
+      expect(isOneLine(text), JSON.stringify(text)).toBe(true);
+      expect(providerLabel(text)).toBe(text);
+    }
+    // What a name may hold never changes what it is compared as, beyond the kept few.
+    for (const text of [...refused, ...ignorable]) {
+      const label = providerLabel(text);
+      expect(isOneLine(label), JSON.stringify(text)).toBe(true);
+    }
+    expect(providerLabel("\u3164")).toBe("");
+    expect(providerLabel("a\u2800b")).toBe("a b");
+  });
+
+  it("says which character it refuses, and where", () => {
+    expect(refusedCharacter("plain name")).toBeNull();
+    expect(refusedCharacter("zero\u200Bwidth")).toEqual({
+      what: "a zero-width space",
+      codePoint: "U+200B",
+      after: "zero",
+    });
+    expect(refusedCharacter("two\nlines")).toMatchObject({ what: "a line break", after: "two" });
+    expect(refusedCharacter("\tx")).toEqual({ what: "a tab", codePoint: "U+0009", after: "" });
+    expect(refusedCharacter("x\u202Ey")).toMatchObject({
+      what: "a text-direction control",
+      codePoint: "U+202E",
+    });
+    expect(refusedCharacter("x\u2067y")).toMatchObject({ what: "a text-direction control" });
+    expect(refusedCharacter("t\u{E0041}")).toMatchObject({
+      what: "an invisible tag character",
+      codePoint: "U+E0041",
+    });
+    expect(refusedCharacter("a\u0000")).toMatchObject({ what: "a control character" });
+    expect(refusedCharacter("a\u0085")).toMatchObject({ what: "a control character" });
+    expect(refusedCharacter("a\u2061")).toMatchObject({ what: "an invisible character" });
+    expect(refusedCharacter("pay\u200Dpal")).toMatchObject({ what: "a zero-width joiner" });
+    // Only the last visible characters before it, and nothing invisible among them.
+    expect(refusedCharacter(`${"x".repeat(30)}\u200B\u200B`)!.after).toBe("x".repeat(20));
+    expect(refusedCharacter("a\u200B\u200Bb")).toMatchObject({ after: "a" });
+  });
+
+  it("two names with one key look the same to a reader", () => {
+    const same: Array<[string, string]> = [
+      ["Acme/Notes", "acme/NOTES"],
+      ["Acme/Notes", "\uFF21cme/Notes"], // a full-width A
+      ["Acme  Notes", " Acme Notes "],
+      ["\u2764\uFE0F", "\u2764"], // a variation selector
+      ["\u0645\u06CC\u200C\u062E", "\u0645\u06CC\u062E"], // a non-joiner
+      ["\u{1F468}\u200D\u{1F469}", "\u{1F468}\u{1F469}"],
+      ["office", "o\uFB03ce"], // a ligature
+    ];
+    for (const [a, b] of same) expect(nameKey(a), `${a} / ${b}`).toBe(nameKey(b));
+    expect(nameKey("Notes A")).not.toBe(nameKey("Notes B"));
+    expect(nameKey("\u0645\u06CC")).not.toBe(nameKey("\u0645\u06CC\u062E"));
   });
 
   it("an id is kept exactly or refused", () => {
@@ -829,6 +974,26 @@ describe("text a provider supplies (reviewer L2)", () => {
     ).toEqual([
       { id: "1", name: "One line" },
       { id: "2", name: "2" },
+    ]);
+    // A resource's name is kept up to 300 characters, so the picker can show it whole.
+    expect(
+      boundedResources([
+        { id: "1", name: "n".repeat(300) },
+        { id: "2", name: "n".repeat(301) },
+      ]).map((r) => r.name),
+    ).toEqual(["n".repeat(300), `${"n".repeat(150)}…${"n".repeat(149)}`]);
+    // What tells two apart is bounded like every other provider text, and left out when
+    // nothing is left of it.
+    expect(
+      boundedResources([
+        { id: "1", name: "Notes", hint: "in  Engineering\n" },
+        { id: "2", name: "Notes", hint: "\u200B" },
+        { id: "3", name: "Notes", hint: "h".repeat(90) },
+      ]),
+    ).toEqual([
+      { id: "1", name: "Notes", hint: "in Engineering" },
+      { id: "2", name: "Notes" },
+      { id: "3", name: "Notes", hint: `${"h".repeat(20)}…${"h".repeat(19)}` },
     ]);
   });
 });

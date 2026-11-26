@@ -19,8 +19,11 @@ import { addLibraryBlocker, planFor } from "@/lib/dashboard/plan";
 import { requireMember } from "@/lib/dashboard/roles";
 import { sourceShortLabel } from "@/lib/dashboard/sources";
 import { first } from "@/lib/oauth";
+import { providersOf, repairedText } from "@/lib/connections/flow";
+import { repairedConnection } from "@/lib/connections/manage";
 import { FREQUENCY_LABEL, formatBytes, formatRelative } from "@/lib/format";
 import { AutoRefresh } from "../_components/auto-refresh";
+import { ClearQuery } from "../_components/clear-query";
 import { LibraryStatus } from "../_components/status";
 
 export const metadata = { title: "Libraries" };
@@ -41,6 +44,29 @@ export default async function LibrariesPage({
     addLibraryBlocker(ctx.db, ctx.actor.organizationId),
   ]);
   const canManage = me.can("library.manage");
+  // D25, issue #29: an authorization that repaired a connection ends here, where its
+  // libraries are. The URL names the flow; the notice shows only when that flow, of this
+  // person and session, did repair a connection, and its names come from the database.
+  const reconnectedFlow = first(params.reconnected);
+  const reconnected = reconnectedFlow ? await repairedConnection(ctx, reconnectedFlow) : null;
+  const providers = providersOf(ctx);
+  /** The one action that makes a stopped library sync again, for owners and admins. */
+  const repair = (l: (typeof libraries)[number]) => {
+    const connection = l.connection;
+    if (!connection || !providers.has(connection.provider)) return null;
+    const label =
+      connection.status === "needs_reauth"
+        ? "Reconnect"
+        : connection.status === "removed"
+          ? "Connect again"
+          : null;
+    return label
+      ? {
+          label,
+          href: `/api/connections/${connection.provider}/start?connection=${connection.id}`,
+        }
+      : null;
+  };
   // Only a count from the URL, shown as a number.
   const added = /^\d{1,3}$/.test(first(params.added) ?? "") ? Number(first(params.added)) : 0;
   const busy = libraries.some(
@@ -70,6 +96,28 @@ export default async function LibrariesPage({
       />
 
       <div className="space-y-6">
+        {reconnected ? (
+          <>
+            <Notice
+              tone="success"
+              title={`Reconnected to ${reconnected.providerLabel}: ${reconnected.displayName}.`}
+            >
+              {repairedText(reconnected.libraries)}
+              {blocker ? null : (
+                <>
+                  {" "}
+                  <a
+                    href={`/api/connections/${reconnected.provider}/start?connection=${reconnected.id}`}
+                  >
+                    Add more from it
+                  </a>
+                  .
+                </>
+              )}
+            </Notice>
+            <ClearQuery names={["reconnected"]} />
+          </>
+        ) : null}
         {added > 0 ? (
           <Notice tone="success" title={`${added} libraries added.`}>
             Their first syncs are queued. This page updates by itself.
@@ -126,6 +174,15 @@ export default async function LibrariesPage({
                         {l.lastError}
                       </span>
                     ) : null}
+                    {repair(l) ? (
+                      <a
+                        href={repair(l)!.href}
+                        className={`${buttonClass("secondary", "sm")} mt-2`}
+                        aria-label={`${repair(l)!.label}: the connection of ${l.name}`}
+                      >
+                        {repair(l)!.label}
+                      </a>
+                    ) : null}
                   </Td>
                   <Td className="hidden sm:table-cell">{sourceShortLabel(l.sourceType)}</Td>
                   <Td>
@@ -144,9 +201,11 @@ export default async function LibrariesPage({
                   <Td className="hidden whitespace-nowrap lg:table-cell">
                     {l.status === "deleting"
                       ? "—"
-                      : l.nextSyncAt
-                        ? formatRelative(l.nextSyncAt)
-                        : FREQUENCY_LABEL[l.syncFrequency]}
+                      : l.stopped
+                        ? "Stopped"
+                        : l.nextSyncAt
+                          ? formatRelative(l.nextSyncAt)
+                          : FREQUENCY_LABEL[l.syncFrequency]}
                   </Td>
                 </Tr>
               ))}

@@ -11,7 +11,7 @@ One library covers a Linear workspace, optionally limited to some teams.
 
 1. In Linear, open **Settings**, then **Account**, then **Security & access**.
 2. Create a personal API key. Read access is enough. Linear lets you choose the key's permissions, and you can limit it to specific teams.
-3. Copy the key and paste it into Shoko.
+3. Copy the key. In Shoko, **Add library**, then the **Linear** tile, and paste it there.
 
 Workspace admins can turn off member API keys, in which case an admin has to create the key.
 

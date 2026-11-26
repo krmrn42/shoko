@@ -5,6 +5,9 @@ import {
   boundedIdentity,
   boundedResources,
   connectionFailureMessages,
+  nameKey,
+  tagAtEnd,
+  withoutBrackets,
   connectionProviders,
   exchangeAuthorizationCode,
   OAuthFlowError,
@@ -103,22 +106,60 @@ export function connectionErrorTarget(code: ConnectionErrorCode): string {
   return `/app/libraries/new?connection_error=${code}`;
 }
 
-/**
- * Where a finished authorization sends the browser: the picker for that flow, saying so
- * when the authorization repaired a stopped connection.
- */
-export function connectionPickerTarget(flowId: string, repaired = false): string {
-  return `/app/libraries/new/connection?flow=${flowId}${repaired ? "&reconnected=1" : ""}`;
+/** Where a finished authorization sends the browser: the picker for that flow. */
+export function connectionPickerTarget(flowId: string): string {
+  return `/app/libraries/new/connection?flow=${flowId}`;
 }
 
 /**
- * What the picker says after an authorization repaired a stopped connection. It offers to
- * add more only when the page below it does (issue #52: not at the plan's limit).
+ * Where an authorization that repaired a stopped connection sends the browser: the
+ * libraries, which is where the person sees them sync again, whether they pressed
+ * Reconnect on a library, on the list or on the connection (issue #29). The URL carries
+ * only the flow's id: the page shows the notice when that flow, of this person, session
+ * and organization, recorded a repair (`repairedFlow`), and reads every name from the
+ * database.
  */
-export function reconnectedText(options: { canAdd: boolean }): string {
-  return `Its libraries sync again; nothing was re-indexed from scratch.${
-    options.canAdd ? " You can add more below." : ""
-  }`;
+export function connectionRepairedTarget(flowId: string): string {
+  return `/app/libraries?reconnected=${flowId}`;
+}
+
+/**
+ * The connection a flow repaired, or null: when the flow is not this person's (user,
+ * organization, session), expired, did not repair anything, or its connection is not
+ * working now. So the "Reconnected" notice cannot be produced by typing a URL with the id
+ * of a connection that never stopped (review of PR #58).
+ */
+export async function repairedFlow(
+  ctx: DashboardContext,
+  flowId: string,
+  now = new Date(),
+): Promise<string | null> {
+  await requireManage(ctx, "library.manage");
+  if (!/^[0-9a-f-]{36}$/.test(flowId)) return null;
+  const sessionId = await sessionIdOf(ctx);
+  const [flow] = await ctx.db
+    .select({ connectionId: F.connectionId })
+    .from(F)
+    .innerJoin(C, and(eq(C.id, F.connectionId), eq(C.organizationId, F.organizationId)))
+    .where(
+      and(
+        eq(F.id, flowId),
+        eq(F.userId, ctx.actor.userId),
+        eq(F.organizationId, ctx.actor.organizationId),
+        eq(F.sessionId, sessionId),
+        gt(F.expiresAt, now),
+        sql`${F.result}->>'repaired' = 'true'`,
+        eq(C.status, "active"),
+      ),
+    )
+    .limit(1);
+  return flow?.connectionId ?? null;
+}
+
+/** What the notice says about the repaired connection's libraries, by their number. */
+export function repairedText(libraries: number): string {
+  if (libraries === 0) return "No library is read through it yet.";
+  return `${libraries === 1 ? "Its library syncs" : `Its ${libraries} libraries sync`} again; nothing was re-indexed from scratch.`;
 }
 
 /** The message for a code from the URL; null for anything that is not one of ours. */
@@ -186,7 +227,7 @@ export async function startConnection(
   let repair = false;
   if (options.connectionId) {
     const [target] = await ctx.db
-      .select({ id: C.id, status: C.status })
+      .select({ id: C.id, status: C.status, clientId: C.clientId })
       .from(C)
       .where(
         and(
@@ -199,15 +240,17 @@ export async function startConnection(
     // Missing and another organization's answer alike.
     if (!target) throw new ConnectionError("start_again");
     connectionId = target.id;
-    repair = target.status !== "active";
+    // Stopped, or holding a grant of another client than this server's (a client changed
+    // on purpose): no sync can read through it until it is authorized again.
+    repair = target.status !== "active" || target.clientId !== provider.client.id;
   }
 
   // Connecting exists to add libraries. An organization that cannot add one (plan limit,
   // unpaid) gets no new authorization: Shoko holds no grant it cannot use. Repairing a
-  // connection that stopped is not adding one, and stays possible. Authorizing a working
-  // connection again only lists what it could add, so it is refused like a new one (issue
-  // #52). The page hides the tiles and "Add libraries" in the same cases, so what it
-  // offers and what the URL answers agree.
+  // connection that cannot be read through is not adding one, and stays possible.
+  // Authorizing a working connection again only lists what it could add, so it is refused
+  // like a new one (issue #52). The page hides the tiles and "Add libraries" in the same
+  // cases, so what it offers and what the URL answers agree.
   if (!repair && (await addLibraryBlocker(ctx.db, orgId))) {
     throw new ConnectionError("at_limit");
   }
@@ -293,6 +336,8 @@ export async function cancelConnection(
 interface FlowResult {
   identity: Pick<ConnectionIdentity, "externalAccountId" | "displayName" | "externalLogin">;
   resources: ConnectionResource[];
+  /** This authorization repaired a connection that had stopped. */
+  repaired?: true;
 }
 
 function failureCode(error: OAuthFlowError): ConnectionErrorCode {
@@ -321,6 +366,7 @@ export async function completeConnection(
 
 export interface FinishedConnection {
   flowId: string;
+  connectionId: string;
   /** The authorization repaired a connection that had stopped (and how many libraries resume). */
   repaired: { libraries: number } | null;
 }
@@ -391,6 +437,7 @@ export async function finishConnection(
         externalLogin: identity.externalLogin,
       },
       resources,
+      ...(stored.wasStopped ? { repaired: true as const } : {}),
     };
     await ctx.db
       .update(F)
@@ -404,6 +451,7 @@ export async function finishConnection(
     await resumeLibraries(ctx, stored.resumed);
     return {
       flowId: flow.id,
+      connectionId: stored.id,
       repaired: stored.wasStopped ? { libraries: stored.resumed.length } : null,
     };
   } catch (error) {
@@ -593,30 +641,56 @@ async function resumeLibraries(ctx: DashboardContext, libraryIds: string[]): Pro
   }
 }
 
-/** What tells two resources of the same name apart: a short id as it is, else a short code. */
-function resourceTag(resource: ConnectionResource): string {
-  return /^[\w.-]{1,16}$/.test(resource.id) ? resource.id : sha256Hex(resource.id).slice(0, 8);
+/**
+ * What a name's tag may say about a resource, best first: the provider's own hint (a
+ * parent, a path), then the id when it is short and plain, then a code of the id.
+ */
+function resourceTags(resource: ConnectionResource): { hint: string | null; ids: string[] } {
+  const code = sha256Hex(resource.id).slice(0, 8);
+  // Provider text inside a tag never holds a bracket (whatever is one in the compared
+  // form): it could not close the tag early.
+  const hint = resource.hint === undefined ? "" : withoutBrackets(resource.hint);
+  return {
+    hint: hint || null,
+    ids: [/^[\w.-]{1,16}$/.test(resource.id) ? resource.id : code, code],
+  };
 }
 
-const fold = (name: string) => name.toLowerCase();
+/**
+ * Whether the end of a name reads as a tag. Decided by `tagAtEnd`, on the one form names
+ * are compared in (`nameKey`), so what counts as the same name and what counts as a tag
+ * cannot disagree: full-width brackets, an invisible mark after the bracket and whatever
+ * comes next are the same case (reviews of PR #54 and #58).
+ */
+const tagShaped = (name: string) => tagAtEnd(name) !== null;
 
 /**
  * The library each listed resource becomes, under names that are distinct, stable and say
  * which is which (issue #52, reviewer L5 on PR #45): every row the picker offers can be
  * added, alone or together.
  *
- * - The name is the provider's (`owner/thing`), as one line of at most `MAX_LIBRARY_NAME`
- *   characters, shortened in the middle so the end that tells two long names apart stays.
+ * - The name is the provider's (`owner/thing`) in full. Only one over `MAX_LIBRARY_NAME`
+ *   characters (the cap on every library name: agents read it in front of every search
+ *   line) is shortened, in the middle of the part after the owner, so the end that tells
+ *   two long names apart stays; `full` keeps the unshortened text for the screen.
  * - Resources of the listing that would still share a name (the same name in full, or the
- *   same after shortening) all get their tag, "name (tag)": the id when it is short, a
- *   code of the id otherwise. All of them, so a name does not depend on which was added
- *   first.
+ *   same after shortening) all get a tag, "name [tag]": what the provider says tells them
+ *   apart (`hint`) when that differs within the group, else the id when it is short, else
+ *   a code of the id. All of them, so a name does not depend on which was added first.
  * - A name some other library of the organization already has (another account that goes
  *   by the same name, a rename) is avoided the same way; if the tagged name is taken too, a
  *   code of the connection and the resource is used.
+ * - A tag is only ever the resource's own (reviewer L6 on PR #54): a provider name that
+ *   itself ends in square brackets ("Meeting notes [sp-1]") always gets its resource's tag
+ *   after it, and a hint that reads as another listed resource's id or code is not used,
+ *   so whoever names things at the provider cannot make a library carry another
+ *   resource's id.
  *
- * `taken`: the folded names of the organization's libraries. Names are compared without
- * case: two that differ only in case tell nobody which is which.
+ * - Names do not depend on the order the provider lists things in: resources are named in
+ *   the order of their ids.
+ *
+ * `taken`: `nameKey` of the organization's libraries. Names are compared by that key: two
+ * that differ only in case, or in characters nobody sees, tell nobody which is which.
  */
 function libraryNames(
   provider: ConnectionProvider,
@@ -624,34 +698,79 @@ function libraryNames(
   connectionId: string,
   resources: ConnectionResource[],
   taken: ReadonlySet<string>,
-): Map<string, ConnectionLibrary> {
+): Map<string, ConnectionLibrary & { full: string }> {
+  const owner = identity.displayName;
   const libraries = resources.map((resource) => provider.library(resource, identity));
-  const plain = libraries.map((library) => providerLabel(library.name, MAX_LIBRARY_NAME));
-  const shared = new Map<string, number>();
-  for (const name of plain) shared.set(fold(name), (shared.get(fold(name)) ?? 0) + 1);
+  const whole = libraries.map((library) => providerLabel(library.name, Infinity));
+  // The owner's part is kept as it is while the rest has room: what gives way is the
+  // rest (one shortening mark per part, never a part lost between two marks).
+  const fit = (name: string, max: number) =>
+    name.length <= max
+      ? name
+      : name.startsWith(owner) && owner.length + 30 <= max
+        ? owner + providerLabel(name.slice(owner.length), max - owner.length)
+        : providerLabel(name, max);
+  const plain = whole.map((name) => fit(name, MAX_LIBRARY_NAME));
+  const groups = new Map<string, number[]>();
+  plain.forEach((name, i) => groups.set(nameKey(name), [...(groups.get(nameKey(name)) ?? []), i]));
   const tagged = (name: string, tag: string) =>
-    `${providerLabel(name, MAX_LIBRARY_NAME - tag.length - 3)} (${tag})`;
+    `${fit(name, MAX_LIBRARY_NAME - tag.length - 3)} [${tag}]`;
 
-  const used = new Set<string>();
-  const out = new Map<string, ConnectionLibrary>();
-  resources.forEach((resource, i) => {
-    const full = libraries[i]!.name;
-    const free = (name: string) => !taken.has(fold(name)) && !used.has(fold(name));
-    let name = plain[i]!;
-    if (shared.get(fold(name))! > 1 || !free(name)) name = tagged(full, resourceTag(resource));
-    for (let n = 0; !free(name); n++) {
-      name = tagged(full, sha256Hex(`${connectionId}:${resource.id}:${n}`).slice(0, 8));
-    }
-    used.add(fold(name));
-    out.set(resource.id, { ...libraries[i]!, name });
+  // An id is a tag only when no other listed id reads the same ("SP-1" and "sp-1"): then
+  // both take their code, whichever is listed or named first.
+  const idKeys = new Map<string, number>();
+  for (const r of resources) idKeys.set(nameKey(r.id), (idKeys.get(nameKey(r.id)) ?? 0) + 1);
+  const all = resources.map((resource) => {
+    const tags = resourceTags(resource);
+    return idKeys.get(nameKey(resource.id))! > 1 ? { ...tags, ids: tags.ids.slice(-1) } : tags;
   });
+  const used = new Set<string>();
+  const out = new Map<string, ConnectionLibrary & { full: string }>();
+  const byId = resources
+    .map((_, i) => i)
+    .sort((a, b) => (resources[a]!.id < resources[b]!.id ? -1 : 1));
+  for (const i of byId) {
+    const resource = resources[i]!;
+    const free = (name: string) => !taken.has(nameKey(name)) && !used.has(nameKey(name));
+    const group = groups.get(nameKey(plain[i]!))!;
+    const own = all[i]!;
+    // The hint only helps when no other member of the group gives the same one, and is
+    // only trusted when it is not what another resource's tag would say.
+    const hintKey = own.hint === null ? null : nameKey(own.hint);
+    const hintWorks =
+      hintKey !== null &&
+      !group.some((j) => j !== i && all[j]!.hint !== null && nameKey(all[j]!.hint!) === hintKey) &&
+      !all.some((other, j) => j !== i && other.ids.some((id) => nameKey(id) === hintKey));
+    const candidates = [
+      ...(hintWorks ? [own.hint!] : []),
+      ...own.ids,
+      ...[0, 1, 2, 3].map((n) => sha256Hex(`${connectionId}:${resource.id}:${n}`).slice(0, 8)),
+    ];
+    // A name that needs no tag: alone under its key, free, and not itself tag-shaped.
+    const needsTag = group.length > 1 || !free(plain[i]!) || tagShaped(plain[i]!);
+    const tag = needsTag
+      ? (candidates.find((candidate) => free(tagged(whole[i]!, candidate))) ?? candidates.at(-1)!)
+      : null;
+    const name = tag === null ? plain[i]! : tagged(whole[i]!, tag);
+    used.add(nameKey(name));
+    out.set(resource.id, {
+      ...libraries[i]!,
+      name,
+      full: tag === null ? whole[i]! : `${whole[i]!} [${tag}]`,
+    });
+  }
   return out;
 }
 
 export interface ConnectionChoices {
-  provider: { id: string; label: string };
+  provider: { id: string; label: string; noun: { one: string; many: string } };
   connection: { id: string; displayName: string };
-  resources: Array<ConnectionResource & { library: string; added: boolean }>;
+  /**
+   * `library`: the name its library gets (or has). `full`: the same name unshortened,
+   * for the screen and for assistive technology; equal to `library` unless the name is
+   * over the 140-character cap.
+   */
+  resources: Array<{ id: string; name: string; library: string; full: string; added: boolean }>;
 }
 
 /**
@@ -666,12 +785,17 @@ export async function connectionChoices(
   const choices = await choicesOf(ctx, flowId, now);
   if (!choices) return null;
   return {
-    provider: { id: choices.provider.id, label: choices.provider.label },
+    provider: {
+      id: choices.provider.id,
+      label: choices.provider.label,
+      noun: choices.provider.resourceNoun ?? { one: "item", many: "items" },
+    },
     connection: choices.connection,
     resources: choices.resources.map(({ id, name, library, added }) => ({
       id,
       name,
       library: library.name,
+      full: library.full,
       added,
     })),
   };
@@ -724,7 +848,7 @@ async function choicesOf(ctx: DashboardContext, flowId: string, now: Date) {
     identity,
     connectionId,
     result.resources,
-    new Set(existing.map((row) => fold(row.name))),
+    new Set(existing.map((row) => nameKey(row.name))),
   );
   return {
     provider,
@@ -734,7 +858,7 @@ async function choicesOf(ctx: DashboardContext, flowId: string, now: Date) {
       const has = added.get(resource.id);
       return {
         ...resource,
-        library: has === undefined ? library : { ...library, name: has },
+        library: has === undefined ? library : { ...library, name: has, full: has },
         added: has !== undefined,
       };
     }),

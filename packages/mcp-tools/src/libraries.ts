@@ -1,3 +1,4 @@
+import { nameKey } from "@shoko/config/names";
 import { and, eq, inArray } from "drizzle-orm";
 import { LibraryNotAccessibleError, readableLibraries } from "@shoko/access";
 import { schema } from "@shoko/db";
@@ -30,7 +31,9 @@ export async function resolveLibraries(
     const wanted = library.trim();
     const byId = readable.filter((l) => l.id === wanted);
     const byName = readable.filter((l) => l.name === wanted);
-    const byFold = readable.filter((l) => l.name.toLowerCase() === wanted.toLowerCase());
+    // The same comparison the dashboard refuses duplicate names by (D25): an agent that
+    // writes a name in another case or width, or loses an emoji's joiner, means that one.
+    const byFold = readable.filter((l) => nameKey(l.name) === nameKey(wanted));
     chosen = byId.length ? byId : byName.length ? byName : byFold.length === 1 ? byFold : [];
     if (chosen.length === 0) throw new LibraryNotAccessibleError();
   }

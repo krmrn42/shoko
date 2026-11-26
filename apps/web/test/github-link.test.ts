@@ -543,7 +543,7 @@ describe("the repository checklist (D25)", () => {
       repositories: tick(11, 502, 503, 504),
     }).catch((e: unknown) => e);
     expect((err as Error).message).toMatch(
-      /holds 3 libraries.*1 is in use.*selected 3.*up to 2.*Nothing was added/,
+      /holds 3 libraries, and 1 is in use\. 2 more fit\. You selected 3: untick 1\. Nothing was added\./,
     );
     // All or nothing: no library, no link refresh side effects, no sync, no audit row.
     expect((await libraries(alice.organizationId)).map((r) => r.name)).toEqual(["acme/r1"]);

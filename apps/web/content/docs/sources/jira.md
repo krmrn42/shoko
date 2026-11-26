@@ -12,7 +12,7 @@ Shoko supports Jira Cloud. You give it your site address, your account email and
 1. Sign in at `id.atlassian.com` and open **Security**, then **API tokens**: `https://id.atlassian.com/manage-profile/security/api-tokens`.
 2. Choose **Create API token**, name it for Shoko, and pick an expiration of 1 to 365 days. When it expires, Shoko can no longer sync until you replace it.
 3. Choose **Create**, then **Copy to clipboard**. Atlassian shows it once.
-4. In Shoko, enter your site (for example `https://your-team.atlassian.net`), the email of the account that created the token, and the token.
+4. In Shoko, **Add library**, then the **Jira** tile. Enter your site (for example `https://your-team.atlassian.net`), the email of the account that created the token, and the token.
 
 Use the plain token, not a token with scopes. Shoko calls your site address directly, which scoped tokens do not support.
 

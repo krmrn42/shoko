@@ -7,6 +7,7 @@ import {
   ConnectionError,
   connectionErrorTarget,
   connectionPickerTarget,
+  connectionRepairedTarget,
   finishConnection,
   startConnection,
   startedFromShoko,
@@ -52,7 +53,9 @@ export async function callbackStep(
     state,
     iss: query.get("iss"),
   });
-  return connectionPickerTarget(finished.flowId, finished.repaired !== null);
+  return finished.repaired
+    ? connectionRepairedTarget(finished.flowId)
+    : connectionPickerTarget(finished.flowId);
 }
 
 /** Runs a step and returns its target, or the "Add library" page with a message code. */

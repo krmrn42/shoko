@@ -11,7 +11,7 @@ Shoko reads Notion through an internal integration that you create. It can read 
 
 1. Open the Notion developer portal. You must be a workspace owner to create an integration.
 2. Create a new integration for your workspace. Read access is all Shoko needs.
-3. Open its **Configuration** tab and reveal the token. Copy it and paste it into Shoko.
+3. Open its **Configuration** tab and reveal the token. Copy it. In Shoko, **Add library**, then the **Notion** tile, and paste it there.
 
 ## Share pages with the integration
 

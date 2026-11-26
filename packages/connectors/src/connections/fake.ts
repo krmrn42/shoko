@@ -13,7 +13,7 @@ import type { ConnectionProvider } from "./provider";
  *
  * API (all with `Authorization: Bearer <access token>`):
  * - `GET /api/me`: `{ account: { id, name }, user: { login } }`
- * - `GET /api/spaces`: `{ spaces: [{ id, name }] }`
+ * - `GET /api/spaces`: `{ spaces: [{ id, name, parent? }] }`
  * - `GET /api/spaces/<id>/documents?cursor=<n>`: `{ documents: [{ id, path, title, version, bytes }], next }`
  * - `GET /api/documents/<id>`: `{ id, path, title, version, content }`
  */
@@ -40,6 +40,7 @@ export function fakeProvider(settings: {
     clientAuth: "basic",
     refreshReuseWindowMs: 10 * 60_000,
     refreshTokenTtlMs: 30 * 24 * 60 * 60_000,
+    resourceNoun: { one: "space", many: "spaces" },
     connectorConfig: { baseUrl: base },
     async identity(accessToken, http) {
       const me = await providerGet<{
@@ -56,15 +57,19 @@ export function fakeProvider(settings: {
       };
     },
     async resources(accessToken, http) {
-      const body = await providerGet<{ spaces?: Array<{ id?: unknown; name?: unknown }> }>(
-        label,
-        `${base}/api/spaces`,
-        accessToken,
-        http,
-      );
+      const body = await providerGet<{
+        spaces?: Array<{ id?: unknown; name?: unknown; parent?: unknown }>;
+      }>(label, `${base}/api/spaces`, accessToken, http);
       return (body.spaces ?? []).flatMap((space) =>
         typeof space.id === "string" && typeof space.name === "string"
-          ? [{ id: space.id, name: space.name }]
+          ? [
+              {
+                id: space.id,
+                name: space.name,
+                // The folder a space is in is what tells two spaces of one name apart.
+                ...(typeof space.parent === "string" ? { hint: `in ${space.parent}` } : {}),
+              },
+            ]
           : [],
       );
     },

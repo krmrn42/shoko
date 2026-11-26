@@ -7,7 +7,8 @@
     ".": "./src/index.ts",
     "./logger": "./src/logger.ts",
     "./free-embedding": "./src/free-embedding.ts",
-    "./canonical-host": "./src/canonical-host.ts"
+    "./canonical-host": "./src/canonical-host.ts",
+    "./names": "./src/names.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

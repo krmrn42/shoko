@@ -60,6 +60,15 @@ Fix the cause, then press **Sync now** on the library's page (once an hour per l
 
 On the free plan, one person can add up to {{freeAddsPerDay}} libraries a day (UTC), counting libraries deleted since. The limit resets at 00:00 UTC.
 
+- **Add library** shows no tiles, only "The free plan holds {{freeLibraries}} libraries. Delete one to add another.": the plan is full. Delete a library or upgrade. See [Sync and limits](/docs/sync-and-limits).
+- "N more fit. You selected M: untick K. Nothing was added.": the GitHub repositories you ticked are more than the free plan still holds. Untick that many and add again; nothing was added in between.
+
+## A library name is refused
+
+- "Use one line of visible characters. This name holds a zero-width space (U+200B) after "Sales": remove it." The name contains a character you cannot see, usually pasted in with the text. The message says which one and what stands before it. Delete the text around that spot and type it again. Emoji and every script are fine.
+- "Use 140 characters or fewer."
+- "A library with that name exists." Names are compared without case and without invisible characters, so `Team notes` and `team NOTES` are the same name. Choose another.
+
 ## ChatGPT or Claude does not show the option to add a server
 
 Adding custom MCP servers depends on your plan and on workspace permissions. Ask your workspace admin.

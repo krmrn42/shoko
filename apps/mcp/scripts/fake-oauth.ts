@@ -69,17 +69,34 @@ const FAKE_ACCOUNTS: FakeAccount[] = [
     ],
   },
   {
-    // Names that collide (issue #52): two spaces with one name, and two long names that
-    // differ only at the end. Every row of its picker must be addable, under its own name.
+    // Names that collide (issues #52, #29): spaces with one name (told apart by their folder,
+    // or only by their ids) and two long names that differ only at the end. Every row of
+    // its picker must be addable, under its own name. Eight spaces, so the picker filters.
     id: "acct-westwind",
     name: "Westwind Trading Company International Holdings",
     login: "dana@westwind.test",
     spaces: [
-      { id: "sp-notes-1", name: "Meeting notes", documents: [page("mon", "Monday", "Standup.")] },
+      // Told apart by their folder, which the provider reports.
+      {
+        id: "sp-notes-1",
+        name: "Meeting notes",
+        parent: "Engineering",
+        documents: [page("mon", "Monday", "Standup.")],
+      },
       {
         id: "3f6c0d5e-8a53-4c1b-9d0e-5b7a1c2d3e4f",
         name: "Meeting notes",
+        parent: "Sales",
         documents: [page("tue", "Tuesday", "Planning.")],
+      },
+      { id: "sp-handbook", name: "Handbook", documents: [page("hb", "Handbook", "Welcome.")] },
+      { id: "sp-runbooks", name: "Runbooks", documents: [page("rb", "Runbooks", "Restart it.")] },
+      // The same name with nothing to tell them apart but their ids.
+      { id: "sp-road-1", name: "Roadmap", documents: [page("r1", "Roadmap", "This year.")] },
+      {
+        id: "9b2e7c41-5d1f-4a8e-b3c6-0f4d2a6e8c1b",
+        name: "Roadmap",
+        documents: [page("r2", "Roadmap", "Next year.")],
       },
       ...["A", "B"].map((volume) => ({
         id: `sp-volume-${volume.toLowerCase()}`,

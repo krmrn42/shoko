@@ -77,27 +77,29 @@ export default async function NewLibraryPage({
       <ClearQuery names={["connection_error", "github_error"]} />
     </>
   ) : null;
-  // D25, issue #30: the organization's connections. Listed whatever the plan says:
-  // reconnecting and removing are not adding a library.
+  // D25, issues #30 and #29: the organization's connections. Listed whatever the plan
+  // says: repairing and removing are not adding a library. Always rendered (it shows
+  // nothing when there is nothing), so what a removal did stays on the page.
   const connections = await listSourceConnections(ctx);
-  const connectionsList = (canAdd: boolean) =>
-    connections.length > 0 ? (
-      <ConnectionsList
-        canAdd={canAdd}
-        connections={connections.map((c) => ({
-          id: c.id,
-          provider: c.provider,
-          providerLabel: c.providerLabel,
-          displayName: c.displayName,
-          status: c.status,
-          connectedBy: `${c.connectedByName ?? "a former member"}${
-            c.connectedByExternalLogin ? ` as ${c.connectedByExternalLogin}` : ""
-          }${c.connectedByName && !c.connectedByStillMember ? " (no longer a member)" : ""}, ${formatDateTime(c.connectedAt)}`,
-          libraries: c.libraries,
-          configured: c.configured,
-        }))}
-      />
-    ) : null;
+  const connectionsList = (canAdd: boolean) => (
+    <ConnectionsList
+      canAdd={canAdd}
+      connections={connections.map((c) => ({
+        id: c.id,
+        provider: c.provider,
+        providerLabel: c.providerLabel,
+        displayName: c.displayName,
+        status: c.status,
+        connectedBy: `${c.connectedByName ?? "a former member"}${
+          c.connectedByExternalLogin ? ` as ${c.connectedByExternalLogin}` : ""
+        }${c.connectedByName && !c.connectedByStillMember ? " (no longer a member)" : ""}, ${formatDateTime(c.connectedAt)}`,
+        libraries: c.libraryNames,
+        configured: c.configured,
+        otherClient: c.otherClient,
+        revocable: c.revocable,
+      }))}
+    />
+  );
 
   if (blocker) {
     // No tile: nothing can be added, and a new connection would be a grant Shoko cannot
@@ -140,7 +142,10 @@ export default async function NewLibraryPage({
   // production until a connector's issue ships; the fake one in the stack).
   const providerTiles = [...providersOf(ctx).values()].flatMap((provider) =>
     provider.sourceTypes.map((type): GalleryTile => {
-      const connected = connections.filter((c) => c.provider === provider.id);
+      // Removed connections are not "connected": they are listed below to connect again.
+      const connected = connections.filter(
+        (c) => c.provider === provider.id && c.status !== "removed",
+      );
       return {
         source: {
           type,

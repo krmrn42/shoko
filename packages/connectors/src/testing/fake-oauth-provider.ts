@@ -48,7 +48,8 @@ export interface FakeAccount {
   name: string;
   /** The person who signs in at the provider. */
   login: string;
-  spaces: Array<{ id: string; name: string; documents: FakeDocument[] }>;
+  /** `parent`: the folder a space is in, when the provider has such a thing. */
+  spaces: Array<{ id: string; name: string; parent?: string; documents: FakeDocument[] }>;
 }
 
 export interface FakeOAuthOptions {
@@ -134,6 +135,11 @@ export class FakeOAuthProvider {
   issueRefreshTokens = true;
   /** Leave `expires_in` out of token responses (Notion documents no lifetime). */
   reportExpiry = true;
+  /**
+   * Answer 401 to every request for documents while the token still verifies (`/api/me`
+   * and `/api/spaces` work): a source that keeps refusing a token its provider vouches for.
+   */
+  refuseDocuments = false;
 
   private readonly clients: Map<string, FakeClient>;
   private readonly accessTtlMs: number;
@@ -290,6 +296,9 @@ export class FakeOAuthProvider {
         return redirect(`${this.issuer}/`);
       case "POST /settings/expire":
         this.expireAccessTokens();
+        return redirect(`${this.issuer}/`);
+      case "POST /settings/refuse":
+        this.refuseDocuments = !this.refuseDocuments;
         return redirect(`${this.issuer}/`);
       case "GET /oauth/authorize":
         return this.consentPage(form);
@@ -535,7 +544,16 @@ export class FakeOAuthProvider {
       });
     }
     if (url.pathname === "/api/spaces") {
-      return json({ spaces: account.spaces.map(({ id, name }) => ({ id, name })) });
+      return json({
+        spaces: account.spaces.map(({ id, name, parent }) => ({
+          id,
+          name,
+          ...(parent ? { parent } : {}),
+        })),
+      });
+    }
+    if (this.refuseDocuments) {
+      return json({ error: "invalid_token" }, 401, { "www-authenticate": "Bearer" });
     }
     const listing = /^\/api\/spaces\/([^/]+)\/documents$/.exec(url.pathname);
     if (listing) {
@@ -575,7 +593,7 @@ export class FakeOAuthProvider {
       .join("");
     return page(
       "Authorized applications",
-      `${rows ? `<table><thead><tr><th>Account</th><th>Application</th><th>Access</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : "<p>No application has been authorized yet.</p>"}<form method="post" action="/settings/expire"><p><button>Expire every access token now</button></p></form>`,
+      `${rows ? `<table><thead><tr><th>Account</th><th>Application</th><th>Access</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : "<p>No application has been authorized yet.</p>"}<form method="post" action="/settings/expire"><p><button>Expire every access token now</button></p></form><form method="post" action="/settings/refuse"><p><button>${this.refuseDocuments ? "Serve documents again" : "Refuse every request for documents (tokens still verify)"}</button></p></form>`,
     );
   }
 }

@@ -103,7 +103,7 @@ export function SubmitButton({
   ...props
 }: ButtonProps & { pending: boolean; pendingLabel?: string }) {
   return (
-    <Button type="submit" variant="primary" disabled={pending || props.disabled} {...props}>
+    <Button type="submit" variant="primary" {...props} disabled={pending || props.disabled}>
       {pending ? (pendingLabel ?? "Saving") : children}
     </Button>
   );

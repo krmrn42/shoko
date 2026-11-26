@@ -12,6 +12,7 @@
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",
     "@shoko/access": "workspace:*",
+    "@shoko/config": "workspace:*",
     "@shoko/db": "workspace:*",
     "@shoko/search": "workspace:*",
     "drizzle-orm": "0.45.4",
