@@ -5,6 +5,7 @@ import { authClient } from "@shoko/auth/client";
 import { Button, Field, Input, Notice } from "@shoko/ui";
 import { rememberedSignupSource } from "@/lib/signup-source";
 import { CheckEmail } from "../check-email";
+import { GoogleButton } from "../google-button";
 
 /**
  * Sign-up does not sign in (security review H2/L3): the account signs in by opening the
@@ -17,8 +18,11 @@ export function SignUpForm({
   next,
   oauth = false,
   source = null,
+  google = false,
 }: {
   next: string;
+  /** Whether the deployment has a Google client (the button shows above the form). */
+  google?: boolean;
   oauth?: boolean;
   /** The sign-up URL's validated `ref`/`utm_source`; else this tab's remembered one. */
   source?: string | null;
@@ -54,27 +58,30 @@ export function SignUpForm({
   if (sentTo) return <CheckEmail email={sentTo} next={next} oauth={oauth} />;
 
   return (
-    <form onSubmit={onSubmit} className="space-y-5" noValidate>
-      {error ? <Notice tone="error" title={error} /> : null}
-      <Field label="Name" htmlFor="name">
-        <Input id="name" name="name" autoComplete="name" required />
-      </Field>
-      <Field label="Email" htmlFor="email">
-        <Input id="email" name="email" type="email" autoComplete="email" required />
-      </Field>
-      <Field label="Password" htmlFor="password" hint="At least 10 characters.">
-        <Input
-          id="password"
-          name="password"
-          type="password"
-          autoComplete="new-password"
-          minLength={10}
-          required
-        />
-      </Field>
-      <Button type="submit" variant="primary" className="w-full" disabled={pending}>
-        {pending ? "Creating account" : "Create account"}
-      </Button>
-    </form>
+    <>
+      {google ? <GoogleButton next={next} source={source} /> : null}
+      <form onSubmit={onSubmit} className="space-y-5" noValidate>
+        {error ? <Notice tone="error" title={error} /> : null}
+        <Field label="Name" htmlFor="name">
+          <Input id="name" name="name" autoComplete="name" required />
+        </Field>
+        <Field label="Email" htmlFor="email">
+          <Input id="email" name="email" type="email" autoComplete="email" required />
+        </Field>
+        <Field label="Password" htmlFor="password" hint="At least 10 characters.">
+          <Input
+            id="password"
+            name="password"
+            type="password"
+            autoComplete="new-password"
+            minLength={10}
+            required
+          />
+        </Field>
+        <Button type="submit" variant="primary" className="w-full" disabled={pending}>
+          {pending ? "Creating account" : "Create account"}
+        </Button>
+      </form>
+    </>
   );
 }

@@ -49,35 +49,21 @@ export function PasswordForm({ action }: { action: FormAction }) {
 
 /**
  * Issue #62: an account made through Google has no password, so there is no current one to
- * ask for. Setting one adds a second way to sign in; Google keeps working.
+ * ask for. A session alone may not set one: the link goes to the account's address, and
+ * choosing the password there signs the account out everywhere. Google keeps working.
  */
-export function SetPasswordForm({ action }: { action: FormAction }) {
+export function SetPasswordForm({ action, email }: { action: FormAction; email: string }) {
   return (
-    <ActionForm
-      action={action}
-      resetOnSuccess
-      className="max-w-xl space-y-5"
-      label="Set a password"
-    >
-      {({ fieldErrors, pending }) => (
+    <ActionForm action={action} className="max-w-xl space-y-5" label="Set a password">
+      {({ pending }) => (
         <>
           <p className="text-sm">
-            You sign in with Google, so this account has no password. Set one to also sign in with
-            your email address.
+            You sign in with Google, so this account has no password. To also sign in with your
+            email address, we email a link to {email}; you choose the password there. That signs you
+            out everywhere, and the link works once, for 1 hour.
           </p>
-          <TextField
-            name="next"
-            id="password-next"
-            type="password"
-            label="New password"
-            hint="At least 10 characters."
-            autoComplete="new-password"
-            minLength={10}
-            required
-            error={fieldErrors.next}
-          />
-          <SubmitButton pending={pending} variant="secondary" pendingLabel="Setting">
-            Set password
+          <SubmitButton pending={pending} variant="secondary" pendingLabel="Sending">
+            Email me a link to set a password
           </SubmitButton>
         </>
       )}

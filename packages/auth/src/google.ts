@@ -1,41 +1,55 @@
+import { randomUUID } from "node:crypto";
+import { getOAuthState } from "better-auth/api";
 import { validateAuthorizationCode } from "better-auth/oauth2";
 import type { Config } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
 import type { Database } from "@shoko/db";
-import { deleteUnverifiedAccount, findAccountByEmail } from "./accounts";
+import { consumeCounter, refundCounter } from "@shoko/db/counters";
+import { claimUnverifiedAccountForGoogle, findAccountByEmail } from "./accounts";
 import { addressKey } from "./address";
-import { CLIENT_IP_HEADER } from "./client-ip";
 import { currentRequestState } from "./email-delivery";
 import {
   REJECTED_ADDRESSES_PER_NETWORK_PER_HOUR,
   TOO_MANY_SIGNUPS_FROM_NETWORK,
+  refundAll,
   rejectedAddressesFrom,
   signUpRefusal,
+  type CounterLedger,
 } from "./limits";
+import { parseSignupSource } from "./signup-source";
 
 /**
- * Sign in and sign up with Google (issue #62), through Better Auth's Google provider.
+ * Sign in and sign up with Google (issue #62, D26), through Better Auth's Google provider.
  *
  * Google proves the address, so there is no verification email and no password. Everything
  * else an email sign-up goes through still applies, at the one gate Better Auth calls before
- * it creates a user, links an account or signs a returning one in (`user.validateUserInfo`):
+ * it creates a user, links an account or signs a returning one in (`user.validateUserInfo`,
+ * `admitIdentity` here). Its rules, in order:
  *
- * - `email_verified` must be true, on every sign-in. Google is not a "trusted provider" in
- *   Better Auth's sense (that setting links accounts on an address the provider has NOT
- *   verified); this gate is the first line and Better Auth's own check the second.
- * - The address must be one Shoko serves (`addressKey`: ASCII, at most 254 characters).
- * - A new account takes a sign-up slot of its network and of the global brake, like an
- *   email sign-up (limits.ts). Returning sign-ins take none.
+ * 1. Only Google, and only identities that came through the redirect to Google.
+ * 2. `email_verified` must be true.
+ * 3. The address must be one Shoko serves (`addressKey`: ASCII, at most 254 characters).
+ * 4. Google must be AUTHORITATIVE for the address (`googleIsAuthoritative`): a Gmail address,
+ *    or a Google Workspace account (the ID token's `hd` claim). For any other address
+ *    `email_verified` only says Google checked it when the Google account was made; the
+ *    mailbox may have changed hands since, so such an identity opens, creates and replaces
+ *    nothing, and the person is told to use email and a password.
+ * 5. A new account, or a first link, is one at a time per address (a double submit is told
+ *    to try again, and counts once).
+ * 6. A new account takes a sign-up slot of its network and of the global brake, like an
+ *    email sign-up (limits.ts). Returning sign-ins take none.
  *
  * An existing account with the same VERIFIED address gets the Google account linked and is
- * the one that opens: Google verified the address and so did Shoko. An account nobody
- * verified is only a claim on the address (accounts.ts), possibly someone else's with a
- * password of their choosing; Better Auth refuses to link into it. So the claim is deleted
- * before Better Auth looks the address up (`replaceUnverifiedClaim`), and the person gets a
- * new account as if the claim had never been made: its password never works again.
+ * the one that opens. An account nobody verified is only a claim on the address
+ * (accounts.ts), possibly someone else's with a password of their choosing; Better Auth
+ * refuses to link into it. So, before Better Auth looks the address up, an identity that
+ * passes rules 2 to 4 and 6 takes the claim over in one transaction
+ * (`claimUnverifiedAccountForGoogle`): nothing of the claim goes unless the Google account
+ * is linked in the same commit, and a refusal leaves the claim exactly as it was.
  *
- * Shoko keeps nothing of Google's but the account id, name, address and picture URL: the
- * access and ID tokens are dropped before the account row is written (server.ts).
+ * Shoko keeps nothing of Google's but the account id, name, address and picture URL: no
+ * token is written on any path (server.ts, `databaseHooks.account`), and the endpoints that
+ * would return one are switched off.
  */
 
 export const GOOGLE_PROVIDER_ID = "google";
@@ -47,9 +61,21 @@ export const GOOGLE_SCOPES = ["openid", "email", "profile"] as const;
 export const GOOGLE_SIGN_IN_ERRORS = {
   emailNotVerified: "google_email_not_verified",
   addressRefused: "google_address_refused",
+  notAuthoritative: "google_not_authoritative",
+  inProgress: "google_sign_in_in_progress",
   tooManySignUps: "too_many_signups",
   providerNotAllowed: "provider_not_allowed",
 } as const;
+
+/** The claims of Google's ID token that Shoko reads. */
+export interface GoogleProfile {
+  sub?: unknown;
+  email?: unknown;
+  email_verified?: unknown;
+  hd?: unknown;
+  name?: unknown;
+  picture?: unknown;
+}
 
 /** What the gate is told (Better Auth's `validateUserInfo` data, the part Shoko reads). */
 export interface IdentityToAdmit {
@@ -69,86 +95,196 @@ export interface GoogleSignInOptions {
 }
 
 /**
- * The gate. Returns a refusal, or nothing to admit. `headers` are the request's (the
- * client address counts sign-ups). Identities that did not come from a provider are not
- * its business: email sign-up has its own gate (server.ts, `beforeSignUp`).
+ * Whether Google is authoritative for the address of this ID token, by Google's own rule
+ * (https://developers.google.com/identity/gsi/web/guides/verify-google-id-token, read
+ * 2026-11-26): the address "has a @gmail.com suffix", or "email_verified is true and hd is
+ * set" (a Google Workspace account). Otherwise "Google is not authoritative and password or
+ * other challenge methods are recommended", because "ownership of the third party email
+ * account may have since changed". `hd` is read from the ID token only; the request
+ * parameter of the same name is a hint anyone can send. `@googlemail.com` is not on Google's
+ * page, so it is not treated as Gmail here.
  */
-export async function admitIdentity(
-  { db, logger }: GoogleSignInOptions,
-  { user, source }: IdentityToAdmit,
-  headers: Headers | undefined,
-): Promise<Refusal | undefined> {
-  if (source.method === "email-password") return undefined;
-  if (source.method !== "oauth" || source.oauth?.providerId !== GOOGLE_PROVIDER_ID) {
-    return {
-      error: GOOGLE_SIGN_IN_ERRORS.providerNotAllowed,
-      errorDescription: "This way of signing in is not available.",
-    };
-  }
-  const claim = source.oauth.profile?.email_verified;
-  if (user.emailVerified !== true || (claim !== undefined && claim !== true)) {
+export function googleIsAuthoritative(profile: GoogleProfile): boolean {
+  if (profile.email_verified !== true || typeof profile.email !== "string") return false;
+  if (profile.email.toLowerCase().endsWith("@gmail.com")) return true;
+  return typeof profile.hd === "string" && profile.hd.trim().length > 0;
+}
+
+/** How long one new account or first link holds its address (released when its request ends). */
+const IN_FLIGHT_MS = 15_000;
+
+/** Rules 2 to 4: what the identity itself must satisfy, whatever is done with it. */
+function identityRefusal(profile: GoogleProfile, parsedVerified: unknown): Refusal | undefined {
+  if (parsedVerified !== true || profile.email_verified !== true) {
     return {
       error: GOOGLE_SIGN_IN_ERRORS.emailNotVerified,
       errorDescription: "Google has not verified this email address.",
     };
   }
-  if (addressKey(source.oauth.profile?.email ?? user.email) === null) {
+  if (addressKey(profile.email) === null) {
     return {
       error: GOOGLE_SIGN_IN_ERRORS.addressRefused,
       errorDescription: "Shoko cannot use this email address.",
     };
   }
-  if (source.action !== "create-user") return undefined;
-  const ip = headers?.get(CLIENT_IP_HEADER) ?? null;
-  const tooMany = { error: GOOGLE_SIGN_IN_ERRORS.tooManySignUps, errorDescription: "" };
+  if (!googleIsAuthoritative(profile)) {
+    return {
+      error: GOOGLE_SIGN_IN_ERRORS.notAuthoritative,
+      errorDescription: "Google does not manage this email address.",
+    };
+  }
+  return undefined;
+}
+
+/** Rule 6: a sign-up slot for a new account, or the refusal. */
+async function signUpSlotRefusal(
+  { db, logger }: GoogleSignInOptions,
+  ip: string | null,
+  ledger?: CounterLedger,
+): Promise<Refusal | undefined> {
+  const tooMany = (errorDescription: string) => ({
+    error: GOOGLE_SIGN_IN_ERRORS.tooManySignUps,
+    errorDescription,
+  });
   if (ip && (await rejectedAddressesFrom(db, ip)) >= REJECTED_ADDRESSES_PER_NETWORK_PER_HOUR) {
-    return { ...tooMany, errorDescription: TOO_MANY_SIGNUPS_FROM_NETWORK };
+    return tooMany(TOO_MANY_SIGNUPS_FROM_NETWORK);
   }
   const refusal = await signUpRefusal(db, {
     ip,
     createsAccount: true,
+    ledger,
     onBrake: ({ perHour }) =>
       logger.error("sign-up brake on: global sign-ups over the hourly limit", {
         alert: "signup-brake",
         perHour,
       }),
   });
-  return refusal ? { ...tooMany, errorDescription: refusal } : undefined;
+  return refusal ? tooMany(refusal) : undefined;
 }
 
 /**
- * Before Better Auth looks up the address of a Google profile: delete a never-verified
- * account at that address, if Google verified it. Under the address lock, and only an
- * account that holds nothing (`deleteUnverifiedAccount`); one from before email
- * verification existed that holds a library or another member stays, and Better Auth then
- * refuses the sign-in (`account_not_linked`).
+ * The gate. Returns a refusal, or nothing to admit. `ip` is the client address (it counts
+ * sign-ups). Identities that did not come from a provider are not its business: email
+ * sign-up has its own gate (server.ts, `beforeSignUp`).
  */
-export async function replaceUnverifiedClaim(
-  { db, logger }: GoogleSignInOptions,
-  profile: { email?: unknown; email_verified?: unknown },
+export async function admitIdentity(
+  options: GoogleSignInOptions,
+  { user, source }: IdentityToAdmit,
+  ip: string | null,
+): Promise<Refusal | undefined> {
+  if (source.method === "email-password") return undefined;
+  const profile = source.oauth?.profile as GoogleProfile | undefined;
+  if (source.method !== "oauth" || source.oauth?.providerId !== GOOGLE_PROVIDER_ID || !profile) {
+    return {
+      error: GOOGLE_SIGN_IN_ERRORS.providerNotAllowed,
+      errorDescription: "This way of signing in is not available.",
+    };
+  }
+  const refused = identityRefusal(profile, user.emailVerified);
+  if (refused || source.action === "sign-in") return refused;
+  // Rule 5. A second callback for the same address while the first is creating or linking
+  // would meet half-written rows; it is refused before it can spend a slot.
+  const key = `google-in-flight:${addressKey(profile.email)}`;
+  const held = await consumeCounter(options.db, { key, windowMs: IN_FLIGHT_MS, max: 1 });
+  if (!held.allowed) {
+    return {
+      error: GOOGLE_SIGN_IN_ERRORS.inProgress,
+      errorDescription: "Sign-in with Google is already in progress for this address.",
+    };
+  }
+  const state = currentRequestState();
+  if (state) state.googleInFlight = { key, windowMs: IN_FLIGHT_MS, resetAt: held.resetAt };
+  return source.action === "create-user" ? signUpSlotRefusal(options, ip) : undefined;
+}
+
+/** Give the address back once the request that held it (rule 5) has answered. */
+export async function releaseGoogleInFlight(db: Database): Promise<void> {
+  const state = currentRequestState();
+  const held = state?.googleInFlight;
+  if (!state || !held) return;
+  state.googleInFlight = undefined;
+  await refundCounter(db, held);
+}
+
+/** The sign-up source the sign-in page sent along (server.ts stores it, already checked). */
+export async function googleSignupSource(): Promise<string | null> {
+  const state = (await getOAuthState()) as { serverContext?: Record<string, unknown> } | null;
+  return parseSignupSource(state?.serverContext?.signupSource);
+}
+
+/**
+ * Before Better Auth looks up the address of a Google profile: if the address has an
+ * account nobody verified, decide first, then take it over atomically (see the header).
+ *
+ * - An identity the gate would refuse (rules 2 to 4) touches nothing; Better Auth refuses
+ *   the link and the callback reports the gate's reason (`refusal` on the request).
+ * - Over the sign-up limits: the same, and the claim stays.
+ * - A claim that holds data stays; the slot is given back; Better Auth answers
+ *   `account_not_linked` ("use Forgot password").
+ */
+export async function claimForGoogle(
+  options: GoogleSignInOptions,
+  profile: GoogleProfile,
 ): Promise<void> {
-  if (profile.email_verified !== true) return;
+  const state = currentRequestState();
+  const refuse = (refusal: Refusal) => {
+    if (state) state.googleRefusal = refusal.error;
+  };
+  const identity = identityRefusal(profile, profile.email_verified);
   const email = addressKey(profile.email);
-  if (!email) return;
-  const existing = await findAccountByEmail(db, email);
+  if (identity || !email) {
+    // Whether or not an account exists, so the answer says nothing about that.
+    if (identity) refuse(identity);
+    return;
+  }
+  const existing = await findAccountByEmail(options.db, email);
   if (!existing || existing.emailVerified) return;
-  const deleted = await deleteUnverifiedAccount(db, existing.id);
-  logger.info("google sign-in met a never-verified account at its address", { deleted });
+  if (typeof profile.sub !== "string" || !profile.sub) return;
+  const ledger: CounterLedger = [];
+  const limited = await signUpSlotRefusal(options, state?.clientIp ?? null, ledger);
+  if (limited) return refuse(limited);
+  let outcome: Awaited<ReturnType<typeof claimUnverifiedAccountForGoogle>> | "failed" = "failed";
+  try {
+    outcome = await claimUnverifiedAccountForGoogle(options.db, {
+      email,
+      googleAccountId: profile.sub,
+      name: (typeof profile.name === "string" && profile.name.trim()) || email.split("@")[0]!,
+      image: typeof profile.picture === "string" ? profile.picture : null,
+      signupSource: await googleSignupSource(),
+      newAccountId: randomUUID(),
+    });
+  } finally {
+    // Only a claim that became an account keeps the slot.
+    if (outcome !== "claimed") await refundAll(options.db, ledger);
+  }
+  options.logger.info("google sign-in met a never-verified account at its address", { outcome });
 }
 
 /**
  * Better Auth refuses to link a Google account into an existing account before it asks the
- * gate, with `account_not_linked`, when Google has not verified the address. The person is
- * told the real reason: given the callback's redirect, returns the one to send instead, or
- * null to leave it.
+ * gate, with `account_not_linked`. When Shoko already knows why this identity is refused
+ * (`claimForGoogle`), the person is told that reason: given the callback's redirect, returns
+ * the one to send instead, or null to leave it.
  */
-export function unverifiedEmailRedirect(location: string | null, baseUrl: string): string | null {
-  if (!currentRequestState()?.googleEmailUnverified || !location) return null;
+export function refusalRedirect(location: string | null, baseUrl: string): string | null {
+  const refusal = currentRequestState()?.googleRefusal;
+  if (!refusal || !location) return null;
   const url = new URL(location, baseUrl);
   if (url.searchParams.get("error") !== "account_not_linked") return null;
-  url.searchParams.set("error", GOOGLE_SIGN_IN_ERRORS.emailNotVerified);
+  url.searchParams.set("error", refusal);
   return url.toString();
 }
+
+/** What a client may send to `POST /sign-in/social`; anything else is refused (server.ts). */
+export const SIGN_IN_SOCIAL_FIELDS: ReadonlySet<string> = new Set([
+  "provider",
+  "callbackURL",
+  "errorCallbackURL",
+  // Shoko's sign-up source (`ref`), checked and carried in the signed state.
+  "signupSource",
+  // The MCP authorization this sign-in continues (@better-auth/oauth-provider; signed).
+  "oauth_query",
+]);
 
 /** Better Auth's `socialProviders` entry for Google, or none when it is not configured. */
 export function googleProviderConfig(config: Config, options: GoogleSignInOptions) {
@@ -162,11 +298,11 @@ export function googleProviderConfig(config: Config, options: GoogleSignInOption
       prompt: "select_account" as const,
       // Only openid, email and profile; never scopes granted to this client earlier.
       includeGrantedScopes: false,
+      // The redirect is the only way in: no Google ID token posted by a client.
+      disableIdTokenSignIn: true,
       // Runs on every callback, before Better Auth looks the address up. Maps nothing.
-      mapProfileToUser: async (profile: { email?: unknown; email_verified?: unknown }) => {
-        const state = currentRequestState();
-        if (state && profile.email_verified !== true) state.googleEmailUnverified = true;
-        await replaceUnverifiedClaim(options, profile);
+      mapProfileToUser: async (profile: GoogleProfile) => {
+        await claimForGoogle(options, profile);
         return {};
       },
     },

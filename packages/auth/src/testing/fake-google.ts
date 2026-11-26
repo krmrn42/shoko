@@ -20,6 +20,11 @@ export interface FakeGoogleAccount {
   name: string;
   /** Google's `email_verified` claim; true unless stated. */
   emailVerified?: boolean;
+  /**
+   * Google's `hd` claim: the Google Workspace domain of the account. Absent for a Gmail
+   * account and for a Google account made on another provider's address.
+   */
+  hd?: string;
   /** Google's stable account id; derived from the address unless stated. */
   sub?: string;
   picture?: string;
@@ -155,7 +160,7 @@ export class FakeGoogle {
     const accounts = this.accounts
       .map(
         (a) =>
-          `<li><a href="${next({ email: a.email })}">${escapeHtml(a.name)} (${escapeHtml(a.email)})</a>${a.emailVerified === false ? " (address not verified by Google)" : ""}</li>`,
+          `<li><a href="${next({ email: a.email })}">${escapeHtml(a.name)} (${escapeHtml(a.email)})</a>${a.emailVerified === false ? " (address not verified by Google)" : ""}${a.hd ? ` (Google Workspace: ${escapeHtml(a.hd)})` : ""}</li>`,
       )
       .join("");
     const hidden = [...url.searchParams]
@@ -169,6 +174,7 @@ export class FakeGoogle {
 <fieldset><legend>Use another account</legend>
 <p><label>Email <input name="fake_email" type="email" required></label></p>
 <p><label>Name <input name="fake_name" value="Fake Person"></label></p>
+<p><label><input name="fake_workspace" type="checkbox" value="1"> A Google Workspace account (the address's domain is its hd claim)</label></p>
 <p><label><input name="fake_unverified" type="checkbox" value="1"> Google has not verified this address</label></p>
 <p><button type="submit">Continue</button></p></fieldset></form>
 <p><a href="${next({ deny: "1" })}">Cancel</a> · <a href="${next({ fail: "1" })}">Make Google fail</a></p>`,
@@ -190,6 +196,7 @@ export class FakeGoogle {
                 email,
                 name: query.get("fake_name")?.trim() || "Fake Person",
                 emailVerified: !query.get("fake_unverified"),
+                ...(query.get("fake_workspace") ? { hd: email.split("@").pop()! } : {}),
               },
             }
           : null;
@@ -238,6 +245,7 @@ export class FakeGoogle {
       email: account.email,
       email_verified: account.emailVerified !== false,
       name: account.name,
+      ...(account.hd ? { hd: account.hd } : {}),
       ...(account.picture ? { picture: account.picture } : {}),
     })
       .setProtectedHeader({ alg: "HS256", kid: "fake-google" })

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
 import { ActionError, ValidationError, type DashboardContext } from "./context";
 import { authErrorMessage } from "./members";
@@ -58,30 +58,29 @@ export async function signInMethods(
 }
 
 /**
- * Set the first password of an account that has none (it signs in with Google). There is no
- * current password to ask for; the session is the proof, as for every other setting. An
- * account that already has a password changes it with `changePassword`, which asks for it.
+ * The first password of an account that has none (it signs in with Google) is chosen
+ * through a link emailed to its address, never from Settings directly (review of issue #62,
+ * M2): a session alone must not be able to put a password on an account, the owner's inbox
+ * learns of it, and choosing the password signs the account out everywhere, exactly as
+ * Forgot password does. This sends that link (Better Auth's reset link: once, 1 hour, with
+ * the per-address limit of every reset request).
  */
-export async function setPassword(ctx: DashboardContext, input: { next: unknown }) {
-  const newPassword = String(input.next ?? "");
-  if (newPassword.length < 10) throw new ValidationError({ next: "Use at least 10 characters." });
-  if (newPassword.length > 128) throw new ValidationError({ next: "Use 128 characters or fewer." });
-  const [credential] = await ctx.db
-    .select({ id: schema.accounts.id })
-    .from(schema.accounts)
-    .where(
-      and(
-        eq(schema.accounts.userId, ctx.actor.userId),
-        eq(schema.accounts.providerId, "credential"),
-      ),
-    )
+export async function sendSetPasswordLink(ctx: DashboardContext) {
+  const [user] = await ctx.db
+    .select({ email: schema.users.email })
+    .from(schema.users)
+    .where(eq(schema.users.id, ctx.actor.userId))
     .limit(1);
-  if (credential) {
+  if (!user) throw new ActionError("Account not found.");
+  if ((await signInMethods(ctx.db, ctx.actor.userId)).password) {
     throw new ActionError("This account already has a password. Change it with your current one.");
   }
   try {
-    await ctx.auth.api.setPassword({ headers: ctx.headers, body: { newPassword } });
+    await ctx.auth.api.requestPasswordReset({
+      headers: ctx.headers,
+      body: { email: user.email },
+    });
   } catch (error) {
-    throw new ActionError(authErrorMessage(error, "Could not set the password."));
+    throw new ActionError(authErrorMessage(error, "Could not send the link. Try again."));
   }
 }

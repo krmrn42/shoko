@@ -4,6 +4,7 @@ import { useState } from "react";
 import { authClient } from "@shoko/auth/client";
 import { Button, Notice } from "@shoko/ui";
 import { GOOGLE_ERROR_PARAMS } from "@/lib/google-sign-in";
+import { rememberedSignupSource } from "@/lib/signup-source";
 
 /**
  * "Continue with Google" on sign-in and sign-up (issue #62), shown only when the deployment
@@ -13,7 +14,14 @@ import { GOOGLE_ERROR_PARAMS } from "@/lib/google-sign-in";
  * During an MCP authorization the client plugin sends the page's signed query along, and the
  * server continues to the consent page instead of `next`.
  */
-export function GoogleButton({ next }: { next: string }) {
+export function GoogleButton({
+  next,
+  source = null,
+}: {
+  next: string;
+  /** The page URL's validated `ref`/`utm_source`; else this tab's remembered one. */
+  source?: string | null;
+}) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,11 +32,15 @@ export function GoogleButton({ next }: { next: string }) {
     // earlier attempt's error.
     const query = new URLSearchParams(window.location.search);
     for (const name of GOOGLE_ERROR_PARAMS) query.delete(name);
+    const signupSource = source ?? rememberedSignupSource();
     const here = `${window.location.pathname}${query.size ? `?${query.toString()}` : ""}`;
     const { error } = await authClient.signIn.social({
       provider: "google",
       callbackURL: next,
       errorCallbackURL: here,
+      // Optional first-touch source, as the sign-up form sends it; the server checks it
+      // again and carries it through the trip to Google.
+      ...((signupSource ? { signupSource } : {}) as object),
     });
     // On success the browser is already on its way to Google.
     if (error) {

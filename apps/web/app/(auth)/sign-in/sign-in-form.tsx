@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { authClient } from "@shoko/auth/client";
 import { Button, Field, Input, Notice } from "@shoko/ui";
 import { CheckEmail } from "../check-email";
+import { GoogleButton } from "../google-button";
 
 /** Navigate after auth: OAuth flows return a redirect URL to continue authorization. */
 export function continueAfterAuth(data: unknown, fallback: string) {
@@ -13,7 +14,7 @@ export function continueAfterAuth(data: unknown, fallback: string) {
   );
 }
 
-export function SignInForm({ next }: { next: string }) {
+export function SignInForm({ next, google = false }: { next: string; google?: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [unverified, setUnverified] = useState<string | null>(null);
@@ -62,34 +63,37 @@ export function SignInForm({ next }: { next: string }) {
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-5" noValidate>
-      {error ? (
-        <Notice tone="error" title={error}>
-          {lastEmail ? (
-            <p className="mt-1">
-              Just created your account? Open the link in the verification email first.{" "}
-              <button type="button" className="underline" onClick={() => resend(lastEmail)}>
-                Send it again
-              </button>
-            </p>
-          ) : null}
-        </Notice>
-      ) : null}
-      <Field label="Email" htmlFor="email">
-        <Input id="email" name="email" type="email" autoComplete="email" required />
-      </Field>
-      <Field label="Password" htmlFor="password">
-        <Input
-          id="password"
-          name="password"
-          type="password"
-          autoComplete="current-password"
-          required
-        />
-      </Field>
-      <Button type="submit" variant="primary" className="w-full" disabled={pending}>
-        {pending ? "Signing in" : "Sign in"}
-      </Button>
-    </form>
+    <>
+      {google ? <GoogleButton next={next} /> : null}
+      <form onSubmit={onSubmit} className="space-y-5" noValidate>
+        {error ? (
+          <Notice tone="error" title={error}>
+            {lastEmail ? (
+              <p className="mt-1">
+                Just created your account? Open the link in the verification email first.{" "}
+                <button type="button" className="underline" onClick={() => resend(lastEmail)}>
+                  Send it again
+                </button>
+              </p>
+            ) : null}
+          </Notice>
+        ) : null}
+        <Field label="Email" htmlFor="email">
+          <Input id="email" name="email" type="email" autoComplete="email" required />
+        </Field>
+        <Field label="Password" htmlFor="password">
+          <Input
+            id="password"
+            name="password"
+            type="password"
+            autoComplete="current-password"
+            required
+          />
+        </Field>
+        <Button type="submit" variant="primary" className="w-full" disabled={pending}>
+          {pending ? "Signing in" : "Sign in"}
+        </Button>
+      </form>
+    </>
   );
 }

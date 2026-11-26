@@ -5,7 +5,6 @@ import { pickSignupSource } from "@shoko/auth/signup-source";
 import { safeNext } from "@/lib/auth";
 import { googleSignInError, withoutGoogleError } from "@/lib/google-sign-in";
 import { first, toQueryString } from "@/lib/oauth";
-import { GoogleButton } from "../google-button";
 import { SignUpForm } from "./sign-up-form";
 
 export const metadata = { title: "Create account" };
@@ -18,7 +17,8 @@ export default async function SignUpPage({
   const params = await searchParams;
   const query = toQueryString(withoutGoogleError(params));
   const next = safeNext(first(params.next));
-  const googleError = googleSignInError(first(params.error));
+  const google = Boolean(getConfig().google);
+  const googleError = googleSignInError(first(params.error), google);
   return (
     <AuthFrame
       title="Create account"
@@ -33,9 +33,9 @@ export default async function SignUpPage({
           {googleError.detail}
         </Notice>
       ) : null}
-      {getConfig().google ? <GoogleButton next={next} /> : null}
       <SignUpForm
         next={next}
+        google={google}
         oauth={Boolean(first(params.client_id))}
         source={pickSignupSource(first(params.ref), first(params.utm_source))}
       />

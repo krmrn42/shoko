@@ -125,8 +125,12 @@ interface RequestState {
   signUpSecret?: string;
   /** The request reached the sign-up endpoint (its answer gets the timing floor). */
   signUpAttempt?: boolean;
-  /** A Google callback whose profile says Google has not verified the address (google.ts). */
-  googleEmailUnverified?: boolean;
+  /** The client address of a provider callback (google.ts counts sign-ups with it). */
+  clientIp?: string | null;
+  /** Why Shoko refuses this Google identity, known before Better Auth answers (google.ts). */
+  googleRefusal?: string;
+  /** The address this Google callback holds while it creates or links (google.ts, rule 5). */
+  googleInFlight?: { key: string; windowMs: number; resetAt: Date };
   /** For a reset: whether a password hash is the one this reset sets (R4). */
   resetPasswordCheck?: (hash: string) => Promise<boolean>;
 }

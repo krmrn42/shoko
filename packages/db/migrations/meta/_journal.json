@@ -127,6 +127,13 @@
       "when": 1795426865822,
       "tag": "0017_connection_client_required",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1795728286578,
+      "tag": "0018_accounts_provider_account_unique",
+      "breakpoints": true
     }
   ]
 }

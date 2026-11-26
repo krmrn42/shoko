@@ -7,6 +7,7 @@ export {
   type VerificationLink,
   SIGN_UP_MINIMUM_MS,
   RESET_PASSWORD_TOKEN_TTL_S,
+  DISABLED_PATHS,
   type Auth,
   type CreateAuthOptions,
 } from "./server";

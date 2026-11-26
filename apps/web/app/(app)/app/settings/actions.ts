@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { changePassword, setPassword, updateProfile } from "@/lib/dashboard/account";
+import { changePassword, sendSetPasswordLink, updateProfile } from "@/lib/dashboard/account";
 import {
   createOrganization,
   deleteAccount,
@@ -53,10 +53,11 @@ export async function changePasswordAction(_prev: ActionResult | null, form: For
   );
 }
 
-/** Issue #62: the first password of an account that signs in with Google. */
-export async function setPasswordAction(_prev: ActionResult | null, form: FormData) {
-  return runAction("user.password", (ctx) => setPassword(ctx, { next: str(form, "next") }), {
-    message: "Password set",
+/** Issue #62: email a link to choose the first password of an account that has none. */
+export async function sendSetPasswordLinkAction(_prev: ActionResult | null, _form: FormData) {
+  return runAction("user.password", (ctx) => sendSetPasswordLink(ctx), {
+    message: "We emailed you a link. It works once, for 1 hour.",
+    refresh: false,
   });
 }
 

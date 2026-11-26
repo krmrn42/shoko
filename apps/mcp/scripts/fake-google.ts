@@ -24,14 +24,18 @@ const baseUrl = process.env.FAKE_GOOGLE_URL ?? `http://localhost:${port}`;
 
 /** The chooser's accounts; each one is a different journey (see the dev-stack skill). */
 const FAKE_GOOGLE_ACCOUNTS: FakeGoogleAccount[] = [
-  // Not registered in Shoko: a new account and organization.
-  { name: "Gina Newcomer", email: "gina@gmail.test" },
-  // The seeded owner of Acme, who has a password: Google opens that same account.
-  { name: "Acme Owner", email: "owner@acme.test" },
+  // A Gmail address not registered in Shoko: a new account and organization.
+  { name: "Gina Newcomer", email: "gina.newcomer@gmail.com" },
+  // The seeded owner of Acme, who has a password; a Google Workspace account (hd), so
+  // Google is authoritative for the address and opens that same account.
+  { name: "Acme Owner", email: "owner@acme.test", hd: "acme.test" },
   // Google has not verified this address: refused.
-  { name: "Una Unverified", email: "una@gmail.test", emailVerified: false },
+  { name: "Una Unverified", email: "una.unverified@gmail.com", emailVerified: false },
   // An address Shoko refuses for sign-up (not ASCII): refused.
-  { name: "José Accent", email: "josé@gmail.test" },
+  { name: "José Accent", email: "josé.accent@gmail.com" },
+  // A Google account made on another provider's mailbox (no hd): Google is not
+  // authoritative for it, so it is told to use email and a password.
+  { name: "Olga Otherbox", email: "olga@otherbox.test" },
 ];
 
 const google = new FakeGoogle({

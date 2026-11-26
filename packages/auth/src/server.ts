@@ -2,6 +2,7 @@ import { BASE_ERROR_CODES, betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import {
   APIError,
+  addOAuthServerContext,
   createAuthEndpoint,
   createAuthMiddleware,
   formCsrfMiddleware,
@@ -80,10 +81,14 @@ import {
   OAUTH_SCOPES,
 } from "./constants";
 import {
+  GOOGLE_PROVIDER_ID,
+  SIGN_IN_SOCIAL_FIELDS,
   admitIdentity,
   googleProviderConfig,
+  googleSignupSource,
   pointGoogleAtFake,
-  unverifiedEmailRedirect,
+  refusalRedirect,
+  releaseGoogleInFlight,
   type IdentityToAdmit,
 } from "./google";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
@@ -190,6 +195,36 @@ export function betterAuthLogLevel<L extends "debug" | "info" | "warn" | "error"
 ): L | "warn" {
   return level === "error" && REFUSED_REQUEST_MESSAGE.test(message) ? "warn" : level;
 }
+
+/**
+ * Better Auth endpoints that Shoko switches off (they answer 404). `/token` would hand out
+ * session JWTs. The rest came with the Google provider (issue #62) and Shoko uses none of
+ * them: linking and unlinking by request (accounts are linked only by the gate in
+ * google.ts, and unlinking the password account would let a session replace a password it
+ * does not know), reading or refreshing a provider's tokens (Shoko keeps none), and the
+ * provider's profile and the account list (Settings reads its own table).
+ * `apps/web/test/auth-endpoints.test.ts` lists every endpoint that is reachable, so a new
+ * one in a Better Auth upgrade fails there until it is decided.
+ */
+export const DISABLED_PATHS = [
+  "/token",
+  "/link-social",
+  "/unlink-account",
+  "/get-access-token",
+  "/refresh-token",
+  "/account-info",
+  "/list-accounts",
+] as const;
+
+/** The token columns of an account row; Shoko never fills them (issue #62). */
+const NO_PROVIDER_TOKENS = {
+  accessToken: null,
+  refreshToken: null,
+  idToken: null,
+  accessTokenExpiresAt: null,
+  refreshTokenExpiresAt: null,
+  scope: null,
+} as const;
 
 export interface CreateAuthOptions {
   config?: Config;
@@ -475,7 +510,11 @@ export function createAuth(options: CreateAuthOptions = {}) {
     database: drizzleAdapter(db, { provider: "pg", schema: authSchema, usePlural: true }),
     // The JWT plugin's GET /token would hand out session JWTs; MCP access tokens come
     // only from /oauth2/token.
-    disabledPaths: ["/token"],
+    disabledPaths: [...DISABLED_PATHS],
+    // Every error Better Auth answers with a redirect of its own (a provider callback
+    // opened twice, with a stale or made-up state, or with none) lands on Shoko's sign-in
+    // page, which explains it; never on Better Auth's built-in error page (issue #62).
+    onAPIError: { errorURL: `${webUrl}/sign-in` },
     emailAndPassword: {
       enabled: true,
       minPasswordLength: MIN_PASSWORD_LENGTH,
@@ -619,7 +658,11 @@ export function createAuth(options: CreateAuthOptions = {}) {
       // an existing one, a returning sign-in). Better Auth refuses when it returns an error,
       // and when it throws.
       validateUserInfo: (data, ctx) =>
-        admitIdentity(googleSignIn, data as IdentityToAdmit, ctx.headers),
+        admitIdentity(
+          googleSignIn,
+          data as IdentityToAdmit,
+          ctx.headers?.get(CLIENT_IP_HEADER) ?? null,
+        ),
     },
     socialProviders: googleProviderConfig(config, googleSignIn),
     account: {
@@ -643,10 +686,14 @@ export function createAuth(options: CreateAuthOptions = {}) {
         },
         create: {
           // Whatever the browser sent is checked here; an invalid value is dropped, not stored.
+          // An account made through Google has it from the sign-in page, carried in the
+          // signed state of the trip to Google (issue #62).
           before: async (user) => ({
             data: {
               ...user,
-              signupSource: parseSignupSource((user as { signupSource?: unknown }).signupSource),
+              signupSource:
+                parseSignupSource((user as { signupSource?: unknown }).signupSource) ??
+                (await googleSignupSource()),
             },
           }),
           // After-hooks run once the sign-up transaction has committed, after the first
@@ -682,22 +729,9 @@ export function createAuth(options: CreateAuthOptions = {}) {
       account: {
         create: {
           // Issue #62: Shoko asks a sign-in provider who the person is and nothing else, so
-          // the provider's tokens are not stored (Better Auth would keep the access token
-          // and the ID token in the account row).
-          before: async (account) => {
-            if (account.providerId === "credential") return;
-            return {
-              data: {
-                ...account,
-                accessToken: null,
-                refreshToken: null,
-                idToken: null,
-                accessTokenExpiresAt: null,
-                refreshTokenExpiresAt: null,
-                scope: null,
-              },
-            };
-          },
+          // no provider token is ever written: not when an account row is created, and not
+          // when one is updated (below), whichever endpoint or plugin does the writing.
+          before: async (account) => ({ data: { ...account, ...NO_PROVIDER_TOKENS } }),
           // Review 5, B: the creating sign-up's proof is bound right after its credential
           // exists, under the address lock, and only to the exact hash it created.
           after: async (account) => {
@@ -717,6 +751,12 @@ export function createAuth(options: CreateAuthOptions = {}) {
               passwordHash: password,
               secret: state.signUpSecret,
             });
+          },
+        },
+        update: {
+          before: async (account) => {
+            const touched = Object.keys(NO_PROVIDER_TOKENS).some((field) => field in account);
+            return touched ? { data: { ...account, ...NO_PROVIDER_TOKENS } } : undefined;
           },
         },
       },
@@ -781,17 +821,28 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // waiting for verification (it told a squatter when the owner had signed up). The
         // password is still checked against the stored hash, so the timing matches too.
         if (ctx.path === "/sign-in/email") await refuseUnverifiedSignIn(ctx);
-        // Issue #62: sign-in with Google goes through the redirect to Google only. Better
-        // Auth would also accept a Google ID token posted by the client; nothing of Shoko's
-        // sends one, so that way in is closed.
-        if (
-          ctx.path === "/sign-in/social" &&
-          (ctx.body as { idToken?: unknown } | undefined)?.idToken !== undefined
-        ) {
-          throw new APIError("BAD_REQUEST", {
-            code: "ID_TOKEN_NOT_SUPPORTED",
-            message: "Sign in through the Continue with Google button.",
-          });
+        // Issue #62: what a client may ask of the trip to Google. Better Auth's endpoint
+        // also takes `scopes` and `additionalParams` (more Google access, `access_type`,
+        // `hd`), `idToken` (no redirect at all), `loginHint`, `requestSignUp` and more; Shoko's
+        // button sends none of them, so a request that names anything else is refused. Shoko
+        // then asks for openid, email and profile, whatever was posted.
+        if (ctx.path === "/sign-in/social") {
+          const body = (ctx.body ?? {}) as Record<string, unknown>;
+          const extra = Object.keys(body).filter((field) => !SIGN_IN_SOCIAL_FIELDS.has(field));
+          if (extra.length > 0 || body.provider !== GOOGLE_PROVIDER_ID) {
+            throw new APIError("BAD_REQUEST", {
+              code: "SIGN_IN_REQUEST_NOT_ALLOWED",
+              message: "Sign in through the Continue with Google button.",
+            });
+          }
+          // First touch, as for an email sign-up: checked here, carried in the signed state.
+          const signupSource = parseSignupSource(body.signupSource);
+          if (signupSource) await addOAuthServerContext({ signupSource });
+        }
+        // The provider's callback: the client address counts sign-ups (google.ts).
+        if (ctx.path === "/callback/:id") {
+          const state = currentRequestState();
+          if (state) state.clientIp = ctx.headers?.get(CLIENT_IP_HEADER) ?? null;
         }
         // H2: inviting people needs a verified email, also through Better Auth's own
         // endpoint (the dashboard checks it too).
@@ -937,13 +988,14 @@ export function createAuth(options: CreateAuthOptions = {}) {
             disconnectToken: await createDisconnectToken(db, reset.resetUserId),
           });
         }
-        // Issue #62: a Google account with an unverified address that met an existing
-        // account is refused by Better Auth before Shoko's gate; say why (google.ts).
+        // Issue #62: the provider's callback has answered. Give back the address it held,
+        // and when Better Auth refused to link before Shoko's gate was asked, say why.
         if (ctx.path === "/callback/:id") {
+          await releaseGoogleInFlight(db);
           // A redirect is a thrown Better Call error that carries the response headers.
           const headers = (ctx.context.returned as { headers?: unknown } | undefined)?.headers;
           const location = headers instanceof Headers ? headers.get("location") : null;
-          const instead = unverifiedEmailRedirect(location, webUrl);
+          const instead = refusalRedirect(location, webUrl);
           if (instead) throw ctx.redirect(instead);
         }
         // Better Auth's leave endpoint runs no organization hook, so a member who left

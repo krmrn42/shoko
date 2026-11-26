@@ -51,6 +51,68 @@ export async function findAccountByEmail(
 }
 
 /**
+ * What a never-verified account holds, read inside the caller's transaction. One meaning
+ * for every path that replaces or deletes such an account (the next email sign-up, a Google
+ * sign-in, deletion after the provider refused its address): it "holds nothing" when no
+ * organization it created or belongs to has a library, another member, or a pending
+ * invitation, and it sent no pending invitation itself. Only an account from before email
+ * verification existed, or one added to an organization by the server, can hold anything.
+ */
+export async function unverifiedAccountHoldings(
+  tx: Tx,
+  userId: string,
+): Promise<{ holdsNothing: boolean; created: string[]; memberOf: string[] }> {
+  const created = (
+    await tx
+      .select({ id: schema.organizationStates.organizationId })
+      .from(schema.organizationStates)
+      .where(eq(schema.organizationStates.createdByUserId, userId))
+  ).map((r) => r.id);
+  const memberOf = (
+    await tx
+      .select({ id: schema.members.organizationId })
+      .from(schema.members)
+      .where(eq(schema.members.userId, userId))
+  ).map((r) => r.id);
+  const orgIds = [...new Set([...created, ...memberOf])];
+  const sent = await tx
+    .select({ id: schema.invitations.id })
+    .from(schema.invitations)
+    .where(and(eq(schema.invitations.inviterId, userId), eq(schema.invitations.status, "pending")))
+    .limit(1);
+  let holdsNothing = sent.length === 0;
+  if (holdsNothing && orgIds.length > 0) {
+    const libraries = await tx
+      .select({ id: schema.libraries.id })
+      .from(schema.libraries)
+      .where(inArray(schema.libraries.organizationId, orgIds))
+      .limit(1);
+    const others = await tx
+      .select({ id: schema.members.id })
+      .from(schema.members)
+      .where(
+        and(
+          inArray(schema.members.organizationId, orgIds),
+          sql`${schema.members.userId} <> ${userId}`,
+        ),
+      )
+      .limit(1);
+    const pending = await tx
+      .select({ id: schema.invitations.id })
+      .from(schema.invitations)
+      .where(
+        and(
+          inArray(schema.invitations.organizationId, orgIds),
+          eq(schema.invitations.status, "pending"),
+        ),
+      )
+      .limit(1);
+    holdsNothing = libraries.length === 0 && others.length === 0 && pending.length === 0;
+  }
+  return { holdsNothing, created, memberOf };
+}
+
+/**
  * Re-claim the never-verified account for `email` for a new sign-up: new password hash, name
  * and sign-up source (the new sign-up's, already validated; null when it had none), its
  * personal organizations renamed, everything revoked, the proof bound to `secret`.
@@ -76,33 +138,8 @@ export async function reclaimNeverVerifiedAccount(
     );
     const userId = rows[0]?.id;
     if (!userId) return null;
-    const created = await tx
-      .select({ id: schema.organizationStates.organizationId })
-      .from(schema.organizationStates)
-      .where(eq(schema.organizationStates.createdByUserId, userId));
-    const memberOf = await tx
-      .select({ id: schema.members.organizationId })
-      .from(schema.members)
-      .where(eq(schema.members.userId, userId));
-    const orgIds = [...new Set([...created, ...memberOf].map((r) => r.id))];
-    if (orgIds.length > 0) {
-      const libraries = await tx
-        .select({ id: schema.libraries.id })
-        .from(schema.libraries)
-        .where(inArray(schema.libraries.organizationId, orgIds))
-        .limit(1);
-      const others = await tx
-        .select({ id: schema.members.id })
-        .from(schema.members)
-        .where(
-          and(
-            inArray(schema.members.organizationId, orgIds),
-            sql`${schema.members.userId} <> ${userId}`,
-          ),
-        )
-        .limit(1);
-      if (libraries.length > 0 || others.length > 0) return null;
-    }
+    const { holdsNothing, created } = await unverifiedAccountHoldings(tx, userId);
+    if (!holdsNothing) return null;
     const now = new Date();
     const credential = await tx
       .update(schema.accounts)
@@ -126,12 +163,7 @@ export async function reclaimNeverVerifiedAccount(
       await tx
         .update(schema.organizations)
         .set({ name: personalOrganizationFor({ name: input.name, email }).name })
-        .where(
-          inArray(
-            schema.organizations.id,
-            created.map((r) => r.id),
-          ),
-        );
+        .where(inArray(schema.organizations.id, created));
     }
     await revokeEverythingIn(tx, userId);
     await storeSignUpProof(tx, { userId, secret: input.secret });
@@ -142,7 +174,8 @@ export async function reclaimNeverVerifiedAccount(
 /**
  * Delete a never-verified account the email provider refused to write to (review 6, F2): it
  * can never be verified. Under the address lock; only if still unverified and holding
- * nothing (its organizations are empty and its own). Returns whether it was deleted.
+ * nothing (`unverifiedAccountHoldings`), and a member of no organization but the ones it
+ * created. Returns whether it was deleted.
  */
 export async function deleteUnverifiedAccount(db: Database, userId: string): Promise<boolean> {
   return db.transaction(async (tx) => {
@@ -156,33 +189,98 @@ export async function deleteUnverifiedAccount(db: Database, userId: string): Pro
       sql`SELECT id FROM ${schema.users} WHERE id = ${userId} AND email_verified = false FOR UPDATE`,
     );
     if (still.length === 0) return false;
-    const created = await tx
-      .select({ id: schema.organizationStates.organizationId })
-      .from(schema.organizationStates)
-      .where(eq(schema.organizationStates.createdByUserId, userId));
-    const orgIds = created.map((r) => r.id);
-    if (orgIds.length > 0) {
-      const libraries = await tx
-        .select({ id: schema.libraries.id })
-        .from(schema.libraries)
-        .where(inArray(schema.libraries.organizationId, orgIds))
-        .limit(1);
-      const others = await tx
-        .select({ id: schema.members.id })
-        .from(schema.members)
-        .where(
-          and(
-            inArray(schema.members.organizationId, orgIds),
-            sql`${schema.members.userId} <> ${userId}`,
-          ),
-        )
-        .limit(1);
-      if (libraries.length > 0 || others.length > 0) return false;
-      await tx.delete(schema.organizations).where(inArray(schema.organizations.id, orgIds));
+    // Deleting the user would also drop its membership of an organization it did not
+    // create (review of issue #62, L4): such an account is never deleted.
+    const { holdsNothing, created, memberOf } = await unverifiedAccountHoldings(tx, userId);
+    if (!holdsNothing || memberOf.some((id) => !created.includes(id))) return false;
+    if (created.length > 0) {
+      await tx.delete(schema.organizations).where(inArray(schema.organizations.id, created));
     }
     await tx.delete(schema.verifications).where(eq(schema.verifications.value, userId));
     await tx.delete(schema.users).where(eq(schema.users.id, userId));
     return true;
+  });
+}
+
+export type GoogleClaimOutcome = "claimed" | "nothing-to-claim" | "holds-data";
+
+/**
+ * A Google sign-in for an address whose Shoko account nobody verified (issue #62): make that
+ * account the Google owner's, in ONE transaction under the address lock, so nothing of the
+ * claim goes unless the Google account is there when it commits. The same user and
+ * organization rows stay (as when an email sign-up re-claims, R1), every column a claimant
+ * chose starts afresh, the claim's password credential is DELETED (a password its unproven
+ * author chose must never work), its proof and reset links are forgotten, everything it set
+ * up is revoked, the address is verified, and the Google account is linked. Better Auth
+ * then finds the Google account and signs its owner in.
+ *
+ * Nothing happens (and Better Auth refuses to link, `account_not_linked`) when the account
+ * holds something (`unverifiedAccountHoldings`) or the Google account already belongs to
+ * someone else.
+ */
+export async function claimUnverifiedAccountForGoogle(
+  db: Database,
+  input: {
+    email: string;
+    /** Google's `sub`. */
+    googleAccountId: string;
+    name: string;
+    image: string | null;
+    signupSource: string | null;
+    newAccountId: string;
+  },
+): Promise<GoogleClaimOutcome> {
+  const email = input.email.toLowerCase();
+  return db.transaction(async (tx) => {
+    await lockAddress(tx, email);
+    const { rows } = await tx.execute<{ id: string }>(
+      sql`SELECT id FROM ${schema.users} WHERE email = ${email} AND email_verified = false FOR UPDATE`,
+    );
+    const userId = rows[0]?.id;
+    if (!userId) return "nothing-to-claim";
+    const taken = await tx
+      .select({ id: schema.accounts.id })
+      .from(schema.accounts)
+      .where(
+        and(
+          eq(schema.accounts.providerId, "google"),
+          eq(schema.accounts.accountId, input.googleAccountId),
+        ),
+      )
+      .limit(1);
+    const { holdsNothing, created } = await unverifiedAccountHoldings(tx, userId);
+    if (!holdsNothing || taken.length > 0) return "holds-data";
+    const now = new Date();
+    await tx.delete(schema.accounts).where(eq(schema.accounts.userId, userId));
+    await tx
+      .update(schema.users)
+      .set({
+        name: input.name,
+        image: input.image,
+        signupSource: input.signupSource,
+        emailVerified: true,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .where(eq(schema.users.id, userId));
+    if (created.length > 0) {
+      await tx
+        .update(schema.organizations)
+        .set({ name: personalOrganizationFor({ name: input.name, email }).name })
+        .where(inArray(schema.organizations.id, created));
+    }
+    await revokeEverythingIn(tx, userId);
+    await deleteSignUpProof(tx, userId);
+    await forgetResetTokens(tx, userId);
+    await tx.insert(schema.accounts).values({
+      id: input.newAccountId,
+      accountId: input.googleAccountId,
+      providerId: "google",
+      userId,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return "claimed";
   });
 }
 

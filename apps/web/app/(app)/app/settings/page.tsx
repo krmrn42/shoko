@@ -16,7 +16,7 @@ import {
   deleteAccountAction,
   deleteOrgAction,
   renameOrgAction,
-  setPasswordAction,
+  sendSetPasswordLinkAction,
   switchOrgAction,
   updateProfileAction,
 } from "./actions";
@@ -119,7 +119,7 @@ export default async function SettingsPage() {
             {methods.password ? (
               <PasswordForm action={changePasswordAction} />
             ) : (
-              <SetPasswordForm action={setPasswordAction} />
+              <SetPasswordForm action={sendSetPasswordLinkAction} email={user?.email ?? ""} />
             )}
           </div>
         </Section>
