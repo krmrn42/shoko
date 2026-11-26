@@ -349,7 +349,6 @@ describe("info items", () => {
   it("a verification link leads only to the dashboard or an invitation", async () => {
     const cases: Array<[string, string]> = [
       ["/api/auth/oauth2/authorize?client_id=evil", "/app"],
-      ["https://evil.example/", "/app"],
       ["/", "/app"],
       ["/app/libraries", "/app/libraries"],
       ["/accept-invitation/abc123", "/accept-invitation/abc123"],
@@ -371,6 +370,23 @@ describe("info items", () => {
       );
       const link = h.linkFor(email, "/verify-email");
       expect(new URL(link).searchParams.get("callbackURL"), callbackURL).toBe(expected);
-    }
+    } // A target that is not a path on this site never gets that far (issue #62, fourth
+    // review): the sign-up is refused before anything is counted, created or sent.
+    const email = `cb-foreign-${Date.now()}@corp.test`;
+    const refused = await h.auth.handler(
+      new Request(`${WEB}/api/auth/sign-up/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: WEB },
+        body: JSON.stringify({
+          name: "x",
+          email,
+          password: "long-enough-pw",
+          callbackURL: "https://evil.example/",
+        }),
+      }),
+    );
+    expect(refused.status).toBe(403);
+    expect(((await refused.json()) as { code: string }).code).toBe("INVALID_CALLBACK_URL");
+    expect(() => h.linkFor(email, "/verify-email")).toThrow();
   });
 });

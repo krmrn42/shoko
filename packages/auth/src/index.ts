@@ -9,6 +9,7 @@ export {
   RESET_PASSWORD_TOKEN_TTL_S,
   DISABLED_PATHS,
   AUTH_ERROR_PATH,
+  REDIRECT_TARGET_FIELDS,
   betterAuthLogLevel,
   type Auth,
   type CreateAuthOptions,

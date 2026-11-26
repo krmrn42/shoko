@@ -39,6 +39,7 @@ import {
   verifyWithProof,
 } from "./accounts";
 import { requireAddressKey } from "./address";
+import { sitePath } from "./site-path";
 import {
   SIGN_UP_PROOF_MAX_AGE_S,
   newSignUpSecret,
@@ -223,6 +224,17 @@ export function betterAuthLogLevel<L extends "debug" | "info" | "warn" | "error"
  * `apps/web/test/auth-endpoints.test.ts` lists every endpoint that is reachable, so a new
  * one in a Better Auth upgrade fails there until it is decided.
  */
+/**
+ * The request fields in which a caller names where Better Auth should send the browser
+ * (its origin-check middleware reads the same ones). Each must be a `sitePath`.
+ */
+export const REDIRECT_TARGET_FIELDS = [
+  "callbackURL",
+  "errorCallbackURL",
+  "newUserCallbackURL",
+  "redirectTo",
+] as const;
+
 /** Shoko's page for Better Auth's error redirects (apps/web/app/(auth)/auth-error). */
 export const AUTH_ERROR_PATH = "/auth-error";
 
@@ -845,6 +857,27 @@ export function createAuth(options: CreateAuthOptions = {}) {
     },
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        // Every redirect target a caller can hand Better Auth, on every endpoint, in the
+        // query or the body, must be a path on this site by the one rule (site-path.ts).
+        // Better Auth's own check of these fields lets forms through that browsers read as
+        // another host (`//host`, `/<TAB>/host`), so it is not relied on. A verification
+        // link is answered like any dead link; anything else is refused before any counter,
+        // hold or lookup, with the same answer for every address. What passes is replaced
+        // by its normalised form, so Better Auth never redirects to the caller's own text.
+        for (const source of [ctx.query, ctx.body] as (Record<string, unknown> | undefined)[]) {
+          if (!source || typeof source !== "object") continue;
+          for (const field of REDIRECT_TARGET_FIELDS) {
+            if (source[field] === undefined) continue;
+            const path = sitePath(source[field], webUrl);
+            if (path === null) {
+              if (ctx.path === "/verify-email") {
+                throw ctx.redirect(`${webUrl}/sign-in?notice=verification_link`);
+              }
+              throw APIError.from("FORBIDDEN", BASE_ERROR_CODES.INVALID_CALLBACK_URL);
+            }
+            source[field] = path;
+          }
+        }
         // Gap C: while email is down, every email-sending request answers the same retry
         // message before anything is looked up or created (see email-delivery.ts).
         if (EMAIL_PATHS.has(ctx.path) && (await inEmailOutage(db))) throw emailNotSent();
@@ -905,18 +938,6 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // First touch, as for an email sign-up: checked here, carried in the signed state.
           const signupSource = parseSignupSource(body.signupSource);
           if (signupSource) await addOAuthServerContext({ signupSource });
-        }
-        // A verification link is one Shoko sent: its `callbackURL` is a path on this site
-        // (`safeVerificationCallback`). Anything else is not ours, and Better Auth answers
-        // some of those (`//host`) with a 500; they get the notice for a dead link instead.
-        if (ctx.path === "/verify-email") {
-          const callback = (ctx.query as { callbackURL?: unknown } | undefined)?.callbackURL;
-          if (
-            callback !== undefined &&
-            (typeof callback !== "string" || !/^\/(?![/\\])[^\\]*$/.test(callback))
-          ) {
-            throw ctx.redirect(`${webUrl}/sign-in?notice=verification_link`);
-          }
         }
         // The provider's callback: the client address counts sign-ups (google.ts).
         if (ctx.path === "/callback/:id") {
@@ -1097,9 +1118,11 @@ export function createAuth(options: CreateAuthOptions = {}) {
             !location.startsWith(`${webUrl}${CHOOSE_PASSWORD_PATH}`) &&
             !(await getSessionFromCtx(ctx).catch(() => null))
           ) {
-            const target = new URL(location, webUrl);
             const query = new URLSearchParams({ notice: "verification_link" });
-            if (target.origin === new URL(webUrl).origin) query.set("next", target.pathname);
+            // Where the link meant to go, if that is a path on this site (the sign-in page
+            // checks `next` again, with the same function).
+            const next = sitePath(location.split(/[?#]/)[0], webUrl);
+            if (next) query.set("next", next);
             throw ctx.redirect(`${webUrl}/sign-in?${query.toString()}`);
           }
         }

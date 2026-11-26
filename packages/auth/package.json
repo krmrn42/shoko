@@ -17,6 +17,7 @@
     "./address": "./src/address.ts",
     "./email-delivery": "./src/email-delivery.ts",
     "./google": "./src/google.ts",
+    "./site-path": "./src/site-path.ts",
     "./testing": "./src/testing/index.ts"
   },
   "scripts": {
