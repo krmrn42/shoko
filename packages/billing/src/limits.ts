@@ -300,9 +300,9 @@ export function freeCapMessage(notAddedCount: number, shared = false): string {
 }
 
 export const WITHHELD_MESSAGE =
-  "The paid plan ended because payment failed, and this library is over the free plan, so it is not searchable and does not sync. Upgrade again in Billing to keep it, before it is deleted.";
+  "The paid plan ended because payment failed, and this library is over the free plan, so it is not searchable and does not sync. Upgrade again in Settings, Billing to keep it, before it is deleted.";
 
-export const SUSPENDED_MESSAGE = `Payment failed more than ${PAST_DUE_GRACE_DAYS} days ago, so libraries do not sync. Everything indexed stays searchable. Update the card in Billing to sync again.`;
+export const SUSPENDED_MESSAGE = `Payment failed more than ${PAST_DUE_GRACE_DAYS} days ago, so libraries do not sync. Everything indexed stays searchable. Update the card in Settings, Billing to sync again.`;
 
 export function ceilingMessage(
   ceilingCents: number,
@@ -311,10 +311,10 @@ export function ceilingMessage(
 ): string {
   const condition = tierLimited ? tierCondition(tierLimited) : null;
   const raise = tierLimited?.pastDue
-    ? `The limit is at most $${(ceilingCents / 100).toFixed(0)} while a payment is failing; update the card in Billing to restore it.`
+    ? `The limit is at most $${(ceilingCents / 100).toFixed(0)} while a payment is failing; update the card in Settings, Billing to restore it.`
     : condition
-      ? `A new paid organization's limit is at most $${(ceilingCents / 100).toFixed(0)} ${condition}; then it can be raised in Billing. Until then, delete a library or narrow this one to index the rest.`
-      : "Raise the limit in Billing, or delete a library or narrow this one, to index the rest.";
+      ? `A new paid organization's limit is at most $${(ceilingCents / 100).toFixed(0)} ${condition}; then it can be raised in Settings, Billing. Until then, delete a library or narrow this one to index the rest.`
+      : "Raise the limit in Settings, Billing, or delete a library or narrow this one, to index the rest.";
   return `Adding more to this library would take your organization over its monthly spending limit of $${(ceilingCents / 100).toFixed(2)}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} ${raise} The next sync adds what fits.`;
 }
 
