@@ -111,7 +111,7 @@ export default async function NewLibraryPage({
           {notice}
           <Notice title={blocker}>
             <Link href="/app/libraries">Go to libraries</Link> or{" "}
-            <Link href="/app/billing">see usage</Link>.
+            <Link href="/app/settings/billing">see usage</Link>.
           </Notice>
           {chosen ? null : connectionsList(false)}
         </div>

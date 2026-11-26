@@ -53,7 +53,7 @@ export function fill(text: string): string {
     noticeDays: String(siteConfig.legal.subprocessorNoticeDays),
     // Request-time configuration: use only in content served per request (pricing.md).
     billingNote: billingAvailable()
-      ? "Start the paid plan from Billing in the dashboard."
+      ? "Start the paid plan in the dashboard, under Settings, Billing."
       : "Paid plans cannot be purchased yet. Everyone is on the free plan for now.",
     draftNote: legalIsDraft() ? "Draft. Not reviewed by a lawyer." : "",
   };
