@@ -25,7 +25,7 @@ flowchart LR
 ## Principles
 
 - **Settle the journey before building.** For anything a user sees, agree the flow with the owner in a few lines or a mock first. Rework came from building the mechanism before the journey was agreed.
-- **Issue first.** Problem, scope, out of scope, acceptance criteria, owner actions. The issue, not the PR text, is what the change is judged against.
+- **Issue first.** Problem, scope, out of scope, acceptance criteria, owner actions. The issue, not the PR text, is what the change is judged against. Every criterion must be reachable by one PR from one agent: what depends on later work, on the kit, on `release` or on the owner is its own issue or an owner action. After a gate refusal only the owner changes criteria.
 - **Small PRs against `main`.** Never base a PR on another PR, never deploy a branch: a branch deploy silently reverts whatever `main` gained since.
 - **One agent, one worktree, one scratch folder, one database.** Shared ones were overwritten.
 - **Parallel work must not share files.** Migrations, `packages/config`, `infra/` and kb status files are single-writer: sequence the agents that need them.
