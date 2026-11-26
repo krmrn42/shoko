@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import { authClient } from "@shoko/auth/client";
 import { Button, Field, Input, Notice } from "@shoko/ui";
 import { CheckEmail } from "../check-email";
+import type { GoogleSignInError } from "@/lib/google-sign-in";
 import { GoogleButton } from "../google-button";
 
 /** Navigate after auth: OAuth flows return a redirect URL to continue authorization. */
@@ -14,7 +15,16 @@ export function continueAfterAuth(data: unknown, fallback: string) {
   );
 }
 
-export function SignInForm({ next, google = false }: { next: string; google?: boolean }) {
+export function SignInForm({
+  next,
+  google = false,
+  refusal = null,
+}: {
+  next: string;
+  google?: boolean;
+  /** Why the last Continue with Google was refused; shown with the form, not after it. */
+  refusal?: GoogleSignInError | null;
+}) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [unverified, setUnverified] = useState<string | null>(null);
@@ -64,6 +74,11 @@ export function SignInForm({ next, google = false }: { next: string; google?: bo
 
   return (
     <>
+      {refusal ? (
+        <Notice tone="error" title={refusal.title}>
+          {refusal.detail}
+        </Notice>
+      ) : null}
       {google ? <GoogleButton next={next} /> : null}
       <form onSubmit={onSubmit} className="space-y-5" noValidate>
         {error ? (

@@ -37,6 +37,15 @@ import {
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
+/** Whether the account has a password (one made through Google has none until it sets one). */
+export async function hasPassword(db: Pick<Database, "select">, userId: string): Promise<boolean> {
+  const rows = await db
+    .select({ password: schema.accounts.password })
+    .from(schema.accounts)
+    .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.providerId, "credential")));
+  return rows.some((r) => Boolean(r.password));
+}
+
 /** The account registered for `email`, if any (emails are stored lower-cased). */
 export async function findAccountByEmail(
   db: Database,
@@ -306,6 +315,55 @@ export async function claimUnverifiedAccountForGoogle(
       updatedAt: now,
     });
     return "claimed";
+  });
+}
+
+/**
+ * One Google identity per account (second review of issue #62, N3). A Google account that
+ * is authoritative for a verified Shoko account's address, but is not the Google account
+ * linked to it, takes the old one's place: Google says this identity holds the address now,
+ * and the one linked before no longer does (an address belongs to one Google account at a
+ * time). In one transaction under the address lock the linked row is pointed at the new
+ * identity and every session of the account is ended; the caller signs the new one in and
+ * tells the address. Nothing happens when the account has no Google identity yet (Better
+ * Auth links the first one), has this one already, or this identity belongs to another
+ * account.
+ */
+export async function replaceGoogleIdentity(
+  db: Database,
+  input: { email: string; googleAccountId: string },
+): Promise<boolean> {
+  const email = input.email.toLowerCase();
+  return db.transaction(async (tx) => {
+    await lockAddress(tx, email);
+    const { rows } = await tx.execute<{ id: string }>(
+      sql`SELECT id FROM ${schema.users} WHERE email = ${email} AND email_verified = true FOR UPDATE`,
+    );
+    const userId = rows[0]?.id;
+    if (!userId) return false;
+    const [linked] = await tx
+      .select({ id: schema.accounts.id, accountId: schema.accounts.accountId })
+      .from(schema.accounts)
+      .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.providerId, "google")))
+      .limit(1);
+    if (!linked || linked.accountId === input.googleAccountId) return false;
+    const elsewhere = await tx
+      .select({ id: schema.accounts.id })
+      .from(schema.accounts)
+      .where(
+        and(
+          eq(schema.accounts.providerId, "google"),
+          eq(schema.accounts.accountId, input.googleAccountId),
+        ),
+      )
+      .limit(1);
+    if (elsewhere.length > 0) return false;
+    await tx
+      .update(schema.accounts)
+      .set({ accountId: input.googleAccountId, updatedAt: new Date() })
+      .where(eq(schema.accounts.id, linked.id));
+    await tx.delete(schema.sessions).where(eq(schema.sessions.userId, userId));
+    return true;
   });
 }
 

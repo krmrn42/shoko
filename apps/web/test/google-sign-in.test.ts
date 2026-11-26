@@ -6,7 +6,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { createAuth, type Auth } from "@shoko/auth";
+import { betterAuthLogLevel, createAuth, resetLinkSetsFirstPassword, type Auth } from "@shoko/auth";
 import { deleteUnverifiedAccount, reclaimNeverVerifiedAccount } from "@shoko/auth/accounts";
 import {
   GOOGLE_SIGN_IN_ERRORS,
@@ -29,7 +29,8 @@ import { fixtures } from "@shoko/db/testing";
 import { changePassword, sendSetPasswordLink, signInMethods } from "../lib/dashboard/account";
 import { ActionError, ValidationError } from "../lib/dashboard/context";
 import { deleteAccount } from "../lib/dashboard/organization";
-import { googleSignInError, withoutGoogleError } from "../lib/google-sign-in";
+import { authErrorFor } from "../lib/auth-error";
+import { googleSignInError, signInNotice, withoutGoogleError } from "../lib/google-sign-in";
 import { setupDashboardTest, WEB } from "./helpers";
 
 const FAKE = "http://localhost:4199";
@@ -646,9 +647,25 @@ describe("sign-up limits apply to accounts made through Google", () => {
 
 describe("the gate, row by row", () => {
   const lines: string[] = [];
-  /** Outside a request nothing gives the address back (rule 5), so each call starts free. */
+  /** Outside a request nothing gives the address back (rule 6), so each call starts free. */
   const gate = async (identity: IdentityToAdmit, ip = "10.62.20.1", free = true) => {
     if (free) await h.db.execute(sql`delete from counters where key like 'google-in-flight:%'`);
+    // A returning sign-in is for an account Better Auth found: give it one at that address.
+    const address = String(identity.source.oauth?.profile?.email ?? "").toLowerCase();
+    if (identity.source.action === "sign-in" && address.includes("@")) {
+      await h.db
+        .insert(schema.users)
+        .values({
+          id: `row-${randomBytes(4).toString("hex")}`,
+          name: "Row",
+          email: address,
+          emailVerified: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .onConflictDoNothing();
+      identity = { ...identity, user: { ...identity.user, id: (await usersWith(address))[0]!.id } };
+    }
     return admitIdentity(
       { db: h.db, logger: createLogger("auth", "debug", {}, (l) => lines.push(l)) },
       identity,
@@ -1672,13 +1689,15 @@ describe("two callbacks at once for one identity", () => {
 
 // Journey finding J1: no path of this feature ends on Better Auth's own error page.
 describe("a provider callback nobody can use", () => {
+  /** Better Auth's error page setting leads to /auth-error, which sends these on to sign-in. */
   const signIn = (res: Response) => {
     expect(res.status).toBe(302);
     const url = new URL(res.headers.get("location")!, WEB);
-    expect(`${url.origin}${url.pathname}`).toBe(`${WEB}/sign-in`);
-    expect(url.searchParams.get("error")).toBeTruthy();
-    expect(said(url.searchParams.get("error"))).toBeTruthy();
-    return url.searchParams.get("error")!;
+    expect(`${url.origin}${url.pathname}`).toBe(`${WEB}/auth-error`);
+    const code = url.searchParams.get("error")!;
+    expect(authErrorFor(code)).toEqual({ kind: "sign-in", code });
+    expect(said(code)).toBeTruthy();
+    return code;
   };
 
   it("lands on Shoko's sign-in page with a code it has words for: opened twice, bare, stale, made up", async () => {
@@ -1715,7 +1734,7 @@ describe("a provider callback nobody can use", () => {
       const res = await new Browser().send(`/api/auth/error?error=${encodeURIComponent(code)}`);
       expect(res.status).toBe(302);
       const url = new URL(res.headers.get("location")!, WEB);
-      expect(`${url.origin}${url.pathname}`).toBe(`${WEB}/sign-in`);
+      expect(`${url.origin}${url.pathname}`).toBe(`${WEB}/auth-error`);
       expect((await res.text()).toLowerCase()).not.toContain("better auth");
     }
   });
@@ -1727,7 +1746,7 @@ describe("a provider callback nobody can use", () => {
         new Request(`${WEB}/api/auth${path}`, { redirect: "manual" }),
       );
       expect(res.status, path).toBe(302);
-      expect(new URL(res.headers.get("location")!, WEB).pathname, path).toBe("/sign-in");
+      expect(new URL(res.headers.get("location")!, WEB).pathname, path).toBe("/auth-error");
     }
   });
 });
@@ -1840,6 +1859,278 @@ describe("with Better Auth's origin check on", () => {
       );
       expect(off.status, path).toBe(404);
     }
+  });
+});
+
+// Second review, N3: one Google identity per account, tied to the account's address.
+describe("the Google identity of an account", () => {
+  const subOf = async (userId: string) =>
+    (await accountsOf(userId)).filter((a) => a.providerId === "google").map((a) => a.accountId);
+
+  it("is replaced by a different Google account that holds the same address: one identity, other sessions end, the address is told", async () => {
+    const existing = await h.signUp("Moved");
+    const old = workspace("Moved", existing.email, { sub: "google-sub-old" });
+    const laptop = new Browser();
+    await laptop.google({ account: old });
+    const password = new Browser();
+    await password.send("/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: existing.email, password: "a-long-test-password" }),
+    });
+    expect(await subOf(existing.userId)).toEqual(["google-sub-old"]);
+    expect(await laptop.session()).not.toBeNull();
+    expect(await password.session()).not.toBeNull();
+    h.outbox.length = 0;
+    const before = await everything();
+
+    const now = workspace("Moved", existing.email, { sub: "google-sub-new" });
+    const browser = new Browser();
+    expect((await browser.google({ account: now })).pathname).toBe("/app");
+    expect((await browser.session())!.user.id).toBe(existing.userId);
+    // One identity, the new one; nothing else about the account changed.
+    expect(await subOf(existing.userId)).toEqual(["google-sub-new"]);
+    expect((await accountsOf(existing.userId)).map((a) => a.providerId).sort()).toEqual([
+      "credential",
+      "google",
+    ]);
+    expect(await usersWith(existing.email)).toHaveLength(1);
+    expect({ ...(await everything()), sessions: 0 }).toEqual({ ...before, sessions: 0 });
+    // Every session from before is gone; the new one is the only one.
+    expect(await laptop.session()).toBeNull();
+    expect(await password.session()).toBeNull();
+    expect(
+      Number(
+        (
+          await h.db.execute(
+            sql`select count(*)::int as n from sessions where user_id = ${existing.userId}`,
+          )
+        ).rows[0]!.n,
+      ),
+    ).toBe(1);
+    // The address is told, once, with no link but Forgot password.
+    const notices = h.outbox.filter((m) => m.to === existing.email);
+    expect(notices.map((m) => m.subject)).toEqual([
+      "A different Google account now signs in to your Shoko account",
+    ]);
+    expect(notices[0]!.text).toContain(`${WEB}/forgot-password`);
+    expect(notices[0]!.text).not.toMatch(/google-sub|token/i);
+    // The password still works, and the new identity returns without another notice.
+    await expect(h.signIn(existing.email)).resolves.toContain("session_token");
+    h.outbox.length = 0;
+    await new Browser().google({ account: now });
+    expect(h.outbox).toEqual([]);
+    expect(await subOf(existing.userId)).toEqual(["google-sub-new"]);
+  });
+
+  it("a returning Google account whose address is no longer the Shoko account's is refused, and opens nothing else", async () => {
+    const existing = await h.signUp("Renamed");
+    const sub = `google-sub-${randomBytes(4).toString("hex")}`;
+    await new Browser().google({ account: workspace("Renamed", existing.email, { sub }) });
+    const before = await everything();
+    // At Google the account now has another address (same id).
+    for (const address of [
+      `renamed-${randomBytes(3).toString("hex")}@gmail.com`,
+      "else@example.test",
+    ]) {
+      const browser = new Browser();
+      const landed = await browser.google({ account: workspace("Renamed", address, { sub }) });
+      expect(landed.pathname).toBe("/sign-in");
+      expect(landed.searchParams.get("error")).toBe(GOOGLE_SIGN_IN_ERRORS.addressChanged);
+      expect(said(landed.searchParams.get("error"))).toMatch(/no longer matches.*Forgot password/);
+      expect(await browser.session()).toBeNull();
+      expect(await usersWith(address)).toEqual([]);
+    }
+    expect(await everything()).toEqual(before);
+    // Back at its address, it opens the account again.
+    const back = new Browser();
+    await back.google({ account: workspace("Renamed", existing.email, { sub }) });
+    expect((await back.session())!.user.id).toBe(existing.userId);
+  });
+
+  it("does not move to another account: an identity linked elsewhere replaces nothing", async () => {
+    const first = await h.signUp("Keeper");
+    const second = await h.signUp("Target");
+    await new Browser().google({
+      account: workspace("Keeper", first.email, { sub: "sub-keeper" }),
+    });
+    await new Browser().google({
+      account: workspace("Target", second.email, { sub: "sub-target" }),
+    });
+    h.outbox.length = 0;
+    // The first account's Google identity now claims the second account's address.
+    const browser = new Browser();
+    const landed = await browser.google({
+      account: workspace("Keeper", second.email, { sub: "sub-keeper" }),
+    });
+    expect(landed.searchParams.get("error")).toBe(GOOGLE_SIGN_IN_ERRORS.addressChanged);
+    expect(await browser.session()).toBeNull();
+    expect(await subOf(first.userId)).toEqual(["sub-keeper"]);
+    expect(await subOf(second.userId)).toEqual(["sub-target"]);
+    expect(h.outbox).toEqual([]);
+  });
+
+  it("a failed notice does not stop the sign-in, and the database allows one Google identity per account", async () => {
+    const existing = await h.signUp("Quiet");
+    const lines: string[] = [];
+    const auth = createAuth({
+      config: h.config,
+      db: h.db,
+      nextjs: false,
+      logger: createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false }),
+      sendEmail: async () => {
+        throw new Error("provider down");
+      },
+    });
+    const go = (sub: string) => {
+      const b = Object.assign(new Browser(), { auth });
+      return b.google({ account: workspace("Quiet", existing.email, { sub }) });
+    };
+    expect((await go("sub-quiet-1")).pathname).toBe("/app");
+    expect((await go("sub-quiet-2")).pathname).toBe("/app");
+    expect(await subOf(existing.userId)).toEqual(["sub-quiet-2"]);
+    const failed = lines.map((l) => JSON.parse(l) as { message: string; kind?: string });
+    expect(failed.filter((l) => l.kind === "google-identity-replaced")).toHaveLength(1);
+    expect(lines.join("\n")).not.toContain(existing.email);
+    await expect(
+      h.db.insert(schema.accounts).values({
+        id: `second-${randomBytes(4).toString("hex")}`,
+        accountId: "sub-quiet-3",
+        providerId: "google",
+        userId: existing.userId,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+    ).rejects.toThrow();
+  });
+});
+
+// Journey finding J8: the first password of a Google-only account is set, not reset.
+describe("the emailed link for a first password", () => {
+  it("says 'set a password' in the email and to the page; a real reset still says reset", async () => {
+    const account = person("First Password");
+    const browser = new Browser();
+    await browser.google({ account });
+    const session = await browser.session();
+    const me = {
+      userId: session!.user.id,
+      email: account.email,
+      organizationId: session!.session.activeOrganizationId as string,
+      headers: browser.headers,
+    };
+    await sendSetPasswordLink(h.ctxFor(me));
+    const [mail] = h.outbox.filter((m) => m.to === account.email);
+    expect(mail!.subject).toBe("Set a password for your Shoko account");
+    expect(mail!.text).toMatch(/sign in to Shoko with Google and have no password yet/);
+    // (The link's own path aside.)
+    expect(mail!.text.replace(/https?:\/\/\S+/g, "")).not.toMatch(/reset|new password/i);
+    const token = new URL(h.linkFor(account.email, "/reset-password")).searchParams.get("token")!;
+    expect(await resetLinkSetsFirstPassword(h.auth, token)).toBe(true);
+    expect(await resetLinkSetsFirstPassword(h.auth, "no-such-token")).toBe(false);
+    expect(await resetLinkSetsFirstPassword(h.auth, undefined)).toBe(false);
+    expect(await resetLinkSetsFirstPassword(h.auth, "x".repeat(300))).toBe(false);
+    // An account with a password gets the reset wording, as before.
+    const existing = await h.signUp("HasPassword");
+    h.outbox.length = 0;
+    await new Browser().send("/api/auth/request-password-reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: existing.email }),
+    });
+    const [reset] = h.outbox.filter((m) => m.to === existing.email);
+    expect(reset!.subject).toBe("Reset your Shoko password");
+    const resetToken = new URL(h.linkFor(existing.email, "/reset-password")).searchParams.get(
+      "token",
+    )!;
+    expect(await resetLinkSetsFirstPassword(h.auth, resetToken)).toBe(false);
+  });
+});
+
+// Journey finding J9: a verification link that signs nobody in says so.
+describe("a verification link that can no longer be used", () => {
+  it("lands on sign-in with one notice whatever the reason: taken over, already used, made up", async () => {
+    const email = await h.signUpUnverified("OldLink");
+    const link = h.linkFor(email, "/verify-email");
+    await new Browser().google({ account: workspace("Owner", email) });
+    const landings: string[] = [];
+    const open = async (url: string, cookie?: string) => {
+      const res = await h.auth.handler(
+        new Request(url, { redirect: "manual", headers: cookie ? { cookie } : {} }),
+      );
+      expect(res.headers.getSetCookie().join(";")).not.toContain("session_token");
+      const to = new URL(res.headers.get("location")!, WEB);
+      landings.push(`${to.pathname}${to.search}`);
+    };
+    // The taken-over account's link: in the browser that signed up, and in another one.
+    await open(link, h.signUpCookies.get(email));
+    await open(link);
+    // A link that was used.
+    const used = await h.signUpUnverified("UsedLink");
+    const usedLink = h.linkFor(used, "/verify-email");
+    await h.verifyEmail(used);
+    await open(usedLink);
+    // A made-up token.
+    await open(`${WEB}/api/auth/verify-email?token=made-up&callbackURL=%2Fapp`);
+    expect(new Set(landings)).toEqual(new Set(["/sign-in?notice=verification_link&next=%2Fapp"]));
+    expect(signInNotice("verification_link")!.title).toBe(
+      "That verification link can no longer be used.",
+    );
+    expect(signInNotice("anything-else")).toBeNull();
+    expect(signInNotice(null)).toBeNull();
+    // Someone who is signed in is not sent to sign-in.
+    const owner = new Browser();
+    await owner.google({ account: workspace("Owner", email) });
+    const res = await owner.send(link);
+    expect(new URL(res.headers.get("location")!, WEB).pathname).toBe("/app");
+    // And a link that works still signs in and goes where it said.
+    const fresh = await h.signUpUnverified("FreshLink");
+    await expect(h.verifyEmail(fresh)).resolves.toContain("session_token");
+  });
+});
+
+// Second review, N7: a state nobody started is a refusal; a state that cannot be read is a fault.
+describe("the log level of a failed state", () => {
+  it("is a warning for a refusal and an error for a fault", async () => {
+    const refusal = Object.assign(new Error("State mismatch"), { code: "state_mismatch" });
+    expect(betterAuthLogLevel("error", "Failed to parse state", refusal)).toBe("warn");
+    expect(
+      betterAuthLogLevel("error", "Failed to parse state", new Error("connection refused")),
+    ).toBe("error");
+    expect(betterAuthLogLevel("error", "Failed to parse state")).toBe("error");
+    expect(betterAuthLogLevel("error", "State not found")).toBe("warn");
+    expect(betterAuthLogLevel("error", "account_not_linked")).toBe("warn");
+    expect(betterAuthLogLevel("error", "Failed to validate authorization code")).toBe("error");
+    expect(betterAuthLogLevel("info", "Failed to parse state", refusal)).toBe("info");
+
+    // Through the callback: the same request, with the state table unreadable.
+    const lines: string[] = [];
+    const auth = createAuth({
+      config: h.config,
+      db: h.db,
+      nextjs: false,
+      logger: createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false }),
+    });
+    const levels = () =>
+      lines
+        .map((l) => JSON.parse(l) as { severity: string; message: string })
+        .filter((l) => l.message === "Failed to parse state")
+        .map((l) => l.severity);
+    const browser = Object.assign(new Browser(), { auth });
+    const back = google.choose(await browser.start(), { account: person("State Fault") });
+    await Object.assign(new Browser(), { auth }).send(
+      "/api/auth/callback/google?code=x&state=made-up",
+    );
+    expect(levels()).toEqual(["WARN"]);
+    await h.db.execute(sql`ALTER TABLE verifications RENAME TO verifications_off`);
+    try {
+      const res = await browser.send(back);
+      expect(new URL(res.headers.get("location")!, WEB).searchParams.get("error")).toBe(
+        "internal_server_error",
+      );
+    } finally {
+      await h.db.execute(sql`ALTER TABLE verifications_off RENAME TO verifications`);
+    }
+    expect(levels()).toEqual(["WARN", "ERROR"]);
   });
 });
 

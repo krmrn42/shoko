@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { getConfig } from "@shoko/config";
 import { AuthFrame, Notice } from "@shoko/ui";
 import { getSession, safeNext } from "@/lib/auth";
-import { googleSignInError, withoutGoogleError } from "@/lib/google-sign-in";
+import { googleSignInError, signInNotice, withoutGoogleError } from "@/lib/google-sign-in";
 import { first, toQueryString } from "@/lib/oauth";
 import { SignInForm } from "./sign-in-form";
 
@@ -23,6 +23,7 @@ export default async function SignInPage({
   if (first(params.error) && (await getSession())) redirect(next);
   const google = Boolean(getConfig().google);
   const googleError = googleSignInError(first(params.error), google);
+  const notice = signInNotice(first(params.notice));
   return (
     <AuthFrame
       title="Sign in"
@@ -40,12 +41,8 @@ export default async function SignInPage({
           </p>
         </Notice>
       ) : null}
-      {googleError ? (
-        <Notice tone="error" title={googleError.title}>
-          {googleError.detail}
-        </Notice>
-      ) : null}
-      <SignInForm next={next} google={google} />
+      {notice ? <Notice title={notice.title}>{notice.detail}</Notice> : null}
+      <SignInForm next={next} google={google} refusal={googleError} />
       <p className="text-sm">
         <Link href="/forgot-password">Forgot password?</Link>
       </p>

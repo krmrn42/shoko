@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { getConfig } from "@shoko/config";
-import { AuthFrame, Notice } from "@shoko/ui";
+import { AuthFrame } from "@shoko/ui";
 import { pickSignupSource } from "@shoko/auth/signup-source";
 import { safeNext } from "@/lib/auth";
 import { googleSignInError, withoutGoogleError } from "@/lib/google-sign-in";
@@ -28,14 +28,10 @@ export default async function SignUpPage({
         </>
       }
     >
-      {googleError ? (
-        <Notice tone="error" title={googleError.title}>
-          {googleError.detail}
-        </Notice>
-      ) : null}
       <SignUpForm
         next={next}
         google={google}
+        refusal={googleError}
         oauth={Boolean(first(params.client_id))}
         source={pickSignupSource(first(params.ref), first(params.utm_source))}
       />

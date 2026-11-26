@@ -5,7 +5,14 @@ import type { Config } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
 import type { Database } from "@shoko/db";
 import { consumeCounter, refundCounter } from "@shoko/db/counters";
-import { claimUnverifiedAccountForGoogle, findAccountByEmail } from "./accounts";
+import { eq } from "drizzle-orm";
+import { schema } from "@shoko/db";
+import {
+  claimUnverifiedAccountForGoogle,
+  findAccountByEmail,
+  replaceGoogleIdentity,
+} from "./accounts";
+import type { EmailMessage } from "./email";
 import { addressKey } from "./address";
 import { currentRequestState } from "./email-delivery";
 import {
@@ -34,16 +41,20 @@ import { parseSignupSource } from "./signup-source";
  *    `email_verified` only says Google checked it when the Google account was made; the
  *    mailbox may have changed hands since, so such an identity opens, creates and replaces
  *    nothing, and the person is told to use email and a password.
- * 5. A new account, or a first link, is one at a time per address (a double submit is told
+ * 5. A returning Google account opens its Shoko account only while its address is still that
+ *    account's address; an account has one Google identity, and a different one that is
+ *    authoritative for the same address replaces it (`replaceGoogleIdentity`: every session
+ *    ends and the address is told).
+ * 6. A new account, or a first link, is one at a time per address (a double submit is told
  *    to try again, and counts once).
- * 6. A new account takes a sign-up slot of its network and of the global brake, like an
+ * 7. A new account takes a sign-up slot of its network and of the global brake, like an
  *    email sign-up (limits.ts). Returning sign-ins take none.
  *
  * An existing account with the same VERIFIED address gets the Google account linked and is
  * the one that opens. An account nobody verified is only a claim on the address
  * (accounts.ts), possibly someone else's with a password of their choosing; Better Auth
  * refuses to link into it. So, before Better Auth looks the address up, an identity that
- * passes rules 2 to 4 and 6 takes the claim over in one transaction
+ * passes rules 2 to 4 and 7 takes the claim over in one transaction
  * (`claimUnverifiedAccountForGoogle`): nothing of the claim goes unless the Google account
  * is linked in the same commit, and a refusal leaves the claim exactly as it was.
  *
@@ -63,6 +74,7 @@ export const GOOGLE_SIGN_IN_ERRORS = {
   addressRefused: "google_address_refused",
   notAuthoritative: "google_not_authoritative",
   inProgress: "google_sign_in_in_progress",
+  addressChanged: "google_address_changed",
   tooManySignUps: "too_many_signups",
   providerNotAllowed: "provider_not_allowed",
 } as const;
@@ -79,7 +91,8 @@ export interface GoogleProfile {
 
 /** What the gate is told (Better Auth's `validateUserInfo` data, the part Shoko reads). */
 export interface IdentityToAdmit {
-  user: { email?: string | null; emailVerified?: boolean | null };
+  /** `id` is the Shoko account's, when Better Auth has found one (link, returning sign-in). */
+  user: { id?: string | null; email?: string | null; emailVerified?: boolean | null };
   source: {
     action: "create-user" | "link-account" | "sign-in";
     method: string;
@@ -92,6 +105,10 @@ export type Refusal = { error: string; errorDescription: string };
 export interface GoogleSignInOptions {
   db: Database;
   logger: Logger;
+  /** Shoko's public web URL (links in the notice below). */
+  webUrl?: string;
+  /** Sends the "your Google account for Shoko changed" notice; never throws. */
+  notify?: (message: EmailMessage) => Promise<void>;
 }
 
 /**
@@ -130,13 +147,13 @@ function identityRefusal(profile: GoogleProfile, parsedVerified: unknown): Refus
   if (!googleIsAuthoritative(profile)) {
     return {
       error: GOOGLE_SIGN_IN_ERRORS.notAuthoritative,
-      errorDescription: "Google does not manage this email address.",
+      errorDescription: "Google does not say that it manages this email address.",
     };
   }
   return undefined;
 }
 
-/** Rule 6: a sign-up slot for a new account, or the refusal. */
+/** Rule 7: a sign-up slot for a new account, or the refusal. */
 async function signUpSlotRefusal(
   { db, logger }: GoogleSignInOptions,
   ip: string | null,
@@ -181,8 +198,26 @@ export async function admitIdentity(
     };
   }
   const refused = identityRefusal(profile, user.emailVerified);
-  if (refused || source.action === "sign-in") return refused;
-  // Rule 5. A second callback for the same address while the first is creating or linking
+  if (refused) return refused;
+  if (source.action === "sign-in") {
+    // Rule 5. Google keys an account by its id, which outlives the address; Shoko's account
+    // belongs to an address. A Google account that has moved to another address no longer
+    // proves anything about this one.
+    const [account] = user.id
+      ? await options.db
+          .select({ email: schema.users.email })
+          .from(schema.users)
+          .where(eq(schema.users.id, user.id))
+          .limit(1)
+      : [];
+    return account?.email === addressKey(profile.email)
+      ? undefined
+      : {
+          error: GOOGLE_SIGN_IN_ERRORS.addressChanged,
+          errorDescription: "This Google account's address is not this Shoko account's address.",
+        };
+  }
+  // Rule 6. A second callback for the same address while the first is creating or linking
   // would meet half-written rows; it is refused before it can spend a slot.
   const key = `google-in-flight:${addressKey(profile.email)}`;
   const held = await consumeCounter(options.db, { key, windowMs: IN_FLIGHT_MS, max: 1 });
@@ -197,7 +232,7 @@ export async function admitIdentity(
   return source.action === "create-user" ? signUpSlotRefusal(options, ip) : undefined;
 }
 
-/** Give the address back once the request that held it (rule 5) has answered. */
+/** Give the address back once the request that held it (rule 6) has answered. */
 export async function releaseGoogleInFlight(db: Database): Promise<void> {
   const state = currentRequestState();
   const held = state?.googleInFlight;
@@ -238,8 +273,15 @@ export async function claimForGoogle(
     return;
   }
   const existing = await findAccountByEmail(options.db, email);
-  if (!existing || existing.emailVerified) return;
-  if (typeof profile.sub !== "string" || !profile.sub) return;
+  if (!existing || typeof profile.sub !== "string" || !profile.sub) return;
+  if (existing.emailVerified) {
+    // Rule 5: another Google account holds this address now.
+    if (await replaceGoogleIdentity(options.db, { email, googleAccountId: profile.sub })) {
+      options.logger.info("google sign-in replaced the account's earlier Google identity");
+      await options.notify?.(googleIdentityReplacedEmail(email, options.webUrl ?? ""));
+    }
+    return;
+  }
   const ledger: CounterLedger = [];
   const limited = await signUpSlotRefusal(options, state?.clientIp ?? null, ledger);
   if (limited) return refuse(limited);
@@ -263,6 +305,15 @@ export async function claimForGoogle(
     refuse({ error: GOOGLE_SIGN_IN_ERRORS.inProgress, errorDescription: "" });
   }
   options.logger.info("google sign-in met a never-verified account at its address", { outcome });
+}
+
+/** What the address is told when its Shoko account gets a different Google identity. */
+export function googleIdentityReplacedEmail(to: string, webUrl: string): EmailMessage {
+  return {
+    to,
+    subject: "A different Google account now signs in to your Shoko account",
+    text: `A Google account with this email address just signed in to your Shoko account. It is a different Google account from the one used before, so it replaced that one: the earlier Google account can no longer open your Shoko account, and every other browser was signed out.\n\nIf this was you (for example, your organization moved to a new Google Workspace), there is nothing to do.\n\nIf it was not you, choose a new password at ${webUrl}/forgot-password (that signs out everyone), then reply to this email so we can help.`,
+  };
 }
 
 /**

@@ -10,3 +10,8 @@
 -- before deploying (must return no rows):
 --   select provider_id, account_id, count(*) from accounts group by 1, 2 having count(*) > 1;
 CREATE UNIQUE INDEX "accounts_provider_account_unique" ON "accounts" USING btree ("provider_id","account_id");
+--> statement-breakpoint
+-- Second review, N3: an account has at most one Google identity (a different one that is
+-- authoritative for the same address replaces it, it is never added). No Google account
+-- row exists before this release.
+CREATE UNIQUE INDEX "accounts_one_google_per_user" ON "accounts" USING btree ("user_id") WHERE "provider_id" = 'google';

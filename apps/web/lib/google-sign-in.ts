@@ -3,9 +3,11 @@
  * Shoko refused, by the `error` code the callback puts in the URL. Only codes are read: the
  * URL's `error_description` is whatever the link's author wrote, so it is never shown.
  *
- * Every error Better Auth answers with a redirect of its own also lands on the sign-in page
- * (`onAPIError.errorURL` in @shoko/auth), so every code gets words here: the ones listed,
- * and a fallback for any other. A deployment without a Google client says nothing of Google.
+ * Only errors of the Google flow arrive here: the button names this page as the place to
+ * return to, and /auth-error sends on the callback's errors that had no such place (a stale
+ * or missing state). Errors of the authorization server for applications never do (see
+ * `auth-error.ts`). Every code of the flow has words here, with a fallback for the ones
+ * Better Auth may add. A deployment without a Google client says nothing of Google.
  */
 export interface GoogleSignInError {
   title: string;
@@ -29,10 +31,17 @@ const MESSAGES: Record<string, GoogleSignInError> = {
     detail:
       "An address can have at most 254 characters and no accented or non-English letters. Choose another Google account, or create an account with a different address.",
   },
+  // True for every refused case: another provider's mailbox, and Google's own
+  // googlemail.com, which Google's rule does not name (google.ts).
   google_not_authoritative: {
-    title: "Google cannot vouch for this email address.",
+    title: "Shoko cannot accept this address through Google.",
     detail:
-      "Continue with Google works for Gmail addresses and for Google Workspace accounts. This Google account uses an address from another email provider, so sign in or create your account with that email address and a password instead.",
+      "Continue with Google works for addresses that end in @gmail.com and for Google Workspace accounts. This Google account is neither, so sign in or create your account with this email address and a password instead.",
+  },
+  google_address_changed: {
+    title: "This Google account no longer matches your Shoko account.",
+    detail:
+      "The email address of this Google account is not the address of the Shoko account it used to open. Sign in with your Shoko email address and password; Forgot password sets one if you have none.",
   },
   google_sign_in_in_progress: {
     title: "Sign-in with Google was started twice.",
@@ -50,7 +59,7 @@ const MESSAGES: Record<string, GoogleSignInError> = {
   },
 };
 
-/** A callback opened twice, after 10 minutes, or in a browser that did not start it. */
+/** A callback opened twice, after 5 minutes at Google, or in a browser that did not start it. */
 const STALE: GoogleSignInError = {
   title: "That sign-in link was already used or has expired.",
   detail: "Nothing was created. Press Continue with Google to start again.",
@@ -83,8 +92,23 @@ export function googleSignInError(
   return Object.hasOwn(MESSAGES, code) ? MESSAGES[code]! : FALLBACK;
 }
 
-/** Query parameters the callback adds on failure; dropped when a page carries its query on. */
-export const GOOGLE_ERROR_PARAMS: readonly string[] = ["error", "error_description"];
+/**
+ * What the sign-in page says for a `notice` code (not an error: nothing was refused).
+ * `verification_link`: a verification link that signed nobody in. One text whatever the
+ * reason (used, expired, malformed, or the address was verified another way), so the page
+ * says nothing about whether an account exists.
+ */
+export function signInNotice(code: string | null | undefined): GoogleSignInError | null {
+  if (code !== "verification_link") return null;
+  return {
+    title: "That verification link can no longer be used.",
+    detail:
+      "It was already used, has expired, or the address was verified another way. Sign in below; if the address still needs verifying, sign-in offers to send a new link.",
+  };
+}
+
+/** Query parameters added on the way back to the page; dropped when its query is carried on. */
+export const GOOGLE_ERROR_PARAMS: readonly string[] = ["error", "error_description", "notice"];
 
 /** `params` without the callback's error parameters. */
 export function withoutGoogleError<T>(params: Record<string, T>): Record<string, T> {

@@ -562,7 +562,7 @@ describe("migration chain", () => {
     }
   });
 
-  it("0018 keeps every existing account and then allows one row per provider identity, so one password per user", async () => {
+  it("0018 keeps every existing account and then allows one row per provider identity and one Google identity per user", async () => {
     const name = dbName("mig_step17");
     await recreate(name);
     await migrateTo(urlFor(fresh), migrationsFolder);
@@ -604,9 +604,13 @@ describe("migration chain", () => {
       await expect(add("g-b", "google-sub-1", "google", "u-b")).rejects.toThrow(
         /accounts_provider_account_unique/,
       );
-      // The same id at another provider, and another Google identity, are different rows.
-      await add("g-a2", "google-sub-2", "google", "u-a");
-      await add("x-a", "u-a", "google", "u-a");
+      // A second Google identity on the same account: refused (it replaces, never adds).
+      await expect(add("g-a2", "google-sub-2", "google", "u-a")).rejects.toThrow(
+        /accounts_one_google_per_user/,
+      );
+      // Another account's Google identity, and the same id at another provider, are fine.
+      await add("g-b2", "google-sub-2", "google", "u-b");
+      await add("x-a", "u-a", "other", "u-a");
     } finally {
       await c.end();
       await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));

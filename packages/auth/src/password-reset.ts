@@ -17,3 +17,20 @@ export async function resetTokenState(
   if (!row) return "invalid";
   return new Date(row.expiresAt) > new Date() ? "valid" : "expired";
 }
+
+/**
+ * Whether a valid reset link will set the account's FIRST password (an account made through
+ * Google has none), so the page can say "set a password" and skip what only makes sense
+ * after a reset. Only the holder of the link, sent to the account's address, gets to ask.
+ */
+export async function resetLinkSetsFirstPassword(
+  auth: Auth,
+  token: string | undefined,
+): Promise<boolean> {
+  if (!token || token.length > 256) return false;
+  const ctx = await auth.$context;
+  const row = await ctx.internalAdapter.findVerificationValue(`reset-password:${token}`);
+  if (!row) return false;
+  const accounts = await ctx.internalAdapter.findAccounts(row.value);
+  return !accounts.some((a) => a.providerId === "credential" && Boolean(a.password));
+}

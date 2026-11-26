@@ -5,6 +5,7 @@ import { authClient } from "@shoko/auth/client";
 import { Button, Field, Input, Notice } from "@shoko/ui";
 import { rememberedSignupSource } from "@/lib/signup-source";
 import { CheckEmail } from "../check-email";
+import type { GoogleSignInError } from "@/lib/google-sign-in";
 import { GoogleButton } from "../google-button";
 
 /**
@@ -19,7 +20,10 @@ export function SignUpForm({
   oauth = false,
   source = null,
   google = false,
+  refusal = null,
 }: {
+  /** Why the last Continue with Google was refused; shown with the form, not after it. */
+  refusal?: GoogleSignInError | null;
   next: string;
   /** Whether the deployment has a Google client (the button shows above the form). */
   google?: boolean;
@@ -59,6 +63,11 @@ export function SignUpForm({
 
   return (
     <>
+      {refusal ? (
+        <Notice tone="error" title={refusal.title}>
+          {refusal.detail}
+        </Notice>
+      ) : null}
       {google ? <GoogleButton next={next} source={source} /> : null}
       <form onSubmit={onSubmit} className="space-y-5" noValidate>
         {error ? <Notice tone="error" title={error} /> : null}

@@ -27,6 +27,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import * as z from "zod";
 import {
   alignPersonalOrganization,
+  hasPassword,
   choosePasswordAndVerify,
   deleteUnverifiedAccount,
   findAccountByEmail,
@@ -188,13 +189,27 @@ async function removeFromAllGroups(
  * wrong client secret looks like.
  */
 const REFUSED_REQUEST_MESSAGE =
-  /^(Invalid (origin|callbackURL|redirectURL|errorCallbackURL|newUserCallbackURL): |Blocked cross-site navigation login attempt|State not found|Failed to parse state|account_not_linked$)/;
+  /^(Invalid (origin|callbackURL|redirectURL|errorCallbackURL|newUserCallbackURL): |Blocked cross-site navigation login attempt|State not found|account_not_linked$)/;
+
+/**
+ * "Failed to parse state" is two things in Better Auth: a state this browser did not start,
+ * is too old or was tampered with (a `StateError` with a `state_…` code: a refusal), and a
+ * failure to read the state from the database (any other error: a fault, which stays an
+ * error). Second review of issue #62, N7.
+ */
+const STATE_PARSE_MESSAGE = "Failed to parse state";
+const isStateRefusal = (error: unknown) =>
+  typeof (error as { code?: unknown } | undefined)?.code === "string" &&
+  (error as { code: string }).code.startsWith("state_");
 
 export function betterAuthLogLevel<L extends "debug" | "info" | "warn" | "error">(
   level: L,
   message: string,
+  error?: unknown,
 ): L | "warn" {
-  return level === "error" && REFUSED_REQUEST_MESSAGE.test(message) ? "warn" : level;
+  if (level !== "error") return level;
+  if (message === STATE_PARSE_MESSAGE) return isStateRefusal(error) ? "warn" : level;
+  return REFUSED_REQUEST_MESSAGE.test(message) ? "warn" : level;
 }
 
 /**
@@ -207,6 +222,9 @@ export function betterAuthLogLevel<L extends "debug" | "info" | "warn" | "error"
  * `apps/web/test/auth-endpoints.test.ts` lists every endpoint that is reachable, so a new
  * one in a Better Auth upgrade fails there until it is decided.
  */
+/** Shoko's page for Better Auth's error redirects (apps/web/app/(auth)/auth-error). */
+export const AUTH_ERROR_PATH = "/auth-error";
+
 export const DISABLED_PATHS = [
   "/token",
   "/link-social",
@@ -490,7 +508,19 @@ export function createAuth(options: CreateAuthOptions = {}) {
   } satisfies BetterAuthPlugin;
 
   // Issue #62: sign-in with Google, when its OAuth client is configured (google.ts).
-  const googleSignIn = { db, logger: authLogger };
+  const googleSignIn = {
+    db,
+    logger: authLogger,
+    webUrl,
+    // A notice, not a step of signing in: a failed send is logged and the sign-in goes on.
+    notify: async (message: EmailMessage) => {
+      try {
+        await send(message);
+      } catch {
+        authLogger.error("email not sent", { kind: "google-identity-replaced" });
+      }
+    },
+  };
 
   const auth = betterAuth({
     appName: "Shoko",
@@ -505,17 +535,19 @@ export function createAuth(options: CreateAuthOptions = {}) {
       level: config.logLevel,
       log: (level, message, ...args) => {
         const error = args.find((a): a is Error => a instanceof Error);
-        authLogger[betterAuthLogLevel(level, message)](message, error ? { error } : {});
+        authLogger[betterAuthLogLevel(level, message, error)](message, error ? { error } : {});
       },
     },
     database: drizzleAdapter(db, { provider: "pg", schema: authSchema, usePlural: true }),
     // The JWT plugin's GET /token would hand out session JWTs; MCP access tokens come
     // only from /oauth2/token.
     disabledPaths: [...DISABLED_PATHS],
-    // Every error Better Auth answers with a redirect of its own (a provider callback
-    // opened twice, with a stale or made-up state, or with none) lands on Shoko's sign-in
-    // page, which explains it; never on Better Auth's built-in error page (issue #62).
-    onAPIError: { errorURL: `${webUrl}/sign-in` },
+    // Every error Better Auth answers with a redirect of its own lands on a page of Shoko's,
+    // never on Better Auth's built-in error page (issue #62): the sign-in provider's
+    // callback opened twice or with a stale, made-up or missing state, and the authorization
+    // server's refusal of an application's request. /auth-error tells the two apart by the
+    // code and has words for each (apps/web/lib/auth-error.ts).
+    onAPIError: { errorURL: `${webUrl}${AUTH_ERROR_PATH}` },
     emailAndPassword: {
       enabled: true,
       minPasswordLength: MIN_PASSWORD_LENGTH,
@@ -548,11 +580,23 @@ export function createAuth(options: CreateAuthOptions = {}) {
         options.sendEmail || canSendEmail(config)
           ? async ({ user, token }) => {
               const link = `${webUrl}/reset-password?token=${encodeURIComponent(token)}`;
-              await deliver("password-reset", {
-                to: user.email,
-                subject: "Reset your Shoko password",
-                text: `Open this link to choose a new password for Shoko:\n\n${link}\n\nThe link works for 1 hour, once. If you did not ask for it, ignore this email; your password stays as it is.`,
-              });
+              // An account made through Google has no password to reset: the same link
+              // sets its first one, and the email says that (issue #62).
+              const first = !(await hasPassword(db, user.id));
+              await deliver(
+                "password-reset",
+                first
+                  ? {
+                      to: user.email,
+                      subject: "Set a password for your Shoko account",
+                      text: `Open this link to choose a password for Shoko:\n\n${link}\n\nYou sign in to Shoko with Google and have no password yet. With one you can also sign in with this email address; Google keeps working. Choosing it signs you out everywhere.\n\nThe link works for 1 hour, once. If you did not ask for it, ignore this email; nothing changes.`,
+                    }
+                  : {
+                      to: user.email,
+                      subject: "Reset your Shoko password",
+                      text: `Open this link to choose a new password for Shoko:\n\n${link}\n\nThe link works for 1 hour, once. If you did not ask for it, ignore this email; your password stays as it is.`,
+                    },
+              );
             }
           : undefined,
       // Opening the reset link proves control of the inbox, as the verification link does,
@@ -1004,6 +1048,30 @@ export function createAuth(options: CreateAuthOptions = {}) {
           const location = headers instanceof Headers ? headers.get("location") : null;
           const instead = refusalRedirect(location, webUrl);
           if (instead) throw ctx.redirect(instead);
+        }
+        // A verification link that signed nobody in (used, expired, malformed, or its address
+        // was verified another way, by Google say) used to land on the page it named, which
+        // sent the signed-out person to sign-in without a word. One notice for every such
+        // case, so it says nothing about the address (journey finding J9).
+        if (ctx.path === "/verify-email") {
+          const headers = (ctx.context.returned as { headers?: unknown } | undefined)?.headers;
+          const location = headers instanceof Headers ? headers.get("location") : null;
+          const signedIn =
+            headers instanceof Headers &&
+            headers
+              .getSetCookie()
+              .some((c) => c.startsWith(`${ctx.context.authCookies.sessionToken.name}=`));
+          if (
+            location &&
+            !signedIn &&
+            !location.startsWith(`${webUrl}${CHOOSE_PASSWORD_PATH}`) &&
+            !(await getSessionFromCtx(ctx).catch(() => null))
+          ) {
+            const target = new URL(location, webUrl);
+            const query = new URLSearchParams({ notice: "verification_link" });
+            if (target.origin === new URL(webUrl).origin) query.set("next", target.pathname);
+            throw ctx.redirect(`${webUrl}/sign-in?${query.toString()}`);
+          }
         }
         // Better Auth's leave endpoint runs no organization hook, so a member who left
         // would keep their group rows and get them back if invited again.
