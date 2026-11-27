@@ -3229,6 +3229,8 @@ describe("the fake Google refuses what Google refuses", () => {
       accounts: [
         { name: "Dana <Admin>", email: "dana@gmail.com" },
         { name: "Unverified", email: "unverified@gmail.com", emailVerified: false },
+        // Issue #87: a different Google account that holds the same address as the first.
+        { name: "Dana (second)", email: "dana@gmail.com", sub: "fake-dana-second" },
       ],
     });
     const chooser = await listed.handle(new Request(authorizeUrl()));
@@ -3236,6 +3238,8 @@ describe("the fake Google refuses what Google refuses", () => {
     const html = await chooser.text();
     expect(html).toContain("Dana &#60;Admin&#62; (dana@gmail.com)");
     expect(html).toContain("address not verified by Google");
+    expect(html).toContain("Dana (second) (dana@gmail.com)");
+    expect(html).toContain("Google account id: fake-dana-second");
     const go = async (extra: Record<string, string>) => {
       const url = authorizeUrl();
       url.pathname += "/continue";
@@ -3246,12 +3250,23 @@ describe("the fake Google refuses what Google refuses", () => {
     expect(((await go({ fake_deny: "1" })) as URL).searchParams.get("error")).toBe("access_denied");
     expect(((await go({ fake_fail: "1" })) as URL).searchParams.get("error")).toBe("server_error");
     expect(await go({})).toBe(400);
-    for (const [email, verified, name] of [
-      ["dana@gmail.com", true, "Dana <Admin>"],
-      ["unverified@gmail.com", false, "Unverified"],
-      ["typed@gmail.com", true, "Fake Person"],
+    const subs: string[] = [];
+    for (const [choice, email, verified, name] of [
+      [{ fake_email: "dana@gmail.com" }, "dana@gmail.com", true, "Dana <Admin>"],
+      [{ fake_email: "unverified@gmail.com" }, "unverified@gmail.com", false, "Unverified"],
+      [{ fake_email: "typed@gmail.com" }, "typed@gmail.com", true, "Fake Person"],
+      // Listed accounts are chosen by their place, so two can share an address; a typed
+      // address with an account id of its own is yet another Google account.
+      [{ fake_account: "0" }, "dana@gmail.com", true, "Dana <Admin>"],
+      [{ fake_account: "2" }, "dana@gmail.com", true, "Dana (second)"],
+      [
+        { fake_email: "dana@gmail.com", fake_sub: "typed-id" },
+        "dana@gmail.com",
+        true,
+        "Fake Person",
+      ],
     ] as const) {
-      const back = (await go({ fake_email: email })) as URL;
+      const back = (await go(choice)) as URL;
       expect(back.searchParams.get("state")).toBe("s");
       const res = await listed.handle(
         new Request(`${FAKE}/token`, {
@@ -3277,7 +3292,14 @@ describe("the fake Google refuses what Google refuses", () => {
         email_verified: verified,
         name,
       });
+      subs.push(claims.sub as string);
     }
+    // One address, three Google accounts: the listed one, the second listed, the typed id.
+    expect(subs[3]).toBe(subs[0]);
+    expect(subs[4]).toBe("fake-dana-second");
+    expect(subs[5]).toBe("typed-id");
+    expect(new Set([subs[0], subs[4], subs[5]]).size).toBe(3);
+    expect(await go({ fake_account: "9" })).toBe(400);
     const typed = (await go({
       fake_email: "x@gmail.com",
       fake_unverified: "1",

@@ -71,7 +71,7 @@ export function GoogleIdentityRow({
             variant="secondary"
             aria-expanded={open}
             aria-controls={panel}
-            aria-label={`${words.open}: ${label}`}
+            aria-label={`${open ? "Cancel" : words.open}: ${label}`}
             onClick={() => setOpen((was) => !was)}
           >
             {open ? "Cancel" : words.open}

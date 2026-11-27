@@ -508,7 +508,7 @@ export function googleIdentityAddedEmail(to: string, webUrl: string): EmailMessa
     text: [
       "A Google account with this email address just signed in to your Shoko account for the first time. Google says the address is that account's, so it is now one of the ways to sign in.",
       "Nothing was removed or changed: the account's password, any Google account added earlier, the browsers that are signed in, API keys and connected AI clients are as they were.",
-      `Every way to sign in to your account is listed at ${webUrl}${SIGN_IN_METHODS_PATH}. A Google account you do not recognise can be removed there (for example, one that belonged to a person who had this address before you).`,
+      `Every way to sign in to your account is listed in Settings, under "Ways to sign in". A Google account you do not recognise can be removed there (for example, one that belonged to a person who had this address before you):\n\n${webUrl}${SIGN_IN_METHODS_PATH}`,
       `If this was you, there is nothing to do. If it was not, remove it there and write to ${SUPPORT_ADDRESS}.`,
     ].join("\n\n"),
   };
@@ -521,7 +521,7 @@ export function googleIdentityRemovedEmail(to: string, webUrl: string): EmailMes
     subject: "A Google account was removed from your Shoko account",
     text: [
       "A Google account was just removed from the ways to sign in to your Shoko account. It can no longer open the account, and every other browser was signed out.",
-      `Nothing else changed: the account's password and its other Google accounts work as before, and so do API keys and connected AI clients. The removed Google account stays listed at ${webUrl}${SIGN_IN_METHODS_PATH}, where it can be allowed again.`,
+      `Nothing else changed: the account's password and its other Google accounts work as before, and so do API keys and connected AI clients. The removed Google account stays listed in Settings, under "Ways to sign in", where it can be allowed again:\n\n${webUrl}${SIGN_IN_METHODS_PATH}`,
       `If this was you, there is nothing to do. If it was not, change your password, review that list, and write to ${SUPPORT_ADDRESS}.`,
     ].join("\n\n"),
   };

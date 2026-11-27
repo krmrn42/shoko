@@ -29,6 +29,15 @@ const FAKE_GOOGLE_ACCOUNTS: FakeGoogleAccount[] = [
   // The seeded owner of Acme, who has a password; a Google Workspace account (hd), so
   // Google is authoritative for the address and opens that same account.
   { name: "Acme Owner", email: "owner@acme.test", hd: "acme.test" },
+  // A DIFFERENT Google account with the same address (issue #87): what the next holder of
+  // a re-issued Workspace address looks like. It is added to the same Shoko account, and
+  // Settings lists both.
+  {
+    name: "Acme Owner (new Workspace)",
+    email: "owner@acme.test",
+    hd: "acme.test",
+    sub: "fake-second-acme-owner",
+  },
   // Google has not verified this address: refused.
   { name: "Una Unverified", email: "una.unverified@gmail.com", emailVerified: false },
   // An address Shoko refuses for sign-up (not ASCII): refused.

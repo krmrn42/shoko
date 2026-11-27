@@ -5,7 +5,9 @@ import { SignJWT } from "jose";
  * A fake Google for sign-in (issue #62): the two endpoints Better Auth's Google provider
  * calls, behind Google's paths, with an account chooser instead of Google's own pages.
  *
- *   GET  /o/oauth2/v2/auth            the chooser: listed accounts, any address, Cancel, an error
+ *   GET  /o/oauth2/v2/auth            the chooser: listed accounts (two may share one
+ *                                     address: different Google accounts, issue #87), any
+ *                                     address with any account id, Cancel, an error
  *   GET  /o/oauth2/v2/auth/continue   the choice: redirects back with a code or an error
  *   POST /token                       code + PKCE verifier + client secret -> ID token
  *
@@ -157,10 +159,12 @@ export class FakeGoogle {
       for (const [key, value] of Object.entries(extra)) query.set(`fake_${key}`, value);
       return escapeHtml(`${FAKE_GOOGLE_AUTHORIZE_PATH}/continue?${query.toString()}`);
     };
+    // Listed accounts are chosen by their place in the list, not by address: two of them
+    // can be different Google accounts (different `sub`) that hold the same address.
     const accounts = this.accounts
       .map(
-        (a) =>
-          `<li><a href="${next({ email: a.email })}">${escapeHtml(a.name)} (${escapeHtml(a.email)})</a>${a.emailVerified === false ? " (address not verified by Google)" : ""}${a.hd ? ` (Google Workspace: ${escapeHtml(a.hd)})` : ""}</li>`,
+        (a, index) =>
+          `<li><a href="${next({ account: String(index) })}">${escapeHtml(a.name)} (${escapeHtml(a.email)})</a>${a.emailVerified === false ? " (address not verified by Google)" : ""}${a.hd ? ` (Google Workspace: ${escapeHtml(a.hd)})` : ""}${a.sub ? ` (Google account id: ${escapeHtml(a.sub)})` : ""}</li>`,
       )
       .join("");
     const hidden = [...url.searchParams]
@@ -174,6 +178,7 @@ export class FakeGoogle {
 <fieldset><legend>Use another account</legend>
 <p><label>Email <input name="fake_email" type="email" required></label></p>
 <p><label>Name <input name="fake_name" value="Fake Person"></label></p>
+<p><label>Google account id <input name="fake_sub" placeholder="derived from the address"></label> (another id with the same address is another Google account)</p>
 <p><label><input name="fake_workspace" type="checkbox" value="1"> A Google Workspace account (the address's domain is its hd claim)</label></p>
 <p><label><input name="fake_unverified" type="checkbox" value="1"> Google has not verified this address</label></p>
 <p><button type="submit">Continue</button></p></fieldset></form>
@@ -186,20 +191,31 @@ export class FakeGoogle {
     const refusal = this.refusal(query);
     if (refusal) return page("Error 400", `<p>${escapeHtml(refusal)}</p>`, 400);
     const email = query.get("fake_email")?.trim();
+    const sub = query.get("fake_sub")?.trim();
+    const listed = /^\d+$/.test(query.get("fake_account") ?? "")
+      ? this.accounts[Number(query.get("fake_account"))]
+      : undefined;
     const choice: FakeGoogleChoice | null = query.get("fake_deny")
       ? "cancel"
       : query.get("fake_fail")
         ? "error"
-        : email
-          ? {
-              account: this.accounts.find((a) => a.email === email) ?? {
-                email,
-                name: query.get("fake_name")?.trim() || "Fake Person",
-                emailVerified: !query.get("fake_unverified"),
-                ...(query.get("fake_workspace") ? { hd: email.split("@").pop()! } : {}),
-              },
-            }
-          : null;
+        : listed
+          ? { account: listed }
+          : email
+            ? {
+                // A typed address is the listed account with that address and no id of its
+                // own, unless an account id was typed too.
+                account: (sub
+                  ? undefined
+                  : this.accounts.find((a) => a.email === email && !a.sub)) ?? {
+                  email,
+                  name: query.get("fake_name")?.trim() || "Fake Person",
+                  emailVerified: !query.get("fake_unverified"),
+                  ...(query.get("fake_workspace") ? { hd: email.split("@").pop()! } : {}),
+                  ...(sub ? { sub } : {}),
+                },
+              }
+            : null;
     if (!choice) return page("Error 400", "<p>Choose an account.</p>", 400);
     return new Response(null, { status: 302, headers: { location: this.choose(url, choice) } });
   }

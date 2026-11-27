@@ -47,7 +47,7 @@ const MESSAGES: Record<string, GoogleSignInError> = {
   google_identity_removed: {
     title: "This Google account was removed from your Shoko account.",
     detail:
-      "Someone signed in to the Shoko account for this email address and removed this Google account from its ways to sign in. Sign in with the account's password or with another Google account that holds this address. To use this one again, open Settings, find it under Sign-in, and press Allow again.",
+      "Someone signed in to the Shoko account for this email address and removed this Google account from its ways to sign in. Sign in with the account's password or with another Google account that holds this address. To use this one again, open Settings, find it under Ways to sign in, and press Allow again.",
   },
   google_sign_in_in_progress: {
     title: "Sign-in with Google was started twice.",
