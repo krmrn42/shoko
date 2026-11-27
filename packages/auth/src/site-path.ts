@@ -4,21 +4,27 @@
  * `newUserCallbackURL` and `redirectTo`, a verification link's return path). Self-contained
  * on purpose: no import, usable in the browser and on the server.
  *
- * Three earlier holes in this area were all deny-lists that missed a form (`/\evil`,
- * `//evil`, `/<TAB>/evil`: browsers treat `\` as `/` and drop tabs and newlines, so each
- * becomes `//evil`). This is an allow-list. A target is accepted only if ALL of these hold,
- * and what is returned is the parsed, normalised path, never the input:
+ * Earlier holes in this area were all deny-lists that missed a form (`/\evil`, `//evil`,
+ * `/<TAB>/evil`: browsers treat `\` as `/` and drop tabs and newlines, so each becomes
+ * `//evil`). This is an allow-list. A text is acceptable only if ALL of these hold:
  *
  * 1. it is a string of 1 to 2000 characters, every one printable ASCII (0x21 to 0x7E) and
  *    none a backslash: no control character, no space, no DEL, no Unicode look-alike of a
  *    slash or a dot;
  * 2. it starts with exactly one `/`;
- * 3. percent-decoded once, twice and three times it still has no control character, no
- *    backslash and no leading `//` or `/\` (so `%09`, `%5C`, `%2F%2F` and their double
- *    encodings `%2509`… are refused, whoever decodes it later);
- * 4. the WHATWG URL parser, given the site's origin as base, puts it on that origin; and
- * 5. the normalised result (`pathname + search + hash`) still starts with exactly one `/`
- *    (`/.//evil` normalises to `//evil`).
+ * 3. every `%` begins a well-formed escape (`%` and two hex digits);
+ * 4. with its escapes decoded once, twice and three times it still has no control
+ *    character, no backslash and no leading `//` (so `%09`, `%5C`, `%2F%2F` and their
+ *    double encodings `%2509`… are refused, whoever decodes it later). The decoding is byte
+ *    by byte and cannot fail, so nothing skips this check;
+ * 5. the WHATWG URL parser, given the site's origin as base, puts it on that origin, with
+ *    no user name or password.
+ *
+ * What is returned is the parser's normalised `pathname + search + hash`, never the input,
+ * and only once that normalised text ITSELF passes rules 1 to 5 and normalises to itself:
+ * the parser removes dot segments, encoded ones too (`/%2e/%2fevil` becomes `/%2fevil`), so a
+ * check of the input alone says nothing about the result. Hence the function is idempotent:
+ * whatever it returns, it accepts again and returns unchanged.
  *
  * Returns the normalised path, or null. Callers decide what null means (a fallback page, a
  * refusal); none may redirect to the input.
@@ -29,36 +35,55 @@ export const MAX_SITE_PATH_LENGTH = 2000;
 const PRINTABLE_ASCII_NO_BACKSLASH = /^[\x21-\x5b\x5d-\x7e]+$/;
 // eslint-disable-next-line no-control-regex -- matching control characters is the point
 const CONTROL_OR_BACKSLASH = /[\u0000-\u001f\u007f\\]/;
+const MALFORMED_ESCAPE = /%(?![0-9A-Fa-f]{2})/;
+const ESCAPE = /%([0-9A-Fa-f]{2})/g;
 const DECODE_ROUNDS = 3;
+/** The parser's normal form is reached in one step; a few more are allowed, then refused. */
+const NORMALISE_ROUNDS = 4;
 
 const oneLeadingSlash = (path: string) => path.startsWith("/") && !path.startsWith("//");
 
-export function sitePath(target: unknown, origin: string): string | null {
-  if (typeof target !== "string") return null;
-  if (target.length === 0 || target.length > MAX_SITE_PATH_LENGTH) return null;
-  if (!PRINTABLE_ASCII_NO_BACKSLASH.test(target) || !oneLeadingSlash(target)) return null;
-  let decoded = target;
+/** Every escape replaced by the byte it stands for. Never fails, whatever the bytes. */
+const decodeEscapes = (text: string) =>
+  text.replace(ESCAPE, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+
+/** Rules 1 to 4. */
+function acceptableText(text: string): boolean {
+  if (text.length === 0 || text.length > MAX_SITE_PATH_LENGTH) return false;
+  if (!PRINTABLE_ASCII_NO_BACKSLASH.test(text) || !oneLeadingSlash(text)) return false;
+  if (MALFORMED_ESCAPE.test(text)) return false;
+  let decoded = text;
   for (let round = 0; round < DECODE_ROUNDS; round++) {
-    let next: string;
-    try {
-      next = decodeURIComponent(decoded);
-    } catch {
-      // Not valid percent-encoding at this depth: nothing further to decode.
-      break;
-    }
+    const next = decodeEscapes(decoded);
     if (next === decoded) break;
     decoded = next;
-    if (CONTROL_OR_BACKSLASH.test(decoded) || !oneLeadingSlash(decoded)) return null;
+    if (CONTROL_OR_BACKSLASH.test(decoded) || !oneLeadingSlash(decoded)) return false;
   }
+  return true;
+}
+
+export function sitePath(target: unknown, origin: string): string | null {
+  if (typeof target !== "string") return null;
   let base: URL;
-  let url: URL;
   try {
     base = new URL(origin);
-    url = new URL(target, base);
   } catch {
     return null;
   }
-  if (url.origin !== base.origin || url.username || url.password) return null;
-  const path = `${url.pathname}${url.search}${url.hash}`;
-  return oneLeadingSlash(path) ? path : null;
+  let current = target;
+  for (let round = 0; round < NORMALISE_ROUNDS; round++) {
+    if (!acceptableText(current)) return null;
+    let url: URL;
+    try {
+      url = new URL(current, base);
+    } catch {
+      return null;
+    }
+    if (url.origin !== base.origin || url.username || url.password) return null;
+    const normalised = `${url.pathname}${url.search}${url.hash}`;
+    // A fixed point: this text passed every rule and is its own normal form.
+    if (normalised === current) return current;
+    current = normalised;
+  }
+  return null;
 }
