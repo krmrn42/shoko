@@ -1,0 +1,30 @@
+head a1d4cf5375497eeeb518e59a36309fe875624bae
+PASS | owner@acme.test: Continue with Google as 'Acme Owner' | landed /app
+PASS | Settings, Ways to sign in | Password Sign in with owner@acme.test and your password. Change it under Profile. Set || Google: Acme Owner This browser Added 26 Nov 2026. Last used: just now. Remove
+PASS | second browser: Continue with Google as 'Acme Owner (new Workspace)', same address | landed /app
+PASS | Settings lists the password and both Google accounts, this browser's marked | Password Sign in with owner@acme.test and your password. Change it under Profile. Set || Google: Acme Owner Added 26 Nov 2026. Last used: just now. Remove || Google: Acme Owner (new Workspace) This browser Added 26 Nov 2026. Last used: just now. Remove
+PASS | it is the same Shoko account (Acme) | Acme shown
+PASS | first browser still signed in | /app
+PASS | password sign-in still works | /app
+PASS | Remove button: accessible name and state | aria-expanded=false
+PASS | Enter opens the confirmation; focus is in the password field | focused field: password
+PASS | visible focus on the field | solid 2px
+PASS | wrong password: field error announced (role=alert), nothing removed | Error: That is not your password.
+PASS | right password: removed, listed as Removed with Allow again | Password Sign in with owner@acme.test and your password. Change it under Profile. Set || Google: Acme Owner (new Workspace) Added 26 Nov 2026. Last used: just now. Remove || Google: Acme Owner Removed Removed 26 Nov 2026. It cannot sign in to this account. Allow again
+PASS | first browser (the removed identity's session) is signed out | /sign-in
+PASS | removed Google account tries to sign in | /sign-in: Error. This Google account was removed from your Shoko account. Someone signed in to the Shoko account for this email address and removed th
+PASS | the other Google account still signs in | /app
+PASS | 390 px: no horizontal scroll | overflow 0px
+PASS | allowed again: the Google account signs in and is added | /app
+PASS | Google-only account with two identities | Password This account has no password. Set one under Profile. Not set || Google: Pair One Added 26 Nov 2026. Last used: just now. Remove || Google: Pair Two This browser Added 26 Nov 2026. Last used: just now. Remove
+PASS | removing the identity this browser signed in with asks for a sign-in with the other | Continue with Google offered, no Remove
+PASS | removed with the fresh Google sign-in as proof; the remaining one is the only way in | Password This account has no password. Set one under Profile. Not set || Google: Pair Two This browser Added 26 Nov 2026. Last used: just now. The only way to sign in || Google: Pair One Removed Removed 26 Nov 2026. It cannot sign in to this account. Allow again
+PASS | the removed identity's browser is signed out | /sign-in
+PASS | browser console | no errors
+
+22/22 steps passed
+PASS | cancelled at Google: back on Settings with the reason | Error. Sign-in with Google was cancelled. Nothing was created. Try again, or use your email and password.
+PASS | Continue with Google from Settings, as the other Google account | /app/settings#sign-in
+PASS | back on Settings, this browser is now the other identity | Password This account has no password. Set one under Profile. Not set || Google: Round One This browser Added 26 Nov 2026. Last used: just now. Remove || Google: Round Two Added 26 Nov 2026. Last used: just now. Remove
+PASS | removed without a password, proved by the fresh Google sign-in | Password This account has no password. Set one under Profile. Not set || Google: Round One This browser Added 26 Nov 2026. Last used: just now. The only way to sign in || Google: Round Two Removed Removed 26 Nov 2026. It cannot sign in to this account. Allow again
+PASS | keyboard: Tab from the toggle reaches the confirmation's button | Allow this Google account again
