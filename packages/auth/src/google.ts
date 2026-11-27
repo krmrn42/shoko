@@ -477,7 +477,7 @@ export function googleIdentityReplacedEmail(to: string, webUrl: string): EmailMe
     subject: "A different Google account now signs in to your Shoko account",
     text: [
       "A Google account with this email address just signed in to your Shoko account. It is a different Google account from the one used before, so it took its place. What changed:",
-      '- The earlier Google account can no longer open your Shoko account.\n- Every other browser was signed out.\n- The account\'s password, if it had one, was removed, and password links sent earlier no longer work. To sign in with a password again, open Settings and choose "Email me a link to set a password".',
+      '- The earlier Google account can no longer open your Shoko account.\n- Every other browser was signed out.\n- The account\'s password, if it had one, was removed, and password links sent earlier no longer work. To sign in with a password again, open Settings, then Account, and choose "Email me a link to set a password".',
       `What did not change: API keys and connected AI clients that were set up earlier still work. Review them, and remove any you do not recognise, at ${webUrl}/app/agents (agents and their API keys) and ${webUrl}/app/connect (connected clients).`,
       `If this was you (for example, your organization moved to a new Google Workspace), that is all. If it was not you, write to ${SUPPORT_ADDRESS}.`,
     ].join("\n\n"),

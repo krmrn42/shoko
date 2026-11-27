@@ -39,6 +39,17 @@ const nextConfig: NextConfig = {
       },
     ];
   },
+  // Billing moved under Settings (issue #61). The old address is in emails already sent, in
+  // Stripe's return URLs and in bookmarks; the query (?checkout=...) is carried over.
+  async redirects() {
+    return [
+      {
+        source: "/app/billing/:path*",
+        destination: "/app/settings/billing/:path*",
+        permanent: false,
+      },
+    ];
+  },
   async rewrites() {
     return {
       // Every docs page and every trust page is also served as raw markdown at the same

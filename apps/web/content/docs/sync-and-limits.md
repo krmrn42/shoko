@@ -93,7 +93,7 @@ If the free organizations you created hold more than {{freeMb}} MB, which can on
 
 ## On the paid plan
 
-There is no size limit, only the monthly spending limit the owner sets in Billing ($50 to start). When the projected bill for the month would pass it, a sync adds only what fits and the library shows **Limit reached**, the same way as at the free plan's {{freeMb}} MB. Raise the limit to index the rest.
+There is no size limit, only the monthly spending limit the owner sets in **Settings**, **Billing** ($50 to start). When the projected bill for the month would pass it, a sync adds only what fits and the library shows **Limit reached**, the same way as at the free plan's {{freeMb}} MB. Raise the limit to index the rest.
 
 Hourly libraries are billed as at least {{minHourlyMb}} MB and every-5-minutes libraries as at least {{minLiveMb}} MB, whatever they hold. See [Billing](/docs/billing).
 
@@ -117,4 +117,4 @@ Owners and admins delete a library from its page by typing its name. Agents stop
 
 ## Deleting an organization or your account
 
-An owner deletes an organization in **Settings**; deleting your account deletes the organizations you are the only member of. The organization disappears at once for everyone: nobody can sign in to it, its people, invitations, agents, keys and connected clients lose access, and agents see none of its libraries. Shoko then deletes every library's search index, and only after the last one is gone the organization's remaining records. This usually takes minutes; if the search service is unavailable, Shoko keeps retrying every few minutes until it is done.
+An owner deletes an organization in **Settings**, **Organization**. You delete your account in **Settings**, **Account**; that also deletes the organizations you are the only member of. The organization disappears at once for everyone: nobody can sign in to it, its people, invitations, agents, keys and connected clients lose access, and agents see none of its libraries. Shoko then deletes every library's search index, and only after the last one is gone the organization's remaining records. This usually takes minutes; if the search service is unavailable, Shoko keeps retrying every few minutes until it is done.
