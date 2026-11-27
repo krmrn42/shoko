@@ -1,54 +1,57 @@
 # State
 
-Last run: 2026-11-27 (the structure was defined; not a daily run). Rewrite this file every run; keep it under 60 lines.
+Last run: 2026-11-27, first daily run, **in progress** (interrupted once at about 17:45 UTC; every agent resumed from its transcript). Rewrite this file every run; keep it under 60 lines.
 
-Overall: **NOT COMPLETE.** ❌ No daily run has happened yet.
+Overall: **NOT COMPLETE.**
 
 ## Health
 
-- ✅ CI on `main` green at `f2ed675` (2026-11-27 15:34 UTC); `main` is now at `d5b16e9`, not re-checked.
-- ✅ Deploy workflow green by hand on `d5b16e9` (run 46036902952, 2026-11-27); the run on `f2ed675` before it failed. ❌ What production runs was not checked by this lead.
-- ❌ `watch` has never run; `kb/reliability.md` holds no measurement.
+- ✅ CI on `main` green at `1e9fa7c` (run 46040588247).
+- ✅ `watch` weekly check 2026-11-27: healthy. Smoke MCP half 9/9; 0 ERROR in 24 h; MCP p95 1.14 s; web p95 0.35 s; 0 high or critical advisories. Cost not measured (no billing export). Numbers in PR #111.
+- ❌ Production runs `08c2e95` (Deploy run 46040536221, push, green, "Not smoke-tested"); not verified yet. Last verified deploy: `b6ae7b2`.
+- ✅ The Deploy workflow table in `shoko-deploy` holds on real runs: push on `08c2e95` deployed; kb-only #107 (`1e9fa7c`) started no run. Memory PRs may now be armed for auto-merge.
 
 ## In flight
 
-- Nothing briefed by the lead. 0 open PRs on 2026-11-27.
+- `release`: verify `08c2e95` (carries #94, #100, #97, #103, #104, #102), record in `kb/infra.md`; branch `release/verify-08c2e95`.
+- `reviewer`: monthly security sweep of auth, reports on #108.
+- `triager` x3: first triage of the 41 issues (auth, connectors, marketing and tooling batches); connectors batch had 12 left at the interruption. Child issues #112 to #135 filed.
+- PR #111 (`watch`, weekly numbers, kb only): needs a `merge-gate` verdict.
 
 ## Ready, not merged
 
-- Nothing.
+- Nothing with a verdict.
 
 ## Merged, not verified
 
-- The last deploy recorded in `kb/infra.md` is `b6ae7b2` (2026-11-27 07:11 UTC); the Deploy run on `d5b16e9` has no record there. Not verified in production.
+- #94, #100, #97 (and #103, #104, #102) since `b6ae7b2`. Issues #86, #87, #98 may be met by them; they stay open until `## Live`.
 
 ## Backlog
 
-- 42 open issues on 2026-11-27, all untriaged (none carries a priority label).
 - Untriaged: `gh issue list --state open --limit 500 --search "-label:P0 -label:P1 -label:P2 -label:P3"`. Ready: `gh issue list --limit 500 --label ready`.
+- Top candidate: #109 (P1, `pg.Pool` has no `error` listener; verified at `packages/db/src/client.ts:16`).
 
 ## Waiting on owner
 
-- The Deploy workflow: the owner is fixing it (2026-11-27) and said to treat it as working. First green run 2026-11-27 (46036902952, `d5b16e9`, started by hand). The PR that adds this structure also makes it run on every merge that ships something; ❌ no run started by a push has happened. Smoke step: waits on the owner applying `deployer_reads_smoke_key` and setting `DEPLOY_SMOKE` to `on`. Check the table "What the Deploy workflow does" in `shoko-deploy` on the first real run; until then no auto-merge is armed.
-- Merge of the PR that adds this structure (agents and skills are owner-only).
-- The priority definitions (`shoko-backlog`) and the proposed targets (`kb/reliability.md`): confirm or change.
+- Confirm or change the priority definitions (`shoko-backlog`) and the proposed targets (`kb/reliability.md`).
+- Smoke in the Deploy workflow: apply `deployer_reads_smoke_key`, set `DEPLOY_SMOKE` to `on`.
 
 ## Blockers
 
-- None known.
+- Nothing merges that ships until `08c2e95` is verified (`shoko-deploy`, item 2).
 
 ## Cadence
 
 | Check | Last done | Next |
 |---|---|---|
-| `watch`, daily | never | first run |
-| `watch`, weekly | never | first run |
-| Security sweep, monthly | never | auth |
-| Kb audit, weekly | never | the status files (`plan.md` opens with one paragraph far over the size rule) |
-| Archive pass, monthly | never | not due before 2026-12-22 (no record is 30 days old) |
+| `watch`, daily | 2026-11-27 (with the weekly) | 2026-11-28 |
+| `watch`, weekly | 2026-11-27 | 2026-12-04 |
+| Security sweep, monthly | 🚧 2026-11-27, auth (#108) | December: access |
+| Kb audit, weekly | never | the status files |
+| Archive pass, monthly | never | not due before 2026-12-22 |
 | Backlog hygiene, weekly | never | after the first triage |
-| `retro` | never | none owed |
+| `retro` | never | owed for each ticket delivered today |
 
 ## Next run's first action
 
-Triage all 42 open issues (`triager`, in batches by area) and run the first full `watch` check, in parallel. Then have `release` verify what production runs and record the `d5b16e9` deploy.
+If this run did not finish: read the agents' reports in this session's record on GitHub (#108, triage comments, PR #111, the release PR) and continue from "In flight".
