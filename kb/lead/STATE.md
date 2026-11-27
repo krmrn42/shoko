@@ -15,7 +15,10 @@ Overall: **NOT COMPLETE.**
 
 - `implementer`: #109 (P1, pool error listener), #99 (P1, consent per organization; then `reviewer` + `journey-tester`), #95 (P1, log exclusion; `infra/`, owner merges).
 - `researcher` done: #112 answered in PR #142 (strict rule: error page before consent, no redirect).
-- `merge-gate`: PRs #140, #111, #142 (kb only). PR #143 (`librarian`: D26 N5, budgets) waits for #140 (both touch `kb/spend.md`).
+- Merged 2026-11-27 by the lead (squash, pinned head): #111 (`d8b693f`), #142 (`2a95ab9`, #112 closed with `## Live`). No Deploy run (kb only).
+- PR #140 (`release` record): gate DO NOT MERGE (stale sentences in `kb/plan.md`, `kb/infra.md:9`; untracked DB counts); `release` fixing. Then PR #143 (`librarian`) after it.
+- `triager`: #138, #139 (marketing), #144, #147, re-triage #113.
+- Queue for `packages/auth/src/server.ts`, one at a time: #99 → #146 → #145 → #148; #113 after #145.
 - `retro`: #86 running.
 - `triager`: split the auth sweep's findings on #108 (1 Medium, 2 Low) into issues.
 - `librarian`: fix PR #111 (gate said DO NOT MERGE: stale header in `kb/reliability.md`); D26 accepted risk N5 (#74 owner decision); budgets in `kb/spend.md`.
@@ -58,7 +61,7 @@ Overall: **NOT COMPLETE.**
 | Kb audit, weekly | never | the status files |
 | Archive pass, monthly | never | not due before 2026-12-22 |
 | Backlog hygiene, weekly | never | after the first triage |
-| `retro` | 🚧 #86 running | owed: #61, #67, #77, one at a time |
+| `retro` | 🚧 #86 running | owed: #61, #67, #77, #112, one at a time |
 
 ## Next run's first action
 
