@@ -44,12 +44,8 @@ import { changePassword, sendSetPasswordLink, signInMethods } from "../lib/dashb
 import { ActionError, ValidationError } from "../lib/dashboard/context";
 import { deleteAccount } from "../lib/dashboard/organization";
 import { authErrorFor } from "../lib/auth-error";
-import {
-  GOOGLE_MOVED_NOTICE,
-  googleSignInError,
-  signInNotice,
-  withoutGoogleError,
-} from "../lib/google-sign-in";
+import { GOOGLE_MOVED_NOTICE, googleSignInError, withoutGoogleError } from "../lib/google-sign-in";
+import { signInNotice } from "../lib/sign-in-notice";
 import { setupDashboardTest, WEB } from "./helpers";
 
 const FAKE = "http://localhost:4199";

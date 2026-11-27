@@ -873,8 +873,10 @@ export function createAuth(options: CreateAuthOptions = {}) {
       before: createAuthMiddleware(async (ctx) => {
         // Every redirect target a caller can hand Better Auth, on every endpoint, in the
         // query or the body, must be a path on this site by the one rule (site-path.ts).
-        // Better Auth's own check of these fields lets forms through that browsers read as
-        // another host (`//host`, `/<TAB>/host`), so it is not relied on. A verification
+        // Better Auth's own check of these fields is not relied on: it is off under
+        // NODE_ENV=test (then `//host` and `/<TAB>/host` pass), and when it is on, as in
+        // production, 1.7.27 accepts a dot segment (`/.//host`, `/%2e//host`, `/x/..//host`)
+        // that its `appendQueryParams` then normalises into `//host`. A verification
         // link is answered like any dead link; anything else is refused before any counter,
         // hold or lookup, with the same answer for every address. What passes is replaced
         // by its normalised form, so Better Auth never redirects to the caller's own text.

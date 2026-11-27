@@ -3,8 +3,9 @@ import { redirect } from "next/navigation";
 import { getConfig } from "@shoko/config";
 import { AuthFrame, Notice } from "@shoko/ui";
 import { getSession, safeNext } from "@/lib/auth";
-import { googleSignInError, signInNotice, withoutGoogleError } from "@/lib/google-sign-in";
+import { googleSignInError, withoutGoogleError } from "@/lib/google-sign-in";
 import { first, toQueryString } from "@/lib/oauth";
+import { signInNotice } from "@/lib/sign-in-notice";
 import { SignInForm } from "./sign-in-form";
 
 export const metadata = { title: "Sign in" };
