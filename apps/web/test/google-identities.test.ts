@@ -1507,9 +1507,9 @@ describe("the emails about an account's Google identities are bounded", () => {
       .map((l) => JSON.parse(l) as { severity: string; message: string; kind?: string })
       .filter((l) => l.message.startsWith("identity notice not sent"));
     expect(skipped).toHaveLength(4);
-    expect(
-      skipped.every((l) => l.severity === "WARN" && l.kind === "google-identity-added"),
-    ).toBe(true);
+    expect(skipped.every((l) => l.severity === "WARN" && l.kind === "google-identity-added")).toBe(
+      true,
+    );
     expect(lines.join("\n")).not.toContain(owner.email);
     // A removal past the bound still happens (and Settings shows it), unannounced.
     const me = new Browser(auth);
