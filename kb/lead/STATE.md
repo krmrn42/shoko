@@ -13,12 +13,13 @@ Overall: **NOT COMPLETE.**
 
 ## In flight
 
-- PR #155 (#99, P1, head `c0e949e`, CI green): `reviewer` and `journey-tester` on that head; then `merge-gate`.
-- PR #154 (#95, P1, `infra/`, owner merges): `merge-gate` judging, incl. the manual `infra/deploy.sh` apply of the log exclusion (the workflow cannot apply it).
-- `implementer` #109 (P1), #146 (P1, `DISABLED_PATHS`; same file as #155).
-- `librarian`: #144 (`kb/spend.md` size) + `kb/reliability.md:3` of #160.
-- `retro`: #67 running.
-- Merged by the lead today (squash, pinned head, kb only, no deploy): #111, #142, #140, #143, #162. Memory PRs auto-merged: #153, #159.
+- #95: PR #154 merged by the owner (`c1c32db`, 21:20 UTC); Deploy run 46069667651 green. `release` verifying, then applying the log exclusion alone on the owner's word (#95 `## Owner decision`), probing, counting. `## Live` on #95 only after that.
+- PR #155 (#99): journey PASS, review no High/Medium; author fixing a code comment and the quickstart paragraph; then `merge-gate`.
+- PR #161 (#109): `merge-gate` judging. PR #173 (#146): `reviewer`. PR #168 (`librarian`, #144): `merge-gate`.
+- `triager`: follow-ups from #155's examinations; #160, #163, #165, #167, #169, #174; #135.
+- `retro`: #77 running.
+- Deploy order after #154 is verified: #161, then #155, then #173 (one at a time).
+- Merged by the lead today (squash, pinned head, kb only): #111, #142, #140, #143, #162. Memory PRs auto-merged: #153, #159, #166, #172.
 
 ## Ready, not merged
 
@@ -57,7 +58,7 @@ Overall: **NOT COMPLETE.**
 | Kb audit, weekly | never | the status files |
 | Archive pass, monthly | never | not due before 2026-12-22 |
 | Backlog hygiene, weekly | never | after the first triage |
-| `retro` | ✅ #86, failed deploy; 🚧 #67 | owed: #61, #77, #112, one at a time. For the next retro: the lead's brief to the `librarian` contradicted its definition (PR #143 gate 7) |
+| `retro` | ✅ #86, failed deploy, #67, #61; 🚧 #77 | owed: #112, one at a time; owner-only changes PRs #151, #157, #164, #171. For the next retro: the lead's brief to the `librarian` contradicted its definition (PR #143 gate 7) |
 
 ## Next run's first action
 
