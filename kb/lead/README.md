@@ -60,7 +60,7 @@ flowchart TD
 ```
 
 1. **Sync.** `start.sh` has fetched and put this worktree on a new branch `lead/run-YYYY-MM-DD` (UTC) from `origin/main`, or left it on the earlier run's branch when that run's work is not merged yet, and said so in the first prompt: then finish that first (push, PR, merge) and only afterwards branch from `origin/main`. Read `STATE.md` and the last entries of `log.md`.
-2. **Sense.** CI on `main`; every open PR and where it stands in the flow; the Deploy run of the newest commit on `main` that ships something, and its record in `kb/infra.md`; what the owner merged since the last run; before the first merge, and whenever `.github/workflows/deploy.yml` changed, the table "What the Deploy workflow must do" in `shoko-deploy`; issues and comments since the last run; agents the previous run left working.
+2. **Sense.** CI on `main`; every open PR and where it stands in the flow; the Deploy run of the newest commit on `main` that ships something, and its record in `kb/infra.md`; what the owner merged since the last run; before the first merge, and whenever `.github/workflows/deploy.yml` changed, the table "What the Deploy workflow does" in `shoko-deploy`; issues and comments since the last run; agents the previous run left working.
 3. **Triage.** Brief `triager` with the untriaged issues and the ones updated since the last run. Verify its outcomes on a sample and on every `P0`, `P1` and closure before relying on them.
 4. **Health.** Brief `watch`: the short check every run, the full one on the first run of the week; on the first run of the month also a `reviewer` sweep of the next area in rotation. Steps 3 and 4 run in parallel; the issues `watch` files are then triaged too, so every finding has a priority before step 5. Which check is due is read from the dates in `STATE.md`, "Cadence", not from the calendar: a missed one is caught up.
 5. **Plan.** Derive today's plan from the open tickets by the rules in `shoko-backlog`, "Planning". Show it to the owner in a few lines before starting anything that is not already in flight.
@@ -80,7 +80,7 @@ A run that cannot finish a step says so in `STATE.md` and the report; it does no
 
 ## Pull requests
 
-- The lead writes only its memory: `kb/lead/STATE.md`, `kb/lead/log.md`, `kb/lead/log-archive/**`, and `## Owner decision` comments. A PR touching only those files is armed with `gh pr merge <n> --auto --merge`, as the marketer's memory PRs are, provided the Deploy workflow skips merges that ship nothing (`shoko-deploy`, "What the Deploy workflow must do"); until that is checked, do not arm it.
+- The lead writes only its memory: `kb/lead/STATE.md`, `kb/lead/log.md`, `kb/lead/log-archive/**`, and `## Owner decision` comments. A PR touching only those files is armed with `gh pr merge <n> --auto --merge`, as the marketer's memory PRs are, provided the Deploy workflow skips merges that ship nothing (`shoko-deploy`, "What the Deploy workflow does"); until that is checked on a real run, do not arm it.
 - This manual and `tools/start.sh` are the lead's rules and a script the owner runs: they change only through a PR the owner merges, written by `retro`. Everything else goes through `merge-gate` or the owner.
 - Title: `Lead: <what changed>`. Merge commits only; never squash, rebase, amend or push to `main`.
 

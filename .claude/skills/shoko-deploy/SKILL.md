@@ -28,17 +28,19 @@ flowchart LR
   ver -->|fail| rb[Roll back, revert PR, P0]
 ```
 
-## What the Deploy workflow must do
+## What the Deploy workflow does
 
-The rest of this skill relies on these. The workflow is the owner's (`.github/`); the lead checks each against the workflow file and its last run before the first merge, and again when the file changes. One that does not hold is a `P1`, and until it is fixed the row's fallback applies.
+`.github/workflows/deploy.yml`. The rest of this skill relies on these; the lead checks them against the file and its last run before the first merge, and again whenever the file changes. One that does not hold is a `P1`, and its fallback applies until it is fixed.
 
 | The workflow | Fallback while it does not |
 |---|---|
-| Runs on every push to `main` that changes what ships | The lead starts it by hand for the merge commit, right after merging |
-| Does **not** run for a merge that ships nothing (only `kb/**`, `.claude/**`, `CLAUDE.md`, other documentation) | No auto-merge is armed by anyone; memory PRs are merged by the lead, never while a deploy is unverified or rolled back |
-| Deploys in merge order, one run at a time | The lead waits for each run to end before the next merge (it does anyway) |
+| Runs on every push to `main` that changes what ships, and can be started by hand | The lead starts it for the merge commit, right after merging |
+| Does not run for a merge that ships nothing: only `kb/**`, `.claude/**`, `CLAUDE.md`, `README.md` | No auto-merge is armed by anyone; memory PRs are merged by the lead, never while a deploy is unverified or rolled back |
+| One run at a time. A newer push replaces a run that is still waiting, and contains its commit, so `main` rolls out in order | The lead waits for each run to end before the next merge (it does anyway) |
 | Applies migrations before any service changes, and stops if one fails | None: no PR with a migration merges |
-| Ends with the scripted smoke test (`scripts/smoke-prod.sh`) and fails when it fails | `release` runs the smoke test itself after every deploy; a green run alone is not "smoke-tested" |
+| Ends with the smoke test (`scripts/smoke-prod.sh`) when the repository variable `DEPLOY_SMOKE` is `on`; otherwise the run carries the warning "Not smoke-tested" | `release` runs the smoke test itself after every deploy; a green run with that warning is not smoke-tested |
+
+The workflow never rolls back; `release` does. It applies only the migrate job and the services: anything else in `infra/` is in "What stays manual".
 
 ## When the lead merges
 

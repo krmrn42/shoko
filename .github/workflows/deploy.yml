@@ -1,18 +1,40 @@
 name: Deploy
 
-# Manual only. The same steps as infra/deploy.sh, run as the `deployer` service
+# GitHub Flow: every merge to main that changes what ships is deployed (shoko-deploy
+# skill). A merge that touches only the knowledge base, the agent kit or the top-level
+# documents starts no run, so memory and records pull requests never move production.
+# It can also be started by hand for the head of main.
+#
+# One run at a time, never cancelled once started. GitHub keeps a single waiting run in
+# a concurrency group: a newer push replaces an older one that is still waiting, and
+# its commit contains the older one, so main is always rolled out in order.
+#
+# Order inside a run: images, migrations, services, health, smoke test. A failed
+# migration stops the run before any service changes. Nothing here rolls back: after a
+# failure in or after "Roll out the services", the `release` agent finds out what
+# production runs and rolls back (kb/infra.md, "Roll back").
+#
+# The same steps as infra/deploy.sh, run as the `deployer` service
 # account through Workload Identity Federation (no keys, no secrets in GitHub).
 # The deployer can push images, update and run Cloud Run services and jobs, and
 # read/write the Terraform state. It has no Secret Manager role of its own, but it
 # deploys images that run as the runtime accounts, and those read their mounted
 # secrets: whoever can run this workflow can in effect read production secrets.
-# So only this file, on main, in the `production` environment (required reviewers
-# set by the owner) may impersonate the deployer (infra/wif.tf). It cannot change
+# So only this file, on main, in the `production` environment may impersonate the
+# deployer (infra/wif.tf); the environment has no required reviewer, so a merge to
+# main is the approval. It cannot change
 # IAM, so first-time creation, IAM, Scheduler and domain changes go through
 # infra/deploy.sh run by the owner (see kb/infra.md), which stays the working path.
-#
-# workflow_dispatch only works once this file is on the default branch.
 on:
+  push:
+    branches: [main]
+    # What ships nothing. Keep in step with "What the Deploy workflow must do" in
+    # .claude/skills/shoko-deploy/SKILL.md.
+    paths-ignore:
+      - "kb/**"
+      - ".claude/**"
+      - CLAUDE.md
+      - README.md
   workflow_dispatch:
 
 permissions:
@@ -102,3 +124,21 @@ jobs:
             path=/health; [ "$app" = web ] && path=/api/health
             curl -fsS --max-time 30 "$url$path"; echo
           done
+
+      # The MCP half of the production smoke test: the standing smoke-test agent lists,
+      # reads and searches its library on the real domain, and another library and a bad
+      # key are refused (kb/infra.md, "Production smoke test"). It reads the secret
+      # smoke-test-agent-key as the deployer, which needs the binding
+      # deployer_reads_smoke_key (infra/iam.tf), applied by the owner; the owner then sets
+      # the repository variable DEPLOY_SMOKE to `on`. Until then the run says so, and the
+      # release agent runs the smoke test itself after each deploy.
+      - name: Smoke test
+        if: vars.DEPLOY_SMOKE == 'on'
+        env:
+          SMOKE_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+          SMOKE_REGION: ${{ vars.GCP_REGION }}
+        run: scripts/smoke-prod.sh
+
+      - name: Smoke test not run
+        if: vars.DEPLOY_SMOKE != 'on'
+        run: echo "::warning title=Not smoke-tested::DEPLOY_SMOKE is not 'on'. This deploy passed the health checks only; run scripts/smoke-prod.sh."
