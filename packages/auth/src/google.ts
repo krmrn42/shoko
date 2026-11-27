@@ -147,7 +147,7 @@ export interface GoogleSignInOptions {
   /** Shoko's public web URL (links in the notice below). */
   webUrl?: string;
   /** Sends a notice about the account's Google identity; never throws. */
-  notify?: (kind: GoogleIdentityNotice, message: EmailMessage) => Promise<void>;
+  notify?: (kind: GoogleIdentityNotice, message: EmailMessage, always?: boolean) => Promise<void>;
 }
 
 /**
@@ -567,19 +567,20 @@ export function googleIdentityAllowedEmail(to: string, webUrl: string, name = ""
 }
 
 /**
- * The last notice of an hour (IDENTITY_NOTICES_PER_HOUR, server.ts): sent in place of the
- * one that would have passed the bound. It names no single change, because more may follow
- * unannounced until the hour ends; it says so and where everything is listed.
+ * The last of the notices that fold in an hour (REPEAT_NOTICES_PER_HOUR, server.ts): the
+ * notice that reached the bound, whole, so the change that triggered it is named, under a
+ * subject and a first paragraph that say what happens next. Only true things: which
+ * changes are no longer emailed one by one this hour, and which always are.
  */
-export function googleIdentityManyChangesEmail(to: string, webUrl: string): EmailMessage {
+export function googleIdentityManyChangesEmail(notice: EmailMessage, webUrl: string): EmailMessage {
   return {
-    to,
+    to: notice.to,
     subject: "Many changes to the ways to sign in to your Shoko account",
     text: [
-      "The ways to sign in to your Shoko account were changed many times in the last hour (Google accounts added, removed or allowed again). We emailed you about each change so far. Further changes within this hour are NOT emailed one by one, so that these emails cannot be used to flood your inbox.",
-      "Look at what is there now, not only at the emails:",
-      ...whereToReview(webUrl),
-      `If this was you, there is nothing more to do. If it was not, choose a new password (Forgot password on the sign-in page, which signs out every browser), remove any Google account you do not recognise, sign out everywhere else, and write to ${SUPPORT_ADDRESS}.`,
+      "The ways to sign in to your Shoko account were changed many times in the last hour. The latest change is described below. For the rest of this hour, a Google account that is allowed again, added again after it was removed, or moved to another Shoko account is NOT emailed each time, so that these emails cannot be used to flood your inbox. A Google account that is removed, and one that signs in to your account for the first time, are still emailed, every time.",
+      `What is there now is listed in Settings:\n\n${webUrl}${SIGN_IN_METHODS_PATH}`,
+      "The latest change:",
+      notice.text,
     ].join("\n\n"),
   };
 }

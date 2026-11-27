@@ -538,12 +538,15 @@ export async function choosePasswordAndVerify(
 
 /**
  * A password reset on a never-verified account (R4): verify it only if, under the address
- * lock, the credential still holds the password the reset set (`stillOurs`); a sign-up that
- * re-claimed the address in between wins and nothing is verified.
+ * lock, the credential still holds `passwordHash`: the hash the caller read and CHECKED
+ * against the password this reset set, before calling. A sign-up that re-claimed the
+ * address in between wrote another hash, wins, and nothing is verified. The check itself
+ * (a password hash, tens of milliseconds on a thread pool) is the caller's, outside this
+ * transaction: no connection and no address lock is held across it (third review of PR #97).
  */
 export async function verifyAfterReset(
   db: Database,
-  input: { userId: string; email: string; stillOurs: (hash: string) => Promise<boolean> },
+  input: { userId: string; email: string; passwordHash: string | null },
 ): Promise<"verified" | "changed" | "already-verified"> {
   return db.transaction(async (tx) => {
     await lockAddress(tx, input.email);
@@ -558,7 +561,7 @@ export async function verifyAfterReset(
         and(eq(schema.accounts.userId, input.userId), eq(schema.accounts.providerId, "credential")),
       )
       .limit(1);
-    if (!credential?.password || !(await input.stillOurs(credential.password))) return "changed";
+    if (!credential?.password || credential.password !== input.passwordHash) return "changed";
     await tx
       .update(schema.users)
       .set({ emailVerified: true, createdAt: new Date(), updatedAt: new Date() })

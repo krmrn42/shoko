@@ -253,7 +253,9 @@ export function createDelivery(options: DeliveryOptions) {
         if (kind.startsWith("google-identity-")) {
           logger.error("email not sent", {
             kind,
-            outage: false,
+            // The truth about the failure; what differs is that it is not counted.
+            outage: retryable(error),
+            countedTowardsOutage: false,
             declaredOutage: false,
             attempts: attempt + 1,
             ...failureFields(error),

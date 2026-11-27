@@ -24,8 +24,8 @@ import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
-import { consumeCounter, peekCounter } from "@shoko/db/counters";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { consumeCounter, peekCounter, refundCounter } from "@shoko/db/counters";
+import { and, eq, isNull } from "drizzle-orm";
 import * as z from "zod";
 import {
   alignPersonalOrganization,
@@ -171,17 +171,24 @@ export const WRONG_PASSWORDS_WINDOW_MS = 15 * 60_000;
  * - "Allow again" is the one step such a loop cannot do without, and it is no security
  *   action, so IT is bounded and refused past the bound, with a message. A removal and
  *   "Sign out everywhere else" are never refused and never counted.
- * - Independently, an address gets at most IDENTITY_NOTICES_PER_HOUR of these emails an
- *   hour. The last of them is not about one change: it says that many were made and that
- *   further ones this hour are not emailed one by one (`googleIdentityManyChangesEmail`),
- *   so a change cannot be hidden behind noise without the person having been told, in the
- *   last email they got, to look at Settings itself. The bound sits above what the limit
- *   on "Allow again" lets one account reach with a few identities, so in practice only a
- *   stream of distinct Google accounts for one address gets there.
+ * - Independently, the emails that are repeats fold (`notifyGoogleIdentity` says which are
+ *   repeats and which are always sent): at most REPEAT_NOTICES_PER_HOUR an hour per
+ *   address, the last one carrying the change that triggered it and saying what is no
+ *   longer emailed one by one this hour. A removal and the first addition of an identity
+ *   in an hour never fold, so neither can be hidden behind noise.
  * - A notice that fails to send does not count towards the email outage (email-delivery.ts).
  */
 export { ALLOW_AGAIN_PER_HOUR };
-export const IDENTITY_NOTICES_PER_HOUR = 12;
+export const REPEAT_NOTICES_PER_HOUR = 12;
+export const IDENTITY_NOTICES_CEILING = 50;
+
+/**
+ * Third review of PR #97, M1: password hashes of the sign-in-method endpoints that run at
+ * once in one process. Better Auth verifies with `node:crypto` scrypt, on libuv's thread
+ * pool (4 threads by default, shared with file and DNS work), so a burst of checks must
+ * not take all of it. Requests over this wait in memory, holding no database connection.
+ */
+export const PASSWORD_HASHES_AT_ONCE = 2;
 const HOUR_MS = 60 * 60_000;
 
 export type VerificationLink =
@@ -563,24 +570,75 @@ export function createAuth(options: CreateAuthOptions = {}) {
   // A notice about an account's Google identities, not a step of what caused it: sent
   // through the delivery that retries account emails; if it still fails, that is logged (by
   // `deliver`) and the sign-in or removal stands.
-  // At most IDENTITY_NOTICES_PER_HOUR an hour per address, the last one saying that more
-  // may follow unannounced (N1). Whatever happens here, the change it tells of stands.
-  async function notifyGoogleIdentity(kind: GoogleIdentityNotice, message: EmailMessage) {
-    const sent = await consumeCounter(db, {
-      key: `identity-notices:${message.to.toLowerCase()}`,
+  /**
+   * The emails about an account's Google identities, bounded without ever hiding what
+   * matters (N1, then L1 of the third review). Whatever happens here, the change it tells
+   * of stands.
+   *
+   * - `always`: a removal, and the first time in an hour that an identity is added. Sent
+   *   every time, naming the account; never folded, because these are the changes an
+   *   attacker would want to hide behind noise. Their number is bounded by what can be
+   *   done: removals by the identities an account has, first additions by the distinct
+   *   Google accounts Google calls authoritative for the address (in practice one or two).
+   * - the rest (allowed again, added again within the hour, moved) are repeats: at most
+   *   REPEAT_NOTICES_PER_HOUR an hour per address, the last one saying, with the change
+   *   that triggered it, that further repeats this hour are not emailed one by one.
+   * - a ceiling over both (IDENTITY_NOTICES_CEILING), far above anything a person's account
+   *   does: past it nothing is sent and an error with an alert tag is logged, because that
+   *   is an attack on the mail quota or a fault, and someone should look.
+   */
+  async function notifyGoogleIdentity(
+    kind: GoogleIdentityNotice,
+    message: EmailMessage,
+    always = false,
+  ) {
+    const address = message.to.toLowerCase();
+    const all = await consumeCounter(db, {
+      key: `identity-notices:${address}`,
       windowMs: HOUR_MS,
-      max: IDENTITY_NOTICES_PER_HOUR,
+      max: IDENTITY_NOTICES_CEILING,
     });
-    if (!sent.allowed) {
-      authLogger.warn("identity notice not sent: over the hourly bound", { kind });
+    if (!all.allowed) {
+      authLogger.error("identity notice not sent: over the hourly ceiling for one address", {
+        alert: "identity-notice-ceiling",
+        kind,
+        perHour: IDENTITY_NOTICES_CEILING,
+      });
       return;
     }
-    const last = sent.count === IDENTITY_NOTICES_PER_HOUR;
+    let last = false;
+    if (!always) {
+      const repeats = await consumeCounter(db, {
+        key: `identity-repeat-notices:${address}`,
+        windowMs: HOUR_MS,
+        max: REPEAT_NOTICES_PER_HOUR,
+      });
+      if (!repeats.allowed) {
+        authLogger.warn("identity notice not sent: a repeat over the hourly bound", { kind });
+        return;
+      }
+      last = repeats.count === REPEAT_NOTICES_PER_HOUR;
+    }
     // A failed send is logged by `deliver`: a notice only.
     await deliver(
       last ? "google-identity-many" : kind,
-      last ? googleIdentityManyChangesEmail(message.to, webUrl) : message,
+      last ? googleIdentityManyChangesEmail(message, webUrl) : message,
     ).catch(() => undefined);
+  }
+
+  /** At most this many password hashes of the endpoints below run at once in a process. */
+  const hashing = { running: 0, waiting: [] as (() => void)[] };
+  async function oneHashAtATime<T>(hash: () => Promise<T>): Promise<T> {
+    if (hashing.running >= PASSWORD_HASHES_AT_ONCE) {
+      await new Promise<void>((resolve) => hashing.waiting.push(resolve));
+    } else hashing.running++;
+    try {
+      return await hash();
+    } finally {
+      const next = hashing.waiting.shift();
+      if (next) next();
+      else hashing.running--;
+    }
   }
 
   const choosePassword = createAuthEndpoint(
@@ -656,32 +714,58 @@ export function createAuth(options: CreateAuthOptions = {}) {
     if (password === undefined) {
       return { userId: user.id, sessionId: session.id, verifiedPasswordHash: null };
     }
-    // One password of a session is checked at a time (a lock per session, held for the
-    // check): the count is read, the password checked, and only a wrong one counted. So
-    // the bound is exact however many are sent together, and copies of a CORRECT password
-    // sent together are all accepted: none takes a place another needs.
-    const guesses = {
-      key: `sign-in-method-wrong-password:${session.id}`,
-      windowMs: WRONG_PASSWORDS_WINDOW_MS,
-    };
-    const outcome = await db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${guesses.key}))`);
-      const used = await peekCounter(tx, guesses.key, guesses.windowMs);
-      if (used.count >= WRONG_PASSWORDS_PER_SESSION) return "too-many" as const;
-      const hash = await currentPasswordHash(tx, user.id);
-      if (hash && (await ctx.context.password.verify({ hash, password }))) return { hash };
-      await consumeCounter(tx, { ...guesses, max: WRONG_PASSWORDS_PER_SESSION });
-      return "wrong" as const;
-    });
-    if (outcome === "too-many") {
+    // Third review of PR #97, M1: no database connection is held while a password is
+    // hashed or while a request waits for another of its session (the version before held
+    // a transaction and a lock across both, and one session could pin the whole pool).
+    //
+    // A session has WRONG_PASSWORDS_PER_SESSION places per window. A check takes one in a
+    // single statement, hashes with nothing held, and settles in another statement: a
+    // wrong password keeps its place for the rest of the window, a right one gives it
+    // back. So places = wrong passwords + checks under way, never more than the bound:
+    // however many requests are sent together, at most that many are hashed, and at most
+    // that many wrong ones are answered per window. A request that finds every place
+    // taken is not hashed at all. If the places are taken by wrong passwords, that is the
+    // guessing bound; if some are checks still under way, it is told to press once more,
+    // which a single correct request never meets. A process that dies mid-check leaves its
+    // place taken until the window ends: the bound errs towards fewer checks, never more.
+    const window = { windowMs: WRONG_PASSWORDS_WINDOW_MS };
+    const places = { key: `sign-in-method-password:${session.id}`, ...window };
+    const wrong = { key: `sign-in-method-wrong-password:${session.id}`, ...window };
+    const place = await consumeCounter(db, { ...places, max: WRONG_PASSWORDS_PER_SESSION });
+    if (!place.allowed) {
+      const { count } = await peekCounter(db, wrong.key, wrong.windowMs);
+      if (count < WRONG_PASSWORDS_PER_SESSION) {
+        throw new APIError("TOO_MANY_REQUESTS", {
+          code: "PASSWORD_CHECK_IN_PROGRESS",
+          message: "Your password is still being checked. Press the button once more.",
+        });
+      }
       throw new APIError("TOO_MANY_REQUESTS", {
         code: "TOO_MANY_WRONG_PASSWORDS",
         message:
           "Too many wrong passwords from this browser. Sign out and sign in again, then try once more, or wait 15 minutes. If you forgot the password, use Forgot password on the sign-in page.",
       });
     }
-    if (outcome === "wrong") throw APIError.from("FORBIDDEN", BASE_ERROR_CODES.INVALID_PASSWORD);
-    const verifiedPasswordHash = outcome.hash;
+    const giveBack = () => refundCounter(db, { ...places, resetAt: place.resetAt });
+    let hash: string | null;
+    let right: boolean;
+    try {
+      hash = await currentPasswordHash(db, user.id);
+      const stored = hash;
+      right = stored
+        ? await oneHashAtATime(() => ctx.context.password.verify({ hash: stored, password }))
+        : false;
+    } catch (error) {
+      // A fault is not a wrong password.
+      await giveBack();
+      throw error;
+    }
+    if (!right || !hash) {
+      await consumeCounter(db, { ...wrong, max: Number.MAX_SAFE_INTEGER });
+      throw APIError.from("FORBIDDEN", BASE_ERROR_CODES.INVALID_PASSWORD);
+    }
+    await giveBack();
+    const verifiedPasswordHash = hash;
     return { userId: user.id, sessionId: session.id, verifiedPasswordHash };
   }
   function refuseIdentityChange(why: IdentityChangeRefusal): never {
@@ -715,6 +799,8 @@ export function createAuth(options: CreateAuthOptions = {}) {
       await notifyGoogleIdentity(
         "google-identity-removed",
         googleIdentityRemovedEmail(ctx.context.session.user.email, webUrl, change.name),
+        // A removal is always told, naming the account.
+        true,
       );
       return ctx.json({ status: true });
     },
@@ -869,11 +955,15 @@ export function createAuth(options: CreateAuthOptions = {}) {
         if (!user.emailVerified) {
           // R4: verify only if, under the address lock, the credential still holds the
           // password this reset set (a sign-up re-claiming the address in between wins).
+          // The hash is read and checked here, with no lock and no transaction held; the
+          // lock then only compares (third review of PR #97: no connection across a hash).
           const check = state?.resetPasswordCheck;
+          const stored = await currentPasswordHash(db, user.id);
+          const ours = stored && check ? await check(stored) : false;
           const outcome = await verifyAfterReset(db, {
             userId: user.id,
             email: user.email,
-            stillOurs: (hash) => (check ? check(hash) : Promise.resolve(false)),
+            passwordHash: ours ? stored : null,
           });
           if (outcome === "changed") {
             throw new APIError("CONFLICT", {
@@ -1082,9 +1172,18 @@ export function createAuth(options: CreateAuthOptions = {}) {
                 .where(eq(schema.users.id, account.userId))
                 .limit(1);
               if (owner) {
+                // The first time in an hour that THIS identity is added to the account is
+                // always told; adding it again (after a removal and "Allow again") within
+                // the hour is a repeat.
+                const first = await consumeCounter(db, {
+                  key: `identity-announced:${account.userId}:${account.accountId}`,
+                  windowMs: HOUR_MS,
+                  max: 1,
+                });
                 await notifyGoogleIdentity(
                   "google-identity-added",
                   googleIdentityAddedEmail(owner.email, webUrl, state.googleIdentity?.name),
+                  first.allowed,
                 );
               }
               return;
