@@ -13,7 +13,8 @@ Last updated {{lastUpdated}}.
 
 ## What we collect
 
-- **Account data.** Your email address, name, password hash, organization and role, and sign-in sessions. If the link that brought you to sign-up carried a short `ref` or `utm_source` tag (for example `?ref=newsletter`), we keep that tag, and nothing else about how you arrived, on your account. If your address is signed up again before it is verified, the newer sign-up's tag (or none) replaces the earlier one; after that it never changes.
+- **Account data.** Your email address, name, organization and role, and sign-in sessions, and a hash of your password if the account has one (an account made with **Continue with Google** has none unless you set one). If the link that brought you to sign-up carried a short `ref` or `utm_source` tag (for example `?ref=newsletter`), we keep that tag, and nothing else about how you arrived, on your account. If your address is signed up again before it is verified, the newer sign-up's tag (or none) replaces the earlier one; after that it never changes.
+- **Sign-in with Google.** If you choose **Continue with Google**, Shoko asks Google who you are and nothing else: your basic profile and email address, with no access to your mail, contacts, calendar or files. From Google's answer we read the identifier of the Google account, your name, your email address, the address of your profile picture, whether Google has verified the email address, and, for a Google Workspace account, its domain. We keep the identifier on your Shoko account, and a new account takes its name, email address and picture address from Google. The last two items decide whether the sign-in is accepted (see the [security page](/security)); the Workspace domain is not stored. We never see your Google password, and we store no Google access token or ID token. The identifier is deleted with your account.
 - **Source credentials.** The tokens and keys you give us to read your sources (Linear, Notion, Atlassian). They are stored encrypted and used only to sync. For GitHub we store no credential: only the id of the Shoko GitHub App installation and of each repository, the GitHub account the installation belongs to, and the GitHub login of the person who linked it.
 - **GitHub authorization.** When you add a GitHub repository, GitHub tells us, for your GitHub account, its login and id and which installations of the Shoko app and which of their repositories you can access. We keep that list for 30 minutes so you can choose a repository, then delete it within minutes; the authorization itself is revoked at once and never stored.
 - **Source content.** The text we extract from your sources, kept in the search index so your agents can search it.
@@ -29,7 +30,7 @@ No advertising, and no analytics scripts. The public pages of this site make no 
 
 ## Cookies
 
-Shoko sets two cookies, both strictly necessary and set only by its own site. When you sign in, one keeps you signed in. When you create an account, the other holds a random value for 7 days so that the verification link, opened in the same browser, can sign you in; we store only a hash of it, and delete that when the address is verified. There are no advertising or analytics cookies and so no cookie banner. Stripe may set its own cookies on its hosted payment pages.
+Signing up and signing in set three cookies, all strictly necessary and set only by Shoko's own site. When you sign in, one keeps you signed in. When you create an account with an email address and password, another holds a random value for 7 days so that the verification link, opened in the same browser, can sign you in; we store only a hash of it, and delete that when the address is verified. When you choose **Continue with Google**, a third holds a random value for the trip to Google and back; it lasts at most 5 minutes and is removed once you are signed in. There are no advertising or analytics cookies and so no cookie banner. Stripe may set its own cookies on its hosted payment pages.
 
 ## Why we use it
 
@@ -37,7 +38,7 @@ To provide the service (contract), to keep it secure and prevent abuse (legitima
 
 ## Who processes it
 
-We use the subprocessors listed on the [subprocessors page](/subprocessors) for hosting, search, embeddings, the database, email and payments. We give {{noticeDays}} days' notice before adding one.
+We use the subprocessors listed on the [subprocessors page](/subprocessors) for hosting, search, embeddings, the database, email and payments. We give {{noticeDays}} days' notice before adding one. If you sign in with Google, the sign-in happens on Google's own pages and Google tells us who you are at your request; it acts for itself there, not as our subprocessor, and we send it nothing about you.
 
 ## Where it is processed
 
