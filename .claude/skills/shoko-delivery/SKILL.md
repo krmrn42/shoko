@@ -18,10 +18,13 @@ flowchart LR
   issue --> impl[implementer: PR]
   impl --> jt[journey-tester, if UI]
   impl --> rev[reviewer, if sensitive]
-  jt --> gate[merge-gate]
+  jt --> gate[merge-gate: verdict]
   rev --> gate
-  gate -->|merged| rel[release: deploy and verify]
+  gate -->|MERGE| lead[team-lead merges: deployed automatically]
+  gate -->|owner only| own[Open for the owner]
   gate -->|failed| impl
+  lead --> rel[release: verify in production]
+  lead -.-> retro[retro]
   rel --> lib[librarian: status files]
   lib --> report[Report to owner]
 ```
@@ -30,12 +33,14 @@ flowchart LR
 
 - **Settle the journey before building.** For anything a user sees, agree the flow with the owner in a few lines or a mock first. Rework came from building the mechanism before the journey was agreed.
 - **Issue first.** Problem, scope, out of scope, acceptance criteria, owner actions. The issue, not the PR text, is what the change is judged against. Every criterion must be reachable by one PR from one agent: what depends on later work, on the kit, on `release` or on the owner is its own issue or an owner action. After a gate refusal only the owner changes criteria.
+- **Deliver as soon as it is ready.** A merge is a deploy (`shoko-deploy`): what passed the gate goes out now, so users have what we already built. Nothing waits for a batch.
 - **Small PRs against `main`.** Never base a PR on another PR, never deploy a branch: a branch deploy silently reverts whatever `main` gained since.
 - **One agent, one worktree, one scratch folder, one database.** Shared ones were overwritten.
 - **Parallel work must not share files.** Migrations, `packages/config`, `infra/` and kb status files are single-writer: sequence the agents that need them.
+- **Learn from every delivery.** The lead starts `retro` when it merges; how we work changes through its measured suggestions (`kb/retro/README.md`).
 - **Independent eyes.** The author never reviews or merges its own change. Give a reviewer the code and the goal, not your conclusion.
 - **Verify, do not assume**, including what the owner reports as finished and what an agent reports as passing. Ask for the evidence.
-- **Owner actions come last and complete.** Ask only once the code that needs them is deployed, with exact values and where to click, and batch them.
+- **Owner actions come last and complete.** Code that needs one ships switched off; ask only once it is deployed, with exact values and where to click, and batch them.
 - **Production stays inside the brief.** Name every external object an agent may create. Anything involving money, customer data or deletion is confirmed by the owner first.
 
 ## Briefing an agent

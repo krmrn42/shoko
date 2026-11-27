@@ -24,6 +24,7 @@ One home per fact; everywhere else links to it.
 | Reliability targets, weekly numbers, incidents, escaped defects | `kb/reliability.md` |
 | A cited fact about a vendor, a market or a standard | `kb/research/<topic>.md` |
 | The lead's memory between runs | `kb/lead/` |
+| What the retrospectives decided, and whether it worked | `kb/retro/` |
 | Marketing | `kb/marketing/`, `kb/launch/` |
 | Work to do | A GitHub issue (`shoko-backlog`). Never a TODO in the kb |
 | How we work, and mistakes already paid for | The skill it belongs to, not the kb |
@@ -39,7 +40,8 @@ One home per fact; everywhere else links to it.
 | `security-review.md` | The `implementer` of a fix records the finding and its proof; `librarian` records a sweep's result |
 | `unit-economics.md`, `README.md` | `librarian`; whoever adds a kb file adds its row to `README.md` |
 | `research/` | `researcher` |
-| `kb/lead/` | The lead |
+| `kb/lead/` memory | The lead |
+| `kb/retro/` memory; changes to agents, skills, `CLAUDE.md` and the manuals | `retro`; the owner merges the changes |
 | `kb/marketing/`, `kb/launch/` | `marketer` |
 
 Status files are single-writer: one PR at a time touches them, sequenced by the lead.
@@ -60,11 +62,11 @@ Status files are single-writer: one PR at a time touches them, sequenced by the 
 |---|---|
 | Every PR | The author makes the kb true for what the PR changes (`shoko-done`, item 5) |
 | After every release | Status files reconciled with what is now live; closed issues no longer described as open (search for `#<number>`) |
-| Weekly | One area audited against the code and the product, in rotation: the status files, architecture, dev-guide, infra runbooks, security residual risks, skills and agents against how work was really done |
+| Weekly | One area audited against the code and the product, in rotation: the status files, architecture, dev-guide, infra runbooks, security residual risks. (Skills and agents against how work was really done are `retro`'s, at every delivery) |
 | Monthly | Archive pass; size check; `kb/README.md` lists every file |
 
 An audit checks statements, not style: each claim is confirmed (`path:line`, command output, a record) or corrected, or marked "not verified" when it cannot be checked. What an audit cannot fix in its PR becomes an issue with the label `kb`.
 
 ## Lessons
 
-A mistake paid for once is fixed. Paid for twice, it becomes a row in "Pitfalls already paid for" in the skill it belongs to, or a gate in an agent, through a PR the owner merges. A pitfall that tooling has made impossible is deleted. Skills state goals and standards, not steps, and stay short enough to be read every time.
+A mistake paid for once is fixed. Paid for twice, it becomes a row in "Pitfalls already paid for" in the skill it belongs to, or a gate in an agent. The `retro` agent decides these changes, each with a measure, and the owner merges them (`kb/retro/README.md`). A pitfall that tooling has made impossible is deleted. Skills state goals and standards, not steps, and stay short enough to be read every time.

@@ -26,7 +26,7 @@ There is no paid monitoring and no alerting beyond Google's budget email at $5 (
 | Signal | Read with | Cadence | Becomes |
 |---|---|---|---|
 | `main` is green | `gh run list --branch main` | daily | Red: `P1`, fixed before anything else merges |
-| Production runs `main` | Latest "Verified" heading in `kb/infra.md` against `origin/main` | daily | Merged work waiting more than 2 days, or any security fix waiting: brief `release` |
+| Production runs `main` | The Deploy run of `main`'s head (`gh run list --workflow Deploy`), and its entry in `kb/infra.md` | daily | Failed, missing or unverified: `P1`, and nothing else merges (`shoko-deploy`) |
 | Core journey works | `scripts/smoke-prod.sh` with no flag (the MCP half: read tools only; its calls are metered like any agent's) | daily | Fail: `P0` |
 | Errors | `gcloud logging read 'severity>=ERROR'` over 24 h, grouped by message, counts only | daily | A new error class: `P1` if users see it, else `P2` |
 | Sync health | Worker log: failed and stuck syncs, counts only | daily | A class of failure, not one run: `P1` or `P2` |
@@ -46,14 +46,14 @@ Targets and the weekly numbers live in `kb/reliability.md`. `watch` writes the w
 
 ## Escaped defects
 
-A bug found in production, or by the owner, after its PR merged is an escaped defect. Its fix carries a regression test, and its issue answers one question: which gate should have caught it (tests, `journey-tester`, `reviewer`, `merge-gate`, `release` verification)? The answer becomes a change to that gate's skill or agent, in a `librarian` PR for the owner. One line per defect goes in `kb/reliability.md`.
+A bug found in production, or by the owner, after its PR merged is an escaped defect. Its fix carries a regression test, and its issue answers one question: which gate should have caught it (tests, `journey-tester`, `reviewer`, `merge-gate`, `release` verification)? The answer goes to `retro`, which decides the change to that gate's skill or agent. One line per defect goes in `kb/reliability.md`.
 
 ## Incident
 
 For a `P0`:
 
 1. File the issue first: what users see, since when, how it was noticed.
-2. `release` diagnoses. If a fix forward is not quick and certain, it rolls back (`kb/infra.md`, "Roll back").
+2. `release` diagnoses. If a fix forward is not quick and certain, it rolls back (`kb/infra.md`, "Roll back"), and a PR reverts the merge so `main` matches production (`shoko-deploy`, "When it fails").
 3. The fix goes through the normal flow, with its regression test; nothing skips the gate because it is urgent.
 4. Telling customers is the owner's decision; give them the facts and a draft.
 5. Afterwards, record in `kb/reliability.md`: timeline, cause, how long users were affected, which gate missed it, what changed so it cannot recur.

@@ -16,6 +16,7 @@ Shoko (stillshoko.com) gives AI agents read-only search over a team's data sourc
 | [research/](research/) | Cited research behind the decisions. |
 | [reliability.md](reliability.md) | Reliability targets, the weekly numbers, incidents and escaped defects. Weekly numbers by the `watch` agent, the rest by the `librarian`. |
 | [lead/](lead/) | The team lead's operating manual and memory: the daily run, current state, run log, and the script that starts it. |
+| [retro/](retro/) | The retrospective's manual and memory: what each one decided, the ledger of suggestions with their measures and results. |
 | [marketing/](marketing/) | The marketer agent's operating manual and memory: audience, messaging, channels, plan, weekly numbers, experiments, and what it may do without the owner. |
 
 Rules for anyone (human or agent) working here:
