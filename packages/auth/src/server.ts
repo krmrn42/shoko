@@ -357,6 +357,19 @@ export const DISABLED_PATHS = [
   "/refresh-token",
   "/account-info",
   "/list-accounts",
+  // Issue #146 (auth sweep #108, M1 path B): managing OAuth clients with a session. Whoever
+  // registered a client while signed in could re-point it with `/oauth2/update-client` after
+  // someone else allowed it, and that person's next code went to the new address. Nothing of
+  // Shoko's calls them: MCP clients register through `/oauth2/register` (with no owner, see
+  // hooks.before) or a Client ID Metadata Document, and a connection is ended by deleting
+  // its consent.
+  "/oauth2/create-client",
+  "/oauth2/update-client",
+  "/oauth2/delete-client",
+  "/oauth2/get-client",
+  "/oauth2/get-clients",
+  "/oauth2/client/rotate-secret",
+  "/oauth2/client/rotate-keys",
 ] as const;
 
 /** The token columns of an account row; Shoko never fills them (issue #62). */
@@ -1323,6 +1336,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
               ...result.headers,
             },
           });
+        }
+        // Issue #146: a registration is anonymous, whoever sends it. With a session Better
+        // Auth makes the registrant the client's owner (who may manage it) and allows the
+        // client_credentials grant. Shoko has no use for either, so the session's cookie is
+        // not passed on and the client is created exactly as one without a session.
+        if (ctx.path === "/oauth2/register") {
+          return { context: { headers: new Headers({ cookie: "" }) } };
         }
         // The organization the page showed. A connection is bound to the session's active
         // organization at the moment Allow is pressed, and that can differ from what the
