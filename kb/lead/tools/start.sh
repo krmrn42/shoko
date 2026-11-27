@@ -28,6 +28,12 @@ for tool in claude git gh; do
   command -v "$tool" >/dev/null || { echo "error: $tool not found in PATH" >&2; exit 1; }
 done
 
+# From here on, git and gh in this process, the session and every agent it runs act as the
+# lead's GitHub App only, never the owner (kb/decisions.md D27, .claude/tools/agent-github).
+# shellcheck source=../../../.claude/tools/agent-github/env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../../.claude/tools/agent-github/env.sh"
+agent_github_env lead
+
 git -C "$REPO" fetch origin --prune --quiet
 git -C "$REPO" rev-parse --verify --quiet "$BASE^{commit}" >/dev/null \
   || { echo "error: no such ref: $BASE" >&2; exit 1; }

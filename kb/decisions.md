@@ -195,6 +195,10 @@ Each entry: the decision, then why. Research is in `research/`. Dated 2026-11-21
 
 **D22. Comparison point in messaging is AWS Bedrock Knowledge Bases,** not Kendra (closed to new customers in July 2026).
 
+## Agents
+
+**D27. Each long-running agent acts on GitHub through its own GitHub App, never the owner's credentials** (decided by the owner 2026-11-27, issue #150). Two private apps owned by `krmrn42`, installed on `krmrn42/shoko` only. The team lead's app, used by the lead and every agent it runs, has Contents, Pull requests, Issues, Actions and Workflows write. The marketer's app has Contents, Pull requests and Issues write, and Actions read: it cannot dispatch `Deploy` or change CI files. Each launcher puts its session in an environment where `git` and `gh` reach github.com only with that app's 1-hour installation token, refreshed while the session runs. That environment has its own `gh` config dir, its own git config with the bot's identity, a credential helper, and SSH refused. How it works: `.claude/tools/agent-github/README.md`. Why: the marketer's first unattended run could not push, because the owner's SSH key needs a passphrase and no agent holds it under systemd (PR #137, N-21). And with the owner's credentials, every agent PR was authored by the owner and nothing separated what each agent may do. No GitHub MCP server: git push needs the credential anyway, and one path is easier to keep true. Accepted limit: the sessions still run as the owner's Unix user, so this stops accidental use of the owner's credentials, not deliberate use.
+
 ## Budget
 
 **D23. Caps: $30 to launch, $20 a month while there are no visitors.** Expected idle run rate about $17.60: turbopuffer minimum $16, domain $1.25, GCP about $0.35. A GCP budget alert is set at $5. No paid analytics, status page or monitoring.
