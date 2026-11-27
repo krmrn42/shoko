@@ -14,6 +14,9 @@ Shoko (stillshoko.com) gives AI agents read-only search over a team's data sourc
 | [launch/](launch/) | The first launch kit: where to list and what each listing needs (`listings.md`), ready-to-paste copy (`copy.md`), the first-week plan with the numbers to watch (`first-week.md`). The registry `server.json` is at the repository root. |
 | [spend.md](spend.md) | Money spent and the monthly run rate. |
 | [research/](research/) | Cited research behind the decisions. |
+| [reliability.md](reliability.md) | Reliability targets, the weekly numbers, incidents and escaped defects. Weekly numbers by the `watch` agent, the rest by the `librarian`. |
+| [lead/](lead/) | The team lead's operating manual and memory: the daily run, current state, run log, and the script that starts it. |
+| [retro/](retro/) | The retrospective's manual and memory: what each one decided, the ledger of suggestions with their measures and results. |
 | [marketing/](marketing/) | The marketer agent's operating manual and memory: audience, messaging, channels, plan, weekly numbers, experiments, and what it may do without the owner. |
 
 Rules for anyone (human or agent) working here:
@@ -22,3 +25,5 @@ Rules for anyone (human or agent) working here:
 - Status labels are ✅ Done, 🚧 In progress, ❌ Not started. Nothing is "done" while part of it is skipped.
 - Diagrams are Mermaid. Architecture diagrams use C4.
 - Never commit to `main`. Work lands as pull requests.
+- Where each kind of fact lives, who may write which file, and how the kb is kept current: the `shoko-kb` skill.
+- Work to do is a GitHub issue, never a TODO here (`shoko-backlog`).

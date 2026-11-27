@@ -48,4 +48,4 @@ Nothing calls the scheduler: for retries, scheduled syncs and recovery after a p
 
 To have a journey checked independently, give the `journey-tester` agent the branch, the journey and the expected result.
 
-Production journeys belong to the `release` agent: sync, search and MCP with the standing smoke-test account (`kb/infra.md`, "Production smoke test"); sign-up and deletion with a throwaway `delivered+<tag>@resend.dev` account, verified through its real email, deleted afterwards.
+Production journeys belong to the `release` agent (`watch` runs only the read-only MCP half of the smoke test, daily): sync, search and MCP with the standing smoke-test account (`kb/infra.md`, "Production smoke test"); sign-up and deletion with a throwaway `delivered+<tag>@resend.dev` account, verified through its real email, deleted afterwards.
