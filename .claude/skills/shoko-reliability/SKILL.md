@@ -19,14 +19,14 @@ There is no paid monitoring and no alerting beyond Google's budget email at $5 (
 | Availability | none | Smoke test, error logs, sync health |
 | Cost | "Flag anything recurring" (`CLAUDE.md`) | Spend against D23 |
 
-`watch` reads production and never changes it: logs, metrics, configuration, and the MCP half of the smoke test with the secret `smoke-test-agent-key`, no other secret. `release` is the only agent that changes production and the only one that verifies a deploy. `reviewer` attacks a local stack, never production.
+`watch` reads production and never changes it: logs, metrics, configuration, and the MCP half of the smoke test with the secret `smoke-test-agent-key`, no other secret. Production changes by a merge to `main` (`shoko-deploy`); `release` is the only agent that acts on it directly and the only one that verifies a deploy. `reviewer` attacks a local stack, never production.
 
 ## Signals
 
 | Signal | Read with | Cadence | Becomes |
 |---|---|---|---|
 | `main` is green | `gh run list --branch main` | daily | Red: `P1`, fixed before anything else merges |
-| Production runs `main` | The Deploy run of `main`'s head (`gh run list --workflow Deploy`), and its entry in `kb/infra.md` | daily | Failed, missing or unverified: `P1`, and nothing else merges (`shoko-deploy`) |
+| Production runs `main` | The Deploy run of the newest commit on `main` that ships something (`gh run list --workflow Deploy`), and its entry in `kb/infra.md` | daily | Failed, missing or unverified: `P1`, and nothing else merges (`shoko-deploy`) |
 | Core journey works | `scripts/smoke-prod.sh` with no flag (the MCP half: read tools only; its calls are metered like any agent's) | daily | Fail: `P0` |
 | Errors | `gcloud logging read 'severity>=ERROR'` over 24 h, grouped by message, counts only | daily | A new error class: `P1` if users see it, else `P2` |
 | Sync health | Worker log: failed and stuck syncs, counts only | daily | A class of failure, not one run: `P1` or `P2` |

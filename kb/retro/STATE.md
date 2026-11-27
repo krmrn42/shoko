@@ -16,10 +16,14 @@ Overall: **NOT COMPLETE.** ❌ No retrospective has run.
 
 - Nothing.
 
+## This run's pull requests
+
+- None.
+
 ## Due next
 
 - Nothing: the ledger is empty.
 
 ## Could not examine
 
-- Not applicable yet. Known limit: `tools/session-digest.sh` was tested on one transcript of another worktree on 2026-11-27, never on a lead session.
+- Not applicable yet. Known limit: `tools/session-digest.sh` was tested on one session of another worktree and one of its subagents on 2026-11-27, never on a lead session.

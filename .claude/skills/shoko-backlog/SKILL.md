@@ -69,10 +69,11 @@ Each untriaged issue ends in exactly one outcome, recorded as one comment headed
 The `marketer` cannot change the product and has no way to ask but an issue with the label `marketing`; it plans around the answer. So these never wait in the queue unanswered:
 
 - They are triaged first, in the run in which they appear.
-- Each gets an explicit answer in its `## Triage` comment, written for the marketer: **accepted** (the priority, and what happens next: in the queue behind what, or waiting on which owner decision), or **declined** (closed, with the reason and what would change the answer). "Maybe later" is a decline.
-- An accepted one is at least `P2`, and goes first among the `ready` tickets of its priority.
+- Each gets one of the triage outcomes below like any ticket, and its `## Triage` comment opens with a line the marketer can plan on: `Answer for marketing: accepted` (the priority, and what happens next: in the queue behind what, or waiting on which owner decision), `declined` (closed, with the reason and what would change the answer; a duplicate names the issue that carries it), or `question` (`needs-info`: the one thing the marketer must answer in its next run). "Maybe later" is a decline.
+- An accepted one is at least `P2` and goes first among the `ready` tickets of its priority. This is the one place where who asked counts: the marketer has no other way to get product work done.
 - One that waits on the owner goes into the same run's batched ask.
-- When it is delivered, the "live and verified" comment tells the marketer it can rely on it.
+- When it is delivered, the `## Live` comment on the closed issue tells the marketer it can rely on it; if it is reverted, the issue is reopened.
+- The marketer reads these answers at the start of each run (`kb/marketing/README.md`, step 2).
 
 The triage comment says: what was verified and how; the priority and its reason in one line; the criteria; single-writer areas touched (migration, `packages/config`, `infra/`, kb status files); what it depends on; whether a `reviewer` or a `journey-tester` will be needed.
 
@@ -88,11 +89,11 @@ Each run derives the plan again; the plan is never a stored list.
 
 1. A `P0` is open: the incident comes first.
 2. Finish before starting: an open PR that an agent can still move (findings to fix, a check or the gate to run, a `MERGE` verdict to merge, a deploy to verify) is moved before a new ticket is briefed. A PR that waits only on the owner blocks nothing; it is in the batched ask.
-3. Fill the free slots from `ready`, by priority, then what unblocks other tickets, then oldest. At most 3 implementers at once, and one per single-writer area.
+3. Fill the free slots from `ready`, by priority, then `marketing` tickets, then what unblocks other tickets, then oldest. At most 3 implementers at once, and one per single-writer area.
 4. When the top of the queue is not `ready`, making it ready (a question to the owner, a `researcher`, a split) outranks starting lower-priority work.
 5. Each week at least one `security`, `reliability` or `kb` ticket moves, so features do not starve what keeps the service trustworthy.
 6. Owner asks are batched into one list, each with the exact step and what it unblocks.
 
 Weekly hygiene, by the `triager` on the lead's brief: `in-progress` with no open PR and no running agent loses the label; `blocked` whose blocker closed becomes `ready` or is re-triaged; `needs-info` unanswered for 14 days is closed with a note; `P3` older than 90 days is judged again or closed.
 
-A ticket is closed by the PR that finishes it (`shoko-done`, item 8), and that merge is deployed (`shoko-deploy`). It is delivered when the lead's comment on it says live in which commit and verified how.
+A ticket is closed by the PR that finishes it (`shoko-done`, item 8), and that merge is deployed (`shoko-deploy`). It is delivered when the lead's `## Live` comment on it says in which commit and verified how. If the merge is reverted, the lead reopens it.

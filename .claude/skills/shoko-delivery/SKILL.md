@@ -1,6 +1,6 @@
 ---
 name: shoko-delivery
-description: How to drive a piece of Shoko work from the owner's request to production with agents: slicing, briefing, review, merge, release, and the pitfalls already paid for. Load when planning work or briefing an agent.
+description: How to drive a piece of Shoko work from the owner's request to production with agents: slicing, briefing, review, the gate, merge and deploy, and the pitfalls already paid for. Load when planning work or briefing an agent.
 ---
 
 # Delivery
@@ -24,7 +24,7 @@ flowchart LR
   gate -->|owner only| own[Open for the owner]
   gate -->|failed| impl
   lead --> rel[release: verify in production]
-  lead -.-> retro[retro]
+  rel --> retro[retro]
   rel --> lib[librarian: status files]
   lib --> report[Report to owner]
 ```
@@ -37,7 +37,7 @@ flowchart LR
 - **Small PRs against `main`.** Never base a PR on another PR, never deploy a branch: a branch deploy silently reverts whatever `main` gained since.
 - **One agent, one worktree, one scratch folder, one database.** Shared ones were overwritten.
 - **Parallel work must not share files.** Migrations, `packages/config`, `infra/` and kb status files are single-writer: sequence the agents that need them.
-- **Learn from every delivery.** The lead starts `retro` when it merges; how we work changes through its measured suggestions (`kb/retro/README.md`).
+- **Learn from every delivery.** The lead starts `retro` for each delivered ticket and each failed deploy; how we work changes through its measured suggestions (`kb/retro/README.md`).
 - **Independent eyes.** The author never reviews or merges its own change. Give a reviewer the code and the goal, not your conclusion.
 - **Verify, do not assume**, including what the owner reports as finished and what an agent reports as passing. Ask for the evidence.
 - **Owner actions come last and complete.** Code that needs one ships switched off; ask only once it is deployed, with exact values and where to click, and batch them.

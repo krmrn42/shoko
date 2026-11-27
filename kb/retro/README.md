@@ -1,6 +1,8 @@
 # Retrospective manual
 
-The `retro` agent (`.claude/agents/retro.md`) is started by the team lead each time a change is ready to be delivered to production, and has no memory except these files. Goal: every delivery teaches the team something, and every change to how we work is measured afterwards.
+The `retro` agent (`.claude/agents/retro.md`) is started by the team lead once for each ticket delivered to production, when its `## Live` comment is written, and once for each failed deploy, when production is back. It has no memory except these files.
+
+Why then and not at the merge: the deploy, the verification and the time it all took are the outcome a retrospective is about, and at the merge they do not exist yet. Merges that deliver no ticket (records, kb, memory) get no run. Goal: every delivery teaches the team something, and every change to how we work is measured afterwards.
 
 ## File map
 
@@ -9,7 +11,7 @@ The `retro` agent (`.claude/agents/retro.md`) is started by the team lead each t
 | README.md | This manual. |
 | [STATE.md](STATE.md) | Snapshot of the last run: what it looked at and up to when, what it decided, what is due next. Rewritten every run. |
 | [ledger.md](ledger.md) | Every suggestion ever made, with its measure and its result. Rows are updated, never deleted. |
-| [tools/session-digest.sh](tools/session-digest.sh) | Turns a session transcript into a short timeline. |
+| [tools/session-digest.sh](tools/session-digest.sh) | Turns a session transcript, or one subagent's, into a short timeline with totals. Changed only by `retro`, in its changes PR. |
 
 ## A run
 
@@ -24,16 +26,16 @@ flowchart TD
   g --> h[8. Report to the lead]
 ```
 
-1. Read `STATE.md` and `ledger.md`.
-2. For each ledger row whose check date has come and whose change is merged: take the measure again, write the result, decide keep, change or undo. A change the owner has not merged yet is "waiting", not measured.
-3. `tools/session-digest.sh list`, then `show <id> --since <watermark>` for each session since the last run. Read the delivery's issue and PR on GitHub. Read a subagent's full transcript only when the digest shows it went wrong.
+1. In the worktree `.claude/worktrees/retro`, on a new branch from `origin/main`. Read `STATE.md` and `ledger.md`. Check that the PRs `STATE.md` names from the last run are merged (`gh pr view`): an unmerged memory PR means this run starts from older memory, so merge its content into this run's memory PR and say so; never number a suggestion without checking the open PR's ledger too.
+2. For each ledger row: look up its change PR. Not merged yet: "waiting for the owner", not measured. Merged: write the merge date; when the check date has come, take the measure again exactly as the row says, over deliveries after the merge date, write the result, decide keep, change or undo.
+3. `tools/session-digest.sh list`, then `show <id> --since <watermark>` for each session since the last run. Read the delivery's issue and PR on GitHub. The subagent list shows each one's errors and tokens; read one with `--agent <id>` when it failed, cost far more than its peers, or was briefed twice.
 4. Write the observations.
 5. Decide the changes.
 6. Open the changes PR; file issues.
 7. Update the ledger and rewrite `STATE.md`, with the new watermark; open the memory PR.
 8. Report.
 
-The lead does not wait for a run: it is started in the background when the lead merges, and its report is read when it arrives.
+The lead does not wait for a run: it is started in the background, one run at a time, and its report is read when it arrives. A run the session ended before, or one still owed, is listed in `kb/lead/STATE.md` and started by the next lead run.
 
 ## What to look for
 
@@ -54,24 +56,26 @@ Use numbers that can be taken again from GitHub or the digest, the same way each
 
 | Measure | How it is taken |
 |---|---|
-| Lead time | From the `ready` label to the "live and verified" comment |
-| Round trips | `DO NOT MERGE` verdicts plus review rounds, per PR |
-| Owner touches | Owner messages a delivery needed after the plan was shown |
-| Cost | Output tokens of the lead and its subagents, per delivered ticket |
-| Failed deploys | Failed Deploy runs and rollbacks, per ten merges |
+| Lead time | From the `ready` label to the `## Live` comment, both from the issue's timeline (`gh api repos/{owner}/{repo}/issues/<n>/timeline`) |
+| Round trips | `DO NOT MERGE` verdicts plus review rounds, per PR, from its comments |
+| Owner touches | `OWNER` lines per lead session in the digest, after the first |
+| Cost of a ticket | Output tokens of the subagents whose description starts with `#<issue>` (the lead starts every brief's description that way), from the digest's subagent list. The lead's own tokens are per session, not per ticket: report them per session |
+| Failed deploys | Failed runs of the Deploy workflow per ten runs (`gh run list --workflow Deploy`); rollbacks from "Incidents" in `kb/reliability.md` |
 | Escaped defects | Rows added to `kb/reliability.md` |
+
+Token counts are output tokens: a measure of work done, comparable from run to run, not the bill.
 
 A measure over fewer than three deliveries is written with its count ("2 deliveries: cannot tell").
 
 ## Memory
 
-- `STATE.md`, at most 40 lines: last run's date; the watermark (session id and the timestamp read up to); the delivery it covered; what it decided; which ledger rows are due next and when; what it could not examine.
-- `ledger.md`: one row per suggestion, id `R-001` and up. Status: proposed, waiting for the owner, merged, declined, undone. Result: worked, did not, cannot tell, with the numbers and the date.
+- `STATE.md`, at most 40 lines: last run's date; the watermark (session id and the timestamp read up to); the delivery it covered; what it decided; this run's two PR numbers; which ledger rows are due next and when; what it could not examine.
+- `ledger.md`: one row per suggestion, id `R-001` and up, with the change's PR and the date it merged, the measure and exactly how it is taken (the command or the count), baseline, target, check date. Status: proposed, waiting for the owner, merged, declined, undone. Result: worked, did not, cannot tell, with the numbers and the date.
 - No secret, no personal data, no customer content, no text copied from a transcript beyond a short quote.
 
 ## Pull requests
 
-- Memory (`kb/retro/STATE.md`, `kb/retro/ledger.md` only): armed with `gh pr merge <n> --auto --merge`. Title `Retro: memory, <date>`.
+- Memory (`kb/retro/STATE.md`, `kb/retro/ledger.md` only): title `Retro: memory, <date>`. Armed with `gh pr merge <n> --auto --merge` once the lead's brief says the Deploy workflow skips merges that ship nothing (`shoko-deploy`); until then the lead merges it.
 - Changes to how we work: one PR a run, one commit a suggestion, each naming its ledger id. Title `Retro: <what changes>`. Left open for the owner. Never amend, never push to `main`.
 
 ## Status labels

@@ -1,6 +1,6 @@
 ---
 name: release
-description: Verifies each automatic deploy of main in Shoko production, records the result, rolls back when it fails, and does by hand what the Deploy workflow cannot. The only agent that changes production, secrets in Secret Manager, DNS or live vendor accounts (`watch` reads production and changes nothing). Use after every merge that ships something, for a production check a migration needs before its merge, and for production diagnosis.
+description: Verifies each automatic deploy of main in Shoko production, records the result, rolls back when it fails, and does by hand what the Deploy workflow cannot. The only agent that acts on production directly: its services, secrets in Secret Manager, DNS or live vendor accounts (`watch` reads production and changes nothing). Use after every merge that ships something, for a production check a migration needs before its merge, and for production diagnosis.
 model: opus
 ---
 

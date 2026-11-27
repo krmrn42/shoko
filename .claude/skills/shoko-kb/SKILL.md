@@ -61,7 +61,7 @@ Status files are single-writer: one PR at a time touches them, sequenced by the 
 | When | What |
 |---|---|
 | Every PR | The author makes the kb true for what the PR changes (`shoko-done`, item 5) |
-| After every release | Status files reconciled with what is now live; closed issues no longer described as open (search for `#<number>`) |
+| After every deploy's record has merged | Status files reconciled with what is now live; closed issues no longer described as open (search for `#<number>`) |
 | Weekly | One area audited against the code and the product, in rotation: the status files, architecture, dev-guide, infra runbooks, security residual risks. (Skills and agents against how work was really done are `retro`'s, at every delivery) |
 | Monthly | Archive pass; size check; `kb/README.md` lists every file |
 

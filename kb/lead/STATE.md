@@ -14,6 +14,10 @@ Overall: **NOT COMPLETE.** ❌ No daily run has happened yet.
 
 - Nothing briefed by the lead. 0 open PRs on 2026-11-27.
 
+## Ready, not merged
+
+- Nothing.
+
 ## Merged, not verified
 
 - The last deploy recorded in `kb/infra.md` is `b6ae7b2` (2026-11-27 07:11 UTC); `main` is at `f2ed675`. Not checked against production.
@@ -25,7 +29,7 @@ Overall: **NOT COMPLETE.** ❌ No daily run has happened yet.
 
 ## Waiting on owner
 
-- The Deploy workflow: the owner is fixing it (2026-11-27) and said to treat it as working. On `origin/main` it still starts only by hand (`workflow_dispatch`); `shoko-deploy` assumes it runs on every merge (#88). Check before the first merge.
+- The Deploy workflow: the owner is fixing it (2026-11-27) and said to treat it as working. On `origin/main` it still starts only by hand (`workflow_dispatch`). Check the table "What the Deploy workflow must do" in `shoko-deploy` before the first merge; until then no auto-merge is armed.
 - Merge of the PR that adds this structure (agents and skills are owner-only).
 - The priority definitions (`shoko-backlog`) and the proposed targets (`kb/reliability.md`): confirm or change.
 
@@ -43,6 +47,7 @@ Overall: **NOT COMPLETE.** ❌ No daily run has happened yet.
 | Kb audit, weekly | never | the status files (`plan.md` opens with one paragraph far over the size rule) |
 | Archive pass, monthly | never | not due before 2026-12-22 (no record is 30 days old) |
 | Backlog hygiene, weekly | never | after the first triage |
+| `retro` | never | none owed |
 
 ## Next run's first action
 

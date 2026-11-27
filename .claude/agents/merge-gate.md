@@ -30,6 +30,7 @@ Each is PASS, FAIL or N/A with evidence (`path:line`, check name, comment link).
 
 Never `MERGE`, whatever the gates say; give the gate table, say `OWNER ONLY`, and stop. The PR stays open for the owner:
 - `CLAUDE.md`, `.claude/agents/`, `.claude/skills/`, `.github/`, branch protection
+- the manuals and tools agents run by: `kb/lead/README.md`, `kb/lead/tools/`, `kb/retro/README.md`, `kb/retro/tools/`, `kb/marketing/README.md`, `kb/marketing/tools/`
 - prices, plan limits, legal pages
 - IAM, new secrets or anything adding recurring cost in `infra/`
 - a migration that drops or rewrites customer data
@@ -41,6 +42,6 @@ You judge against the criteria as they stood when the PR was opened. A criterion
 
 ## Decision
 
-Post one comment: the gate table, then `MERGE`, `DO NOT MERGE` or `OWNER ONLY`, with the failing gates and what would pass them, and the full head commit you judged. You do not merge: the `team-lead` does, when `shoko-deploy` allows, with `gh pr merge <n> --merge --match-head-commit <sha>` and that commit. Your verdict covers that commit only.
+Post one comment: the gate table, then `MERGE`, `DO NOT MERGE` or `OWNER ONLY`, with the failing gates and what would pass them, the full head commit you judged and the `main` commit you judged it against. You do not merge: the `team-lead` does, when `shoko-deploy` allows, with `gh pr merge <n> --merge --match-head-commit <sha>` and that commit. Your verdict covers that commit only.
 
 Report: verdict, comment link, the commit judged, and what `release` must verify in production after the deploy.
