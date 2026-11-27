@@ -14,6 +14,7 @@ Shoko (stillshoko.com) gives AI agents read-only search over a team's data sourc
 | [launch/](launch/) | The first launch kit: where to list and what each listing needs (`listings.md`), ready-to-paste copy (`copy.md`), the first-week plan with the numbers to watch (`first-week.md`). The registry `server.json` is at the repository root. |
 | [spend.md](spend.md) | Money spent and the monthly run rate. |
 | [research/](research/) | Cited research behind the decisions. |
+| [marketing/](marketing/) | The marketer agent's operating manual and memory: audience, messaging, channels, plan, weekly numbers, experiments, and what it may do without the owner. |
 
 Rules for anyone (human or agent) working here:
 

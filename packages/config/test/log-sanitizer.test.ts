@@ -90,10 +90,92 @@ describe("production logs (redact on)", () => {
 });
 
 describe("development logs (redact off)", () => {
-  it("keep the full error for debugging", () => {
+  it("keep the full error for debugging, except a failed query's bound parameters", () => {
     const { logger, text } = capture(false);
     logger.error("failed", { error: errors()[0] });
-    expect(text()).toContain("s3cret-param");
+    expect(text()).toContain("Failed query: insert into");
+    expect(text()).toContain("users_email_unique");
+    expect(text()).not.toContain("s3cret-param");
+  });
+});
+
+// Third review of issue #62, R1: a failed `insert into "users"` carries a name and an
+// address. Development and staging logs are logs too.
+describe("the bound parameters of a failed query, with redaction off", () => {
+  const failed = (cause?: Error) =>
+    Object.assign(
+      new Error(
+        'Failed query: insert into "users" ("id", "name", "email") values ($1, $2, $3)\nparams: u1,Race One\nSecond Line,race1@gmail.com',
+        cause ? { cause } : undefined,
+      ),
+      { name: "DrizzleQueryError", params: ["u1", "Race One", "race1@gmail.com"] },
+    );
+
+  it("never reach the log: not in the message, the stack, the cause, a string field or the line itself", () => {
+    const { logger, text } = capture(false);
+    logger.error("Failed to create user", { error: failed() });
+    logger.error("Failed to create user", {
+      error: new Error("wrapped", { cause: failed(new Error("duplicate key value")) }),
+    });
+    logger.warn(String(failed().message));
+    logger.info("note", { detail: failed().message, nested: { kept: "as it is" } });
+    for (const secret of ["Race One", "Second Line", "race1@gmail.com"]) {
+      expect(text()).not.toContain(secret);
+    }
+    // What helps debugging stays: the statement, the frames, the cause.
+    expect(text()).toContain('insert into \\"users\\"');
+    expect(text()).toContain("params: [redacted]");
+    expect(text()).toContain("duplicate key value");
+    expect(text()).toMatch(/\\n\s+at /);
+    expect(text()).toContain("as it is");
+  });
+
+  it("leave every other error as it was", () => {
+    const { logger, text } = capture(false);
+    logger.error("boom", { error: new Error("could not reach alice@corp.example") });
+    expect(text()).toContain("could not reach alice@corp.example");
+  });
+
+  // Fourth review, F6.
+  it("are stripped wherever the error sits: nested objects, arrays, and Postgres's own detail", () => {
+    const { logger, text } = capture(false);
+    const detail = "Key (email)=(race1@gmail.com) already exists.";
+    logger.error("nested", { ctx: { error: failed(), deeper: { list: [failed(), "kept text"] } } });
+    logger.error("listed", { errors: [failed(), new Error("plain")] });
+    logger.error("postgres", {
+      detail,
+      pg: { detail, more: "Failing row contains (u1, Race One, race1@gmail.com, f)." },
+      fk: 'Key (user_id)=(Race One) is not present in table "users".',
+    });
+    for (const secret of ["Race One", "Second Line", "race1@gmail.com"]) {
+      expect(text()).not.toContain(secret);
+    }
+    expect(text()).toContain("Key (email)=([redacted]) already exists.");
+    expect(text()).toContain("Failing row contains ([redacted])");
+    expect(text()).toContain("kept text");
+    expect(text()).toContain("plain");
+    // Too deep to walk is not printed raw.
+    let deep: Record<string, unknown> = { error: failed() };
+    for (let i = 0; i < 10; i++) deep = { deep };
+    logger.error("deep", deep);
+    expect(text()).not.toContain("race1@gmail.com");
+  });
+
+  it("a message that merely says 'params:' keeps the rest of its line, and other values keep their type", () => {
+    const { logger, text } = capture(false);
+    const when = new Date("2026-11-26T00:00:00.000Z");
+    logger.info("request params: page=2, size=50; next step follows", {
+      note: "params: a=1, b=2 and then more words",
+      when,
+      count: 3,
+      ok: true,
+      nothing: null,
+    });
+    const line = JSON.parse(text()) as Record<string, unknown>;
+    expect(line.message).toBe("request params: page=2, size=50; next step follows");
+    expect(line.note).toBe("params: a=1, b=2 and then more words");
+    expect(line.when).toBe(when.toISOString());
+    expect(line).toMatchObject({ count: 3, ok: true, nothing: null });
   });
 });
 

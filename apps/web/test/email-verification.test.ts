@@ -449,14 +449,12 @@ describe("sign-up does not reveal registered addresses (L3, N1)", () => {
         post("/sign-up/email", { name: "x", email, password: "another-long-password" }),
       ),
     );
-    const shape = (j: { token: unknown; user: Record<string, unknown> }) => ({
-      token: j.token,
-      keys: Object.keys(j.user).sort(),
-      emailVerified: j.user.emailVerified,
-    });
-    const shapes = await Promise.all(answers.map(async (r) => [r.status, shape(await r.json())]));
-    expect(shapes[1]).toEqual(shapes[0]);
-    expect(shapes[2]).toEqual(shapes[0]);
+    // Not only the same shape: the same bytes (issue #62, fifth review, N2). The answer
+    // says nothing about any account, so it cannot differ by the address's state.
+    const bodies = await Promise.all(answers.map(async (r) => [r.status, await r.text()]));
+    expect(bodies[0]).toEqual([200, '{"status":true}']);
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(bodies[2]).toEqual(bodies[0]);
     // F1: each sets the same sign-up cookie (name and attributes; the value is random).
     const cookies = answers.map((r) =>
       r.headers.getSetCookie().map((c) => c.replace(/=[^;]*/, "=<secret>")),

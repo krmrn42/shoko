@@ -1,17 +1,28 @@
 import { Notice, Section } from "@shoko/ui";
+import { signInMethods } from "@/lib/dashboard/account";
 import { getDashboardContext } from "@/lib/dashboard/server";
+import { googleMovedRecently } from "@shoko/auth/google";
+import { GOOGLE_MOVED_NOTICE } from "@/lib/google-sign-in";
 import { accountDeletionPlan } from "@/lib/dashboard/organization";
 import { SignOutButton } from "../../../../(auth)/sign-out/sign-out-button";
 import { InlineTextForm, TypedConfirmForm } from "../../_components/forms";
-import { changePasswordAction, deleteAccountAction, updateProfileAction } from "../actions";
-import { PasswordForm } from "../settings-forms";
+import {
+  changePasswordAction,
+  deleteAccountAction,
+  sendSetPasswordLinkAction,
+  updateProfileAction,
+} from "../actions";
+import { PasswordForm, SetPasswordForm } from "../settings-forms";
 
 export const metadata = { title: "Account" };
 
 export default async function AccountSettingsPage() {
   const ctx = await getDashboardContext("/app/settings/account");
-  const [deletion, [user]] = await Promise.all([
+  const [deletion, methods, googleMoved, [user]] = await Promise.all([
     accountDeletionPlan(ctx.db, ctx.actor.userId),
+    signInMethods(ctx.db, ctx.actor.userId),
+    // A fact the sign-in recorded for this account, not a flag in the URL.
+    googleMovedRecently(ctx.db, ctx.actor.userId),
     ctx.db.query.users.findMany({
       where: (u, { eq }) => eq(u.id, ctx.actor.userId),
       columns: { name: true, email: true },
@@ -27,6 +38,9 @@ export default async function AccountSettingsPage() {
         actions={<SignOutButton variant="secondary" size="sm" />}
       >
         <div className="max-w-xl space-y-8">
+          {googleMoved && methods.google ? (
+            <Notice title={GOOGLE_MOVED_NOTICE.title}>{GOOGLE_MOVED_NOTICE.detail}</Notice>
+          ) : null}
           <InlineTextForm
             action={updateProfileAction}
             name="name"
@@ -37,7 +51,15 @@ export default async function AccountSettingsPage() {
           <p className="text-sm">
             <span className="text-muted">Email:</span> {user?.email}
           </p>
-          <PasswordForm action={changePasswordAction} />
+          {methods.password ? (
+            <PasswordForm action={changePasswordAction} />
+          ) : (
+            <SetPasswordForm
+              action={sendSetPasswordLinkAction}
+              email={user?.email ?? ""}
+              google={methods.google}
+            />
+          )}
         </div>
       </Section>
 

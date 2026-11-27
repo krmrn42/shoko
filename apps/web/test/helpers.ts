@@ -9,7 +9,7 @@ import type { DashboardContext } from "../lib/dashboard/context";
 export const WEB = "http://web.test";
 
 /** A real Postgres, a real Better Auth, and mocked jobs (the worker is not under test). */
-export async function setupDashboardTest() {
+export async function setupDashboardTest(extraEnv: Record<string, string> = {}) {
   const t = await setupTestDatabase();
   // Better Auth seeds the MCP resource row once per instance: clear tables first.
   await t.truncateAll();
@@ -20,6 +20,7 @@ export async function setupDashboardTest() {
     WEB_PUBLIC_URL: WEB,
     MCP_PUBLIC_URL: "http://localhost:3998",
     TOKEN_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+    ...extraEnv,
   });
   // Every email Better Auth sends lands here; tests read links from it (no bypass exists).
   const outbox: EmailMessage[] = [];

@@ -1,3 +1,4 @@
+import { isAcceptableName } from "@shoko/auth/text";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { finishOrganizationDeletion, parseRoles } from "@shoko/access";
 import { isPaidRow, recordStorageSnapshot, reportFinalUsage } from "@shoko/billing";
@@ -12,6 +13,10 @@ function validateOrgName(raw: unknown): string {
   const name = String(raw ?? "").trim();
   if (!name) throw new ValidationError({ name: "Enter a name." });
   if (name.length > 60) throw new ValidationError({ name: "Use 60 characters or fewer." });
+  // The rule for every name a person sets (@shoko/auth, text.ts): no control characters,
+  // nothing that would not be stored as typed.
+  if (!isAcceptableName(name))
+    throw new ValidationError({ name: "Use letters, digits and spaces." });
   return name;
 }
 

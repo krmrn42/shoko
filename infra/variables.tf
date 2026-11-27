@@ -73,7 +73,7 @@ variable "mcp_public_url" {
 }
 
 variable "optional_secrets_ready" {
-  description = "Optional secret ids that have an enabled version and are mounted. Cloud Run fails to deploy a reference to a secret with no version."
+  description = "Optional secret ids that have an enabled version and are mounted. Cloud Run fails to deploy a reference to a secret with no version. Add google-client-id and google-client-secret together, once both have a version (issue #62)."
   type        = set(string)
   default = [
     "turbopuffer-api-key",

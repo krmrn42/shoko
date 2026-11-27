@@ -1,4 +1,4 @@
-import { redactText, sanitizeField } from "./log-sanitizer";
+import { redactText, sanitizeField, stripQueryParams } from "./log-sanitizer";
 
 /**
  * Structured JSON logs, one object per line, in the shape Cloud Logging understands
@@ -27,8 +27,39 @@ export interface LoggerOptions {
   redact?: boolean;
 }
 
-function fullError(error: Error) {
-  return { name: error.name, message: error.message, stack: error.stack };
+/**
+ * An error outside production: everything it says, except the bound parameters of a failed
+ * query (see `stripQueryParams`). The stack repeats the message, parameters and all, so it
+ * is rebuilt from the stripped message and the frames; the cause is kept the same way.
+ */
+function fullError(error: Error, depth = 0): Record<string, unknown> {
+  const message = stripQueryParams(String(error.message ?? ""));
+  const frames = (error.stack ?? "").split("\n").filter((line) => /^\s+at /.test(line));
+  const cause = (error as { cause?: unknown }).cause;
+  return {
+    name: error.name,
+    message,
+    stack: [`${error.name}: ${message}`, ...frames].join("\n"),
+    ...(cause instanceof Error && depth < 3 ? { cause: fullError(cause, depth + 1) } : {}),
+  };
+}
+
+/**
+ * A field outside production: as it is, except that errors and strings at any depth (to a
+ * bound) lose the bound parameters of a failed query and Postgres's echo of the values.
+ */
+function unredacted(value: unknown, depth = 0): unknown {
+  if (value instanceof Error) return fullError(value);
+  if (typeof value === "string") return stripQueryParams(value);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= 6) return "[nested too deep to log]";
+  if (Array.isArray(value)) return value.map((item) => unredacted(item, depth + 1));
+  // Dates, buffers and the like are logged as they always were.
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, unredacted(item, depth + 1)]),
+  );
 }
 
 export function createLogger(
@@ -45,14 +76,14 @@ export function createLogger(
       severity: severity.toUpperCase(),
       time: new Date().toISOString(),
       service,
-      message: redact ? redactText(message) : message,
+      message: redact ? redactText(message) : stripQueryParams(message),
       ...base,
       ...fields,
     };
     for (const [key, value] of Object.entries(entry)) {
       if (key === "severity" || key === "time" || key === "service" || key === "message") continue;
       if (redact) entry[key] = sanitizeField(key, value);
-      else if (value instanceof Error) entry[key] = fullError(value);
+      else entry[key] = unredacted(value);
     }
     write(JSON.stringify(entry));
   };

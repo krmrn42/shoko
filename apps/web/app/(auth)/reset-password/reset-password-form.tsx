@@ -74,7 +74,16 @@ function DisconnectEverything({ token }: { token: string }) {
  * Sets the new password with the token from the email. Better Auth checks the same policy as
  * sign-up (10 to 128 characters), spends the token, and deletes every session of the account.
  */
-export function ResetPasswordForm({ token, next = "/app" }: { token: string; next?: string }) {
+export function ResetPasswordForm({
+  token,
+  next = "/app",
+  first = false,
+}: {
+  token: string;
+  next?: string;
+  /** The account has no password yet (it signs in with Google): this sets its first one. */
+  first?: boolean;
+}) {
   const [error, setError] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -127,6 +136,24 @@ export function ResetPasswordForm({ token, next = "/app" }: { token: string; nex
     );
   }
 
+  if (outcome && first) {
+    // Nothing was compromised and nothing reset: a password was added to an account that
+    // signs in with Google. No "did someone else have access?" prompt here.
+    return (
+      <div className="space-y-5">
+        <Notice tone="success" title="Password set.">
+          <p>
+            You can now sign in with your email address and this password. You are signed out
+            everywhere, so sign in again.
+          </p>
+        </Notice>
+        <Link href="/sign-in" className={cn(buttonClass("primary"), "w-full")}>
+          Sign in
+        </Link>
+      </div>
+    );
+  }
+
   if (outcome) {
     return (
       <div className="space-y-5">
@@ -155,7 +182,7 @@ export function ResetPasswordForm({ token, next = "/app" }: { token: string; nex
     <form onSubmit={onSubmit} className="space-y-5" noValidate>
       {error ? <Notice tone="error" title={error} /> : null}
       <Field
-        label="New password"
+        label={first ? "Password" : "New password"}
         htmlFor="password"
         hint="At least 10 characters."
         error={fieldError ?? undefined}
@@ -172,7 +199,7 @@ export function ResetPasswordForm({ token, next = "/app" }: { token: string; nex
         />
       </Field>
       <Button type="submit" variant="primary" className="w-full" disabled={pending}>
-        {pending ? "Saving" : "Save password"}
+        {pending ? "Saving" : first ? "Set password" : "Save password"}
       </Button>
       <p className="text-sm text-muted">This link works for 1 hour, once.</p>
     </form>

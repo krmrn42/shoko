@@ -287,8 +287,13 @@ describe("R5: opening a link creates nothing", () => {
     });
     expect(late.status).toBe(400);
     expect(((await late.json()) as { code: string }).code).toBe("ALREADY_VERIFIED");
-    // Verification links only ever lead to the dashboard or an invitation (review 5).
-    expect(page.pathname).toBe("/app");
+    // Verification links only ever lead to the dashboard or an invitation (review 5); one
+    // that signs nobody in says so on the sign-in page, which goes on to that place.
+    expect(page.pathname).toBe("/sign-in");
+    expect(Object.fromEntries(page.searchParams)).toEqual({
+      notice: "verification_link",
+      next: "/app",
+    });
     expect(await signInStatus(owner, OWNER_PASSWORD)).toBe(200);
   });
 
