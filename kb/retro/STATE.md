@@ -1,37 +1,42 @@
 # Retro state
 
-Last run: 2026-11-27, the first. Rewrite this file every run; keep it under 40 lines.
+Last run: 2026-11-27, the second: the failed Deploy run 46029061424. Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Its changes (#151) wait for the owner. ❌ A failed-deploy retro is owed (see "Owed").
+Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Its changes (#157) and the first run's (#151) wait for the owner; the kb correction #158 is open.
 
 ## Watermark
 
-- Lead session `5d7a7958-4dff-41fe-a68e-5277c07c776b` (repository root's project dir, not the lead worktree's), read up to `2026-11-27T18:05:54`.
-- The delivery itself ran before the lead existed, in session `14f8e74a-598b-4b06-b08f-7499ac7fa124` in `~/.claude/projects/-home-data-repos-github-com-krmrn42` (read 06:30 to 12:45 with `--dir`). Later lead runs are not there.
+- Lead session `5d7a7958-4dff-41fe-a68e-5277c07c776b` (repository root's project dir), read up to `2026-11-27T18:20:28`.
+- The incident ran before the lead existed, in session `a1ca8f03-993f-4692-b824-8ce51e327f30` in `~/.claude/projects/-home-data-repos-github-com-krmrn42` (read whole, 16:28 to 17:14; `--dir`). `05002ebc` there (#102's author, 15:42 to 17:14) read for the incident only.
 
-## Last delivery covered
+## Covered: failed Deploy run 46029061424
 
-- #86, PR #94 (merge `6634044`), live at `08c2e95`, `## Live` 2026-11-27 18:04 UTC. Times: issue 07:02, PR 07:24, merge 10:34, in production about 17:10 (manual Deploy run 46036902952), verified 18:04.
-- Baselines: 5 fix commits after the first review; 6 reviews, 5 journey tests, no gate verdict; about 979k subagent output tokens with follow-up PR #100.
+- Four failed attempts, none changed a service; production stayed on `b6ae7b2`. 15:54 run 46029061424 and 16:50, 16:54 attempts 1 and 2 of 46036902952: WIF subject binding (`getAccessToken` denied). 16:56 attempt 3: #93's accessor bindings (`getIamPolicy` denied). 17:06 attempt 4 green. 75 min failure to green; 4 owner messages.
+- Corrected my first run's claim "fixed by #103": #103 needed a hand apply (16:53), and a second cause followed. `release` (#140, item 4) and `kb/infra.md` "Secrets" give the bindings as the cause of 46029061424: wrong, issue #158. `watch`'s account is right but omits attempts 1 to 3.
+- Went right: the deployer's lack of IAM rights stopped #93's versionless secrets before any service mounted them; diagnosis in 100 s from the log; live services checked after green, recorded (#107); about 29k output tokens in all.
 
 ## Decided this run, and its pull requests
 
-- R-001 (rounds), R-002 (merge command), R-003 (digest tool), all in changes PR #151 for the owner. Memory: this PR, for the lead to merge (not armed: the brief did not say the Deploy workflow skips merges that ship nothing).
+- R-004 (apply out-of-workflow infra before the merge), R-005 (count Deploy attempts): changes PR #157, for the owner. Memory: this PR.
 
 ## Due next
 
-- R-001, R-002: once #151 merges, take the merge date; measure on 2026-12-04, or after 5 ticket PRs merged after #151, whichever is later.
-- R-003: at the next run. Say whether `list` and `show` worked with no hand-made copy.
+- R-001, R-002 (#151): once #151 merges, take the merge date; measure on 2026-12-04, or after 5 ticket PRs merged after #151, whichever is later.
+- R-003 (#151): at the next run after #151 merges. Seen this run, not the measure: `main`'s tool still fails ("no such project dir"); #151's version, run from its branch, listed and digested the repo root's sessions with no hand copy, and the parent dir's with `--dir`.
+- R-004: 2026-12-18, or after 3 qualifying infra PRs merged after #157. R-005: the next run after #157 that reports failed deploys.
 
 ## Owed
 
-- A retro for the failed Deploy run 46029061424 (`f2ed675`, 2026-11-27 15:54 UTC, WIF `getAccessToken` denied, failed before services changed; fixed by #103). The lead's STATE does not list it.
+- Possibly a delivery retro for #112 (PR #142, `## Live` about 18:11): the lead decides whether research counts as a delivered ticket.
 
 ## Watched, not changed (seen once)
 
-- The owner spent 6 messages over about 10 minutes in two side sessions learning to start the lead (f6ba9162, f4abc5ba), and wrote "restore and continue" twice after an interruption (17:50). `kb/lead/tools/start.sh` passes extra args, for example `--permission-mode auto --remote-control`.
-- Merge to production took 6.5 h: there was no auto-deploy before #102, and the first manual run failed. GitHub Flow now deploys on merge.
+- The incident session's 16:30 report put "apply by hand" last and offered to do it only after the owner merged #103, re-ran and asked "So, is this fixed or not?" (16:52). R-004 removes the occasion; `team-lead.md` already says ask once with the exact step.
+- Attempt 2 started about a minute after the IAM apply and failed on propagation (about 4 min lost).
+- The Deploy workflow existed from 2026-11-22 and first ran during a delivery; `shoko-deploy` now has the lead check it before the first merge. Kept.
+- The gate's 18:18 report on #140 still gave `--merge`; the lead used `--squash` (R-002 waits on #151).
+- From the first run: the owner learning to start the lead (6 messages); 6.5 h merge to production for #94.
 
 ## Could not examine
 
-- Why #94 was merged at `ba13aba` before its last review; the orchestrator's own tokens per ticket (not split by ticket).
+- When the repository's immutable OIDC subject was switched on; who decided to merge #93 before its precondition, and why (no gate comment, no session found).
