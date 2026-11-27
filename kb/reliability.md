@@ -1,6 +1,6 @@
 # Reliability
 
-What we promise ourselves about the service, what was measured, and what went wrong. `watch` writes the weekly numbers; the `librarian` writes targets, incidents and escaped defects (`shoko-reliability`). There is no paid monitoring and no alerting beyond the billing account's budget alerts (`spend.md`, read 2026-11-27): "Shoko monthly" at $5 on this project (D23), and two over every project on the account, "$10 Monthly Budget Alert" and "GenAI" ($100, two services): these numbers come from scheduled checks, so a fault can go unseen for up to a day.
+What we promise ourselves about the service, what was measured, and what went wrong. `watch` writes the weekly numbers; the `librarian` writes targets, incidents and escaped defects (`shoko-reliability`). There is no paid monitoring and no alerting beyond Google's budget email at $5 (D23): these numbers come from scheduled checks, so a fault can go unseen for up to a day.
 
 Overall: **NOT COMPLETE.** 🚧 The first measurement was taken 2026-11-27 (Weekly numbers; cost not measured); every target below is a proposal until the owner confirms it.
 
