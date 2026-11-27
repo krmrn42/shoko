@@ -187,6 +187,14 @@ The third reviewer re-checked N1, N3, N4 and member removal; the re-check (revie
 - **N4, pool size** `min(4, CPUs − 1)`: one CPU stays for the event loop. (Third review F3: the queue is now per organization with time slices and worker-time budgets; see above.)
 - **I-4, worker ingress internal.** Google's documentation (docs.cloud.google.com/run/docs/securing/ingress, read 2026-11-22) lists Cloud Tasks and Cloud Scheduler as internal sources when they are in the same project and call the default run.app URL, which is what Terraform configures. Confirmed in production after the apply: the forced and the scheduled ticks and Cloud Tasks syncs and deletions answered 200; the internet gets 404. Kept `internal`.
 
+## Open redirect through Better Auth's redirect fields (issue #67)
+
+- **Found** 2026-11-26 by the reviewer of PR #64, on `main` at `250b8ed`. Not confirmed against production, and the fix is not checked there.
+- **What.** `GET /api/auth/verify-email` with a used token and `callbackURL=//evil.example` (or `/<TAB>/evil.example`) answered `302 Location: //evil.example`, signed in or not; LF and CR in the same place, and `//evil.example` with a token that never existed, answered 500. `GET /api/auth/reset-password/<any token>?callbackURL=//evil.example` answered 302 to `http://evil.example/?error=INVALID_TOKEN`. A link on Shoko's domain could send a visitor to any site; no account or data was exposed. L1's `safeNext` covered only the pages' `next`, and Better Auth's own check of `callbackURL` lets those forms through.
+- **Fix.** One allow-list, `sitePath` (`packages/auth/src/site-path.ts`), for every redirect target a caller supplies: the first before-hook in `packages/auth/src/server.ts` applies it to `callbackURL`, `errorCallbackURL`, `newUserCallbackURL` and `redirectTo` in the query and body of every Better Auth endpoint, and hands Better Auth the normalised path; `safeNext` is built on it. A target it refuses is answered 403 `INVALID_CALLBACK_URL` before anything is counted, created or sent; a verification link with such a target lands on `/sign-in?notice=verification_link`, which says the link did not sign anyone in.
+- **Proof.** `apps/web/test/redirect-targets.test.ts` sends the table of `packages/auth/test/hostile-redirects.ts` through every endpoint that takes one of the four fields and fails on `250b8ed`; `packages/auth/test/site-path.test.ts` tests the function alone.
+- **Not a caller's target, checked and left alone:** OAuth `redirect_uri` and `post_logout_redirect_uri` (a registered client's, Better Auth's rule; an unregistered one is answered on Shoko's own error page or with 400), the canonical-host 308 (fixed origin), the GitHub and connection steps (fixed paths), Stripe's URLs (made by the server).
+
 ## First review
 
 - **Date:** 2026-11-22
