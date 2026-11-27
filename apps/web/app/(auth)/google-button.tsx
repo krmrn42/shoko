@@ -1,10 +1,13 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { authClient } from "@shoko/auth/client";
-import { GOOGLE_ERROR_PARAMS, singleFlight } from "@/lib/google-sign-in";
-import { rememberedSignupSource } from "@/lib/signup-source";
+import { useEffect, useRef, useState } from "react";
+import { SERVER_UNREACHABLE, authClient } from "@shoko/auth/client";
+import { GOOGLE_ERROR_PARAMS, singleFlight } from "../../lib/google-sign-in";
+import { rememberedSignupSource } from "../../lib/signup-source";
 import { GoogleButtonView } from "./google-button-view";
+
+/** Said when the trip could not start and the server gave no better reason. */
+export const GOOGLE_UNREACHED = "Could not reach Google. Try again.";
 
 /**
  * "Continue with Google" on sign-in and sign-up (issue #62), shown only when the deployment
@@ -26,13 +29,25 @@ export function GoogleButton({
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const flight = useRef(singleFlight()).current;
+  const [flight] = useState(singleFlight);
+  // Which press the state belongs to: an answer to an earlier one changes nothing.
+  const attempt = useRef(0);
 
-  async function onClick() {
-    // A second activation before the button is drawn disabled sends nothing.
-    if (!flight.start()) return;
-    setPending(true);
-    setError(null);
+  // The browser can show this page again as it was left (Back from Google, from its
+  // back-forward cache): it would still say "Going to Google". Start afresh.
+  useEffect(() => {
+    function onPageShow(event: PageTransitionEvent) {
+      if (!event.persisted) return;
+      attempt.current++;
+      flight.finish();
+      setPending(false);
+    }
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, [flight]);
+
+  /** Asks the server to start the trip; the reason it did not start, or null when it did. */
+  async function start(): Promise<string | null> {
     // Back to this page as it is (its `next` and any authorization query), minus an
     // earlier attempt's error.
     const query = new URLSearchParams(window.location.search);
@@ -50,12 +65,27 @@ export function GoogleButton({
       // again and carries it through the trip to Google.
       ...((signupSource ? { signupSource } : {}) as object),
     });
-    // On success the browser is already on its way to Google.
-    if (error) {
-      flight.finish();
-      setPending(false);
-      setError(error.message ?? "Could not reach Google. Try again.");
-    }
+    if (!error) return null;
+    return error.code === SERVER_UNREACHABLE
+      ? GOOGLE_UNREACHED
+      : (error.message ?? GOOGLE_UNREACHED);
+  }
+
+  async function onClick() {
+    // A second activation before the button is drawn disabled sends nothing.
+    if (!flight.start()) return;
+    const mine = ++attempt.current;
+    setPending(true);
+    setError(null);
+    // Every way the trip can fail to start ends here with the button usable again: an error
+    // answer, a request that never arrived, or anything thrown on the way.
+    const failure = await start().catch(() => GOOGLE_UNREACHED);
+    if (mine !== attempt.current) return;
+    // Started: the browser is already on its way to Google, and the button stays as it is.
+    if (failure === null) return;
+    flight.finish();
+    setPending(false);
+    setError(failure);
   }
 
   return <GoogleButtonView pending={pending} error={error} onClick={onClick} />;

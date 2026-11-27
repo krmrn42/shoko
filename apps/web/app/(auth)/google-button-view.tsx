@@ -22,7 +22,10 @@ export function GoogleButtonView({
       {error ? <Notice tone="error" title={error} /> : null}
       <div className="relative flex justify-center">
         <GoogleSignInButton fill onClick={onClick} disabled={pending} aria-busy={pending} />
-        <p role="status" className="absolute inset-x-0 top-full text-center text-xs text-muted">
+        <p
+          role="status"
+          className="absolute inset-x-0 top-full mt-px text-center text-xs leading-4 text-muted"
+        >
           {pending ? "Going to Google" : null}
         </p>
       </div>
