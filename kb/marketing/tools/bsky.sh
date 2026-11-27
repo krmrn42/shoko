@@ -2,6 +2,8 @@
 # Bluesky tool for the Shoko Bot account.
 # Usage:
 #   bsky.sh whoami [--dry-run]
+#   bsky.sh profile <bio-file> [--display-name "<name>"] [--bot-label] --validated [--dry-run]
+#                                                          read-modify-write of the profile (swapRecord); bio 256 graphemes
 #   bsky.sh post <file> --validated [--dry-run]            text post, link facets, 300-grapheme limit
 #   bsky.sh reply <at-uri-or-bsky.app-url> <file> --validated [--dry-run]
 # --validated = you confirm post-validator returned PASS for this exact text (see README).
@@ -76,6 +78,25 @@ check_text() {
   info "text ok: $g graphemes"
 }
 
+whoami_json() { # needs login first
+  local prof rec
+  prof="$(auth_get "app.bsky.actor.getProfile?actor=$DID")"
+  rec="$(auth_get "com.atproto.repo.getRecord?repo=$DID&collection=app.bsky.actor.profile&rkey=self" 2>/dev/null || echo '{}')"
+  jq -n --argjson p "$prof" --argjson r "$rec" '
+    { handle:$p.handle, did:$p.did, displayName:($p.displayName // null), description:($p.description // null),
+      hasAvatar:($p.avatar != null), labels:($p.labels // []),
+      selfLabels:([$r.value.labels.values[]?.val]), hasBotSelfLabel:(([$r.value.labels.values[]?.val]|index("bot")) != null),
+      followers:$p.followersCount, posts:$p.postsCount }'
+}
+
+# Profile text limits (app.bsky.actor.profile lexicon): LABEL TEXT MAX_GRAPHEMES MAX_BYTES
+check_profile_text() {
+  local g b; g="$(count_graphemes "$2")"; b="$(printf '%s' "$2" | wc -c)"
+  [ "$g" -le "$3" ] || die "$1 is $g graphemes; limit is $3"
+  [ "$b" -le "$4" ] || die "$1 is $b bytes; limit is $4"
+  info "$1 ok: $g graphemes, $b bytes"
+}
+
 create_record() { # RECORD_JSON
   mk_tmp
   jq -nc --arg repo "$DID" --argjson rec "$1" '{repo:$repo,collection:"app.bsky.feed.post",record:$rec}' > "$TMP/post.json"
@@ -104,14 +125,62 @@ case "$mode" in
       echo "would: GET  .../app.bsky.actor.getProfile?actor=<did>  and  com.atproto.repo.getRecord app.bsky.actor.profile/self"
       exit 0
     fi
+    login; whoami_json
+    ;;
+  profile)
+    file="${args[1]:-}"; PUSAGE="usage: bsky.sh profile <bio-file> [--display-name \"<name>\"] [--bot-label] --validated [--dry-run]"
+    [ -n "$file" ] || die "$PUSAGE"
+    dname=""; have_dname=0; botlabel=0; i=2
+    while [ "$i" -lt "${#args[@]}" ]; do
+      case "${args[$i]}" in
+        --bot-label) botlabel=1 ;;
+        --display-name) i=$((i+1)); [ "$i" -lt "${#args[@]}" ] || die "--display-name needs a value"
+                        dname="${args[$i]}"; have_dname=1 ;;
+        *) die "unknown argument: ${args[$i]}. $PUSAGE" ;;
+      esac
+      i=$((i+1))
+    done
+    bio="$(read_text "$file")"; check_profile_text bio "$bio" 256 2560
+    if [ "$have_dname" = 1 ]; then
+      [ -n "$dname" ] || die "--display-name is empty"
+      check_profile_text "display name" "$dname" 64 640
+    fi
+    if [ "$DRY" = 1 ]; then
+      echo "would: createSession, getRecord app.bsky.actor.profile/self, then putRecord with swapRecord=<cid from getRecord>, changing only:"
+      echo "description ($(count_graphemes "$bio") graphemes, $(printf '%s' "$bio" | wc -c) bytes):"
+      printf '%s\n' "$bio"
+      if [ "$have_dname" = 1 ]; then echo "displayName: $dname"; else echo "displayName: (unchanged)"; fi
+      if [ "$botlabel" = 1 ]; then echo "labels: add self-label \"bot\" (existing self-labels kept, no duplicates)"; else echo "labels: (unchanged)"; fi
+      echo "every other field (avatar, banner, createdAt, pinnedPost, unknown fields) is kept as returned by getRecord"
+      exit 0
+    fi
+    [ "$VALIDATED" = 1 ] || die "refusing: pass --validated to confirm post-validator returned PASS for this profile text"
     login
-    prof="$(auth_get "app.bsky.actor.getProfile?actor=$DID")"
-    rec="$(auth_get "com.atproto.repo.getRecord?repo=$DID&collection=app.bsky.actor.profile&rkey=self" 2>/dev/null || echo '{}')"
-    jq -n --argjson p "$prof" --argjson r "$rec" '
-      { handle:$p.handle, did:$p.did, displayName:($p.displayName // null), description:($p.description // null),
-        hasAvatar:($p.avatar != null), labels:($p.labels // []),
-        selfLabels:([$r.value.labels.values[]?.val]), hasBotSelfLabel:(([$r.value.labels.values[]?.val]|index("bot")) != null),
-        followers:$p.followersCount, posts:$p.postsCount }'
+    cur="$(auth_get "com.atproto.repo.getRecord?repo=$DID&collection=app.bsky.actor.profile&rkey=self")" \
+      || die "could not read the current profile record; refusing to write (a write without it could drop the avatar)"
+    cid="$(jq -r '.cid // empty' <<<"$cur")"
+    [ -n "$cid" ] || die "getRecord returned no cid; refusing to write"
+    jq -e '(.value|type) == "object"' <<<"$cur" >/dev/null || die "getRecord returned no record value; refusing to create a profile without the avatar"
+    new="$(jq -c --arg d "$bio" --argjson hn "$have_dname" --arg n "$dname" --argjson bl "$botlabel" '
+      .value
+      | .description = $d
+      | (if $hn == 1 then .displayName = $n else . end)
+      | (if $bl == 1 then
+           .labels = ((.labels // {}) + { "$type":"com.atproto.label.defs#selfLabels",
+                       values: ((.labels.values // []) | if any(.[]; .val == "bot") then . else . + [{val:"bot"}] end) })
+         else . end)' <<<"$cur")"
+    # Safety: the avatar and every other untouched field must survive unchanged.
+    jq -e --argjson new "$new" '.value as $old
+      | ($old | del(.description, .displayName, .labels)) == ($new | del(.description, .displayName, .labels))
+        and ($old.avatar == $new.avatar)' <<<"$cur" >/dev/null || die "internal check failed: untouched fields differ; refusing to write"
+    mk_tmp
+    jq -nc --arg repo "$DID" --arg cid "$cid" --argjson rec "$new" \
+      '{repo:$repo,collection:"app.bsky.actor.profile",rkey:"self",record:$rec,swapRecord:$cid}' > "$TMP/profile.json"
+    http POST "$PDS/xrpc/com.atproto.repo.putRecord" --header "Authorization: Bearer $TOKEN" \
+         --header "Content-Type: application/json" --body-file "$TMP/profile.json" >/dev/null \
+      || die "putRecord failed (a 'swap' error means the profile changed meanwhile: re-run)"
+    info "profile written; current state:"
+    whoami_json
     ;;
   post)
     file="${args[1]:-}"; [ -n "$file" ] || die "usage: bsky.sh post <file> --validated [--dry-run]"
@@ -138,5 +207,5 @@ case "$mode" in
     [ "$VALIDATED" = 1 ] || die "refusing: pass --validated to confirm post-validator returned PASS for this text"
     login; create_record "$(record_json "$text" "$reply")"
     ;;
-  *) die "usage: bsky.sh {whoami | post <file> | reply <uri> <file>} [--validated] [--dry-run]" ;;
+  *) die "usage: bsky.sh {whoami | profile <bio-file> | post <file> | reply <uri> <file>} [--validated] [--dry-run]" ;;
 esac
