@@ -34,6 +34,10 @@ const REACHABLE = [
   "POST /reset-password",
   "POST /change-password", // asks for the current password
   "POST /verify-password",
+  // Issue #87: a Google identity of the account, removed or allowed again. Both ask for the
+  // password or a fresh Google sign-in; a session alone gets 403 (google-identities.test.ts).
+  "POST /sign-in-methods/remove-google",
+  "POST /sign-in-methods/allow-google",
   // The account itself. change-email and delete-user are off in Better Auth unless
   // configured, and Shoko configures neither (asserted below).
   "POST /update-user",

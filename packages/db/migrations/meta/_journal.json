@@ -134,6 +134,13 @@
       "when": 1795728286578,
       "tag": "0018_accounts_provider_account_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1795763376064,
+      "tag": "0019_google_identities",
+      "breakpoints": true
     }
   ]
 }

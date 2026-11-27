@@ -84,7 +84,8 @@ export type EmailKind =
   | "verification"
   | "existing-account"
   | "password-reset"
-  | "google-identity-replaced"
+  | "google-identity-added"
+  | "google-identity-removed"
   | "google-identity-moved";
 
 /**
@@ -138,6 +139,10 @@ interface RequestState {
   addressHoldLost?: boolean;
   /** This Google sign-in moved its identity from another account (google.ts, rule 5). */
   googleMoved?: boolean;
+  /** The Google identity of this callback, as its ID token gave it (google.ts). */
+  googleIdentity?: { googleAccountId: string; name: string };
+  /** The gate admitted this identity to be linked to an existing account (google.ts). */
+  googleLinking?: boolean;
   /** The address this Google callback holds while it creates or links (google.ts, rule 6). */
   addressInFlight?: { key: string; windowMs: number; resetAt: Date };
   /** For a reset: whether a password hash is the one this reset sets (R4). */

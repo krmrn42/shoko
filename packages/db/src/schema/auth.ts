@@ -52,6 +52,12 @@ export const sessions = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     activeOrganizationId: text("active_organization_id"),
+    /**
+     * The `accounts.id` of the Google identity whose sign-in started this session (issue
+     * #87); null for a session started any other way. Settings marks that identity, and a
+     * session a few minutes old proves that identity for removing another one.
+     */
+    googleAccountId: text("google_account_id"),
   },
   (table) => [index("sessions_userId_idx").on(table.userId)],
 );

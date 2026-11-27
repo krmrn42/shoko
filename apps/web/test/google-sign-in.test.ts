@@ -400,9 +400,12 @@ describe("an existing email-and-password account with the same address", () => {
     expect((await usersWith(existing.email))[0]!.name).toBe("Linus");
     await expect(h.signIn(existing.email)).resolves.toContain("session_token");
     expect(await signInMethods(h.db, existing.userId)).toEqual({ password: true, google: true });
+    // The address is told that its account has a new way in (issue #87).
     expect(
-      h.outbox.filter((m) => m.to === existing.email && !m.text.includes("/verify-email")),
-    ).toEqual([]);
+      h.outbox
+        .filter((m) => m.to === existing.email && !m.text.includes("/verify-email"))
+        .map((m) => m.subject),
+    ).toEqual(["A Google account was added to your Shoko account"]);
   });
 
   it("matches the address whatever its case at Google", async () => {
@@ -2180,117 +2183,11 @@ describe("with Better Auth's origin check on", () => {
   });
 });
 
-// Second review, N3: one Google identity per account, tied to the account's address.
+// Second review, N3, as issue #87 changed it: a Google identity is tied to the address it
+// holds now; an account can have several (google-identities.test.ts has those).
 describe("the Google identity of an account", () => {
   const subOf = async (userId: string) =>
     (await accountsOf(userId)).filter((a) => a.providerId === "google").map((a) => a.accountId);
-
-  it("is replaced by a different Google account that holds the same address: one identity, other sessions end, the address is told", async () => {
-    const existing = await h.signUp("Moved");
-    const old = workspace("Moved", existing.email, { sub: "google-sub-old" });
-    const laptop = new Browser();
-    await laptop.google({ account: old });
-    const password = new Browser();
-    await password.send("/api/auth/sign-in/email", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: existing.email, password: "a-long-test-password" }),
-    });
-    expect(await subOf(existing.userId)).toEqual(["google-sub-old"]);
-    expect(await laptop.session()).not.toBeNull();
-    expect(await password.session()).not.toBeNull();
-    // The earlier holder had asked for a reset link, and the account has an API key.
-    await new Browser().send("/api/auth/request-password-reset", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: existing.email }),
-    });
-    const earlierReset = new URL(h.linkFor(existing.email, "/reset-password")).searchParams.get(
-      "token",
-    );
-    const fx = fixtures(h.db);
-    const agent = await fx.agent(existing.organizationId);
-    const [apiKey] = await h.db
-      .insert(schema.agentApiKeys)
-      .values({
-        organizationId: existing.organizationId,
-        agentIdentityId: agent.id,
-        keyHash: randomBytes(16).toString("hex"),
-        start: "shk_test",
-        last4: "0000",
-        name: "kept",
-        createdByUserId: existing.userId,
-      })
-      .returning();
-    h.outbox.length = 0;
-    const before = await everything();
-
-    const now = workspace("Moved", existing.email, { sub: "google-sub-new" });
-    const browser = new Browser();
-    expect((await browser.google({ account: now })).pathname).toBe("/app");
-    expect((await browser.session())!.user.id).toBe(existing.userId);
-    // One identity, the new one. What the earlier holder could sign in with is gone (third
-    // review, R2): the password, and the reset link they had asked for.
-    expect(await subOf(existing.userId)).toEqual(["google-sub-new"]);
-    expect((await accountsOf(existing.userId)).map((a) => a.providerId)).toEqual(["google"]);
-    expect(await usersWith(existing.email)).toHaveLength(1);
-    expect({ ...(await everything()), sessions: 0 }).toEqual({
-      ...before,
-      accounts: before.accounts - 1,
-      sessions: 0,
-    });
-    await expect(h.signIn(existing.email)).rejects.toThrow(/401/);
-    const stale = await new Browser().send("/api/auth/reset-password", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: earlierReset, newPassword: "the-earlier-holders-new-pw" }),
-    });
-    expect(stale.status).toBe(400);
-    await expect(h.signIn(existing.email, "the-earlier-holders-new-pw")).rejects.toThrow(/401/);
-    // API keys and connected applications are not revoked (the owner's decision to change).
-    expect(
-      (
-        await h.db.select().from(schema.agentApiKeys).where(eq(schema.agentApiKeys.id, apiKey!.id))
-      )[0]!.revokedAt,
-    ).toBeNull();
-    // Every session from before is gone; the new one is the only one.
-    expect(await laptop.session()).toBeNull();
-    expect(await password.session()).toBeNull();
-    expect(
-      Number(
-        (
-          await h.db.execute(
-            sql`select count(*)::int as n from sessions where user_id = ${existing.userId}`,
-          )
-        ).rows[0]!.n,
-      ),
-    ).toBe(1);
-    // The address is told, once, and truthfully: what changed, what did not and where to
-    // look at it (pages that exist), and an address to write to.
-    const notices = h.outbox.filter((m) => m.to === existing.email);
-    expect(notices.map((m) => m.subject)).toEqual([
-      "A different Google account now signs in to your Shoko account",
-    ]);
-    const told = notices[0]!.text;
-    expect(told).toMatch(/Every other browser was signed out/);
-    expect(told).toMatch(
-      /password, if it had one, was removed, and password links sent earlier no longer work/,
-    );
-    expect(told).toMatch(/API keys and connected AI clients that were set up earlier still work/);
-    expect(told).toContain(`${WEB}/app/agents`);
-    expect(told).toContain(`${WEB}/app/connect`);
-    expect(told).toContain("support@stillshoko.com");
-    expect(told).not.toMatch(/nothing to do|reply to this email|google-sub/i);
-    // The new holder can set a password by emailed link, and returns without another notice.
-    h.outbox.length = 0;
-    const me = { ...existing, headers: browser.headers };
-    await sendSetPasswordLink(h.ctxFor(me));
-    expect(h.outbox.map((m) => m.subject)).toEqual(["Set a password for your Shoko account"]);
-    h.outbox.length = 0;
-    await new Browser().google({ account: now });
-    expect(h.outbox).toEqual([]);
-    expect(await subOf(existing.userId)).toEqual(["google-sub-new"]);
-  });
 
   it("a returning Google account whose address is no longer the Shoko account's is refused, and opens nothing else", async () => {
     const existing = await h.signUp("Renamed");
@@ -2338,29 +2235,29 @@ describe("the Google identity of an account", () => {
     expect(session!.user.id).toBe(current.userId);
     expect(session!.session.activeOrganizationId).toBe(current.organizationId);
     expect(await subOf(current.userId)).toEqual([sub]);
-    // The old account: no Google identity any more (only the mark that one left),
-    // everything else as it was.
+    // The old account: no Google identity any more, and no mark of one; everything else
+    // as it was.
     expect(await subOf(old.userId)).toEqual([]);
-    expect((await accountsOf(old.userId)).map((a) => a.providerId).sort()).toEqual([
-      "credential",
-      "google-moved",
-    ]);
+    expect((await accountsOf(old.userId)).map((a) => a.providerId)).toEqual(["credential"]);
     await expect(h.signIn(old.email)).resolves.toContain("session_token");
     await expect(h.signIn(current.email)).resolves.toContain("session_token");
-    expect({ ...(await everything()), sessions: 0 }).toEqual({
-      ...before,
-      accounts: before.accounts + 1,
-      sessions: 0,
-    });
-    // Nothing was replaced on the new account (it had no Google identity). The old
-    // address is told what happened and how to get in (F4); nobody else is written to.
-    expect(h.outbox.map((m) => [m.to, m.subject])).toEqual([
-      [old.email, "Continue with Google no longer opens your Shoko account for this address"],
-    ]);
-    expect(h.outbox[0]!.text).toContain(`${WEB}/forgot-password`);
-    expect(h.outbox[0]!.text).toContain("support@stillshoko.com");
-    expect(h.outbox[0]!.text).not.toContain(current.email);
-    expect(GOOGLE_MOVED_NOTICE.detail).toMatch(/no longer opens with Google.*Forgot password/);
+    // The link moved from one account to the other: as many account rows as before.
+    expect({ ...(await everything()), sessions: 0 }).toEqual({ ...before, sessions: 0 });
+    // The old address is told what happened and how to get in (F4); the new one that it
+    // has a new way in (issue #87); nobody else is written to.
+    expect(h.outbox.map((m) => [m.to, m.subject]).sort()).toEqual(
+      [
+        [old.email, "Continue with Google no longer opens your Shoko account for this address"],
+        [current.email, "A Google account was added to your Shoko account"],
+      ].sort(),
+    );
+    const moved = h.outbox.find((m) => m.to === old.email)!;
+    expect(moved.text).toContain(`${WEB}/forgot-password`);
+    expect(moved.text).toContain("support@stillshoko.com");
+    expect(moved.text).not.toContain(current.email);
+    expect(GOOGLE_MOVED_NOTICE.detail).toMatch(
+      /no longer opens with this Google account.*Forgot password/,
+    );
     // It keeps opening the new account, and never the old one.
     const again = new Browser();
     await again.google({ account: workspace("Mover", current.email, { sub }) });
@@ -2372,7 +2269,7 @@ describe("the Google identity of an account", () => {
     expect(await subOf(current.userId)).toEqual([]);
   });
 
-  it("whose new address has an account with another Google identity replaces that one, with the notice", async () => {
+  it("whose new address has an account with another Google identity is linked next to that one, and both addresses are told", async () => {
     const first = await h.signUp("Keeper");
     const second = await h.signUp("Target");
     await new Browser().google({
@@ -2386,7 +2283,8 @@ describe("the Google identity of an account", () => {
     await browser.google({ account: workspace("Keeper", second.email, { sub: "sub-keeper" }) });
     expect((await browser.session())!.user.id).toBe(second.userId);
     expect(await subOf(first.userId)).toEqual([]);
-    expect(await subOf(second.userId)).toEqual(["sub-keeper"]);
+    expect((await subOf(second.userId)).sort()).toEqual(["sub-keeper", "sub-target"]);
+    await expect(h.signIn(second.email)).resolves.toContain("session_token");
     expect(h.outbox.map((m) => m.to).sort()).toEqual([first.email, second.email].sort());
   });
 
@@ -2418,14 +2316,14 @@ describe("the Google identity of an account", () => {
     expect((await usersWith(pending))[0]!.emailVerified).toBe(false);
   });
 
-  // Fourth review, F2: the account a Google identity moved away from.
-  it("left by its Google identity: the next holder of its address replaces what the earlier one could sign in with; the same identity coming back does not", async () => {
+  // Fourth review, F2, as issue #87 changed it: the account a Google identity moved away
+  // from keeps no mark, and whoever proves its address next is linked, replacing nothing.
+  it("left by its Google identity: the next holder of its address is linked like any other, and nothing the earlier one had is taken away", async () => {
     const old = await h.signUp("Vacated");
     const sub = `google-sub-${randomBytes(4).toString("hex")}`;
     await new Browser().google({ account: workspace("Earlier", old.email, { sub }) });
     const elsewhere = await h.signUp("Elsewhere");
     await new Browser().google({ account: workspace("Earlier", elsewhere.email, { sub }) });
-    // The earlier holder still has a session and the password on the old account.
     const earlier = new Browser();
     await earlier.send("/api/auth/sign-in/email", {
       method: "POST",
@@ -2433,34 +2331,25 @@ describe("the Google identity of an account", () => {
       body: JSON.stringify({ email: old.email, password: "a-long-test-password" }),
     });
     expect(await earlier.session()).not.toBeNull();
+    expect((await accountsOf(old.userId)).map((a) => a.providerId)).toEqual(["credential"]);
     h.outbox.length = 0;
 
-    // The identity that left comes back to its old address first: no replacement.
-    const back = new Browser();
-    await back.google({ account: workspace("Earlier", old.email, { sub }) });
-    expect((await back.session())!.user.id).toBe(old.userId);
-    await expect(h.signIn(old.email)).resolves.toContain("session_token");
-    expect(await earlier.session()).not.toBeNull();
-    expect(h.outbox.filter((m) => m.subject.startsWith("A different Google account"))).toEqual([]);
-    // ...and leaves again.
-    await new Browser().google({ account: workspace("Earlier", elsewhere.email, { sub }) });
-    h.outbox.length = 0;
-
-    // Now someone else's Google account holds the old address.
     const holder = new Browser();
     const landed = await holder.google({
       account: workspace("New Holder", old.email, { sub: `${sub}-other` }),
     });
     expect(landed.pathname).toBe("/app");
     expect((await holder.session())!.user.id).toBe(old.userId);
-    expect((await accountsOf(old.userId)).map((a) => [a.providerId, a.accountId])).toEqual([
-      ["google", `${sub}-other`],
-    ]);
-    await expect(h.signIn(old.email)).rejects.toThrow(/401/);
-    expect(await earlier.session()).toBeNull();
-    expect(await back.session()).toBeNull();
+    expect((await accountsOf(old.userId)).map((a) => [a.providerId, a.accountId]).sort()).toEqual(
+      [
+        ["credential", old.userId],
+        ["google", `${sub}-other`],
+      ].sort(),
+    );
+    await expect(h.signIn(old.email)).resolves.toContain("session_token");
+    expect(await earlier.session()).not.toBeNull();
     expect(h.outbox.map((m) => [m.to, m.subject])).toEqual([
-      [old.email, "A different Google account now signs in to your Shoko account"],
+      [old.email, "A Google account was added to your Shoko account"],
     ]);
   });
 
@@ -2523,6 +2412,12 @@ describe("the Google identity of an account", () => {
     expect(isTransactionConflict(new Error("plain"))).toBe(false);
     expect(isTransactionConflict(undefined)).toBe(false);
 
+    // An identity linked to one account, arriving with the address of another: settling
+    // where it belongs is the one step here that opens a transaction.
+    const elsewhere = await h.signUp("ConflictedFrom");
+    await new Browser().google({
+      account: workspace("Conflicted", elsewhere.email, { sub: "sub-conflict" }),
+    });
     const existing = await h.signUp("Conflicted");
     const profile = {
       sub: "sub-conflict",
@@ -2553,6 +2448,7 @@ describe("the Google identity of an account", () => {
       claimForGoogle({ db: failing(new Error("disk full")), logger }, profile),
     ).rejects.toThrow("disk full");
     expect(await subOf(existing.userId)).toEqual([]);
+    expect(await subOf(elsewhere.userId)).toEqual(["sub-conflict"]);
   });
 
   // Fifth review, N1: through the callback, with the conflict injected into the settling
@@ -2614,63 +2510,6 @@ describe("the Google identity of an account", () => {
     };
 
     it.each(errors)(
-      "%s when a new holder arrives at an account its Google identity left: nothing is linked, the earlier holder's password and session stay until the retry",
-      async (_what, make) => {
-        const old = await h.signUp("ConflictVacated");
-        const sub = `conflict-${randomBytes(4).toString("hex")}`;
-        await new Browser().google({ account: workspace("Earlier", old.email, { sub }) });
-        const elsewhere = await h.signUp("ConflictElsewhere");
-        await new Browser().google({ account: workspace("Earlier", elsewhere.email, { sub }) });
-        const earlier = new Browser();
-        await earlier.send("/api/auth/sign-in/email", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: old.email, password: "a-long-test-password" }),
-        });
-        h.outbox.length = 0;
-        lines.length = 0;
-        const before = await accountsOf(old.userId);
-        const holder = Object.assign(new Browser(), { auth });
-        const account = workspace("New Holder", old.email, { sub: `${sub}-new` });
-        await refusedCleanly(await during(holder, account, make()), holder);
-        // Nothing changed: no link, the mark still there, nobody told.
-        expect(await accountsOf(old.userId)).toEqual(before);
-        expect(await subOf(old.userId)).toEqual([]);
-        expect(await earlier.session()).not.toBeNull();
-        expect(h.outbox).toEqual([]);
-        // Pressing once more does the whole replacement.
-        expect((await holder.google({ account })).pathname).toBe("/app");
-        expect((await accountsOf(old.userId)).map((a) => a.providerId)).toEqual(["google"]);
-        await expect(h.signIn(old.email)).rejects.toThrow(/401/);
-        expect(await earlier.session()).toBeNull();
-        expect(h.outbox.map((m) => m.subject)).toEqual([
-          "A different Google account now signs in to your Shoko account",
-        ]);
-      },
-    );
-
-    it.each(errors)(
-      "%s when a different Google account arrives at an account that has one: the linked one stays",
-      async (_what, make) => {
-        const existing = await h.signUp("ConflictLinked");
-        await new Browser().google({
-          account: workspace("First", existing.email, { sub: "conflict-first" + _what }),
-        });
-        lines.length = 0;
-        h.outbox.length = 0;
-        const before = await accountsOf(existing.userId);
-        const browser = Object.assign(new Browser(), { auth });
-        const account = workspace("Second", existing.email, { sub: "conflict-second" + _what });
-        await refusedCleanly(await during(browser, account, make()), browser);
-        expect(await accountsOf(existing.userId)).toEqual(before);
-        await expect(h.signIn(existing.email)).resolves.toContain("session_token");
-        expect(h.outbox).toEqual([]);
-        expect((await browser.google({ account })).pathname).toBe("/app");
-        expect(await subOf(existing.userId)).toEqual(["conflict-second" + _what]);
-      },
-    );
-
-    it.each(errors)(
       "%s when an identity whose address changed arrives at the account of its new address: it stays where it was, with the right message",
       async (_what, make) => {
         const old = await h.signUp("ConflictOld");
@@ -2715,13 +2554,14 @@ describe("the Google identity of an account", () => {
     );
 
     it("any other failure is a failure, not a retry", async () => {
-      const existing = await h.signUp("ConflictOther");
+      const elsewhere = await h.signUp("ConflictOtherFrom");
       await new Browser().google({
-        account: workspace("First", existing.email, { sub: "conflict-other-1" }),
+        account: workspace("Mover", elsewhere.email, { sub: "conflict-other-1" }),
       });
+      const existing = await h.signUp("ConflictOther");
       const browser = Object.assign(new Browser(), { auth });
       const back = google.choose(await browser.start(), {
-        account: workspace("Second", existing.email, { sub: "conflict-other-2" }),
+        account: workspace("Mover", existing.email, { sub: "conflict-other-1" }),
       });
       Object.assign(conflict, { on: true, error: new Error("disk full") });
       try {
@@ -2731,42 +2571,9 @@ describe("the Google identity of an account", () => {
         conflict.on = false;
       }
       expect(await browser.session()).toBeNull();
-      expect(await subOf(existing.userId)).toEqual(["conflict-other-1"]);
+      expect(await subOf(existing.userId)).toEqual([]);
+      expect(await subOf(elsewhere.userId)).toEqual(["conflict-other-1"]);
     });
-  });
-
-  it("a failed notice does not stop the sign-in, and the database allows one Google identity per account", async () => {
-    const existing = await h.signUp("Quiet");
-    const lines: string[] = [];
-    const auth = createAuth({
-      config: h.config,
-      db: h.db,
-      nextjs: false,
-      logger: createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false }),
-      sendEmail: async () => {
-        throw new Error("provider down");
-      },
-    });
-    const go = (sub: string) => {
-      const b = Object.assign(new Browser(), { auth });
-      return b.google({ account: workspace("Quiet", existing.email, { sub }) });
-    };
-    expect((await go("sub-quiet-1")).pathname).toBe("/app");
-    expect((await go("sub-quiet-2")).pathname).toBe("/app");
-    expect(await subOf(existing.userId)).toEqual(["sub-quiet-2"]);
-    const failed = lines.map((l) => JSON.parse(l) as { message: string; kind?: string });
-    expect(failed.filter((l) => l.kind === "google-identity-replaced")).toHaveLength(1);
-    expect(lines.join("\n")).not.toContain(existing.email);
-    await expect(
-      h.db.insert(schema.accounts).values({
-        id: `second-${randomBytes(4).toString("hex")}`,
-        accountId: "sub-quiet-3",
-        providerId: "google",
-        userId: existing.userId,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      }),
-    ).rejects.toThrow();
   });
 });
 
@@ -2874,8 +2681,8 @@ describe("texts and links around an account without a password", () => {
     const current = await h.signUp("MovedTo");
     await new Browser().google({ account: workspace("Left Behind", current.email, { sub }) });
     const [left] = await usersWith(old.email);
-    // Nothing to sign in with: only the mark of the identity that left.
-    expect((await accountsOf(left!.id)).map((a) => a.providerId)).toEqual(["google-moved"]);
+    // Nothing to sign in with: no password, and no Google identity any more.
+    expect(await accountsOf(left!.id)).toEqual([]);
     h.outbox.length = 0;
     await new Browser().send("/api/auth/request-password-reset", {
       method: "POST",

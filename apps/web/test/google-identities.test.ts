@@ -1,0 +1,942 @@
+/**
+ * Several Google identities on one account, visible and removable (issue #87, D26 as
+ * amended), through Better Auth's real endpoints against the fake Google. The rules a later
+ * change must not break: a further authoritative identity is LINKED and nothing is taken
+ * away; a session cookie alone changes no way in; an identity that is not verified or not
+ * authoritative links nothing; no provider token is stored; a removed identity stays out.
+ */
+import { randomBytes } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { and, eq, sql } from "drizzle-orm";
+import {
+  ALLOW_GOOGLE_IDENTITY_ENDPOINT,
+  REMOVE_GOOGLE_IDENTITY_ENDPOINT,
+  SIGN_IN_METHOD_CHANGES_PER_WINDOW,
+  createAuth,
+  type Auth,
+} from "@shoko/auth";
+import { GOOGLE_SIGN_IN_ERRORS } from "@shoko/auth/google";
+import {
+  GOOGLE_PROOF_MAX_AGE_MS,
+  allowGoogleIdentity as allowInDatabase,
+  listSignInMethods,
+  removeGoogleIdentity as removeInDatabase,
+} from "@shoko/auth/identities";
+import { FakeGoogle, type FakeGoogleAccount } from "@shoko/auth/testing";
+import { createLogger } from "@shoko/config/logger";
+import { schema } from "@shoko/db";
+import { allowGoogleIdentity, removeGoogleIdentity } from "../lib/dashboard/account";
+import { ActionError, ValidationError } from "../lib/dashboard/context";
+import { googleSignInError } from "../lib/google-sign-in";
+import { setupDashboardTest, WEB } from "./helpers";
+
+const FAKE = "http://localhost:4187";
+const CLIENT = { id: "shoko-test.apps.googleusercontent.com", secret: "fake-google-secret-0087" };
+const PASSWORD = "a-long-test-password";
+const ADDED = "A Google account was added to your Shoko account";
+const REMOVED = "A Google account was removed from your Shoko account";
+
+let h: Awaited<ReturnType<typeof setupDashboardTest>>;
+let google: FakeGoogle;
+const realFetch = globalThis.fetch;
+
+beforeAll(async () => {
+  h = await setupDashboardTest({
+    GOOGLE_CLIENT_ID: CLIENT.id,
+    GOOGLE_CLIENT_SECRET: CLIENT.secret,
+    FAKE_GOOGLE_URL: FAKE,
+  });
+  google = new FakeGoogle({
+    baseUrl: FAKE,
+    clientId: CLIENT.id,
+    clientSecret: CLIENT.secret,
+    redirectUri: `${WEB}/api/auth/callback/google`,
+  });
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    if (!request.url.startsWith(FAKE)) throw new Error(`unexpected request to ${request.url}`);
+    return google.handle(request);
+  });
+});
+afterAll(() => vi.stubGlobal("fetch", realFetch));
+beforeEach(async () => {
+  await h.db.execute(sql`delete from counters`);
+  h.outbox.length = 0;
+});
+
+/** A browser: its cookies, and the Better Auth instance it talks to. */
+class Browser {
+  private readonly jar = new Map<string, string>();
+  constructor(readonly auth: Auth = h.auth) {}
+  get cookie(): string {
+    return [...this.jar].map(([k, v]) => `${k}=${v}`).join("; ");
+  }
+  get headers(): Headers {
+    return new Headers({ cookie: this.cookie, origin: WEB });
+  }
+  async send(url: string | URL, init: RequestInit = {}): Promise<Response> {
+    const res = await this.auth.handler(
+      new Request(new URL(url, WEB), {
+        redirect: "manual",
+        ...init,
+        headers: {
+          Origin: WEB,
+          "x-shoko-client-ip": "10.87.0.1",
+          ...(this.jar.size ? { cookie: this.cookie } : {}),
+          ...(init.headers as Record<string, string> | undefined),
+        },
+      }),
+    );
+    for (const line of res.headers.getSetCookie()) {
+      const [pair = ""] = line.split(";");
+      const at = pair.indexOf("=");
+      const [name, value] = [pair.slice(0, at), pair.slice(at + 1)];
+      if (value === "" || /max-age=0/i.test(line)) this.jar.delete(name);
+      else this.jar.set(name, value);
+    }
+    return res;
+  }
+  post(path: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
+    return this.send(`/api/auth${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+  }
+  /** Continue with Google as `account`; returns where the browser lands. */
+  async google(account: FakeGoogleAccount): Promise<URL> {
+    const start = await this.post("/sign-in/social", {
+      provider: "google",
+      callbackURL: "/app",
+      errorCallbackURL: "/sign-in",
+    });
+    const { url } = (await start.json()) as { url: string };
+    const res = await this.send(google.choose(url, { account }));
+    expect(res.status).toBe(302);
+    return new URL(res.headers.get("location")!, WEB);
+  }
+  async password(email: string, password = PASSWORD): Promise<number> {
+    return (await this.post("/sign-in/email", { email, password })).status;
+  }
+  session() {
+    return this.auth.api.getSession({ headers: this.headers });
+  }
+}
+
+/** A Google Workspace identity for `email`: Google is authoritative for it (`hd`). */
+const identity = (
+  name: string,
+  email: string,
+  sub: string,
+  extra: Partial<FakeGoogleAccount> = {},
+): FakeGoogleAccount => ({ name, email, sub, hd: email.split("@").pop()!, ...extra });
+const tag = () => randomBytes(4).toString("hex");
+
+const accountsOf = (userId: string) =>
+  h.db
+    .select()
+    .from(schema.accounts)
+    .where(eq(schema.accounts.userId, userId))
+    .orderBy(schema.accounts.createdAt, schema.accounts.id);
+const googleOf = async (userId: string) =>
+  (await accountsOf(userId)).filter((a) => a.providerId === "google");
+const linkId = async (userId: string, sub: string) =>
+  (await googleOf(userId)).find((a) => a.accountId === sub)!.id;
+const sessionsOf = async (userId: string) =>
+  Number(
+    (await h.db.execute(sql`select count(*)::int as n from sessions where user_id = ${userId}`))
+      .rows[0]!.n,
+  );
+const methodsFor = async (browser: Browser) => {
+  const session = await browser.session();
+  return listSignInMethods(h.db, { userId: session!.user.id, sessionId: session!.session.id });
+};
+/** Make the session of `browser` look as if it had started `ms` ago. */
+const age = async (browser: Browser, ms: number) => {
+  const session = await browser.session();
+  await h.db
+    .update(schema.sessions)
+    .set({ createdAt: new Date(Date.now() - ms) })
+    .where(eq(schema.sessions.id, session!.session.id));
+};
+const codeOf = async (res: Response) => ((await res.json()) as { code?: string }).code;
+
+/** An account with a password and two Google identities with its one address. */
+async function twoIdentities(name: string) {
+  const owner = await h.signUp(name);
+  const [first, second] = [`sub-${tag()}-first`, `sub-${tag()}-second`];
+  const earlier = new Browser();
+  await earlier.google(identity("Earlier Holder", owner.email, first));
+  const later = new Browser();
+  await later.google(identity("Later Holder", owner.email, second));
+  h.outbox.length = 0;
+  await h.db.execute(sql`delete from counters`);
+  return { owner, first, second, earlier, later };
+}
+
+describe("a further Google identity for the account's address", () => {
+  it("is linked next to the first: the same account opens, both identities and the password keep working, nothing is taken away, and the address is told", async () => {
+    const owner = await h.signUp("Several");
+    const [first, second] = [`sub-${tag()}-a`, `sub-${tag()}-b`];
+    const laptop = new Browser();
+    expect((await laptop.google(identity("First", owner.email, first))).pathname).toBe("/app");
+    const withPassword = new Browser();
+    expect(await withPassword.password(owner.email)).toBe(200);
+    // The first link of an account that had only a password is told to its address too.
+    expect(h.outbox.filter((m) => m.to === owner.email).map((m) => m.subject)).toContain(ADDED);
+    h.outbox.length = 0;
+    const before = await accountsOf(owner.userId);
+    const sessions = await sessionsOf(owner.userId);
+
+    const phone = new Browser();
+    expect((await phone.google(identity("Second", owner.email, second))).pathname).toBe("/app");
+    const session = await phone.session();
+    expect(session!.user.id).toBe(owner.userId);
+    expect(session!.session.activeOrganizationId).toBe(owner.organizationId);
+
+    // Linked, not swapped in: every row from before is there, unchanged, plus one.
+    const after = await accountsOf(owner.userId);
+    expect(after.filter((a) => before.some((b) => b.id === a.id))).toEqual(before);
+    expect(after.map((a) => a.providerId).sort()).toEqual(["credential", "google", "google"]);
+    expect((await googleOf(owner.userId)).map((a) => a.accountId).sort()).toEqual(
+      [first, second].sort(),
+    );
+    // No session ended, and each way in still opens the account.
+    expect(await sessionsOf(owner.userId)).toBe(sessions + 1);
+    expect((await laptop.session())!.user.id).toBe(owner.userId);
+    expect((await withPassword.session())!.user.id).toBe(owner.userId);
+    for (const [name, sub] of [
+      ["First", first],
+      ["Second", second],
+    ] as const) {
+      const again = new Browser();
+      expect((await again.google(identity(name, owner.email, sub))).pathname).toBe("/app");
+      expect((await again.session())!.user.id).toBe(owner.userId);
+    }
+    expect(await new Browser().password(owner.email)).toBe(200);
+
+    // One email, to the address, that says where to review it; a returning sign-in sends none.
+    const told = h.outbox.filter((m) => m.to === owner.email);
+    expect(told.map((m) => m.subject)).toEqual([ADDED]);
+    expect(told[0]!.text).toContain(`${WEB}/app/settings#sign-in`);
+    expect(told[0]!.text).toMatch(/Nothing was removed or changed/);
+    expect(told[0]!.text).toContain("support@stillshoko.com");
+    // Nothing of Google's profile, and no account id, is quoted in it.
+    expect(told[0]!.text).not.toMatch(/Second|First|sub-/);
+  });
+
+  it("stores no provider token for it, and returns none: not on the link, a returning sign-in, or a session answer", async () => {
+    const { owner, second, later } = await twoIdentities("Tokenless");
+    await new Browser().google(identity("Later Holder", owner.email, second));
+    for (const row of await accountsOf(owner.userId)) {
+      expect(row).toMatchObject({
+        accessToken: null,
+        refreshToken: null,
+        idToken: null,
+        accessTokenExpiresAt: null,
+        refreshTokenExpiresAt: null,
+        scope: null,
+      });
+    }
+    const answer = JSON.stringify(await (await later.send("/api/auth/get-session")).json());
+    expect(answer).not.toMatch(/fake-access|id_token|accessToken|googleAccountId/i);
+    for (const path of ["/list-accounts", "/get-access-token", "/account-info"]) {
+      expect((await later.send(`/api/auth${path}`)).status, path).toBe(404);
+    }
+  });
+
+  it.each([
+    ["Google has not verified", { emailVerified: false }, GOOGLE_SIGN_IN_ERRORS.emailNotVerified],
+    [
+      "Google is not authoritative for (no hd)",
+      { hd: undefined },
+      GOOGLE_SIGN_IN_ERRORS.notAuthoritative,
+    ],
+  ])(
+    "links nothing when it is an identity whose address %s, whether the account has a Google identity already or not",
+    async (_what, flaw, error) => {
+      for (const linkedAlready of [false, true]) {
+        const owner = await h.signUp("Guarded");
+        if (linkedAlready) {
+          await new Browser().google(identity("Owner", owner.email, `sub-${tag()}-own`));
+        }
+        h.outbox.length = 0;
+        const before = await accountsOf(owner.userId);
+        const sessions = await sessionsOf(owner.userId);
+        const browser = new Browser();
+        const landed = await browser.google(
+          identity("Mallory", owner.email, `sub-${tag()}-bad`, flaw),
+        );
+        expect(landed.pathname).toBe("/sign-in");
+        expect(landed.searchParams.get("error")).toBe(error);
+        expect(await browser.session()).toBeNull();
+        expect(await accountsOf(owner.userId)).toEqual(before);
+        expect(await sessionsOf(owner.userId)).toBe(sessions);
+        expect(h.outbox).toEqual([]);
+      }
+    },
+  );
+
+  it("a linked identity that Google stops vouching for, or whose address changed, opens nothing while the other keeps working", async () => {
+    const { owner, first, second } = await twoIdentities("Vouched");
+    for (const account of [
+      identity("Earlier Holder", owner.email, first, { emailVerified: false }),
+      identity("Earlier Holder", owner.email, first, { hd: undefined }),
+      // Its address at Google is another one now (the same Google account id).
+      identity("Earlier Holder", `elsewhere-${tag()}@example.test`, first),
+    ]) {
+      const browser = new Browser();
+      expect((await browser.google(account)).pathname).toBe("/sign-in");
+      expect(await browser.session()).toBeNull();
+    }
+    expect((await googleOf(owner.userId)).map((a) => a.accountId).sort()).toEqual(
+      [first, second].sort(),
+    );
+    const other = new Browser();
+    expect((await other.google(identity("Later Holder", owner.email, second))).pathname).toBe(
+      "/app",
+    );
+  });
+
+  it("two callbacks at once for one further identity make one link and send one email", async () => {
+    const owner = await h.signUp("Twice");
+    await new Browser().google(identity("First", owner.email, `sub-${tag()}-a`));
+    h.outbox.length = 0;
+    await h.db.execute(sql`delete from counters`);
+    const sub = `sub-${tag()}-b`;
+    const browsers = [new Browser(), new Browser(), new Browser()];
+    const landed = await Promise.all(
+      browsers.map((b) => b.google(identity("B", owner.email, sub))),
+    );
+    for (const to of landed) {
+      expect(
+        to.pathname === "/app" || to.searchParams.get("error") === GOOGLE_SIGN_IN_ERRORS.inProgress,
+        to.toString(),
+      ).toBe(true);
+    }
+    expect((await googleOf(owner.userId)).filter((a) => a.accountId === sub)).toHaveLength(1);
+    expect(h.outbox.map((m) => m.subject)).toEqual([ADDED]);
+  });
+
+  it("a failed notice does not stop the link, and names nobody in the log", async () => {
+    const owner = await h.signUp("Quiet");
+    const lines: string[] = [];
+    const auth = createAuth({
+      config: h.config,
+      db: h.db,
+      nextjs: false,
+      logger: createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false }),
+      sleep: async () => undefined,
+      sendEmail: async () => {
+        throw new Error("provider down");
+      },
+    });
+    for (const sub of [`sub-${tag()}-a`, `sub-${tag()}-b`]) {
+      const browser = new Browser(auth);
+      expect((await browser.google(identity("Quiet Person", owner.email, sub))).pathname).toBe(
+        "/app",
+      );
+    }
+    expect(await googleOf(owner.userId)).toHaveLength(2);
+    const failed = lines.map((l) => JSON.parse(l) as { kind?: string });
+    expect(failed.filter((l) => l.kind === "google-identity-added")).toHaveLength(2);
+    expect(lines.join("\n")).not.toContain(owner.email);
+    expect(lines.join("\n")).not.toContain("Quiet Person");
+  });
+});
+
+describe("what Settings lists", () => {
+  it("the password state and every Google identity: its name as Google reported it, when it was added and last used, and which one this browser signed in with", async () => {
+    const { owner, first, second, earlier, later } = await twoIdentities("Listed");
+    const seen = await methodsFor(later);
+    expect(seen.password).toBe(true);
+    expect(seen.removed).toEqual([]);
+    expect(seen.google.map((g) => [g.name, g.current])).toEqual([
+      ["Earlier Holder", false],
+      ["Later Holder", true],
+    ]);
+    expect(seen.google.map((g) => g.id)).toEqual([
+      await linkId(owner.userId, first),
+      await linkId(owner.userId, second),
+    ]);
+    for (const g of seen.google) {
+      expect(g.addedAt).toBeInstanceOf(Date);
+      expect(g.lastUsedAt).toBeInstanceOf(Date);
+    }
+    // The other browser sees the same list with its own identity marked.
+    expect((await methodsFor(earlier)).google.map((g) => g.current)).toEqual([true, false]);
+    // A session started with the password marks none.
+    const withPassword = new Browser();
+    await withPassword.password(owner.email);
+    expect((await methodsFor(withPassword)).google.map((g) => g.current)).toEqual([false, false]);
+
+    // "Last used" moves when the identity signs in again; the name stays as first reported.
+    const usedBefore = seen.google[0]!.lastUsedAt!;
+    await h.db.execute(
+      sql`update google_identities set last_used_at = last_used_at - interval '1 day' where user_id = ${owner.userId}`,
+    );
+    await new Browser().google(identity("Renamed At Google", owner.email, first));
+    const again = await methodsFor(later);
+    expect(again.google[0]!.name).toBe("Earlier Holder");
+    expect(again.google[0]!.lastUsedAt!.getTime()).toBeGreaterThanOrEqual(usedBefore.getTime());
+    expect(again.google[1]!.lastUsedAt!.getTime()).toBeLessThan(usedBefore.getTime());
+    // Nothing of another account is ever in the list.
+    const stranger = await h.signUp("Stranger");
+    const theirs = await listSignInMethods(h.db, { userId: stranger.userId, sessionId: null });
+    expect(theirs).toEqual({ password: true, google: [], removed: [] });
+  });
+
+  it("an identity linked before names were kept is listed without one, and gets it at its next sign-in", async () => {
+    const owner = await h.signUp("Legacy");
+    const sub = `sub-${tag()}-old`;
+    // As migration 0019 leaves a link made by PR #64: an account row, an identity row
+    // without a name; and one more link with no identity row at all.
+    await h.db.insert(schema.accounts).values([
+      {
+        id: `acc-${tag()}`,
+        accountId: sub,
+        providerId: "google",
+        userId: owner.userId,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      {
+        id: `acc-${tag()}`,
+        accountId: `${sub}-bare`,
+        providerId: "google",
+        userId: owner.userId,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ]);
+    await h.db
+      .insert(schema.googleIdentities)
+      .values({ id: `gi-${tag()}`, userId: owner.userId, googleAccountId: sub });
+    h.outbox.length = 0;
+    const listed = await listSignInMethods(h.db, { userId: owner.userId, sessionId: null });
+    expect(listed.google.map((g) => [g.name, g.lastUsedAt, g.removal])).toEqual([
+      ["", null, "password"],
+      ["", null, "password"],
+    ]);
+    const browser = new Browser();
+    await browser.google(identity("Now Named", owner.email, sub));
+    expect((await methodsFor(browser)).google.map((g) => g.name).sort()).toEqual(["", "Now Named"]);
+    // It was linked already: nobody is told that it was added.
+    expect(h.outbox).toEqual([]);
+  });
+
+  it("says how each one can be removed: with the password, with a fresh sign-in as another identity, or not at all when it is the only way in", async () => {
+    // Google only, one identity: the only way in.
+    const solo = new Browser();
+    const email = `solo-${tag()}@gmail.com`;
+    await solo.google({ name: "Solo", email, sub: `sub-${tag()}-solo` });
+    expect((await methodsFor(solo)).google.map((g) => g.removal)).toEqual([null]);
+    expect((await methodsFor(solo)).password).toBe(false);
+
+    // Google only, two identities: the one this browser just signed in with proves the
+    // removal of the other, and needs the other's sign-in for its own.
+    const [a, b] = [`sub-${tag()}-a`, `sub-${tag()}-b`];
+    const mail = `pair-${tag()}@gmail.com`;
+    await new Browser().google({ name: "A", email: mail, sub: a });
+    const asB = new Browser();
+    await asB.google({ name: "B", email: mail, sub: b });
+    expect((await methodsFor(asB)).google.map((g) => [g.name, g.removal])).toEqual([
+      ["A", "google"],
+      ["B", "google-needed"],
+    ]);
+    // A sign-in older than the window proves nothing any more.
+    await age(asB, GOOGLE_PROOF_MAX_AGE_MS + 1_000);
+    expect((await methodsFor(asB)).google.map((g) => g.removal)).toEqual([
+      "google-needed",
+      "google-needed",
+    ]);
+
+    // With a password: the password, unless a fresh Google sign-in already is the proof.
+    const { owner, later } = await twoIdentities("Proofs");
+    expect((await methodsFor(later)).google.map((g) => g.removal)).toEqual(["google", "password"]);
+    const withPassword = new Browser();
+    await withPassword.password(owner.email);
+    expect((await methodsFor(withPassword)).google.map((g) => g.removal)).toEqual([
+      "password",
+      "password",
+    ]);
+  });
+});
+
+describe("removing a Google identity", () => {
+  const remove = (browser: Browser, accountId: string, password?: string) =>
+    browser.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, { accountId, ...(password ? { password } : {}) });
+  const allow = (browser: Browser, identityId: string, password?: string) =>
+    browser.post(ALLOW_GOOGLE_IDENTITY_ENDPOINT, { identityId, ...(password ? { password } : {}) });
+
+  it("with the password: it can no longer sign in, every other session ends, the rest keeps working, and the address is told", async () => {
+    const { owner, first, second, earlier, later } = await twoIdentities("Remover");
+    const me = new Browser();
+    await me.password(owner.email);
+    await age(later, GOOGLE_PROOF_MAX_AGE_MS * 3);
+    const target = await linkId(owner.userId, first);
+
+    const res = await remove(me, target, PASSWORD);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: true });
+    expect((await googleOf(owner.userId)).map((a) => a.accountId)).toEqual([second]);
+    // Every session but the one that proved itself is gone: the removed identity's, and the
+    // other identity's too.
+    expect(await earlier.session()).toBeNull();
+    expect(await later.session()).toBeNull();
+    expect((await me.session())!.user.id).toBe(owner.userId);
+    expect(await sessionsOf(owner.userId)).toBe(1);
+    expect(h.outbox.map((m) => [m.to, m.subject])).toEqual([[owner.email, REMOVED]]);
+    expect(h.outbox[0]!.text).toContain(`${WEB}/app/settings#sign-in`);
+    expect(h.outbox[0]!.text).not.toMatch(/Earlier Holder|sub-/);
+
+    // The removed identity is still verified and authoritative at Google; it stays out, is
+    // told why, and nothing is linked or created for it, however often it tries.
+    h.outbox.length = 0;
+    for (let i = 0; i < 2; i++) {
+      const back = new Browser();
+      const landed = await back.google(identity("Earlier Holder", owner.email, first));
+      expect(landed.pathname).toBe("/sign-in");
+      expect(landed.searchParams.get("error")).toBe(GOOGLE_SIGN_IN_ERRORS.identityRemoved);
+      expect(await back.session()).toBeNull();
+    }
+    expect((await googleOf(owner.userId)).map((a) => a.accountId)).toEqual([second]);
+    expect(h.outbox).toEqual([]);
+    const said = googleSignInError(GOOGLE_SIGN_IN_ERRORS.identityRemoved)!;
+    expect(`${said.title} ${said.detail}`).toMatch(/was removed.*Settings.*Allow again/);
+    // The other identity and the password still open the account.
+    const other = new Browser();
+    expect((await other.google(identity("Later Holder", owner.email, second))).pathname).toBe(
+      "/app",
+    );
+    expect(await new Browser().password(owner.email)).toBe(200);
+
+    // It is listed as removed, and can be allowed again with the same proof; then its next
+    // sign-in links it, and the address is told as for any added identity.
+    const listed = await methodsFor(me);
+    expect(listed.google.map((g) => g.name)).toEqual(["Later Holder"]);
+    expect(listed.removed.map((r) => [r.name, r.allowing])).toEqual([
+      ["Earlier Holder", "password"],
+    ]);
+    expect((await allow(me, listed.removed[0]!.id)).status).toBe(403);
+    expect((await allow(me, listed.removed[0]!.id, PASSWORD)).status).toBe(200);
+    expect((await methodsFor(me)).removed).toEqual([]);
+    const returned = new Browser();
+    expect((await returned.google(identity("Earlier Holder", owner.email, first))).pathname).toBe(
+      "/app",
+    );
+    expect((await googleOf(owner.userId)).map((a) => a.accountId).sort()).toEqual(
+      [first, second].sort(),
+    );
+    expect(h.outbox.map((m) => m.subject)).toEqual([ADDED]);
+  });
+
+  it("without a password: a fresh sign-in as the OTHER identity is the proof, and the account keeps the way in that was just used", async () => {
+    const [a, b] = [`sub-${tag()}-a`, `sub-${tag()}-b`];
+    const email = `pair-${tag()}@gmail.com`;
+    const asA = new Browser();
+    await asA.google({ name: "A", email, sub: a });
+    const asB = new Browser();
+    await asB.google({ name: "B", email, sub: b });
+    const userId = (await asB.session())!.user.id;
+    const [idA, idB] = [await linkId(userId, a), await linkId(userId, b)];
+
+    // Its own identity it cannot remove: the proof must be a way in that stays.
+    expect(await codeOf(await remove(asB, idB))).toBe("PROOF_REQUIRED");
+    // A password that the account does not have is no proof either.
+    expect(await codeOf(await remove(asB, idA, PASSWORD))).toBe("INVALID_PASSWORD");
+    expect(await googleOf(userId)).toHaveLength(2);
+
+    expect((await remove(asB, idA)).status).toBe(200);
+    expect((await googleOf(userId)).map((x) => x.accountId)).toEqual([b]);
+    expect(await asA.session()).toBeNull();
+    expect((await asB.session())!.user.id).toBe(userId);
+    // Now B is the only way in, whatever is offered.
+    expect((await methodsFor(asB)).google.map((g) => g.removal)).toEqual([null]);
+    expect(await codeOf(await remove(asB, idB))).toBe("PROOF_REQUIRED");
+    expect(await googleOf(userId)).toHaveLength(1);
+    // Allowing A again takes the same proof: the fresh sign-in as B.
+    const removed = (await methodsFor(asB)).removed[0]!;
+    expect(removed.allowing).toBe("google");
+    expect((await allow(asB, removed.id)).status).toBe(200);
+  });
+
+  it("the last way in is never removed, also when the rows are changed underneath the request", async () => {
+    const { owner, first, second } = await twoIdentities("Last");
+    const me = new Browser();
+    await me.password(owner.email);
+    const session = (await me.session())!.session.id;
+    // The proof checked by the endpoint was the password; by the time the change runs the
+    // password is gone (reset elsewhere): the proof no longer holds, and nothing changes.
+    const [credential] = (await accountsOf(owner.userId)).filter(
+      (x) => x.providerId === "credential",
+    );
+    const offered = {
+      userId: owner.userId,
+      sessionId: session,
+      verifiedPasswordHash: credential!.password!,
+    };
+    await h.db
+      .update(schema.accounts)
+      .set({ password: "another-hash" })
+      .where(eq(schema.accounts.id, credential!.id));
+    expect(await removeInDatabase(h.db, offered, await linkId(owner.userId, first))).toBe(
+      "proof-required",
+    );
+    await h.db
+      .update(schema.accounts)
+      .set({ password: credential!.password })
+      .where(eq(schema.accounts.id, credential!.id));
+    // With the password as the one remaining way in, both identities can go...
+    expect(await removeInDatabase(h.db, offered, await linkId(owner.userId, first))).toBe("done");
+    expect(await removeInDatabase(h.db, offered, await linkId(owner.userId, second))).toBe("done");
+    expect((await accountsOf(owner.userId)).map((x) => x.providerId)).toEqual(["credential"]);
+    // ...and an account that does not exist changes nothing.
+    expect(await removeInDatabase(h.db, { ...offered, userId: "no-such-user" }, "x")).toBe(
+      "no-account",
+    );
+    expect(await allowInDatabase(h.db, { ...offered, userId: "no-such-user" }, "x")).toBe(
+      "no-account",
+    );
+  });
+
+  it("through Settings: a wrong password is a field error, anything else is said in words, and the action removes and allows", async () => {
+    const { owner, first, later } = await twoIdentities("Dashboard");
+    await age(later, GOOGLE_PROOF_MAX_AGE_MS * 2);
+    const ctx = h.ctxFor({ ...owner, headers: later.headers });
+    const target = await linkId(owner.userId, first);
+    await expect(
+      removeGoogleIdentity(ctx, { accountId: target, password: "not-the-password" }),
+    ).rejects.toThrow(ValidationError);
+    await expect(removeGoogleIdentity(ctx, { accountId: target, password: "" })).rejects.toThrow(
+      /Confirm with your password/,
+    );
+    await expect(
+      removeGoogleIdentity(ctx, { accountId: "nope", password: PASSWORD }),
+    ).rejects.toThrow(ActionError);
+    expect(await googleOf(owner.userId)).toHaveLength(2);
+    await removeGoogleIdentity(ctx, { accountId: target, password: PASSWORD });
+    expect(await googleOf(owner.userId)).toHaveLength(1);
+    await h.db.execute(sql`delete from counters`);
+    const [removed] = (await methodsFor(later)).removed;
+    await expect(
+      allowGoogleIdentity(ctx, { identityId: removed!.id, password: "" }),
+    ).rejects.toThrow(/Confirm with your password/);
+    await expect(
+      allowGoogleIdentity(ctx, { identityId: removed!.id, password: "wrong-password" }),
+    ).rejects.toThrow(ValidationError);
+    await allowGoogleIdentity(ctx, { identityId: removed!.id, password: PASSWORD });
+    expect((await methodsFor(later)).removed).toEqual([]);
+  });
+});
+
+// The finding of review 1 of PR #64 (a borrowed session replaced a password through Better
+// Auth's unlink), for every way in and through the real endpoints.
+describe("a session alone", () => {
+  /** The same requests against Better Auth with its origin check off (tests) and on (production). */
+  const instances: [string, () => Auth][] = [
+    ["off", () => h.auth],
+    [
+      "on",
+      () =>
+        createAuth({
+          config: h.config,
+          db: h.db,
+          nextjs: false,
+          originCheck: true,
+          sendEmail: async (m) => void h.outbox.push(m),
+        }),
+    ],
+  ];
+
+  it.each(instances)(
+    "removes no Google identity and no password, and allows no removed identity (Better Auth's origin check %s)",
+    async (_check, make) => {
+      const { owner, first, second } = await twoIdentities("Borrowed");
+      // The borrowed session: a cookie that signed in with the password an hour ago.
+      const borrowed = new Browser(make());
+      await borrowed.password(owner.email);
+      await age(borrowed, 60 * 60_000);
+      // One identity was removed earlier, by its owner.
+      const session = (await borrowed.session())!.session.id;
+      const [credential] = (await accountsOf(owner.userId)).filter(
+        (x) => x.providerId === "credential",
+      );
+      await removeInDatabase(
+        h.db,
+        { userId: owner.userId, sessionId: session, verifiedPasswordHash: credential!.password! },
+        await linkId(owner.userId, second),
+      );
+      const before = await accountsOf(owner.userId);
+      const identities = await h.db
+        .select()
+        .from(schema.googleIdentities)
+        .where(eq(schema.googleIdentities.userId, owner.userId));
+      const removedId = identities.find((i) => i.removedAt)!.id;
+      const target = await linkId(owner.userId, first);
+      h.outbox.length = 0;
+
+      const attempts: [string, string, unknown, number][] = [
+        // Shoko's endpoints, without proof and with a wrong one.
+        ["no proof", REMOVE_GOOGLE_IDENTITY_ENDPOINT, { accountId: target }, 403],
+        [
+          "a wrong password",
+          REMOVE_GOOGLE_IDENTITY_ENDPOINT,
+          { accountId: target, password: "guess-guess-guess" },
+          403,
+        ],
+        ["allow, no proof", ALLOW_GOOGLE_IDENTITY_ENDPOINT, { identityId: removedId }, 403],
+        // The password credential is not a Google identity: no such thing to remove.
+        ["the password row", REMOVE_GOOGLE_IDENTITY_ENDPOINT, { accountId: credential!.id }, 403],
+        // Better Auth's own ways of doing the same stay switched off or ask for the password.
+        ["unlink Google", "/unlink-account", { providerId: "google", accountId: first }, 404],
+        [
+          "unlink the password",
+          "/unlink-account",
+          { providerId: "credential", accountId: owner.userId },
+          404,
+        ],
+        ["link by request", "/link-social", { provider: "google", callbackURL: "/app" }, 404],
+        ["set a password", "/set-password", { newPassword: "a-password-of-the-thief" }, 404],
+        [
+          "change it without the current one",
+          "/change-password",
+          { newPassword: "a-password-of-the-thief", currentPassword: "guess-guess-guess" },
+          400,
+        ],
+        // The session cannot be made to look like a Google sign-in either.
+        ["forge the session's identity", "/update-session", { googleAccountId: target }, 400],
+      ];
+      for (const [what, path, body, status] of attempts) {
+        const res = await borrowed.post(path, body);
+        expect(res.status, what).toBe(status);
+      }
+      expect(await accountsOf(owner.userId)).toEqual(before);
+      expect(
+        await h.db
+          .select()
+          .from(schema.googleIdentities)
+          .where(eq(schema.googleIdentities.userId, owner.userId)),
+      ).toEqual(identities);
+      expect(h.outbox).toEqual([]);
+      expect(await new Browser().password(owner.email)).toBe(200);
+      const [row] = await h.db
+        .select()
+        .from(schema.sessions)
+        .where(eq(schema.sessions.id, session));
+      expect(row!.googleAccountId).toBeNull();
+    },
+  );
+
+  it.each(instances)(
+    "is refused before anything else when it is missing, comes from another site, or is not JSON (origin check %s)",
+    async (check, make) => {
+      const { owner, first } = await twoIdentities("Hostile");
+      const browser = new Browser(make());
+      await browser.password(owner.email);
+      const target = await linkId(owner.userId, first);
+      const before = await accountsOf(owner.userId);
+      for (const path of [REMOVE_GOOGLE_IDENTITY_ENDPOINT, ALLOW_GOOGLE_IDENTITY_ENDPOINT]) {
+        const body = { accountId: target, identityId: target, password: PASSWORD };
+        // No session.
+        expect((await new Browser(make()).post(path, body)).status, path).toBe(401);
+        // A form post, as a page on another site could make a browser send with its cookies.
+        const form = await browser.send(`/api/auth${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams(body).toString(),
+        });
+        expect(form.status, `${path} form`).toBeGreaterThanOrEqual(400);
+        // A GET does not exist.
+        expect((await browser.send(`/api/auth${path}?accountId=${target}`)).status).toBe(404);
+        if (check === "on") {
+          for (const origin of ["https://evil.example", "null", `${WEB}.evil.example`]) {
+            const res = await browser.post(path, body, { Origin: origin });
+            expect(res.status, `${path} from ${origin}`).toBe(403);
+          }
+        }
+        // Text that is not what the endpoint takes.
+        for (const bad of [
+          {},
+          { accountId: 7, identityId: 7 },
+          { accountId: "", identityId: "" },
+          { accountId: target, identityId: target, password: 5 },
+        ]) {
+          expect((await browser.post(path, bad)).status, JSON.stringify(bad)).toBe(400);
+        }
+      }
+      expect(await accountsOf(owner.userId)).toEqual(before);
+      // With its own origin and the password, the same browser does remove it.
+      await h.db.execute(sql`delete from counters`);
+      expect(
+        (
+          await browser.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+            accountId: target,
+            password: PASSWORD,
+          })
+        ).status,
+      ).toBe(200);
+    },
+  );
+
+  it("cannot guess the password through the endpoint: a few attempts per account, then none, right or wrong", async () => {
+    const { owner, first } = await twoIdentities("Guesser");
+    const borrowed = new Browser();
+    await borrowed.password(owner.email);
+    const target = await linkId(owner.userId, first);
+    for (let i = 0; i < SIGN_IN_METHOD_CHANGES_PER_WINDOW; i++) {
+      const res = await borrowed.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+        accountId: target,
+        password: `guess-number-${i}`,
+      });
+      expect(await codeOf(res)).toBe("INVALID_PASSWORD");
+    }
+    // Over the limit even the right password waits, on either endpoint and from any session
+    // of the account; another account is not affected.
+    const right = await borrowed.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+      accountId: target,
+      password: PASSWORD,
+    });
+    expect(right.status).toBe(429);
+    expect(await codeOf(right)).toBe("TOO_MANY_ATTEMPTS");
+    const elsewhere = new Browser();
+    await elsewhere.password(owner.email);
+    expect(
+      (
+        await elsewhere.post(ALLOW_GOOGLE_IDENTITY_ENDPOINT, {
+          identityId: "x",
+          password: PASSWORD,
+        })
+      ).status,
+    ).toBe(429);
+    expect(await googleOf(owner.userId)).toHaveLength(2);
+    const other = await twoIdentities("Unaffected");
+    const theirs = new Browser();
+    await theirs.password(other.owner.email);
+    expect(
+      (
+        await theirs.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+          accountId: await linkId(other.owner.userId, other.first),
+          password: PASSWORD,
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it("with proof still reaches only its own account: another account's identity is 'not found', like one that does not exist", async () => {
+    const mine = await twoIdentities("Mine");
+    const theirs = await twoIdentities("Theirs");
+    const me = new Browser();
+    await me.password(mine.owner.email);
+    const answers = [];
+    for (const accountId of [await linkId(theirs.owner.userId, theirs.first), "no-such-id"]) {
+      const res = await me.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, { accountId, password: PASSWORD });
+      answers.push([res.status, await res.text()]);
+    }
+    expect(answers[0]).toEqual(answers[1]);
+    expect(answers[0]![0]).toBe(404);
+    expect(await googleOf(theirs.owner.userId)).toHaveLength(2);
+    // The same for allowing: a record of another account.
+    const theirSession = new Browser();
+    await theirSession.password(theirs.owner.email);
+    await theirSession.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+      accountId: await linkId(theirs.owner.userId, theirs.first),
+      password: PASSWORD,
+    });
+    const [record] = await h.db
+      .select()
+      .from(schema.googleIdentities)
+      .where(
+        and(eq(schema.googleIdentities.userId, theirs.owner.userId), sql`removed_at is not null`),
+      );
+    expect(
+      (
+        await me.post(ALLOW_GOOGLE_IDENTITY_ENDPOINT, {
+          identityId: record!.id,
+          password: PASSWORD,
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      await h.db
+        .select()
+        .from(schema.googleIdentities)
+        .where(eq(schema.googleIdentities.id, record!.id)),
+    ).toHaveLength(1);
+  });
+});
+
+describe("an identity whose Google address changed", () => {
+  it("moves to the verified account of its new address, next to what that account has; the old account keeps everything else, and both addresses are told", async () => {
+    const old = await h.signUp("OldPlace");
+    const current = await h.signUp("NewPlace");
+    const [mover, stays, resident] = [
+      `sub-${tag()}-mover`,
+      `sub-${tag()}-stays`,
+      `sub-${tag()}-res`,
+    ];
+    await new Browser().google(identity("Mover", old.email, mover));
+    const staying = new Browser();
+    await staying.google(identity("Stays", old.email, stays));
+    await new Browser().google(identity("Resident", current.email, resident));
+    h.outbox.length = 0;
+    const oldBefore = (await accountsOf(old.userId)).filter((a) => a.accountId !== mover);
+    const currentBefore = await accountsOf(current.userId);
+
+    const browser = new Browser();
+    const landed = await browser.google(identity("Mover", current.email, mover));
+    expect(`${landed.pathname}${landed.hash}`).toBe("/app/settings#profile");
+    expect((await browser.session())!.user.id).toBe(current.userId);
+    // Linked next to the identity the new account already had; nothing replaced there.
+    const now = await accountsOf(current.userId);
+    expect(now.filter((a) => currentBefore.some((b) => b.id === a.id))).toEqual(currentBefore);
+    expect((await googleOf(current.userId)).map((a) => a.accountId).sort()).toEqual(
+      [mover, resident].sort(),
+    );
+    // The old account: only the stale link is gone. No mark, its other identity, its
+    // password and its sessions as they were.
+    expect(await accountsOf(old.userId)).toEqual(oldBefore);
+    expect((await staying.session())!.user.id).toBe(old.userId);
+    expect(await new Browser().password(old.email)).toBe(200);
+    expect(
+      (await listSignInMethods(h.db, { userId: old.userId, sessionId: null })).google.map(
+        (g) => g.name,
+      ),
+    ).toEqual(["Stays"]);
+    expect(h.outbox.map((m) => [m.to, m.subject]).sort()).toEqual(
+      [
+        [old.email, "Continue with Google no longer opens your Shoko account for this address"],
+        [current.email, ADDED],
+      ].sort(),
+    );
+    // Back at its old address, it is linked there again (it moved; nobody removed it).
+    const back = new Browser();
+    expect((await back.google(identity("Mover", old.email, mover))).pathname).toBe("/app/settings");
+    expect((await googleOf(old.userId)).map((a) => a.accountId).sort()).toEqual(
+      [mover, stays].sort(),
+    );
+    expect((await googleOf(current.userId)).map((a) => a.accountId)).toEqual([resident]);
+  });
+
+  it("does not move to an account whose owner removed it, and then stays where it was", async () => {
+    const old = await h.signUp("StaysOld");
+    const current = await h.signUp("RefusesNew");
+    const mover = `sub-${tag()}-mover`;
+    await new Browser().google(identity("Mover", old.email, mover));
+    await new Browser().google(identity("Mover", current.email, mover));
+    const owner = new Browser();
+    await owner.password(current.email);
+    await owner.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+      accountId: await linkId(current.userId, mover),
+      password: PASSWORD,
+    });
+    await new Browser().google(identity("Mover", old.email, mover));
+    h.outbox.length = 0;
+    const browser = new Browser();
+    const landed = await browser.google(identity("Mover", current.email, mover));
+    expect(landed.searchParams.get("error")).toBe(GOOGLE_SIGN_IN_ERRORS.identityRemoved);
+    expect((await googleOf(old.userId)).map((a) => a.accountId)).toEqual([mover]);
+    expect(await googleOf(current.userId)).toEqual([]);
+    expect(h.outbox).toEqual([]);
+  });
+});

@@ -43,6 +43,12 @@ const MESSAGES: Record<string, GoogleSignInError> = {
     detail:
       "The email address of this Google account is not the address of the Shoko account it used to open. Sign in to that account with its email address and password; Forgot password sets one if you have none. Or create a Shoko account with the Google account's present address: once that address is verified, Continue with Google opens the new account.",
   },
+  // Its owner removed this Google account in Settings (@shoko/auth, identities.ts).
+  google_identity_removed: {
+    title: "This Google account was removed from your Shoko account.",
+    detail:
+      "Someone signed in to the Shoko account for this email address and removed this Google account from its ways to sign in. Sign in with the account's password or with another Google account that holds this address. To use this one again, open Settings, find it under Sign-in, and press Allow again.",
+  },
   google_sign_in_in_progress: {
     title: "Sign-in with Google was started twice.",
     detail: "Nothing was lost. Press Continue with Google once more.",
@@ -99,7 +105,7 @@ export function googleSignInError(
 export const GOOGLE_MOVED_NOTICE: GoogleSignInError = {
   title: "Continue with Google now opens this account.",
   detail:
-    "Your Google account's email address changed, and a Shoko account belongs to its address. Your other Shoko account, the one for the earlier address, is unchanged but no longer opens with Google: sign in to it with that email address and its password. If it has no password, use Forgot password on the sign-in page; we emailed that address how.",
+    "Your Google account's email address changed, and a Shoko account belongs to its address. Your other Shoko account, the one for the earlier address, is unchanged but no longer opens with this Google account: sign in to it with that email address and its password. If it has no password, use Forgot password on the sign-in page; we emailed that address how.",
 };
 
 /** Query parameters added on the way back to the page; dropped when its query is carried on. */

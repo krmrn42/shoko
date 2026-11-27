@@ -84,3 +84,54 @@ export async function sendSetPasswordLink(ctx: DashboardContext) {
     throw new ActionError(authErrorMessage(error, "Could not send the link. Try again."));
   }
 }
+
+/**
+ * What Better Auth's refusal of a change to the ways in means to the person (issue #87).
+ * A wrong password is a field error; the rest are said as the endpoint says them.
+ */
+function signInMethodError(error: unknown, fallback: string): Error {
+  const code = (error as { body?: { code?: string } })?.body?.code;
+  if (code === "INVALID_PASSWORD") {
+    return new ValidationError({ password: "That is not your password." });
+  }
+  return new ActionError(authErrorMessage(error, fallback));
+}
+
+/**
+ * Remove a Google account from the ways into the signed-in account (issue #87), through
+ * the endpoint that asks for proof beyond the session: the password typed here, or a
+ * sign-in with another linked Google account in the last few minutes. `accountId` is the
+ * id Settings listed it with.
+ */
+export async function removeGoogleIdentity(
+  ctx: DashboardContext,
+  input: { accountId: unknown; password: unknown },
+) {
+  const accountId = String(input.accountId ?? "");
+  const password = String(input.password ?? "");
+  try {
+    await ctx.auth.api.removeGoogleIdentity({
+      headers: ctx.headers,
+      body: { accountId, ...(password ? { password } : {}) },
+    });
+  } catch (error) {
+    throw signInMethodError(error, "Could not remove the Google account. Try again.");
+  }
+}
+
+/** Allow a removed Google account to be added again at its next sign-in; same proof. */
+export async function allowGoogleIdentity(
+  ctx: DashboardContext,
+  input: { identityId: unknown; password: unknown },
+) {
+  const identityId = String(input.identityId ?? "");
+  const password = String(input.password ?? "");
+  try {
+    await ctx.auth.api.allowGoogleIdentity({
+      headers: ctx.headers,
+      body: { identityId, ...(password ? { password } : {}) },
+    });
+  } catch (error) {
+    throw signInMethodError(error, "Could not allow the Google account. Try again.");
+  }
+}

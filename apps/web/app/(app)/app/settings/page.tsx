@@ -23,6 +23,7 @@ import {
   updateProfileAction,
 } from "./actions";
 import { PasswordForm, SetPasswordForm } from "./settings-forms";
+import { SignInMethods } from "./sign-in-methods";
 
 export const metadata = { title: "Settings" };
 
@@ -134,6 +135,8 @@ export default async function SettingsPage() {
             )}
           </div>
         </Section>
+
+        <SignInMethods ctx={ctx} email={user?.email ?? ""} />
 
         {me.can("organization.delete") ? (
           <Section

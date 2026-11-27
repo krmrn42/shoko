@@ -8,6 +8,7 @@ import {
   formCsrfMiddleware,
   getSessionFromCtx,
   sendVerificationEmailFn,
+  sensitiveSessionMiddleware,
 } from "better-auth/api";
 import type { BetterAuthPlugin } from "better-auth";
 import { jwtVerify } from "jose";
@@ -23,6 +24,7 @@ import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
+import { consumeCounter } from "@shoko/db/counters";
 import { and, eq, isNull } from "drizzle-orm";
 import * as z from "zod";
 import {
@@ -39,6 +41,13 @@ import {
   verifyWithProof,
 } from "./accounts";
 import { requireAddressKey } from "./address";
+import {
+  allowGoogleIdentity,
+  currentPasswordHash,
+  recordGoogleSignIn,
+  removeGoogleIdentity,
+  type IdentityChangeOutcome,
+} from "./identities";
 import { sitePath } from "./site-path";
 import { hasUnstorableText, isAcceptableImage, isAcceptableName } from "./text";
 import {
@@ -89,6 +98,8 @@ import {
   GOOGLE_PROVIDER_ID,
   SIGN_IN_SOCIAL_FIELDS,
   admitIdentity,
+  googleIdentityAddedEmail,
+  googleIdentityRemovedEmail,
   googleProviderConfig,
   isAcceptableReturnQuery,
   googleReturnQuery,
@@ -97,6 +108,7 @@ import {
   pointGoogleAtFake,
   refusalRedirect,
   releaseAddressInFlight,
+  type GoogleIdentityNotice,
   type IdentityToAdmit,
 } from "./google";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
@@ -114,6 +126,20 @@ export const RESET_PASSWORD_TOKEN_TTL_S = 60 * 60;
  */
 export const CHOOSE_PASSWORD_PATH = "/choose-password";
 export const CHOOSE_PASSWORD_ENDPOINT = "/verify-email/choose-password";
+
+/**
+ * Issue #87: remove a Google identity from the signed-in account, and allow a removed one
+ * again. Both need proof beyond the session cookie (identities.ts).
+ */
+export const REMOVE_GOOGLE_IDENTITY_ENDPOINT = "/sign-in-methods/remove-google";
+export const ALLOW_GOOGLE_IDENTITY_ENDPOINT = "/sign-in-methods/allow-google";
+
+/**
+ * Attempts to change the ways into one account per quarter of an hour, whatever their
+ * outcome: each may carry a password guess, and the caller may be a borrowed session.
+ */
+export const SIGN_IN_METHOD_CHANGES_PER_WINDOW = 5;
+export const SIGN_IN_METHOD_CHANGES_WINDOW_MS = 15 * 60_000;
 
 export type VerificationLink =
   { state: "valid"; userId: string; email: string } | { state: "expired" | "invalid" };
@@ -224,7 +250,10 @@ export function betterAuthLogLevel<L extends "debug" | "info" | "warn" | "error"
  * them: linking and unlinking by request (accounts are linked only by the gate in
  * google.ts, and unlinking the password account would let a session replace a password it
  * does not know), reading or refreshing a provider's tokens (Shoko keeps none), and the
- * provider's profile and the account list (Settings reads its own table).
+ * provider's profile and the account list (Settings reads its own table). Issue #87 looked
+ * at opening `/link-social` and `/unlink-account` for several Google identities and kept
+ * both off (google.ts says why); a Google identity is removed through Shoko's own endpoint
+ * (REMOVE_GOOGLE_IDENTITY_ENDPOINT), which asks for proof beyond the session.
  * `apps/web/test/auth-endpoints.test.ts` lists every endpoint that is reachable, so a new
  * one in a Better Auth upgrade fails there until it is decided.
  */
@@ -478,6 +507,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
    * the password, verifies the address, revokes sessions, grants and keys, forgets the proof
    * and outstanding reset links, then signs the person in.
    */
+  // A notice about an account's Google identities, not a step of what caused it: sent
+  // through the delivery that retries account emails; if it still fails, that is logged (by
+  // `deliver`) and the sign-in or removal stands.
+  async function notifyGoogleIdentity(kind: GoogleIdentityNotice, message: EmailMessage) {
+    await deliver(kind, message).catch(() => undefined);
+  }
+
   const choosePassword = createAuthEndpoint(
     CHOOSE_PASSWORD_ENDPOINT,
     {
@@ -524,25 +560,108 @@ export function createAuth(options: CreateAuthOptions = {}) {
       return ctx.json({ status: true, signedIn: true });
     },
   );
+
+  /**
+   * Issue #87: what a request to change the ways into its account must show before anything
+   * is looked up for it. A session (read from the database, never a cached cookie), then a
+   * place in the per-account attempt limit, then proof beyond the session: the account's
+   * password when one is sent, otherwise the session itself must be a Google sign-in a few
+   * minutes old (checked under the lock, identities.ts). JSON only, so a cross-site form
+   * cannot send it, and Better Auth's origin check applies.
+   */
+  const signInMethodBody = { password: z.string().max(MAX_PASSWORD_LENGTH).optional() };
+  async function offeredProof(ctx: {
+    body: { password?: string };
+    context: {
+      session: { user: { id: string }; session: { id: string } };
+      password: { verify: (p: { hash: string; password: string }) => Promise<boolean> };
+    };
+  }) {
+    const { user, session } = ctx.context.session;
+    const attempt = await consumeCounter(db, {
+      key: `sign-in-method-change:${user.id}`,
+      windowMs: SIGN_IN_METHOD_CHANGES_WINDOW_MS,
+      max: SIGN_IN_METHOD_CHANGES_PER_WINDOW,
+    });
+    if (!attempt.allowed) {
+      throw new APIError("TOO_MANY_REQUESTS", {
+        code: "TOO_MANY_ATTEMPTS",
+        message: "Too many attempts. Try again in 15 minutes.",
+      });
+    }
+    let verifiedPasswordHash: string | null = null;
+    if (ctx.body.password) {
+      const hash = await currentPasswordHash(db, user.id);
+      if (!hash || !(await ctx.context.password.verify({ hash, password: ctx.body.password }))) {
+        throw APIError.from("FORBIDDEN", BASE_ERROR_CODES.INVALID_PASSWORD);
+      }
+      verifiedPasswordHash = hash;
+    }
+    return { userId: user.id, sessionId: session.id, verifiedPasswordHash };
+  }
+  function answerIdentityChange(outcome: IdentityChangeOutcome) {
+    if (outcome === "done") return;
+    if (outcome === "proof-required") {
+      throw new APIError("FORBIDDEN", {
+        code: "PROOF_REQUIRED",
+        message:
+          "Confirm with your password, or sign in with another Google account of this Shoko account and try again within 5 minutes.",
+      });
+    }
+    if (outcome === "last-way-in") {
+      throw new APIError("CONFLICT", {
+        code: "LAST_WAY_IN",
+        message: "This is the only way to sign in to the account, so it cannot be removed.",
+      });
+    }
+    // Not this account's, or not there: one answer.
+    throw new APIError("NOT_FOUND", {
+      code: "GOOGLE_IDENTITY_NOT_FOUND",
+      message: "That Google account is not in the list any more. Reload the page.",
+    });
+  }
+  const removeGoogle = createAuthEndpoint(
+    REMOVE_GOOGLE_IDENTITY_ENDPOINT,
+    {
+      method: "POST",
+      body: z.object({ accountId: z.string().min(1).max(200), ...signInMethodBody }),
+      use: [sensitiveSessionMiddleware],
+    },
+    async (ctx) => {
+      const proof = await offeredProof(ctx);
+      answerIdentityChange(await removeGoogleIdentity(db, proof, ctx.body.accountId));
+      // A notice, not a step of the removal: a failed send is logged and the removal stands.
+      await notifyGoogleIdentity(
+        "google-identity-removed",
+        googleIdentityRemovedEmail(ctx.context.session.user.email, webUrl),
+      );
+      return ctx.json({ status: true });
+    },
+  );
+  const allowGoogle = createAuthEndpoint(
+    ALLOW_GOOGLE_IDENTITY_ENDPOINT,
+    {
+      method: "POST",
+      body: z.object({ identityId: z.string().min(1).max(200), ...signInMethodBody }),
+      use: [sensitiveSessionMiddleware],
+    },
+    async (ctx) => {
+      const proof = await offeredProof(ctx);
+      answerIdentityChange(await allowGoogleIdentity(db, proof, ctx.body.identityId));
+      return ctx.json({ status: true });
+    },
+  );
   const shokoEndpoints = {
     id: "shoko-verification",
-    endpoints: { choosePasswordWithLink: choosePassword },
+    endpoints: {
+      choosePasswordWithLink: choosePassword,
+      removeGoogleIdentity: removeGoogle,
+      allowGoogleIdentity: allowGoogle,
+    },
   } satisfies BetterAuthPlugin;
 
   // Issue #62: sign-in with Google, when its OAuth client is configured (google.ts).
-  const googleSignIn = {
-    db,
-    logger: authLogger,
-    webUrl,
-    // A notice, not a step of signing in: sent through the delivery that retries account
-    // emails; if it still fails, that is logged (by `deliver`) and the sign-in goes on.
-    notify: async (
-      kind: "google-identity-replaced" | "google-identity-moved",
-      message: EmailMessage,
-    ) => {
-      await deliver(kind, message).catch(() => undefined);
-    },
-  };
+  const googleSignIn = { db, logger: authLogger, webUrl, notify: notifyGoogleIdentity };
 
   const auth = betterAuth({
     appName: "Shoko",
@@ -748,6 +867,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
           ctx.headers?.get(CLIENT_IP_HEADER) ?? null,
         ),
     },
+    // Issue #87: which Google identity started the session (set by the session hook below,
+    // never by a client, never returned to one).
+    session: {
+      additionalFields: {
+        googleAccountId: { type: "string", required: false, input: false, returned: false },
+      },
+    },
     socialProviders: googleProviderConfig(config, googleSignIn),
     account: {
       // Shoko keeps no Google token (see databaseHooks.account), so there is nothing to
@@ -829,6 +955,23 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // exists, under the address lock, and only to the exact hash it created.
           after: async (account) => {
             const state = currentRequestState();
+            // Issue #87: a Google identity was linked to an existing account (the gate
+            // admitted it as a link). The address is told that it has a new way in.
+            if (account.providerId === GOOGLE_PROVIDER_ID && state?.googleLinking) {
+              state.googleLinking = false;
+              const [owner] = await db
+                .select({ email: schema.users.email })
+                .from(schema.users)
+                .where(eq(schema.users.id, account.userId))
+                .limit(1);
+              if (owner) {
+                await notifyGoogleIdentity(
+                  "google-identity-added",
+                  googleIdentityAddedEmail(owner.email, webUrl),
+                );
+              }
+              return;
+            }
             const password = (account as { password?: string | null }).password;
             if (
               !state?.signUpSecret ||
@@ -864,7 +1007,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
               .limit(1);
             if (!user?.verified) return false;
             const orgId = await firstOrganizationIdForUser(db, session.userId);
-            return { data: { ...session, activeOrganizationId: orgId } };
+            // Issue #87: a session a Google sign-in starts carries which identity it was
+            // (Settings marks it; a fresh one is proof for removing another).
+            const google = currentRequestState()?.googleIdentity;
+            const googleAccountId = google
+              ? await recordGoogleSignIn(db, { userId: session.userId, ...google })
+              : null;
+            return { data: { ...session, activeOrganizationId: orgId, googleAccountId } };
           },
         },
       },
