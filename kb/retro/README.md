@@ -60,7 +60,7 @@ Use numbers that can be taken again from GitHub or the digest, the same way each
 | Round trips | `DO NOT MERGE` verdicts plus review rounds, per PR, from its comments |
 | Owner touches | `OWNER` lines per lead session in the digest, after the first |
 | Cost of a ticket | Output tokens of the subagents whose description starts with `#<issue>` (the lead starts every brief's description that way), from the digest's subagent list. The lead's own tokens are per session, not per ticket: report them per session |
-| Failed deploys | Failed runs of the Deploy workflow per ten runs (`gh run list --workflow Deploy`); rollbacks from "Incidents" in `kb/reliability.md` |
+| Failed deploys | Failed attempts of the Deploy workflow per ten attempts. A re-run shows only its last attempt in `gh run list`, so take each run's `attempt` from `gh run list --workflow Deploy --json databaseId,attempt` and each attempt's conclusion from `gh api repos/krmrn42/shoko/actions/runs/<id>/attempts/<n> --jq .conclusion`; rollbacks from "Incidents" in `kb/reliability.md` |
 | Escaped defects | Rows added to `kb/reliability.md` |
 
 Token counts are output tokens: a measure of work done, comparable from run to run, not the bill.
