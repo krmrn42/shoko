@@ -1,4 +1,4 @@
-import type { ComponentType, ReactNode } from "react";
+import { useId, type ComponentType, type ReactNode } from "react";
 import { cn } from "./primitives";
 import { ResponsiveSidebar } from "./interactive";
 
@@ -26,18 +26,24 @@ export function AppShell({ sidebar, children }: { sidebar: ReactNode; children: 
   );
 }
 
-/** Sidebar: header, nav and footer; collapses behind a menu button on phones. */
+/**
+ * Sidebar: one labelled navigation. `header` is the wordmark, `children` the menu
+ * (`NavItem`, `NavGroup`) and `footer` the rows pinned to the bottom (`NavItem`).
+ * Everything lines up on one left edge; the menu collapses behind a button on phones.
+ */
 export function Sidebar({
   header,
   children,
   footer,
+  label = "Main",
 }: {
   header: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
+  label?: string;
 }) {
   return (
-    <ResponsiveSidebar header={header} footer={footer}>
+    <ResponsiveSidebar header={header} footer={footer} label={label}>
       {children}
     </ResponsiveSidebar>
   );
@@ -47,37 +53,117 @@ type LinkLike = ComponentType<{
   href: string;
   className?: string;
   children: ReactNode;
+  title?: string;
   "aria-current"?: "page";
 }>;
 
+/** The one horizontal padding of every sidebar row: header, group label, item. */
+const NAV_ROW = "px-2";
+
 /**
  * Sidebar entry. The active item is marked by inversion and `aria-current`, not colour.
- * Pass Next's `Link` as `as` for client-side navigation.
+ * Pass Next's `Link` as `as` for client-side navigation. `icon` sits at the right edge.
  */
 export function NavItem({
   href,
   active,
   children,
+  icon,
+  title,
   as: LinkComponent = "a" as unknown as LinkLike,
 }: {
   href: string;
   active?: boolean;
   children: ReactNode;
+  icon?: ReactNode;
+  title?: string;
   as?: LinkLike;
 }) {
   return (
     <li>
       <LinkComponent
         href={href}
+        title={title}
         aria-current={active ? "page" : undefined}
         className={cn(
-          "block px-2 py-1.5 text-sm no-underline",
+          NAV_ROW,
+          "flex items-center justify-between gap-3 py-1.5 text-sm no-underline",
           active ? "bg-fg font-medium text-bg" : "text-fg hover:bg-wash",
         )}
       >
-        {children}
+        <span className="min-w-0 truncate">{children}</span>
+        {icon}
       </LinkComponent>
     </li>
+  );
+}
+
+/** A labelled group of sidebar entries. The label names the nested list for screen readers. */
+export function NavGroup({ label, children }: { label: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <li className="pt-5">
+      <p id={id} className={cn(NAV_ROW, "pb-1 text-xs font-medium text-muted")}>
+        {label}
+      </p>
+      <ul aria-labelledby={id} className="space-y-0.5">
+        {children}
+      </ul>
+    </li>
+  );
+}
+
+/** Settings mark: a cog, drawn with strokes only. Decorative; name the control in words. */
+export function SettingsIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      className={cn("size-4 shrink-0", className)}
+    >
+      <circle cx="8" cy="8" r="6" strokeWidth="2.5" strokeDasharray="2.356 2.356" />
+      <circle cx="8" cy="8" r="4.25" strokeWidth="1.5" />
+      <circle cx="8" cy="8" r="1.25" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+/**
+ * Navigation between the pages of one area, under its page header. The current page is
+ * marked by weight, a rule and `aria-current`.
+ */
+export function SubNav({
+  label,
+  items,
+  as: LinkComponent = "a" as unknown as LinkLike,
+}: {
+  label: string;
+  items: Array<{ href: string; label: string; active?: boolean }>;
+  as?: LinkLike;
+}) {
+  return (
+    <nav aria-label={label} className="mb-10">
+      <ul className="-mx-1 flex gap-5 overflow-x-auto border-b border-line px-1 sm:gap-6">
+        {items.map((item) => (
+          <li key={item.href} className="shrink-0">
+            <LinkComponent
+              href={item.href}
+              aria-current={item.active ? "page" : undefined}
+              className={cn(
+                "-mb-px block border-b-2 pt-1 pb-2 text-sm whitespace-nowrap no-underline",
+                item.active
+                  ? "border-fg font-semibold text-fg"
+                  : "border-transparent text-muted hover:text-fg",
+              )}
+            >
+              {item.label}
+            </LinkComponent>
+          </li>
+        ))}
+      </ul>
+    </nav>
   );
 }
 

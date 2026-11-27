@@ -401,16 +401,19 @@ export function ResponsiveSidebar({
   header,
   children,
   footer,
+  label,
 }: {
   header: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
+  label: string;
 }) {
   const [open, setOpen] = useState(false);
   const navId = useId();
+  // One inset: the header's padding equals a list's padding plus a row's own (shell.tsx).
   return (
-    <div className="flex h-full flex-col md:gap-8 md:px-5 md:py-6">
-      <div className="flex items-start justify-between gap-4 px-4 py-3 md:p-0">
+    <nav aria-label={label} className="flex h-full flex-col md:gap-8 md:py-6">
+      <div className="flex items-start justify-between gap-4 px-4 py-3 md:px-5 md:py-0">
         <div className="min-w-0">{header}</div>
         <Button
           variant="secondary"
@@ -426,19 +429,19 @@ export function ResponsiveSidebar({
       <div
         id={navId}
         className={cn(
-          "flex-1 flex-col gap-8 border-t border-line px-4 py-4 md:flex md:border-t-0 md:p-0",
+          "flex-1 flex-col gap-8 border-t border-line py-4 md:flex md:border-t-0 md:py-0",
           open ? "flex" : "hidden",
         )}
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("a")) setOpen(false);
         }}
       >
-        <nav aria-label="Main" className="flex-1">
-          <ul className="space-y-0.5">{children}</ul>
-        </nav>
-        {footer ? <div className="border-t border-line pt-4">{footer}</div> : null}
+        <ul className="flex-1 space-y-0.5 px-2 md:px-3">{children}</ul>
+        {footer ? (
+          <ul className="space-y-0.5 border-t border-line px-2 pt-4 md:px-3">{footer}</ul>
+        ) : null}
       </div>
-    </div>
+    </nav>
   );
 }
 

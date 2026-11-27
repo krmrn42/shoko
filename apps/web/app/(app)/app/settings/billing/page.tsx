@@ -1,24 +1,12 @@
 import Link from "next/link";
-import {
-  Facts,
-  Meter,
-  Notice,
-  PageHeader,
-  Section,
-  TBody,
-  THead,
-  Table,
-  Td,
-  Th,
-  Tr,
-} from "@shoko/ui";
+import { Facts, Meter, Notice, Section, TBody, THead, Table, Td, Th, Tr } from "@shoko/ui";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { billingSummary, confirmCheckout } from "@/lib/dashboard/billing";
 import { MIN_BILLABLE_BYTES } from "@shoko/billing";
 import { FREE_LIBRARY_CREATIONS_PER_DAY } from "@shoko/billing/units";
 import { FREE_PERSON_DAILY_EMBED_BYTES } from "@shoko/config/free-embedding";
 import { FREQUENCY_LABEL, formatBytes, formatCents, formatDate } from "@/lib/format";
-import { AutoRefresh } from "../_components/auto-refresh";
+import { AutoRefresh } from "../../_components/auto-refresh";
 import { PortalButton, SpendCeilingForm, UpgradeButton } from "./billing-forms";
 
 export const metadata = { title: "Billing" };
@@ -30,7 +18,7 @@ export default async function BillingPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const ctx = await getDashboardContext("/app/billing");
+  const ctx = await getDashboardContext("/app/settings/billing");
   const params = await searchParams;
   const checkout = typeof params.checkout === "string" ? params.checkout : null;
   const sessionId = typeof params.session_id === "string" ? params.session_id : null;
@@ -47,10 +35,9 @@ export default async function BillingPage({
 
   return (
     <>
-      <PageHeader
-        title="Billing"
-        description="You pay for the text Shoko stores, by how often it syncs. Searches are not metered."
-      />
+      <p className="mb-10 max-w-prose text-sm text-muted">
+        You pay for the text Shoko stores, by how often it syncs. Searches are not metered.
+      </p>
       <AutoRefresh active={waitingForStripe} />
       <div className="space-y-12">
         {checkout === "success" ? (

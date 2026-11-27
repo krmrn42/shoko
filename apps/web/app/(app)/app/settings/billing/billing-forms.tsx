@@ -1,7 +1,7 @@
 "use client";
 
-import { ActionButton } from "../_components/action";
-import { InlineTextForm } from "../_components/forms";
+import { ActionButton } from "../../_components/action";
+import { InlineTextForm } from "../../_components/forms";
 import { portalAction, spendCeilingAction, upgradeAction } from "./actions";
 
 export function UpgradeButton() {

@@ -1198,9 +1198,9 @@ export function createAuth(options: CreateAuthOptions = {}) {
           );
           if (instead && instead !== location) throw ctx.redirect(instead);
           // F4: the Google account moved here from another Shoko account. A person landing
-          // on the dashboard's front page lands on Settings instead, which says so.
+          // on the dashboard's front page lands on Settings, Account instead, which says so.
           if (requestState?.googleMoved && location === "/app") {
-            throw ctx.redirect(`${webUrl}/app/settings#profile`);
+            throw ctx.redirect(`${webUrl}/app/settings/account#profile`);
           }
         }
         // A verification link that signed nobody in (used, expired, malformed, or its address

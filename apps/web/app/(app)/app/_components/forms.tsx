@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { Field, Select } from "@shoko/ui";
 import type { FormAction } from "@/lib/dashboard/result";
 import { ActionForm, SubmitButton, TextField } from "./action";
@@ -33,6 +33,9 @@ export function InlineTextForm<T>({
   type?: string;
   success?: string;
 }) {
+  // Unique per form: two of these on one page may share a field name (Settings has two
+  // "name" fields), and a label must point at its own input.
+  const id = useId();
   return (
     <ActionForm
       action={action}
@@ -46,7 +49,7 @@ export function InlineTextForm<T>({
           <div className="min-w-56 flex-1">
             <TextField
               name={name}
-              id={`inline-${name}`}
+              id={id}
               label={label}
               defaultValue={defaultValue}
               placeholder={placeholder}

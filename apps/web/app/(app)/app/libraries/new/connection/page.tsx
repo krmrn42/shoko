@@ -77,7 +77,7 @@ export default async function ConnectionLibrariesPage({
         {blocker ? (
           <Notice title={blocker}>
             <Link href="/app/libraries">Go to libraries</Link> or{" "}
-            <Link href="/app/billing">see usage</Link>.
+            <Link href="/app/settings/billing">see usage</Link>.
           </Notice>
         ) : resources.length === 0 ? (
           <Notice

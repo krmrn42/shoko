@@ -2341,8 +2341,10 @@ describe("the Google identity of an account", () => {
     const before = await everything();
     const browser = new Browser();
     const landed = await browser.google({ account: workspace("Mover", current.email, { sub }) });
-    // F4: they are told on the page they land on (Settings, instead of the front page).
-    expect(`${landed.pathname}${landed.search}${landed.hash}`).toBe("/app/settings#profile");
+    // F4: they are told on the page they land on (Settings, Account, instead of the front page).
+    expect(`${landed.pathname}${landed.search}${landed.hash}`).toBe(
+      "/app/settings/account#profile",
+    );
     // Settings shows its notice from a record of the move for THIS account, for a few
     // minutes; nobody else gets it by opening a link.
     expect(await googleMovedRecently(h.db, current.userId)).toBe(true);
@@ -2700,7 +2702,7 @@ describe("the Google identity of an account", () => {
         expect(await subOf(current.userId)).toEqual([]);
         expect(h.outbox).toEqual([]);
         const landed = await browser.google({ account });
-        expect(landed.pathname).toBe("/app/settings");
+        expect(landed.pathname).toBe("/app/settings/account");
         expect((await browser.session())!.user.id).toBe(current.userId);
       },
     );

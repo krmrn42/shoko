@@ -21,13 +21,16 @@ Libraries in different organizations are separate. Each library has its own sear
 
 ## Accounts
 
-- Sign-up sends a link to verify your email address. Nobody can sign in to an account until its address is verified: there is no session before that. An invitation can be accepted only by an account whose verified address matches it.
+- Sign-up with an email address and password sends a link to verify your email address. Nobody can sign in to an account until its address is verified: there is no session before that. An invitation can be accepted only by an account whose verified address matches it.
 - If someone signs up with an address that nobody has verified yet, the earlier sign-up is replaced: its password stops working and a new link goes to the address (unless too many emails went to it this hour; it is replaced all the same). So a person who registers your address before you cannot keep a password on it. Links already in your inbox keep working, and opening a link never creates anything by itself, so a mail scanner that follows it does no harm.
+- You can also sign up and sign in with **Continue with Google**. Shoko accepts a Google account only when Google says its email address is verified and Google is the authority for that address: an address ending in @gmail.com, or a Google Workspace account. Any other Google account is refused and nothing is created; use the email address and a password instead. If a sign-up for the address was waiting for verification, signing in with Google takes it over and its password stops working. A takeover counts as a new account for the sign-up limits. It is refused, and the earlier sign-up left as it was, when those limits are reached, when the Google account already belongs to another Shoko account, while the earlier sign-up is still being created, or when it already holds a library, another member or a pending invitation; in that last case **Forgot password?** is the way in.
+- Shoko asks Google only who you are and stores no Google access token or ID token, so it holds nothing that could read your Google account.
+- An account made with **Continue with Google** has no password. One can be added only through a link emailed to the account's address (**Settings**, **Email me a link to set a password**); using the link signs the account out everywhere.
 - A verification link signs in with the sign-up's password only in the browser that made the sign-up, which holds a cookie for it. Opened anywhere else (another device, another browser, or a sign-up someone else made with your address), the link asks you to choose a password instead; that verifies the address and signs you in. So opening a verification link never activates a password you did not choose.
 - Sign-in answers an account waiting for verification exactly as a wrong password, whatever the password.
 - Verifying an address signs out every other session of the account, disconnects its agents and revokes its API keys, so nothing set up before the address was proven survives.
 - Sign-up answers the same whether the address is new, waiting for verification or already verified; the owner of a verified address gets an email instead, and that account is never changed by a sign-up.
-- Forgot your password? The sign-in page sends a reset link, only to an address with an account, and answers the same either way. The link works once, for 1 hour. Setting a new password signs you out everywhere and marks the address verified; the page then offers to disconnect every agent and revoke every API key you created. Otherwise connected agents stay connected until you disconnect them on the Connect page.
+- Forgot your password? The sign-in page sends a reset link, only to an address with an account, and answers the same either way. The link works once, for 1 hour. Setting a new password signs you out everywhere and marks the address verified; if the account already had a password, the page then offers to disconnect every agent and revoke every API key you created. Otherwise connected agents stay connected until you disconnect them on the Connect page.
 - Sign-ups are rate-limited per network address (an IPv6 network counts as one address) and, when many accounts are created at once, slowed for everyone rather than stopped. One person can create at most 3 organizations. The free plan's allowance belongs to the person who creates the organizations, not to each organization.
 - Invitation emails are limited per recipient, per sender and per organization; their subject is fixed, and the organization's and inviter's names appear only as quoted text that Shoko marks as typed by the sender. Every invitation also has a link you can send yourself.
 
@@ -73,7 +76,7 @@ Pages and tickets can contain text written to manipulate an AI agent. Shoko retu
 ## What we do not have
 
 - No SOC 2 report. Shoko is run by one person and has not been audited. Some of our subprocessors publish their own attestations; those are theirs, not ours.
-- No per-page source permissions and no SSO.
+- No per-page source permissions, and no SAML or enforced single sign-on: sign-in with Google is each person's own choice.
 - No uptime guarantee.
 
 ## Report a vulnerability

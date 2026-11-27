@@ -83,6 +83,8 @@ variable "optional_secrets_ready" {
     "github-app-private-key",
     "github-app-client-secret",
     "github-app-webhook-secret",
+    "google-client-id",
+    "google-client-secret",
   ]
 }
 
