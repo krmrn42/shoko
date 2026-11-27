@@ -6,3 +6,5 @@ kb/
 infra/.terraform/
 .claude/
 CLAUDE.md
+# Third-party assets, kept byte for byte as their owners publish them (D21a).
+packages/ui/src/third-party/

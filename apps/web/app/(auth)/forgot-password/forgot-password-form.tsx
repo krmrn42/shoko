@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { authClient } from "@shoko/auth/client";
+import { authClient, wordsFor } from "@shoko/auth/client";
 import { Button, Field, Input, Notice } from "@shoko/ui";
 
 /**
@@ -25,7 +25,7 @@ export function ForgotPasswordForm() {
       setError(
         error.code === "RESET_PASSWORD_DISABLED"
           ? "Password reset is not available."
-          : (error.message ?? "Could not send the link. Try again."),
+          : wordsFor(error, "Could not send the link. Try again."),
       );
       return;
     }

@@ -81,6 +81,12 @@ beforeEach(async () => {
   h.outbox.length = 0;
 });
 
+/** The organization the consent page would show this browser: its session's active one. */
+async function shownOrganization(browser: { auth: Auth | undefined; headers: Headers }) {
+  const session = await (browser.auth ?? h.auth).api.getSession({ headers: browser.headers });
+  return session!.session.activeOrganizationId as string;
+}
+
 /** A browser: its cookies, and the address its requests come from. */
 class Browser {
   private readonly jar = new Map<string, string>();
@@ -1077,7 +1083,11 @@ describe("MCP authorization started while signed out", () => {
     // Allowing there hands the agent its code.
     const allowed = await browser.send("/api/auth/oauth2/consent", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        // Allow names the organization the consent page shows.
+        "x-shoko-organization": await shownOrganization(browser),
+      },
       body: JSON.stringify({ accept: true, oauth_query: consent.search.slice(1) }),
     });
     const target = new URL(
@@ -1171,7 +1181,10 @@ describe("an MCP authorization with an unusual or long state, through Google", (
       expect(consent.searchParams.get("state")).toBe(state);
       const allowed = await browser.send("/api/auth/oauth2/consent", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-shoko-organization": await shownOrganization(browser),
+        },
         body: JSON.stringify({ accept: true, oauth_query: consent.search.slice(1) }),
       });
       const target = new URL(

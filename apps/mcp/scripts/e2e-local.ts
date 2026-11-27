@@ -211,9 +211,20 @@ async function connectClient(jar: CookieJar) {
       : ((await authz.json().catch(() => ({}))) as { url?: string }).url;
   check(location, `authorize ${authz.status}`);
   const consentUrl = new URL(location, WEB);
+  // Allow names the organization the consent page shows: the session's active one.
+  const shown = (
+    (await (
+      await http(`${WEB}/api/auth/get-session`, { headers: { Cookie: jar.header() } })
+    ).json()) as { session: { activeOrganizationId: string } }
+  ).session.activeOrganizationId;
   const consent = await http(`${WEB}/api/auth/oauth2/consent`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Origin: WEB, Cookie: jar.header() },
+    headers: {
+      "Content-Type": "application/json",
+      Origin: WEB,
+      Cookie: jar.header(),
+      "x-shoko-organization": shown,
+    },
     body: JSON.stringify({ accept: true, oauth_query: consentUrl.search.slice(1) }),
   });
   const code = new URL(((await consent.json()) as { url: string }).url).searchParams.get("code");

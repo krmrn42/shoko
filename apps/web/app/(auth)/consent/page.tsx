@@ -176,7 +176,7 @@ export default async function ConsentPage({
         </ul>
       </details>
 
-      {org ? <ConsentForm /> : null}
+      {org ? <ConsentForm organizationId={org.id} /> : null}
       <p className="text-xs text-muted">You can disconnect it at any time from Connect in Shoko.</p>
     </AuthFrame>
   );

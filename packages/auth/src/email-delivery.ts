@@ -95,6 +95,11 @@ export type InvitationEmailOutcome = "sent" | "limited" | "failed";
 
 interface RequestState {
   emailFailed: boolean;
+  /**
+   * The organization the consent page was showing when Allow was pressed (server.ts,
+   * "The organization the page showed"). Unset on every other request.
+   */
+  consentOrganizationShown?: string;
   /** Set by a password reset that disconnected OAuth clients (see server.ts). */
   agentsDisconnected: boolean;
   /** Set by sendInvitationEmail. */

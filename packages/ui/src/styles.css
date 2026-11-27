@@ -17,6 +17,8 @@
 
 @import "tailwindcss";
 @import "./prose.css";
+/* The one exception to black and white (D21a): marks drawn as their owners specify. */
+@import "./third-party.css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 

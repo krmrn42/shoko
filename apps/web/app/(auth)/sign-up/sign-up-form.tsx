@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { authClient } from "@shoko/auth/client";
+import { authClient, wordsFor } from "@shoko/auth/client";
 import { Button, Field, Input, Notice } from "@shoko/ui";
 import { rememberedSignupSource } from "@/lib/signup-source";
 import { CheckEmail } from "../check-email";
@@ -53,7 +53,7 @@ export function SignUpForm({
     });
     setPending(false);
     if (error) {
-      setError(error.message ?? "Sign-up failed");
+      setError(wordsFor(error, "Could not create the account. Try again."));
       return;
     }
     setSentTo(email);

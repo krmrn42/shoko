@@ -13,7 +13,7 @@ import { RESET_REQUESTS_PER_ADDRESS_PER_HOUR } from "@shoko/auth/limits";
 import { createTokenVerifier } from "@shoko/auth/verify";
 import { schema } from "@shoko/db";
 import { createAgent, createApiKey } from "../lib/dashboard/agents";
-import { setupDashboardTest, WEB } from "./helpers";
+import { allowConsent, setupDashboardTest, WEB } from "./helpers";
 
 let h: Awaited<ReturnType<typeof setupDashboardTest>>;
 beforeAll(async () => {
@@ -87,11 +87,7 @@ async function connectClient(cookie: string) {
   );
   const consentUrl = new URL(authz.headers.get("location")!, WEB);
   expect(consentUrl.pathname).toBe("/consent");
-  const consent = await post(
-    "/oauth2/consent",
-    { accept: true, oauth_query: consentUrl.search.slice(1) },
-    cookie,
-  );
+  const consent = await allowConsent(h.auth, cookie, consentUrl.search.slice(1));
   const code = new URL(((await consent.json()) as { url: string }).url).searchParams.get("code")!;
   const tokenRequest = (fields: Record<string, string>) =>
     h.auth.handler(

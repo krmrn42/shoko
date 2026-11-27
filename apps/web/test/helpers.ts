@@ -8,6 +8,27 @@ import type { DashboardContext } from "../lib/dashboard/context";
 
 export const WEB = "http://web.test";
 
+/**
+ * Press Allow on the consent page, as the browser holding `cookie`: the page names the
+ * organization it shows, which is the session's active one (an Allow that names none is
+ * refused).
+ */
+export async function allowConsent(auth: Auth, cookie: string, oauthQuery: string) {
+  const session = await auth.api.getSession({ headers: new Headers({ cookie }) });
+  return auth.handler(
+    new Request(`${WEB}/api/auth/oauth2/consent`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: WEB,
+        cookie,
+        "x-shoko-organization": String(session?.session.activeOrganizationId ?? ""),
+      },
+      body: JSON.stringify({ accept: true, oauth_query: oauthQuery }),
+    }),
+  );
+}
+
 /** A real Postgres, a real Better Auth, and mocked jobs (the worker is not under test). */
 export async function setupDashboardTest(extraEnv: Record<string, string> = {}) {
   const t = await setupTestDatabase();
