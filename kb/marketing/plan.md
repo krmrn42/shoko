@@ -34,7 +34,7 @@ flowchart TD
 2. M-013: copy for problem page 1, "Claude Code across many repos: three ways", filed as a `marketing` issue.
 3. M-028: first dev.to article written, validated and uploaded as an unpublished draft.
 4. M-031 follow-ups in `kb/launch/listings.md`: the places still "not verified" (Cursor, LobeHub, GitHub MCP Registry, Docker catalog's closed-source question).
-5. M-034: batched owner email; it now also carries the push blocker (N-21).
+5. Check for the owner's reply to the 2026-11-27 email (M-034, N-21); record it in `log.md`.
 
 ## Targets for 2026-12-31 (all inferences: no audience, no outreach, no baseline)
 
@@ -76,7 +76,7 @@ Labels: ✅ Done, 🚧 In progress, ❌ Not started; parked items say so. "Alone
 | M-013 | Problem pages, GitHub path only: "Claude Code across many repos: three ways" (honest trade-offs) and "Read-only repo access for an unattended agent (API keys)" | part | ❌ Not started | Copy by `marketing` issue; owner merges and deploys | 2 issues filed with full copy; pages live, in sitemap and `llms.txt` |
 | M-028 | dev.to: 1 disclosed article a week from the first topics; draft with `devto.sh draft`, publish after PASS | part | ❌ Not started | Profile disclosure on dev.to (N-14): check if the API can set summary and website; else one line in M-034 | 4 articles live by 12-31, rows in `posts.md` |
 | M-020 | Bluesky: 2 own-timeline how-to posts a week (X waits on N-13) | yes | ❌ Not started | M-026 | 8 posts by 12-31 in `posts.md` |
-| M-034 | One batched owner email: #76, #82, N-10, M-002 and the M-003 OK, dev.to bio if needed, #81; time per ask; nothing already asked (the classic token is) | yes | ❌ Not started | none | Sent; replies recorded in `log.md` |
+| M-034 | One batched owner email: #76, #82, N-10, M-002 and the M-003 OK, dev.to bio if needed, #81; time per ask; nothing already asked (the classic token is) | yes | 🚧 In progress: sent 2026-11-27 (N-21 push access first, then #76, N-17, #82, N-10, #81); M-002, the M-003 OK and the dev.to bio were left out and wait for a later batch; no reply yet | none | Sent; replies recorded in `log.md` |
 | M-001 | Publish `com.stillshoko/shoko` to the Official MCP Registry (launch step 12) | no | ❌ Not started | Owner: TXT line in Route 53, `mcp-publisher` (#76) | Registry search returns it; launch step 12 🚧 |
 | M-002 | Test all five tools as a custom connector in claude.ai | no | ❌ Not started | Owner's Claude account and a browser session (N-09); none in the unattended run | Each tool called once; result in `log.md` |
 | M-003 | Claude Connectors Directory text (name, one-liner, description, use cases, data handling); submit only after the owner's explicit OK | part | ❌ Not started | M-002; owner's OK by email; owner submits from the portal | Portal shows the submission |
