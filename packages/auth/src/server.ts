@@ -21,6 +21,7 @@ import { mcp } from "@better-auth/mcp";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { CIMD_ORIGIN_BOUND_FIELDS } from "./cimd";
+import { authorizationClientId, mustChooseOrganization } from "./consent-choice";
 import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
@@ -1360,6 +1361,11 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // Research 1.4 / risk 4: without `resource`, the provider issues an opaque token
         // that the MCP server cannot verify. Refuse up front with RFC 8707 invalid_target.
         if (ctx.path === "/oauth2/authorize") {
+          // Issue #99: kept for `postLogin.shouldRedirect` below, which decides whether the
+          // person must name the organization. Better Auth's own continuations (after
+          // sign-in, after Allow) reach the endpoint through this hook too.
+          const state = currentRequestState();
+          if (state) state.authorizeClientId = authorizationClientId(ctx);
           const resource = ctx.query?.resource;
           if (!resource) {
             throw new APIError("BAD_REQUEST", {
@@ -1776,7 +1782,19 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // One connection maps to one organization: the user's active org at consent.
         postLogin: {
           page: "/consent",
-          shouldRedirect: () => false,
+          // Issue #99 (consent-choice.ts): a client allowed in more than one of the
+          // person's organizations goes to the consent page every time, before Better
+          // Auth looks for a consent already given, so it is never connected to whichever
+          // organization the session happens to hold. With `prompt=none` the client gets
+          // `interaction_required` instead. The Allow on that page names the organization
+          // and is let through; a request whose client is not known shows the page.
+          shouldRedirect: async ({ user }) => {
+            const state = currentRequestState();
+            if (state?.consentOrganizationShown) return false;
+            const clientId = state?.authorizeClientId;
+            if (!clientId) return true;
+            return mustChooseOrganization(db, clientId, user.id);
+          },
           consentReferenceId: ({ session }) => {
             const orgId = session.activeOrganizationId as string | null | undefined;
             if (!orgId) throw new APIError("FORBIDDEN", { message: "No active organization" });
