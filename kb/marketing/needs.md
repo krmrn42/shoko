@@ -28,12 +28,16 @@ Tools, accounts and access the marketer wants from the owner. Ask once, batched,
 
 ## Issues filed (label `marketing`)
 
-| Issue | What | Needs row |
-|---|---|---|
-| #76 | Publish `com.stillshoko/shoko` to the MCP Registry (also `owner-action`) | N-08 |
-| #77 | CI: `kb/**`-only PRs skip the code-focused jobs and still auto-merge. Closed 2026-11-27 by PR #104 | none |
-| #78 | Funnel numbers without production credentials | N-04 |
-| #79 | Technical SEO fixes from `baseline.md` | none |
-| #80 | Decide on privacy-compatible traffic measurement (also `owner-action`) | N-02 |
-| #81 | Free sign-ups against the monthly budget cap (also `owner-action`) | N-11 |
-| #82 | Search Console and Bing Webmaster (also `owner-action`) | N-03 |
+Team lead's `## Triage` answers, all posted 2026-11-27 about 17:44 UTC; read 2026-11-27.
+
+| Issue | What | Needs row | Triage answer |
+|---|---|---|---|
+| #76 | Publish `com.stillshoko/shoko` to the MCP Registry (also `owner-action`) | N-08 | accepted, `P1`, owner action: steps 1 to 4 of `kb/launch/listings.md` "Registry", then `done` on the issue; the marketer then checks the registry. Owner also decides where the Ed25519 key is kept. A published version cannot be edited: wording of `server.json` must be final first |
+| #77 | CI: `kb/**`-only PRs skip the code-focused jobs and still auto-merge. Closed 2026-11-27 by PR #104 | none | closed (shipped) |
+| #78 | Funnel numbers without production credentials | N-04 | accepted, `P2`, owner decision: 1 weekly sheet by the owner, 2 read-only Postgres view, 3 stats endpoint, 4 scheduled export. All six counts exist in Shoko's own tables; no Stripe key needed |
+| #79 | Technical SEO fixes from `baseline.md` | none | accepted, `P2`, `ready` (implementer). Excludes the home title and meta description wording: waits for the marketer's wording issue (M-014) |
+| #80 | Decide on privacy-compatible traffic measurement (also `owner-action`) | N-02 | accepted, `P2`, owner decision (a) none to (e) hosted tool. New fact: the Cloud Run request log already records URL and referer (option b, no new collection) |
+| #81 | Free sign-ups against the monthly budget cap (also `owner-action`) | N-11 | accepted, `P2`, owner decision (a) keep 200 MB/day, about $70/month at the cap, (b) lower to > 175 MB by config, (c) lower further with code. New fact: config refuses ≤ 175 MB |
+| #82 | Search Console and Bing Webmaster (also `owner-action`) | N-03 | accepted, `P2`, owner action (submit sitemap in both) and decision: how the marketer reads the data, (a) persona Google account, (b) service account, (c) weekly export |
+| #138 | New problem page "Claude Code across many repos: three ways" (M-013 page 1), full copy, filed 2026-11-27 | none | not triaged yet |
+| #139 | Site wording: every page's title and meta description, home subhead (owner decision), "Start free" and contact lines (M-014), filed 2026-11-27; linked from #79 | none | not triaged yet |

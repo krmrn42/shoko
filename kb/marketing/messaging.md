@@ -35,7 +35,7 @@ Price line (use beside the pillars, not as one): "100 MB and 3 libraries free. T
 | "You are one person. Why trust you with private code?" | Read-only GitHub App with two read permissions; tokens encrypted; delete a library and its index goes; Voyage and turbopuffer listed as subprocessors; no SOC 2, said plainly. Start with a repository that is not sensitive. |
 | "How fresh is it?" | An index, not a live query: daily on free, hourly or every 5 minutes on paid. `list_libraries` shows `last_synced_at`. Deletions can take up to a day (D14a). |
 | "Does it work with Cursor / ChatGPT / VS Code?" | Shoko is a standard remote MCP server with OAuth; Claude Code is tested in production. Others follow their docs and are not yet tested by us. |
-| "Linear/Notion/Jira/Confluence need an API token?" | Yes, for now: a pasted read token, encrypted. OAuth for them is planned (issues #32 to #35), no date. |
+| "Linear/Notion/Jira/Confluence need an API token?" | Yes, for now: a pasted API token, encrypted; Shoko only reads with it. Jira and Confluence need a plain Atlassian token (scoped tokens do not work), with the same access as the account that created it: use a dedicated account that can read only what you index (`apps/web/content/docs/sources/jira.md`, `confluence.md`). Never call it a "read token". OAuth for them is planned (issues #32 to #35), no date. |
 | "Prompt injection from indexed pages?" | Results come back fenced in a block with a random id and the agent is told to treat it as data. That does not stop a determined injection; index content you trust. |
 | "Why pay if 100 MB is free?" | Do not, if it fits. You pay when you need a 4th library, more than 100 MB, or hourly sync. |
 

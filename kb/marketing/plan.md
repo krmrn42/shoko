@@ -31,10 +31,10 @@ flowchart TD
 ## Next up: the unattended run can start these tomorrow, no owner input, in this order
 
 1. M-020: validate and post the add-dir draft (`drafts/2026-11-27-bluesky-add-dir.txt`), not before 2026-11-28; the first post went live 2026-11-27.
-2. M-013: copy for problem page 1, "Claude Code across many repos: three ways", filed as a `marketing` issue.
-3. M-028: first dev.to article written, validated and uploaded as an unpublished draft.
+2. M-028: first dev.to article from topic 1, reusing the verified Claude Code sources in #138 (`drafts/2026-11-27-issue-problem-page-many-repos.md`, "Sources"); written, validated and uploaded as an unpublished draft. Shoko is never named in it.
+3. M-013 page 2: "Read-only repo access for an unattended agent (API keys)", filed as a `marketing` issue; opus final review first.
 4. M-031 follow-ups in `kb/launch/listings.md`: the places still "not verified" (Cursor, LobeHub, GitHub MCP Registry, Docker catalog's closed-source question).
-5. Check for the owner's reply to the 2026-11-27 email (M-034, N-21); record it in `log.md`.
+5. Check for the owner's reply to the 2026-11-27 email (M-034, N-21) and the triage of #138 and #139; record them.
 
 ## Targets for 2026-12-31 (all inferences: no audience, no outreach, no baseline)
 
@@ -73,7 +73,7 @@ Labels: ✅ Done, 🚧 In progress, ❌ Not started; parked items say so. "Alone
 | M-026 | Verify the posting tools end to end; first post after `post-validator` PASS (`tools/README.md`) | yes | ✅ Done 2026-11-27: first post live after PASS (v1 failed gate 5 only, Markdown backticks; v2 passed), row in `posts.md`; profile, post and `whoami` tools verified end to end | M-027 done | One post live, its row in `posts.md` |
 | M-029 | Weekly truth check: merged PRs since the last check vs `kb/launch/**`, `messaging.md` "Proof", `persona.md` bios, drafts and open `marketing` issues with copy; fix `kb/` by PR, comment on issues | yes | 🚧 In progress: first check 2026-11-27 (Google sign-in is live; fixed in `kb/launch/copy.md`, `first-week.md`, `messaging.md`, `audience.md`; `baseline.md` conversion path still open); next Monday 2026-11-30 | none | A dated row per week in `log.md`; every contradiction fixed or filed |
 | M-031 | Survey $0 MCP directories and lists beyond `kb/launch/listings.md` that take a PR, issue, API or registry import; quote rules; class each: agent now, after token, after #76, needs browser or owner | yes | ✅ Done 2026-11-27: see `kb/launch/listings.md` "Survey 2026-11-27" | none | New rows in `listings.md` with sources and dates |
-| M-013 | Problem pages, GitHub path only: "Claude Code across many repos: three ways" (honest trade-offs) and "Read-only repo access for an unattended agent (API keys)" | part | ❌ Not started | Copy by `marketing` issue; owner merges and deploys | 2 issues filed with full copy; pages live, in sitemap and `llms.txt` |
+| M-013 | Problem pages, GitHub path only: "Claude Code across many repos: three ways" (honest trade-offs) and "Read-only repo access for an unattended agent (API keys)" | part | 🚧 In progress: page 1 filed as #138 2026-11-27 (opus-reviewed copy, 929 words); page 2 ❌ Not started | Copy by `marketing` issue; owner merges and deploys | 2 issues filed with full copy; pages live, in sitemap and `llms.txt` |
 | M-028 | dev.to: 1 disclosed article a week from the first topics; draft with `devto.sh draft`, publish after PASS | part | ❌ Not started | Profile disclosure on dev.to (N-14): check if the API can set summary and website; else one line in M-034 | 4 articles live by 12-31, rows in `posts.md` |
 | M-020 | Bluesky: 2 own-timeline how-to posts a week (X waits on N-13) | yes | ❌ Not started | M-026 | 8 posts by 12-31 in `posts.md` |
 | M-034 | One batched owner email: #76, #82, N-10, M-002 and the M-003 OK, dev.to bio if needed, #81; time per ask; nothing already asked (the classic token is) | yes | 🚧 In progress: sent 2026-11-27 (N-21 push access first, then #76, N-17, #82, N-10, #81); M-002, the M-003 OK and the dev.to bio were left out and wait for a later batch; no reply yet | none | Sent; replies recorded in `log.md` |
@@ -87,7 +87,7 @@ Labels: ✅ Done, 🚧 In progress, ❌ Not started; parked items say so. "Alone
 | M-004 | Contents of public repo `stillshoko/mcp`: README, `server.json`, `.mcp.json`, changelog | part | ❌ Not started | Owner creates the repo and decides who pushes (N-10) | Repo public with the files |
 | M-008 | Check whether Glama, PulseMCP and VS Code pick Shoko up from the registry; Smithery only if $0 and fits. Verified 2026-11-27: Glama syncs the registry hourly, automatically; PulseMCP is paused and reads the registry; Smithery is closed to submissions (skip). Still to check after M-001: that each lists Shoko | yes | ❌ Not started | M-001 | Result in `channels.md` |
 | M-006, M-007 | Submit to mcp.so (standard, not $39); to the Cursor directory | no | ❌ Not started | M-004; a signed-in browser session; Cursor also M-015 | Each listing URL saved |
-| M-014 | `marketing` issue: home-page proposals (`messaging.md` gaps), a "Start free" line at the end of quickstart, connect and source docs, a plain `hello@stillshoko.com` line; no setup call | part | ❌ Not started | Owner decides the subhead (D1) in the issue | Issue filed; decision recorded |
+| M-014 | `marketing` issue: home-page proposals (`messaging.md` gaps), a "Start free" line at the end of quickstart, connect and source docs, a plain `hello@stillshoko.com` line; no setup call; also every page's title and meta description (asked for by #79's triage) | part | 🚧 In progress: filed as #139 2026-11-27 (26 pages); subhead decision open | Owner decides the subhead (D1) in the issue | Issue filed; decision recorded |
 | M-032 | Findability check: web search 10 target queries and "stillshoko"; registry search | yes | ❌ Not started | none | Rows in `metrics.md` on 12-15 and 12-31 |
 | M-023 | `marketing` issue: optional "how did you find Shoko" at sign-up or an OAuth client tally | part | ❌ Not started | Owner approves product change | Issue filed |
 | M-022 | Weekly funnel row in `metrics.md` ("not measured" where no data) | part | ❌ Not started | #78, or the owner pastes numbers | 5 weekly rows |
