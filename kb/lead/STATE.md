@@ -14,9 +14,11 @@ Overall: **NOT COMPLETE.**
 ## In flight
 
 - `release`: verify `08c2e95` (carries #94, #100, #97, #103, #104, #102), record in `kb/infra.md`; branch `release/verify-08c2e95`.
-- `reviewer`: monthly security sweep of auth, reports on #108.
-- `triager` x3: first triage of the 41 issues (auth, connectors, marketing and tooling batches); connectors batch had 12 left at the interruption. Child issues #112 to #135 filed.
-- PR #111 (`watch`, weekly numbers, kb only): needs a `merge-gate` verdict.
+- `implementer`: #109 (P1, pool error listener), #99 (P1, consent per organization; then `reviewer` + `journey-tester`), #95 (P1, log exclusion; `infra/`, owner merges).
+- `researcher`: #112 (P1, unblocks #113).
+- `triager`: split the auth sweep's findings on #108 (1 Medium, 2 Low) into issues.
+- `librarian`: fix PR #111 (gate said DO NOT MERGE: stale header in `kb/reliability.md`); D26 accepted risk N5 (#74 owner decision); budgets in `kb/spend.md`.
+- Triage of all 41 issues ✅ done 2026-11-27 (children #112 to #135; #30, #46, #52, #59 closed with evidence).
 
 ## Ready, not merged
 
@@ -35,6 +37,11 @@ Overall: **NOT COMPLETE.**
 
 - Confirm or change the priority definitions (`shoko-backlog`) and the proposed targets (`kb/reliability.md`).
 - Smoke in the Deploy workflow: apply `deployer_reads_smoke_key`, set `DEPLOY_SMOKE` to `on`.
+
+## Process gap (for `retro`)
+
+- The `main` ruleset allows only squash merges since 2026-11-27 16:48 UTC; `shoko-deploy` and this README say `--merge`. The lead merges with `--squash --match-head-commit <sha>`.
+- The ruleset requires 6 checks; `merge-gate`'s brief says four.
 
 ## Blockers
 
