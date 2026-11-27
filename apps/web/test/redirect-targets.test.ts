@@ -15,6 +15,8 @@ import { signInNotice } from "../lib/sign-in-notice";
 import { setupDashboardTest, WEB } from "./helpers";
 
 let h: Awaited<ReturnType<typeof setupDashboardTest>>;
+/** The same, with Better Auth's own origin check on, as production runs it. */
+let checked: Auth;
 let auth: Auth;
 const lines: string[] = [];
 beforeAll(async () => {
@@ -24,6 +26,14 @@ beforeAll(async () => {
     db: h.db,
     nextjs: false,
     logger: createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false }),
+    sendEmail: async (m) => void h.outbox.push(m),
+  });
+  checked = createAuth({
+    config: h.config,
+    db: h.db,
+    nextjs: false,
+    originCheck: true,
+    logger: createLogger("auth", "debug", {}, () => undefined, { redact: false }),
     sendEmail: async (m) => void h.outbox.push(m),
   });
 });
@@ -227,6 +237,46 @@ describe("every other endpoint that takes a redirect target", () => {
       expect(h.outbox).toEqual([]);
     },
   );
+
+  // Issue #67, review of PR #68 (L1). Better Auth switches its origin check off under
+  // NODE_ENV=test, which is how the tests above run; production has it on. With it on,
+  // Better Auth 1.7.27 itself refuses `//host` and `/<TAB>/host`, but accepts a dot segment
+  // (`/.//host`, `/%2e//host`, `/x/..//host`) and then normalises it into `//host` when it
+  // appends `?error=` to the target. The hook has to close that; the answer may be Better
+  // Auth's own refusal or the hook's, so only the property is asserted.
+  it("with Better Auth's origin check on, as in production, nothing leaves the site either", async () => {
+    const attacker = await h.signUpUnverified("Attackerchecked");
+    const used = new URL(h.linkFor(attacker, "/verify-email")).searchParams.get("token")!;
+    await h.verifyEmail(attacker);
+    const victim = await h.signUp("Victimchecked");
+    const verify = (token: string, target: string, cookie?: string) =>
+      new Request(
+        `${WEB}/api/auth/verify-email?token=${encodeURIComponent(token)}&callbackURL=${encodeURIComponent(target)}`,
+        { redirect: "manual", headers: cookie ? { cookie } : {} },
+      );
+    for (const [what, target] of FORMS) {
+      onSite(await checked.handler(verify("garbage", target)), `checked, dead token, ${what}`);
+      onSite(await checked.handler(verify(used, target)), `checked, used token, ${what}`);
+      onSite(
+        await checked.handler(verify(used, target, victim.headers.get("cookie")!)),
+        `checked, used token and a signed-in victim, ${what}`,
+      );
+      for (const [name, build] of requests) {
+        onSite(await checked.handler(build(target)), `checked, ${name}, ${what}`);
+      }
+    }
+    // The form that got through on main: no token, no account.
+    const res = await checked.handler(verify("garbage", "/.//evil.example"));
+    expect(res.headers.get("location")).toBe(`${WEB}/sign-in?notice=verification_link`);
+    // And a real link still works with the check on.
+    const email = await h.signUpUnverified("Normalchecked");
+    const token = new URL(h.linkFor(email, "/verify-email")).searchParams.get("token")!;
+    const opened = await checked.handler(
+      verify(token, "/app/libraries", h.signUpCookies.get(email)!),
+    );
+    expect(opened.headers.get("location")).toBe("/app/libraries");
+    expect(opened.headers.getSetCookie().join(";")).toContain("session_token");
+  });
 
   it("a path on this site is accepted by each of them", async () => {
     for (const [name, build] of requests) {
