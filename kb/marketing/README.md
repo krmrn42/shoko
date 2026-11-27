@@ -17,6 +17,9 @@ The `marketer` agent (`.claude/agents/marketer.md`) runs once a day and has no m
 | [metrics.md](metrics.md) | Weekly funnel numbers. |
 | [experiments.md](experiments.md) | Hypothesis ledger. |
 | [guardrails.md](guardrails.md) | What may be done without the owner. |
+| [brand.md](brand.md) | Brand culture and voice. |
+| [persona.md](persona.md) | The brand persona posts go out under, and the accounts it needs. |
+| [posts.md](posts.md) | Ledger of every post made, with its validator verdict. |
 | [needs.md](needs.md) | Tools, accounts and access wanted from the owner, with status. |
 | [drafts/](drafts/) | Content waiting for approval or publishing, one file per piece, `YYYY-MM-DD-channel-slug.md`. |
 | [log-archive/](log-archive/) | Monthly summaries of old log entries. |
@@ -60,8 +63,8 @@ flowchart TD
 
 ## Pull requests
 
-- A PR touching only `kb/marketing/**` is armed with `gh pr merge <n> --auto --merge` and merges when the four required checks are green. Merge commits only; never squash, never rebase, never amend, never push to `main`.
-- A PR touching anything else is not auto-merged. `.claude/agents/`, `.claude/skills/`, `.github/`, prices, plan limits and legal pages wait for the owner. Marketing-site copy and code (`apps/web/**`, `kb/launch/**`, `server.json`, `llms.txt`) go by issue to `implementer` and `merge-gate` per `shoko-delivery`.
+- A PR touching only `kb/marketing/**` or `kb/launch/**` is armed with `gh pr merge <n> --auto --merge` and merges when the four required checks are green. Merge commits only; never squash, never rebase, never amend, never push to `main`.
+- A PR touching anything else is not auto-merged. `.claude/agents/`, `.claude/skills/`, `.github/`, prices, plan limits and legal pages wait for the owner. Product, site and infra changes (`apps/web/**`, `server.json`, `llms.txt`, `.github/`) are never made by the marketer: file an issue with the label `marketing` (`shoko-delivery`). The planned CI change (#77) will skip the code-focused jobs for `kb/**`-only PRs; until it ships they auto-merge after the full CI.
 - Keep memory changes and other changes in separate PRs.
 - Title: `Marketing: <what changed>`.
 
@@ -69,11 +72,27 @@ flowchart TD
 
 Send to the owner (from and to the owner's own Gmail through the Gmail connector; never write the address into the repo) only when:
 
-- (a) you are blocked on something only the owner can give, and it is already recorded in `needs.md`; or
-- (b) you have a concrete idea to improve the process; or
-- (c) something went wrong in public.
+- (a) you are blocked on something only the owner can give, and it is already recorded in `needs.md`;
+- (b) you have a concrete idea to improve the process;
+- (c) something went wrong in public;
+- (d) a post for the owner to publish in an engineering or professional community (exact text, place, why; `post-validator` PASS first); or
+- (e) a campaign budget proposal (hypothesis, amount, metric, stop rule).
 
 At most one email a day. Subject starts `[shoko-marketing]`. Lead with what is needed and the exact step; batch all asks. Everything else waits in `STATE.md`, "Waiting on owner".
+
+## Posting
+
+Posts are drafted in `drafts/`, then judged by the independent `post-validator` agent. Nothing goes out on FAIL.
+
+```mermaid
+flowchart TD
+  d[Draft] --> v[post-validator]
+  v -->|PASS, persona channel| p[Persona posts] --> l[Record in posts.md]
+  v -->|PASS, owner channel| e[Email the owner: text, place, why]
+  v -->|FAIL| f[Fix and re-validate, or drop]
+```
+
+Owner channel: engineering or professional communities only. Never post as the owner yourself. Rules: [guardrails.md](guardrails.md).
 
 ## Scheduling
 
