@@ -24,10 +24,7 @@ Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Its changes (#157) and the 
 - R-001, R-002 (#151): once #151 merges, take the merge date; measure on 2026-12-04, or after 5 ticket PRs merged after #151, whichever is later.
 - R-003 (#151): at the next run after #151 merges. Seen this run, not the measure: `main`'s tool still fails ("no such project dir"); #151's version, run from its branch, listed and digested the repo root's sessions with no hand copy, and the parent dir's with `--dir`.
 - R-004: 2026-12-18, or after 3 qualifying infra PRs merged after #157. R-005: the next run after #157 that reports failed deploys.
-
-## Owed
-
-- Possibly a delivery retro for #112 (PR #142, `## Live` about 18:11): the lead decides whether research counts as a delivered ticket.
+- Owed, possibly a delivery retro for #112 (PR #142, `## Live` about 18:11): the lead decides whether research counts as a delivered ticket.
 
 ## Watched, not changed (seen once)
 
