@@ -151,6 +151,8 @@ describe("sitePath", () => {
           true,
         );
         expect(browserDestination(decoded).origin, context).toBe(ORIGIN);
+        // ...also after that reader's own URL parser has normalised it.
+        expect(new URL(decoded, ORIGIN).pathname.startsWith("//"), context).toBe(false);
       }
       expect(/%(?![0-9A-Fa-f]{2})/.test(path), context).toBe(false);
     }

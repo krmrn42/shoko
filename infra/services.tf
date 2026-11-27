@@ -10,8 +10,9 @@
 #          in production without email), Stripe secret and webhook secret (checkout,
 #          portal, webhooks; optional), GITHUB_APP_CLIENT_SECRET and
 #          GITHUB_APP_WEBHOOK_SECRET (D24: the user authorization and webhooks of the
-#          GitHub App; optional). Never the GitHub App's private key. Records the
-#          embedding model, never calls it.
+#          GitHub App; optional), GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (issue #62:
+#          sign-in with Google; optional, both or neither). Never the GitHub App's
+#          private key. Records the embedding model, never calls it.
 #   mcp    API_KEY_PEPPER (checks shk_ keys), TURBOPUFFER_API_KEY, VOYAGE_API_KEY (queries).
 #   worker TOKEN_ENCRYPTION_KEY (decrypts), TURBOPUFFER_API_KEY, VOYAGE_API_KEY,
 #          GITHUB_APP_PRIVATE_KEY (D24: mints installation tokens; optional),
@@ -122,6 +123,8 @@ locals {
       STRIPE_WEBHOOK_SECRET     = "stripe-webhook-secret"
       GITHUB_APP_CLIENT_SECRET  = "github-app-client-secret"
       GITHUB_APP_WEBHOOK_SECRET = "github-app-webhook-secret"
+      GOOGLE_CLIENT_ID          = "google-client-id"
+      GOOGLE_CLIENT_SECRET      = "google-client-secret"
     }
     mcp = {
       DATABASE_URL        = "database-url"
@@ -150,6 +153,9 @@ locals {
     "github-app-private-key",
     "github-app-client-secret",
     "github-app-webhook-secret",
+    # Mounted together: web refuses to start with one of them (packages/config).
+    "google-client-id",
+    "google-client-secret",
   ]
 
   # What each service really mounts: optional secrets only once they have a version.

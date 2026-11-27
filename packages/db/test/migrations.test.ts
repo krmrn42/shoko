@@ -166,6 +166,7 @@ describe("migration chain", () => {
       "0015_connections",
       "0016_connection_client",
       "0017_connection_client_required",
+      "0018_accounts_provider_account_unique",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -555,6 +556,61 @@ describe("migration chain", () => {
       // The library keeps what it has: what was indexed stays searchable.
       const { rows: libraries } = await c.query(`SELECT id, status, last_error FROM libraries`);
       expect(libraries).toEqual([{ id: "l-old", status: "ready", last_error: null }]);
+    } finally {
+      await c.end();
+      await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
+    }
+  });
+
+  it("0018 keeps every existing account and then allows one row per provider identity and one Google identity per user", async () => {
+    const name = dbName("mig_step17");
+    await recreate(name);
+    await migrateTo(urlFor(fresh), migrationsFolder);
+    const through0017 = folderThrough("0017_connection_client_required");
+    tmpDirs.push(through0017);
+    await migrateTo(urlFor(name), through0017);
+    const c = new pg.Client({ connectionString: urlFor(name) });
+    await c.connect();
+    try {
+      // What production holds: one password credential per user, its account id the user's.
+      await c.query(
+        `INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+         VALUES ('u-a', 'A', 'a@example.test', true, now(), now()),
+                ('u-b', 'B', 'b@example.test', false, now(), now())`,
+      );
+      await c.query(
+        `INSERT INTO accounts (id, account_id, provider_id, user_id, password, created_at, updated_at)
+         VALUES ('a-a', 'u-a', 'credential', 'u-a', 'hash-a', now(), now()),
+                ('a-b', 'u-b', 'credential', 'u-b', 'hash-b', now(), now())`,
+      );
+      await migrateTo(urlFor(name), migrationsFolder);
+      expect(await schemaOf(urlFor(name))).toEqual(await schemaOf(urlFor(fresh)));
+      const { rows } = await c.query(`SELECT id, password FROM accounts ORDER BY id`);
+      expect(rows).toEqual([
+        { id: "a-a", password: "hash-a" },
+        { id: "a-b", password: "hash-b" },
+      ]);
+      const add = (id: string, accountId: string, provider: string, userId: string) =>
+        c.query(
+          `INSERT INTO accounts (id, account_id, provider_id, user_id, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, now(), now())`,
+          [id, accountId, provider, userId],
+        );
+      // A second password credential for the same user, and a Google identity twice: refused.
+      await expect(add("a-a2", "u-a", "credential", "u-a")).rejects.toThrow(
+        /accounts_provider_account_unique/,
+      );
+      await add("g-a", "google-sub-1", "google", "u-a");
+      await expect(add("g-b", "google-sub-1", "google", "u-b")).rejects.toThrow(
+        /accounts_provider_account_unique/,
+      );
+      // A second Google identity on the same account: refused (it replaces, never adds).
+      await expect(add("g-a2", "google-sub-2", "google", "u-a")).rejects.toThrow(
+        /accounts_one_google_per_user/,
+      );
+      // Another account's Google identity, and the same id at another provider, are fine.
+      await add("g-b2", "google-sub-2", "google", "u-b");
+      await add("x-a", "u-a", "other", "u-a");
     } finally {
       await c.end();
       await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));

@@ -1,6 +1,9 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { getConfig } from "@shoko/config";
 import { AuthFrame, Notice } from "@shoko/ui";
-import { safeNext } from "@/lib/auth";
+import { getSession, safeNext } from "@/lib/auth";
+import { googleSignInError, withoutGoogleError } from "@/lib/google-sign-in";
 import { first, toQueryString } from "@/lib/oauth";
 import { signInNotice } from "@/lib/sign-in-notice";
 import { SignInForm } from "./sign-in-form";
@@ -15,7 +18,12 @@ export default async function SignInPage({
   const params = await searchParams;
   const next = safeNext(first(params.next));
   // Keep the OAuth authorization query when moving between sign-in and sign-up.
-  const query = toQueryString(params);
+  const query = toQueryString(withoutGoogleError(params));
+  // An error link opened by someone who is signed in (a provider callback opened a second
+  // time, say): they are where they wanted to be already.
+  if (first(params.error) && (await getSession())) redirect(next);
+  const google = Boolean(getConfig().google);
+  const googleError = googleSignInError(first(params.error), google);
   const notice = signInNotice(first(params.notice));
   return (
     <AuthFrame
@@ -35,7 +43,7 @@ export default async function SignInPage({
         </Notice>
       ) : null}
       {notice ? <Notice title={notice.title}>{notice.detail}</Notice> : null}
-      <SignInForm next={next} />
+      <SignInForm next={next} google={google} refusal={googleError} />
       <p className="text-sm">
         <Link href="/forgot-password">Forgot password?</Link>
       </p>

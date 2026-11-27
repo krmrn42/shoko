@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { getAuth, resetTokenState } from "@shoko/auth";
+import { getAuth, resetLinkSetsFirstPassword, resetTokenState } from "@shoko/auth";
 import { AuthFrame } from "@shoko/ui";
 import { safeNext } from "@/lib/auth";
 import { first } from "@/lib/oauth";
@@ -24,9 +24,11 @@ export default async function ResetPasswordPage({
       </AuthFrame>
     );
   }
+  // An account made through Google has no password: the link sets its first one.
+  const firstPassword = await resetLinkSetsFirstPassword(getAuth(), token);
   return (
-    <AuthFrame title="Choose a new password">
-      <ResetPasswordForm token={token} next={next} />
+    <AuthFrame title={firstPassword ? "Set a password" : "Choose a new password"}>
+      <ResetPasswordForm token={token} next={next} first={firstPassword} />
     </AuthFrame>
   );
 }

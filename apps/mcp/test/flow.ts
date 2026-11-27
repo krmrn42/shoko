@@ -276,7 +276,8 @@ export async function runOAuthFlow(opts: FlowOptions) {
     body: JSON.stringify({ name: "Flow Test", email, password: "flow-test-password-1" }),
   });
   assert(signUp.ok, `sign-up ${signUp.status}: ${await signUp.clone().text()}`);
-  const user = (await json<{ user: { id: string } }>(signUp, "sign-up")).user;
+  // The sign-up answer says nothing about the account (it is the same for every address);
+  // who signed up is read from the session below.
   // Sign-up does not sign in (security review H2/L3), and an unverified account has no
   // session at all (N1): verify first, from this browser (its sign-up cookie, F1), then sign in.
   const signUpJar = new CookieJar();
@@ -289,10 +290,14 @@ export async function runOAuthFlow(opts: FlowOptions) {
   });
   assert(signIn.ok, `sign-in ${signIn.status}: ${await signIn.clone().text()}`);
   jar.store(signIn);
-  const session = await json<{ session: { activeOrganizationId: string | null } }>(
+  const session = await json<{
+    session: { activeOrganizationId: string | null };
+    user: { id: string };
+  }>(
     await http(`${webUrl}/api/auth/get-session`, { headers: { Cookie: jar.header() } }),
     "session",
   );
+  const user = session.user;
   const organizationId = session.session.activeOrganizationId;
   assert(organizationId, "personal organization is active after sign-up");
   log("signed up", { email, organizationId });

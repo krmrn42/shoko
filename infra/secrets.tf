@@ -18,6 +18,10 @@ locals {
     "github-app-private-key",
     "github-app-client-secret",
     "github-app-webhook-secret",
+    # Issue #62, both optional, web only: the OAuth client for sign-in with Google (Google
+    # Cloud, "Web application"). Both or neither (kb/dev-guide.md, "Sign-in with Google").
+    "google-client-id",
+    "google-client-secret",
     "stripe-secret-key",
     "stripe-webhook-secret",
     "worker-shared-secret", # local dev / CI only; not mounted in production (Cloud Run IAM fronts the worker)

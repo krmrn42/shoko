@@ -45,6 +45,8 @@ export const HOSTILE: [string, string][] = [
   ["dot segment hiding two slashes", "/.//evil.example"],
   ["dot-dot segment hiding two slashes", "/x/..//evil.example"],
   ["encoded dot segment hiding two slashes", "/%2e//evil.example"],
+  ["encoded dot-dot directly before two slashes", "/app/%2e%2e//evil.example"],
+  ["double-encoded dot segment before two slashes", "/%252e//evil.example"],
   // Fifth review, N3: the parser drops encoded dot segments, so what was checked is not
   // what comes out; and an escape that cannot be decoded must not end the checks.
   ["encoded dot segment before an encoded slash", "/%2e/%2fevil.example"],

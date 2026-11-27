@@ -20,7 +20,12 @@ let checked: Auth;
 let auth: Auth;
 const lines: string[] = [];
 beforeAll(async () => {
-  h = await setupDashboardTest();
+  // With a Google client, so the social sign-in endpoint is the one production serves.
+  h = await setupDashboardTest({
+    GOOGLE_CLIENT_ID: "redirects.apps.googleusercontent.com",
+    GOOGLE_CLIENT_SECRET: "redirects-secret-0001",
+    FAKE_GOOGLE_URL: "http://localhost:4196",
+  });
   auth = createAuth({
     config: h.config,
     db: h.db,
@@ -193,20 +198,24 @@ describe("every other endpoint that takes a redirect target", () => {
         ),
     ],
     [
-      "POST /link-social callbackURL",
-      (t) => post("/link-social", { provider: "google", callbackURL: t }),
-    ],
-    [
-      "POST /link-social errorCallbackURL",
-      (t) => post("/link-social", { provider: "google", callbackURL: "/app", errorCallbackURL: t }),
-    ],
-    [
       "GET /callback/google with a made-up state and a callbackURL",
       (t) =>
         new Request(
           `${WEB}/api/auth/callback/google?code=x&state=y&callbackURL=${encodeURIComponent(t)}`,
           { redirect: "manual" },
         ),
+    ],
+  ];
+  // On this branch Shoko switches these endpoints off (DISABLED_PATHS in @shoko/auth): they
+  // answer 404 before any hook, whatever the target, so there is nothing to redirect.
+  const switchedOff: [string, (target: string) => Request][] = [
+    [
+      "POST /link-social callbackURL",
+      (t) => post("/link-social", { provider: "google", callbackURL: t }),
+    ],
+    [
+      "POST /link-social errorCallbackURL",
+      (t) => post("/link-social", { provider: "google", callbackURL: "/app", errorCallbackURL: t }),
     ],
   ];
   function post(path: string, body: unknown): Request {
@@ -235,6 +244,22 @@ describe("every other endpoint that takes a redirect target", () => {
       ]);
       expect(await counts()).toBe(before);
       expect(h.outbox).toEqual([]);
+    },
+  );
+
+  it.each(switchedOff)(
+    "%s: the endpoint is switched off, whatever the target",
+    async (name, build) => {
+      for (const [what, target] of [
+        ...FORMS,
+        ["a path on this site", "/app"] as [string, string],
+      ]) {
+        for (const instance of [auth, checked]) {
+          const res = await instance.handler(build(target));
+          expect(res.status, `${name}, ${what}`).toBe(404);
+          expect(res.headers.get("location"), `${name}, ${what}`).toBeNull();
+        }
+      }
     },
   );
 

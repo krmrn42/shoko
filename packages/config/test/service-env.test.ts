@@ -48,6 +48,8 @@ const everything: Record<string, string> = {
   GITHUB_APP_CLIENT_SECRET: "client-secret-test",
   GITHUB_APP_WEBHOOK_SECRET: "w".repeat(32),
   GITHUB_APP_PRIVATE_KEY: "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n",
+  GOOGLE_CLIENT_ID: "1234-abc.apps.googleusercontent.com",
+  GOOGLE_CLIENT_SECRET: "GOCSPX-test-secret",
   RESEND_API_KEY: "re_test",
   EMAIL_FROM: "Shoko <hello@stillshoko.com>",
   STRIPE_SECRET_KEY: "rk_live_test",
@@ -188,6 +190,66 @@ describe("SERVICE_ENV", () => {
     expect(parseConfig(dev, { service: "worker" }).connections.fake).toBeNull();
   });
 
+  it("gives the Google sign-in client to web only, both values or neither (issue #62)", () => {
+    const client = {
+      clientId: "1234-abc.apps.googleusercontent.com",
+      clientSecret: "GOCSPX-test-secret",
+      fakeUrl: null,
+    };
+    expect(parseConfig({ ...everything, SHOKO_SERVICE: "web" }).google).toEqual(client);
+    expect(parseConfig(everything).google).toEqual(client);
+    for (const service of ["mcp", "worker"] as const) {
+      expect(parseConfig({ ...everything, SHOKO_SERVICE: service }).google).toBeNull();
+      expect((SERVICE_ENV[service] as string[]).filter((name) => /GOOGLE/.test(name))).toEqual([]);
+    }
+    // Not configured: no provider, and web starts as before.
+    const { GOOGLE_CLIENT_ID: _id, GOOGLE_CLIENT_SECRET: _secret, ...without } = own("web");
+    expect(parseConfig(without, { service: "web" }).google).toBeNull();
+    expect(
+      parseConfig(
+        { ...without, GOOGLE_CLIENT_ID: " ", GOOGLE_CLIENT_SECRET: "" },
+        { service: "web" },
+      ).google,
+    ).toBeNull();
+    for (const half of [{ GOOGLE_CLIENT_ID: "id" }, { GOOGLE_CLIENT_SECRET: "secret" }]) {
+      expect(() => parseConfig({ ...without, ...half }, { service: "web" })).toThrow(
+        /GOOGLE_CLIENT_ID: sign-in with Google needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET together/,
+      );
+    }
+  });
+
+  it("refuses the fake Google in production, without a client, or off this machine", () => {
+    expect(() =>
+      parseConfig({ ...own("web"), FAKE_GOOGLE_URL: "http://localhost:4020" }, { service: "web" }),
+    ).toThrow(/FAKE_GOOGLE_URL: the fake Google is not allowed in production/);
+    const dev = { ...own("web"), NODE_ENV: "development", STRIPE_SECRET_KEY: "" };
+    expect(
+      parseConfig({ ...dev, FAKE_GOOGLE_URL: "http://localhost:4020" }, { service: "web" }).google,
+    ).toMatchObject({ fakeUrl: "http://localhost:4020" });
+    expect(parseConfig(dev, { service: "web" }).google).toMatchObject({ fakeUrl: null });
+    for (const url of ["https://accounts.example", "http://localhost.evil.example"]) {
+      expect(() => parseConfig({ ...dev, FAKE_GOOGLE_URL: url }, { service: "web" })).toThrow(
+        /FAKE_GOOGLE_URL: must be on localhost/,
+      );
+    }
+    expect(() =>
+      parseConfig(
+        {
+          ...dev,
+          GOOGLE_CLIENT_ID: "",
+          GOOGLE_CLIENT_SECRET: "",
+          FAKE_GOOGLE_URL: "http://localhost:4020",
+        },
+        { service: "web" },
+      ),
+    ).toThrow(
+      /FAKE_GOOGLE_URL: the fake Google needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET too/,
+    );
+    // Only web reads it.
+    expect(SERVICE_ENV.worker).not.toContain("FAKE_GOOGLE_URL");
+    expect(SERVICE_ENV.mcp).not.toContain("FAKE_GOOGLE_URL");
+  });
+
   it("declares every variable for at least one service, except the publishable key", () => {
     const declared = new Set(services.flatMap((s) => SERVICE_ENV[s] as string[]));
     const unused = Object.keys(everything).filter((k) => !declared.has(k));
@@ -286,6 +348,19 @@ describe("infra/services.tf", () => {
     expect(plain("worker")).toContain("TASKS_QUEUE_FREE");
     expect(plain("mcp")).toContain("TURBOPUFFER_NAMESPACE_PREFIX");
     expect(secrets("web")).toContain("RESEND_API_KEY");
+    // Issue #62: the Google client goes to web only, as two optional secrets.
+    expect(secrets("web")).toEqual(
+      expect.arrayContaining(["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"]),
+    );
+    for (const service of ["mcp", "worker"] as const) {
+      expect(secrets(service).filter((name) => /GOOGLE/.test(name))).toEqual([]);
+    }
+    const optional = tf.slice(
+      tf.indexOf("optional_secret_ids = ["),
+      tf.indexOf("mounted_secret_env"),
+    );
+    expect(optional).toContain('"google-client-id"');
+    expect(optional).toContain('"google-client-secret"');
     expect(secrets("worker")).toContain("GITHUB_APP_PRIVATE_KEY");
     expect(secrets("web")).not.toContain("GITHUB_APP_PRIVATE_KEY");
     expect(secrets("mcp")).not.toContain("GITHUB_APP_PRIVATE_KEY");
