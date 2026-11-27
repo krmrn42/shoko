@@ -16,7 +16,10 @@ Overall: **NOT COMPLETE.**
 - `implementer`: #109 (P1, pool error listener), #99 (P1, consent per organization; then `reviewer` + `journey-tester`), #95 (P1, log exclusion; `infra/`, owner merges).
 - `researcher` done: #112 answered in PR #142 (strict rule: error page before consent, no redirect).
 - Merged 2026-11-27 by the lead (squash, pinned head): #111 (`d8b693f`), #142 (`2a95ab9`, #112 closed with `## Live`). No Deploy run (kb only).
-- PR #140 (`release` record): fixed at `51cf39d`, `merge-gate` judging again. Then PR #143 (`librarian`) after it. DB counts: #152 (owner-action).
+- Merged by the lead: #140 (`793f296`, `release` record). DB counts: #152 (owner-action).
+- PR #143 (`librarian`): gate DO NOT MERGE (gate 7: budgets read by the librarian, which its definition forbids; the lead's brief caused it). Being reduced to D26 only. `release` records the budgets and fixes #158 (wrong cause of run 46029061424) in a new PR. #160: three stale cost sentences.
+- Retro of the failed deploy done: PR #157 (owner-only, R-004 infra applied before merge, R-005), memory #159 merged. Run 46036902952 took 4 attempts (verified).
+- #99: PR #155 open; implementer not reported yet.
 - Retro of #86 done: changes PR #151 (owner-only: R-001 review rounds, R-002 `--squash`, R-003 digest), memory PR #153 merged (auto, squash). Checks due 2026-12-04.
 - `triager`: #138, #139 (marketing), #144, #147, re-triage #113.
 - Queue for `packages/auth/src/server.ts`, one at a time: #99 → #146 → #145 → #148; #113 after #145.
@@ -62,7 +65,7 @@ Overall: **NOT COMPLETE.**
 | Kb audit, weekly | never | the status files |
 | Archive pass, monthly | never | not due before 2026-12-22 |
 | Backlog hygiene, weekly | never | after the first triage |
-| `retro` | ✅ #86; 🚧 failed Deploy run 46029061424 | owed: #61, #67, #77, #112, one at a time |
+| `retro` | ✅ #86, failed deploy; 🚧 #67 | owed: #61, #77, #112, one at a time. For the next retro: the lead's brief to the `librarian` contradicted its definition (PR #143 gate 7) |
 
 ## Next run's first action
 
