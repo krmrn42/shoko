@@ -28,4 +28,9 @@ git ls-remote --heads git@github.com:krmrn42/shoko.git main >/dev/null 2>&1 \
 git ls-remote ssh://git@github.com:22/krmrn42/shoko.git </dev/null >/dev/null 2>&1 \
   && bad "SSH still reaches github.com" || ok "SSH to github.com is refused"
 [ -z "${SSH_AUTH_SOCK:-}" ] && ok "no SSH agent in the environment" || bad "SSH_AUTH_SOCK is set"
+# Review H1: with no app token, gh must fail, never fall back to the owner's keyring login.
+t="$(mktemp -d)"; printf 'github.com:\n    oauth_token: \n    user: none\n' > "$t/hosts.yml"
+GH_CONFIG_DIR="$t" gh api user >/dev/null 2>&1 \
+  && bad "with an empty token gh still authenticates (keyring fallback)" || ok "with no app token gh has no other credential"
+rm -rf "$t"
 exit "$fail"

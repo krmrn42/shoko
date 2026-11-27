@@ -43,6 +43,7 @@ PROMPT="${MARKETER_PROMPT:-}"
 opts=(-p "$PROMPT" --agent marketer --name "marketer-daily-$(date +%F)"
       --permission-mode dontAsk --permission-prompts none
       --allowedTools "ToolSearch,Read,Write,Edit,Glob,Grep,Agent,WebFetch,WebSearch,Bash(git *),Bash(gh pr *),Bash(gh issue *),Bash(gh label list*),Bash(gh run *),Bash(./kb/marketing/tools/*),Bash(kb/marketing/tools/*),mcp__claude_ai_Gmail__send_message,mcp__claude_ai_Gmail__search_threads,mcp__claude_ai_Gmail__get_thread,mcp__claude_ai_Gmail__create_draft"
+      --disallowedTools mcp__github
       --output-format json)
 [ -z "${MARKETER_MCP_CONFIG:-}" ] || opts+=(--mcp-config "$MARKETER_MCP_CONFIG")
 [ -z "${MARKETER_MAX_BUDGET_USD:-}" ] || opts+=(--max-budget-usd "$MARKETER_MAX_BUDGET_USD")

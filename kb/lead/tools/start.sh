@@ -7,7 +7,9 @@
 #   LEAD_BASE=origin/<branch>   start from another ref (default origin/main), for example to
 #                               try the structure before its pull request is merged
 #   LEAD_PROMPT='...'           replace the first prompt (the note about earlier work is still added)
-#   LEAD_DRY_RUN=1              say what would happen; creates no worktree and no branch, starts nothing
+#   LEAD_DRY_RUN=1              say what would happen; creates no worktree and no branch and starts no
+#                               session. It does set up the lead's GitHub credential (the fetch needs
+#                               it), so the lead's app must exist (.claude/tools/agent-github)
 #
 # Branch rule: a clean worktree whose work is merged gets a new branch lead/run-<UTC date> from
 # the base. A worktree with uncommitted changes, or on a lead/run-* branch with commits the base
@@ -77,7 +79,9 @@ PROMPT="${LEAD_PROMPT:-Daily run, $TODAY (UTC). Read kb/lead/README.md and kb/le
 
 # The prompt comes before the extra arguments: after an option that takes several values
 # (--add-dir, --allowedTools, --mcp-config) it would be read as one more value.
-cmd=(claude --agent team-lead --name "lead-$TODAY" "$PROMPT" "$@")
+# --disallowedTools mcp__github: the owner's user-level GitHub MCP server would act as the owner
+# (D27). It takes several values, so --name must follow it.
+cmd=(claude --agent team-lead --disallowedTools mcp__github --name "lead-$TODAY" "$PROMPT" "$@")
 if [ -n "$DRY" ]; then
   echo "worktree: $WORKTREE"
   echo "would:    $action"

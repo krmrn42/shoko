@@ -20,10 +20,14 @@ agent_github_env() {
   local login email bin
   login="$(ag_app_field bot_login)"; email="$(ag_app_field bot_email)"
   ag_private_dir "$AG_RUN"; bin="$AG_RUN/bin"; ag_private_dir "$bin"
-  cp -f "$src/lib.sh" "$src/token.sh" "$src/git-credential.sh" "$bin/"
-  chmod 700 "$bin/token.sh" "$bin/git-credential.sh"
+  # Every shared runtime file is written to a temp name and renamed, so a running session of the
+  # same role never reads a half-written gitconfig or script (review L2).
+  local f
+  for f in lib.sh token.sh git-credential.sh; do
+    cp -f "$src/$f" "$bin/.$f.new"; chmod 700 "$bin/.$f.new"; mv -f "$bin/.$f.new" "$bin/$f"
+  done
 
-  ( umask 077; cat > "$AG_RUN/gitconfig" <<EOF
+  ( umask 077; cat > "$AG_RUN/.gitconfig.new" <<EOF
 # Written by .claude/tools/agent-github/env.sh for the $AG_ROLE agent. Rewritten at each launch.
 [user]
 	name = $login
@@ -43,6 +47,7 @@ agent_github_env() {
 	variant = ssh
 EOF
   )
+  mv -f "$AG_RUN/.gitconfig.new" "$AG_RUN/gitconfig"
 
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST \
         SSH_AUTH_SOCK SSH_AGENT_PID GIT_SSH GIT_SSH_COMMAND GIT_ASKPASS SSH_ASKPASS \
@@ -50,6 +55,10 @@ EOF
   export GIT_CONFIG_GLOBAL="$AG_RUN/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
   export GH_CONFIG_DIR="$AG_RUN/gh" GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
   export SHOKO_AGENT_ROLE="$AG_ROLE" SHOKO_AGENT_GITHUB="$login"
+  # gh falls back to the system keyring (Secret Service over D-Bus, not scoped by GH_CONFIG_DIR),
+  # where the owner's login lives, whenever hosts.yml has no token. No session bus, no fallback
+  # (review H1). Claude Code keeps its own login in ~/.claude/.credentials.json, not the keyring.
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent/agent-github-no-session-bus"
 
   "$bin/token.sh" write-gh "$AG_ROLE"
   gh api "repos/$AG_REPO_OWNER/$AG_REPO_NAME" --jq .full_name >/dev/null \

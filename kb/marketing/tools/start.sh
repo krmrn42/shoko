@@ -27,4 +27,6 @@ cd "$WORKTREE"
 mcp=()
 [ -z "${MARKETER_MCP_CONFIG:-}" ] || mcp=(--mcp-config "$MARKETER_MCP_CONFIG")
 
-exec claude --agent marketer "${mcp[@]}" "$@"
+# --disallowedTools mcp__github: the owner's user-level GitHub MCP server would act as the owner
+# (D27). It takes several values, so --agent must follow it.
+exec claude --disallowedTools mcp__github --agent marketer "${mcp[@]}" "$@"

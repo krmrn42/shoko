@@ -53,7 +53,8 @@ ag_curl() {
   code="$(curl --config "$tmp/cfg" -o "$tmp/out" -w '%{http_code}' || true)"
   case "$code" in
     2??) cat "$tmp/out"; rm -rf "$tmp" ;;
-    *) printf 'agent-github: error: HTTP %s from %s %s\n' "$code" "$method" "${url%%\?*}" >&2
-       head -c 400 "$tmp/out" >&2; printf '\n' >&2; rm -rf "$tmp"; return 1 ;;
+    *) printf 'agent-github: error: HTTP %s from %s %s\n' "${code:-000 (no response)}" "$method" "${url%%\?*}" >&2
+       if [ -s "$tmp/out" ]; then head -c 400 "$tmp/out" >&2; printf '\n' >&2; fi
+       rm -rf "$tmp"; return 1 ;;
   esac
 }

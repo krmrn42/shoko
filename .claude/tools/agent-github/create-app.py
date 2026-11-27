@@ -145,8 +145,8 @@ def main():
     app = api("POST", f"/app-manifests/{urllib.parse.quote(result['code'])}/conversions")
     slug = app["slug"]
     bot_login = f"{slug}[bot]"
-    bot = api("GET", "/users/" + urllib.parse.quote(bot_login))
 
+    # The key exists only in this response: store it before any other call can fail (review L1).
     old = os.umask(0o077)
     try:
         os.makedirs(conf_root, mode=0o700, exist_ok=True)
@@ -155,6 +155,24 @@ def main():
         fd = os.open(os.path.join(conf, "app.pem"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(app["pem"])
+    finally:
+        os.umask(old)
+    print(f"Key stored in {conf}/app.pem", file=sys.stderr)
+
+    bot = None
+    for attempt in range(6):  # the bot user can lag a few seconds behind the app
+        try:
+            bot = api("GET", "/users/" + urllib.parse.quote(bot_login))
+            break
+        except Exception as e:  # noqa: BLE001 - reported below
+            last = e
+            time.sleep(5)
+    if bot is None:
+        die(f"app {app['html_url']} was created and its key stored, but {bot_login} could not be looked up ({last}). "
+            f"Write {conf}/app.json by hand from the README, or delete the app and {conf} and run again.")
+
+    old = os.umask(0o077)
+    try:
         meta = {
             "role": args.role,
             "app_id": app["id"],
