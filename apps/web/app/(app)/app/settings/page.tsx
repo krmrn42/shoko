@@ -1,6 +1,7 @@
 import { Badge, List, ListItem, Notice, PageHeader, Section } from "@shoko/ui";
 import { signInMethods } from "@/lib/dashboard/account";
 import { getDashboardContext } from "@/lib/dashboard/server";
+import { googleMovedRecently } from "@shoko/auth/google";
 import { GOOGLE_MOVED_NOTICE } from "@/lib/google-sign-in";
 import {
   accountDeletionPlan,
@@ -29,20 +30,16 @@ function plural(n: number, one: string, many: string) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-export default async function SettingsPage({
-  searchParams,
-}: {
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
-}) {
-  // Set by the sign-in callback when the Google account moved here from another account.
-  const googleMoved = (await searchParams).google === "moved";
+export default async function SettingsPage() {
   const ctx = await getDashboardContext("/app/settings");
   const me = await requireMember(ctx);
-  const [orgs, summary, deletion, methods, [user]] = await Promise.all([
+  const [orgs, summary, deletion, methods, googleMoved, [user]] = await Promise.all([
     listMyOrganizations(ctx.db, ctx.actor.userId),
     organizationSummary(ctx),
     accountDeletionPlan(ctx.db, ctx.actor.userId),
     signInMethods(ctx.db, ctx.actor.userId),
+    // A fact the sign-in recorded for this account, not a flag in the URL.
+    googleMovedRecently(ctx.db, ctx.actor.userId),
     ctx.db.query.users.findMany({
       where: (u, { eq }) => eq(u.id, ctx.actor.userId),
       columns: { name: true, email: true },

@@ -40,7 +40,7 @@ import {
 } from "./accounts";
 import { requireAddressKey } from "./address";
 import { sitePath } from "./site-path";
-import { hasNul, isAcceptableImage, isAcceptableName } from "./text";
+import { hasUnstorableText, isAcceptableImage, isAcceptableName } from "./text";
 import {
   SIGN_UP_PROOF_MAX_AGE_S,
   newSignUpSecret,
@@ -90,7 +90,10 @@ import {
   SIGN_IN_SOCIAL_FIELDS,
   admitIdentity,
   googleProviderConfig,
+  MAX_RETURN_QUERY,
+  googleReturnQuery,
   googleSignupSource,
+  withReturnQuery,
   pointGoogleAtFake,
   refusalRedirect,
   releaseAddressInFlight,
@@ -889,9 +892,10 @@ export function createAuth(options: CreateAuthOptions = {}) {
             source[field] = path;
           }
         }
-        // F3: Postgres cannot store a NUL, and nothing here has a use for one. Refused on
-        // every endpoint before anything is counted or looked up.
-        if (hasNul(ctx.body) || hasNul(ctx.query)) throw invalidBody();
+        // F3, N2: text that would not be stored exactly as sent (a NUL, which Postgres
+        // refuses; a lone surrogate, which the driver replaces). Refused on every endpoint
+        // before anything is counted or looked up.
+        if (hasUnstorableText(ctx.body) || hasUnstorableText(ctx.query)) throw invalidBody();
         // Gap C: while email is down, every email-sending request answers the same retry
         // message before anything is looked up or created (see email-delivery.ts).
         if (EMAIL_PATHS.has(ctx.path) && (await inEmailOutage(db))) throw emailNotSent();
@@ -952,6 +956,19 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // First touch, as for an email sign-up: checked here, carried in the signed state.
           const signupSource = parseSignupSource(body.signupSource);
           if (signupSource) await addOAuthServerContext({ signupSource });
+          // N4: the query of the page the button is on (its `next`, an MCP authorization in
+          // progress). Not a redirect target: on a refusal it is put back, re-encoded, behind
+          // the fixed path the person returns to, so an authorization with any `state`
+          // survives the trip. Kept server-side in the signed state, never in a URL to Google.
+          if (body.returnQuery !== undefined) {
+            if (
+              typeof body.returnQuery !== "string" ||
+              body.returnQuery.length > MAX_RETURN_QUERY
+            ) {
+              throw invalidBody();
+            }
+            await addOAuthServerContext({ returnQuery: body.returnQuery });
+          }
         }
         // F3: the same for the profile a signed-in person edits through Better Auth.
         if (ctx.path === "/update-user") {
@@ -959,6 +976,20 @@ export function createAuth(options: CreateAuthOptions = {}) {
           if (
             (body.name !== undefined && !isAcceptableName(body.name)) ||
             !isAcceptableImage(body.image)
+          ) {
+            throw invalidBody();
+          }
+        }
+        // ...and for an organization's name and slug set through Better Auth's own endpoints
+        // (the dashboard's forms have their own, stricter rule: 60 characters). 80 here,
+        // because a personal organization is named after its person.
+        if (ctx.path === "/organization/create" || ctx.path === "/organization/update") {
+          const body = (ctx.body ?? {}) as { name?: unknown; slug?: unknown; data?: unknown };
+          const fields = ctx.path === "/organization/update" ? (body.data ?? {}) : body;
+          const { name, slug } = fields as { name?: unknown; slug?: unknown };
+          if (
+            (name !== undefined && (!isAcceptableName(name) || name.trim() === "")) ||
+            (slug !== undefined && (!isAcceptableName(slug) || slug.trim() === ""))
           ) {
             throw invalidBody();
           }
@@ -1078,6 +1109,12 @@ export function createAuth(options: CreateAuthOptions = {}) {
             maxAge: SIGN_UP_PROOF_MAX_AGE_S,
           });
         }
+        // N2 (fifth review): what an accepted sign-up answers is decided here, once. Better
+        // Auth echoes the user row for a new address and a made-up one for a known address;
+        // the two differ in ways a request can provoke. Nothing of Shoko's reads that body,
+        // so every accepted sign-up answers the same bytes, whatever the address's state.
+        const acceptedSignUp =
+          ctx.path === "/sign-up/email" && !(ctx.context.returned instanceof Error);
         // Gap C: Better Auth swallows most send failures and answers 200; answer the retry
         // message instead. The same answer for every address (see email-delivery.ts).
         if (EMAIL_PATHS.has(ctx.path) && requestState?.emailFailed) {
@@ -1096,6 +1133,7 @@ export function createAuth(options: CreateAuthOptions = {}) {
           }
           throw emailNotSent();
         }
+        if (acceptedSignUp) return ctx.json({ status: true });
         // I-8: after a reset, its page may disconnect everything without a session.
         const reset = ctx.path === "/reset-password" ? currentRequestState() : undefined;
         if (reset?.resetUserId) {
@@ -1126,12 +1164,16 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // A redirect is a thrown Better Call error that carries the response headers.
           const headers = (ctx.context.returned as { headers?: unknown } | undefined)?.headers;
           const location = headers instanceof Headers ? headers.get("location") : null;
-          const instead = refusalRedirect(location, webUrl);
-          if (instead) throw ctx.redirect(instead);
+          const instead = withReturnQuery(
+            refusalRedirect(location, webUrl) ?? location,
+            webUrl,
+            await googleReturnQuery(),
+          );
+          if (instead && instead !== location) throw ctx.redirect(instead);
           // F4: the Google account moved here from another Shoko account. A person landing
           // on the dashboard's front page lands on Settings instead, which says so.
           if (requestState?.googleMoved && location === "/app") {
-            throw ctx.redirect(`${webUrl}/app/settings?google=moved`);
+            throw ctx.redirect(`${webUrl}/app/settings#profile`);
           }
         }
         // A verification link that signed nobody in (used, expired, malformed, or its address

@@ -24,6 +24,8 @@ import {
   GOOGLE_SIGN_IN_ERRORS,
   admitIdentity,
   claimForGoogle,
+  googleMovedRecently,
+  withReturnQuery,
   googleIsAuthoritative,
   pointGoogleAtFake,
   type IdentityToAdmit,
@@ -1091,6 +1093,154 @@ describe("MCP authorization started while signed out", () => {
   });
 });
 
+// Fifth review, N4: the product's own page is always an acceptable return, and an MCP
+// authorization completes through Google with any `state` the authorization server accepts.
+describe("an MCP authorization with an unusual or long state, through Google", () => {
+  let clientId: string;
+  beforeAll(async () => {
+    const reg = await h.auth.handler(
+      new Request(`${WEB}/api/auth/oauth2/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_name: "Stateful",
+          redirect_uris: ["http://127.0.0.1:8765/callback"],
+          token_endpoint_auth_method: "none",
+        }),
+      }),
+    );
+    clientId = ((await reg.json()) as { client_id: string }).client_id;
+  });
+  const navigate = { Accept: "text/html", "Sec-Fetch-Mode": "navigate" };
+  /** What the sign-in page's button sends: a fixed return path, and the page's query apart. */
+  const press = (browser: Browser, page: URL) =>
+    browser.start({
+      next: "/app",
+      body: {
+        errorCallbackURL: page.pathname,
+        returnQuery: page.searchParams.toString(),
+        oauth_query: page.searchParams.toString(),
+      },
+    });
+
+  it.each([
+    ["a backslash", "a\\b"],
+    ["a tab", "a\tb"],
+    ["a line break", "a\nb"],
+    ["an escaped quote", 'a\\"b'],
+    ["a literal %5C", "a%5Cb"],
+    ["a literal %09 and %2F%2F", "%09%2F%2Fevil.example"],
+    ["slashes and a host", "//evil.example/\\x"],
+    ["not ASCII", "café 山田"],
+    ["1700 characters", "s".repeat(1700)],
+    ["4000 characters", "s".repeat(4000)],
+  ])(
+    "with %s in state: sign-in, Google, consent, and back to sign-in with the request intact on a cancel",
+    async (_what, state) => {
+      const authorize = new URL(`${WEB}/api/auth/oauth2/authorize`);
+      authorize.search = new URLSearchParams({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: "http://127.0.0.1:8765/callback",
+        scope: "openid libraries:read",
+        state,
+        code_challenge: createHash("sha256").update(randomBytes(32)).digest("base64url"),
+        code_challenge_method: "S256",
+        resource: h.config.mcp.resource,
+      }).toString();
+      const browser = new Browser();
+      const first = await browser.send(authorize, { headers: navigate });
+      // The authorization server accepts the state and sends the browser to sign in.
+      const signIn = new URL(first.headers.get("location")!, WEB);
+      expect(signIn.pathname).toBe("/sign-in");
+      expect(signIn.searchParams.get("state")).toBe(state);
+
+      // Cancelled at Google: back on sign-in, with the whole request still there.
+      const cancelled = await browser.send(google.choose(await press(browser, signIn), "cancel"));
+      const again = new URL(cancelled.headers.get("location")!, WEB);
+      expect(again.origin).toBe(new URL(WEB).origin);
+      expect(again.pathname).toBe("/sign-in");
+      expect(again.searchParams.get("error")).toBe("access_denied");
+      expect(again.searchParams.get("state")).toBe(state);
+      expect(again.searchParams.get("sig")).toBe(signIn.searchParams.get("sig"));
+      expect(again.searchParams.getAll("ba_param")).toEqual(signIn.searchParams.getAll("ba_param"));
+
+      // Pressing the button on that page completes the authorization.
+      again.searchParams.delete("error");
+      const account = person("Stateful Owner");
+      const back = google.choose(await press(browser, again), { account });
+      const res = await browser.send(back, { headers: navigate });
+      const consent = new URL(res.headers.get("location")!, WEB);
+      expect(consent.pathname).toBe("/consent");
+      expect(consent.searchParams.get("state")).toBe(state);
+      const allowed = await browser.send("/api/auth/oauth2/consent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accept: true, oauth_query: consent.search.slice(1) }),
+      });
+      const target = new URL(
+        allowed.headers.get("location") ?? ((await allowed.json()) as { url: string }).url,
+      );
+      expect(`${target.origin}${target.pathname}`).toBe("http://127.0.0.1:8765/callback");
+      expect(target.searchParams.get("state")).toBe(state);
+      expect(target.searchParams.get("code")).toBeTruthy();
+    },
+  );
+
+  it("the page query is put back only behind a refusal on the sign-in pages, and never changes where the browser goes", () => {
+    const query = "next=%2Fapp&state=a%5Cb&error=old&notice=x";
+    expect(withReturnQuery("/sign-in?error=access_denied", WEB, query)).toBe(
+      "/sign-in?next=%2Fapp&state=a%5Cb&error=access_denied",
+    );
+    expect(withReturnQuery("/sign-up?error=too_many_signups", WEB, "ref=news")).toBe(
+      "/sign-up?ref=news&error=too_many_signups",
+    );
+    // Not a refusal, not one of the two pages, not this site, or nothing to put back.
+    for (const location of [
+      "/app",
+      "/sign-in",
+      "/consent?error=x",
+      "/app/settings?error=x",
+      "https://evil.example/sign-in?error=x",
+    ]) {
+      expect(withReturnQuery(location, WEB, query)).toBe(location);
+    }
+    expect(withReturnQuery("/sign-in?error=x", WEB, null)).toBe("/sign-in?error=x");
+    expect(withReturnQuery(null, WEB, query)).toBeNull();
+    // Whatever the query holds, the result is the fixed path plus an encoded query.
+    for (const hostile of [
+      "//evil.example",
+      "\\\\evil",
+      "x=1#//evil.example",
+      "/../../evil",
+      "a=\n//evil",
+      "?//evil.example",
+    ]) {
+      const out = withReturnQuery("/sign-in?error=x", WEB, hostile)!;
+      expect(out.startsWith("/sign-in?")).toBe(true);
+      expect(new URL(out, WEB).origin).toBe(new URL(WEB).origin);
+      expect(new URL(out, WEB).pathname).toBe("/sign-in");
+      expect(/[\\\s]/.test(out)).toBe(false);
+    }
+  });
+
+  it("a page query that is not a string, or is longer than 16,384 characters, is refused", async () => {
+    for (const returnQuery of [7, { a: 1 }, "x".repeat(16_385)]) {
+      const res = await new Browser().send("/api/auth/sign-in/social", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "google",
+          callbackURL: "/app",
+          errorCallbackURL: "/sign-in",
+          returnQuery,
+        }),
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+});
+
 describe("cancelling at Google, or an error from Google", () => {
   it.each([
     ["cancel", "access_denied", /cancelled/],
@@ -1667,14 +1817,11 @@ describe("a sign-up that is being written while its address signs in with Google
       const byEmail = Object.assign(new Browser(), { auth });
       const res = await signUp(racer.email, "Race One", "a-long-test-password", byEmail);
       expect(res.status).toBe(200);
-      const body = (await res.json()) as { token: unknown; user: { email: string } };
-      // Exactly what a sign-up for an address that already has an account is told.
+      // Exactly what a sign-up for an address that already has an account is told: the
+      // same status, the same bytes, the same cookie.
       const existing = await signUp(known.email, "Known", "a-long-test-password", new Browser());
-      const same = (await existing.json()) as { token: unknown; user: Record<string, unknown> };
-      expect(Object.keys(body).sort()).toEqual(Object.keys(same).sort());
-      expect(Object.keys(body.user).sort()).toEqual(Object.keys(same.user).sort());
-      expect(body.token).toBe(same.token);
-      expect(byEmail.cookieNames).toEqual(new Browser().cookieNames.concat(["shoko-sign-up"]));
+      expect(await res.text()).toBe(await existing.text());
+      expect(byEmail.cookieNames).toEqual(["shoko-sign-up"]);
       // F7: it made nothing and sent nothing, so it keeps nothing: not its network's
       // sign-up slot, not the address's email budget.
       const taken = await h.db.execute(
@@ -2161,7 +2308,11 @@ describe("the Google identity of an account", () => {
     const browser = new Browser();
     const landed = await browser.google({ account: workspace("Mover", current.email, { sub }) });
     // F4: they are told on the page they land on (Settings, instead of the front page).
-    expect(`${landed.pathname}${landed.search}`).toBe("/app/settings?google=moved");
+    expect(`${landed.pathname}${landed.search}${landed.hash}`).toBe("/app/settings#profile");
+    // Settings shows its notice from a record of the move for THIS account, for a few
+    // minutes; nobody else gets it by opening a link.
+    expect(await googleMovedRecently(h.db, current.userId)).toBe(true);
+    expect(await googleMovedRecently(h.db, old.userId)).toBe(false);
     const session = await browser.session();
     expect(session!.user.id).toBe(current.userId);
     expect(session!.session.activeOrganizationId).toBe(current.organizationId);
@@ -2381,6 +2532,164 @@ describe("the Google identity of an account", () => {
       claimForGoogle({ db: failing(new Error("disk full")), logger }, profile),
     ).rejects.toThrow("disk full");
     expect(await subOf(existing.userId)).toEqual([]);
+  });
+
+  // Fifth review, N1: through the callback, with the conflict injected into the settling
+  // transaction. After a conflict nothing is linked, nobody is signed in, nothing is an
+  // error line, and the browser is told to press once more; pressing again then works.
+  describe("a conflict while settling, through the callback", () => {
+    const conflict = { on: false, error: undefined as unknown };
+    const lines: string[] = [];
+    let auth: Auth;
+    beforeAll(() => {
+      // The same database, except that a transaction started while `conflict.on` fails the
+      // way Postgres fails the loser of a deadlock. Only settling opens one on this path.
+      const db = Object.assign(Object.create(h.db) as typeof h.db, {
+        transaction: (...args: Parameters<typeof h.db.transaction>) => {
+          if (conflict.on) return Promise.reject(conflict.error);
+          return h.db.transaction(...args);
+        },
+      });
+      auth = createAuth({
+        config: h.config,
+        db,
+        nextjs: false,
+        logger: createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false }),
+        sendEmail: async (m) => void h.outbox.push(m),
+      });
+    });
+    const errors: [string, () => unknown][] = [
+      [
+        "a deadlock",
+        () =>
+          new Error("Failed query", {
+            cause: Object.assign(new Error("deadlock detected"), { code: "40P01" }),
+          }),
+      ],
+      [
+        "a serialization failure",
+        () => Object.assign(new Error("could not serialize access"), { code: "40001" }),
+      ],
+      ["a concurrent settle", () => new GoogleIdentityBusyError()],
+    ];
+    /** Send the callback with the conflict on; returns where the browser lands. */
+    const during = async (browser: Browser, account: FakeGoogleAccount, error: unknown) => {
+      const back = google.choose(await browser.start(), { account });
+      Object.assign(conflict, { on: true, error });
+      try {
+        const res = await browser.send(back);
+        expect(res.status).toBe(302);
+        return new URL(res.headers.get("location")!, WEB);
+      } finally {
+        conflict.on = false;
+      }
+    };
+    const refusedCleanly = async (landed: URL, browser: Browser) => {
+      expect(landed.pathname).toBe("/sign-in");
+      expect(landed.searchParams.get("error")).toBe(GOOGLE_SIGN_IN_ERRORS.inProgress);
+      expect(await browser.session()).toBeNull();
+      const entries = lines.map((l) => JSON.parse(l) as { severity: string });
+      expect(entries.filter((e) => e.severity === "ERROR")).toEqual([]);
+    };
+
+    it.each(errors)(
+      "%s when a new holder arrives at an account its Google identity left: nothing is linked, the earlier holder's password and session stay until the retry",
+      async (_what, make) => {
+        const old = await h.signUp("ConflictVacated");
+        const sub = `conflict-${randomBytes(4).toString("hex")}`;
+        await new Browser().google({ account: workspace("Earlier", old.email, { sub }) });
+        const elsewhere = await h.signUp("ConflictElsewhere");
+        await new Browser().google({ account: workspace("Earlier", elsewhere.email, { sub }) });
+        const earlier = new Browser();
+        await earlier.send("/api/auth/sign-in/email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: old.email, password: "a-long-test-password" }),
+        });
+        h.outbox.length = 0;
+        lines.length = 0;
+        const before = await accountsOf(old.userId);
+        const holder = Object.assign(new Browser(), { auth });
+        const account = workspace("New Holder", old.email, { sub: `${sub}-new` });
+        await refusedCleanly(await during(holder, account, make()), holder);
+        // Nothing changed: no link, the mark still there, nobody told.
+        expect(await accountsOf(old.userId)).toEqual(before);
+        expect(await subOf(old.userId)).toEqual([]);
+        expect(await earlier.session()).not.toBeNull();
+        expect(h.outbox).toEqual([]);
+        // Pressing once more does the whole replacement.
+        expect((await holder.google({ account })).pathname).toBe("/app");
+        expect((await accountsOf(old.userId)).map((a) => a.providerId)).toEqual(["google"]);
+        await expect(h.signIn(old.email)).rejects.toThrow(/401/);
+        expect(await earlier.session()).toBeNull();
+        expect(h.outbox.map((m) => m.subject)).toEqual([
+          "A different Google account now signs in to your Shoko account",
+        ]);
+      },
+    );
+
+    it.each(errors)(
+      "%s when a different Google account arrives at an account that has one: the linked one stays",
+      async (_what, make) => {
+        const existing = await h.signUp("ConflictLinked");
+        await new Browser().google({
+          account: workspace("First", existing.email, { sub: "conflict-first" + _what }),
+        });
+        lines.length = 0;
+        h.outbox.length = 0;
+        const before = await accountsOf(existing.userId);
+        const browser = Object.assign(new Browser(), { auth });
+        const account = workspace("Second", existing.email, { sub: "conflict-second" + _what });
+        await refusedCleanly(await during(browser, account, make()), browser);
+        expect(await accountsOf(existing.userId)).toEqual(before);
+        await expect(h.signIn(existing.email)).resolves.toContain("session_token");
+        expect(h.outbox).toEqual([]);
+        expect((await browser.google({ account })).pathname).toBe("/app");
+        expect(await subOf(existing.userId)).toEqual(["conflict-second" + _what]);
+      },
+    );
+
+    it.each(errors)(
+      "%s when an identity whose address changed arrives at the account of its new address: it stays where it was, with the right message",
+      async (_what, make) => {
+        const old = await h.signUp("ConflictOld");
+        const sub = `conflict-move-${randomBytes(4).toString("hex")}`;
+        await new Browser().google({ account: workspace("Mover", old.email, { sub }) });
+        const current = await h.signUp("ConflictNew");
+        lines.length = 0;
+        h.outbox.length = 0;
+        const browser = Object.assign(new Browser(), { auth });
+        const account = workspace("Mover", current.email, { sub });
+        // Not the "address changed" advice: this is a retry, and the retry works.
+        await refusedCleanly(await during(browser, account, make()), browser);
+        expect(await subOf(old.userId)).toEqual([sub]);
+        expect(await subOf(current.userId)).toEqual([]);
+        expect(h.outbox).toEqual([]);
+        const landed = await browser.google({ account });
+        expect(landed.pathname).toBe("/app/settings");
+        expect((await browser.session())!.user.id).toBe(current.userId);
+      },
+    );
+
+    it("any other failure is a failure, not a retry", async () => {
+      const existing = await h.signUp("ConflictOther");
+      await new Browser().google({
+        account: workspace("First", existing.email, { sub: "conflict-other-1" }),
+      });
+      const browser = Object.assign(new Browser(), { auth });
+      const back = google.choose(await browser.start(), {
+        account: workspace("Second", existing.email, { sub: "conflict-other-2" }),
+      });
+      Object.assign(conflict, { on: true, error: new Error("disk full") });
+      try {
+        const res = await browser.send(back);
+        expect(res.status).toBe(500);
+      } finally {
+        conflict.on = false;
+      }
+      expect(await browser.session()).toBeNull();
+      expect(await subOf(existing.userId)).toEqual(["conflict-other-1"]);
+    });
   });
 
   it("a failed notice does not stop the sign-in, and the database allows one Google identity per account", async () => {
@@ -2660,6 +2969,149 @@ describe("names and pictures that cannot be stored", () => {
     });
     expect(ok.status).toBe(200);
     expect((await usersWith(fresh))[0]!.name).toBe("Zoë 山田");
+  });
+
+  // Fifth review, N2.
+  it("text that would not be stored as sent (a lone surrogate) is refused like a NUL, for every address state", async () => {
+    const verified = await h.signUp("SurrogateVerified");
+    const pending = await h.signUpUnverified("SurrogatePending");
+    const fresh = `surrogate-${randomBytes(3).toString("hex")}@example.test`;
+    await h.db.execute(sql`delete from counters`);
+    const before = await snapshot();
+    for (const extra of [
+      { name: "Pat\ud800" },
+      { name: "\udc00Pat" },
+      { name: "Ok", image: "https://x.example/\ud800.png" },
+      { name: "Ok", password: "long-enough\udfffpassword" },
+      { name: "Ok", other: { deep: ["\ud83d"] } },
+    ]) {
+      const answers = new Set<string>();
+      for (const email of [fresh, verified.email, pending]) {
+        const res = await new Browser("10.62.71.1").send("/api/auth/sign-up/email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "Ok", email, password: "a-long-test-password", ...extra }),
+        });
+        answers.add(
+          `${res.status} ${await res.text()} cookies=${res.headers.getSetCookie().length}`,
+        );
+      }
+      expect([...answers]).toEqual([
+        '400 {"code":"VALIDATION_ERROR","message":"Invalid request body."} cookies=0',
+      ]);
+    }
+    expect(await snapshot()).toBe(before);
+    // A well-formed pair (an emoji) is a name like any other, stored as sent.
+    const ok = await new Browser().send("/api/auth/sign-up/email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Pat 😀", email: fresh, password: "a-long-test-password" }),
+    });
+    expect(ok.status).toBe(200);
+    expect((await usersWith(fresh))[0]!.name).toBe("Pat 😀");
+  });
+
+  it("an accepted sign-up answers the same bytes whatever the address: new, verified, pending, or held by another creator", async () => {
+    const verified = await h.signUp("BytesVerified");
+    const pending = await h.signUpUnverified("BytesPending");
+    const held = person("Bytes Held");
+    const answer = async (email: string, name: string) => {
+      const res = await new Browser().send("/api/auth/sign-up/email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, email, password: "a-long-test-password" }),
+      });
+      const headers = [...res.headers]
+        .filter(([key]) => key !== "set-cookie")
+        .map(([key, value]) => `${key}: ${value}`)
+        .sort();
+      const cookies = res.headers.getSetCookie().map((c) => c.replace(/=[^;]*/, "=<random>"));
+      return JSON.stringify({ status: res.status, body: await res.text(), headers, cookies });
+    };
+    for (const name of ["Ordinary Name", "Zoë 山田 😀", "", "x".repeat(80)]) {
+      const fresh = `bytes-${randomBytes(4).toString("hex")}@example.test`;
+      const answers = [
+        await answer(fresh, name),
+        await answer(verified.email, name),
+        await answer(pending, name),
+      ];
+      // Held: a Google sign-in for the address is creating its account at this moment.
+      await paused({ hold: "users", signal: "counters" }, async ({ reached, release }) => {
+        const viaGoogle = new Browser();
+        const address = { ...held, email: `held-${randomBytes(4).toString("hex")}@gmail.com` };
+        const callback = viaGoogle.send(
+          google.choose(await viaGoogle.start(), { account: address }),
+        );
+        await reached;
+        answers.push(await answer(address.email, name));
+        await release();
+        await callback;
+      });
+      expect(new Set(answers).size, name.slice(0, 20)).toBe(1);
+      expect(JSON.parse(answers[0]!)).toMatchObject({ status: 200, body: '{"status":true}' });
+    }
+  });
+
+  it("an organization's name and slug set through Better Auth's endpoints follow the same rule; existing longer names stay", async () => {
+    const owner = await h.signUp("OrgNamer");
+    const post = (path: string, body: unknown) =>
+      h.auth.handler(
+        new Request(`${WEB}/api/auth${path}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: WEB,
+            cookie: owner.headers.get("cookie")!,
+          },
+          body: JSON.stringify(body),
+        }),
+      );
+    const nameOf = async () =>
+      (
+        await h.db
+          .select()
+          .from(schema.organizations)
+          .where(eq(schema.organizations.id, owner.organizationId))
+      )[0]!.name;
+    // A name from before the rule, longer than it allows, is not touched by anything.
+    const long = "L".repeat(120);
+    await h.db
+      .update(schema.organizations)
+      .set({ name: long })
+      .where(eq(schema.organizations.id, owner.organizationId));
+    for (const name of [
+      "x".repeat(300) + "\t\n",
+      "Tab\tName",
+      "Line\nBreak",
+      "x".repeat(81),
+      "",
+      "   ",
+      "Bad\ud800",
+    ]) {
+      const res = await post("/organization/update", {
+        organizationId: owner.organizationId,
+        data: { name },
+      });
+      expect(res.status, JSON.stringify(name).slice(0, 30)).toBe(400);
+    }
+    expect(
+      (
+        await post("/organization/update", {
+          organizationId: owner.organizationId,
+          data: { slug: "bad\nslug" },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await post("/organization/create", { name: "Ctl\u0007", slug: "ctl-org" })).status,
+    ).toBe(400);
+    expect(await nameOf()).toBe(long);
+    const ok = await post("/organization/update", {
+      organizationId: owner.organizationId,
+      data: { name: "Renamed 山田" },
+    });
+    expect(ok.status).toBe(200);
+    expect(await nameOf()).toBe("Renamed 山田");
   });
 
   it("the profile through Better Auth, and every other endpoint: a NUL is refused", async () => {

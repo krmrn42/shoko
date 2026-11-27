@@ -343,6 +343,8 @@ export interface GoogleSettlement {
   replaced: boolean;
   /** The address of the account the identity moved away from, to tell it. */
   movedFrom: string | null;
+  /** The account the identity belongs to now (null when there is none at its address). */
+  userId: string | null;
 }
 
 /** Another request is settling the same identity; nothing was changed. */
@@ -417,8 +419,8 @@ export async function settleGoogleIdentity(
     const { rows } = await tx.execute<{ id: string }>(
       sql`SELECT id FROM ${schema.users} WHERE email = ${email} AND email_verified = true FOR UPDATE`,
     );
-    const userId = rows[0]?.id;
-    const none = { moved: false, replaced: false, movedFrom: null };
+    const userId = rows[0]?.id ?? null;
+    const none = { moved: false, replaced: false, movedFrom: null, userId };
     if (!userId) return none;
     const [held] = await tx
       .select({
@@ -474,7 +476,7 @@ export async function settleGoogleIdentity(
     const leftBySomeoneElse = marks.some(
       (m) => m.accountId !== `${userId}:${input.googleAccountId}`,
     );
-    if (!linked && !leftBySomeoneElse) return { moved, replaced: false, movedFrom };
+    if (!linked && !leftBySomeoneElse) return { moved, replaced: false, movedFrom, userId };
     if (linked) {
       await tx
         .update(schema.accounts)
@@ -498,7 +500,7 @@ export async function settleGoogleIdentity(
       .delete(schema.accounts)
       .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.providerId, "credential")));
     await forgetResetTokens(tx, userId);
-    return { moved, replaced: true, movedFrom };
+    return { moved, replaced: true, movedFrom, userId };
   });
 }
 

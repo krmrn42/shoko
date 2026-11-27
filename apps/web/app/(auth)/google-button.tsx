@@ -33,11 +33,14 @@ export function GoogleButton({
     const query = new URLSearchParams(window.location.search);
     for (const name of GOOGLE_ERROR_PARAMS) query.delete(name);
     const signupSource = source ?? rememberedSignupSource();
-    const here = `${window.location.pathname}${query.size ? `?${query.toString()}` : ""}`;
+    // The return path is this page's fixed path; its query (which may hold an application's
+    // authorization request, with a `state` of any shape and length) travels separately and
+    // is put back by the server, so it never has to pass as a redirect target.
     const { error } = await authClient.signIn.social({
       provider: "google",
       callbackURL: next,
-      errorCallbackURL: here,
+      errorCallbackURL: window.location.pathname,
+      ...((query.size ? { returnQuery: query.toString() } : {}) as object),
       // Optional first-touch source, as the sign-up form sends it; the server checks it
       // again and carries it through the trip to Google.
       ...((signupSource ? { signupSource } : {}) as object),

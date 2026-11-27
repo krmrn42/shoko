@@ -159,10 +159,12 @@ async function signUp(name: string) {
     body: JSON.stringify({ name, email, password: "e2e-local-password-1" }),
   });
   check(res.ok, `sign-up ${res.status}`);
-  const { user } = (await res.json()) as { user: { id: string } };
   const signUpJar = new CookieJar();
   signUpJar.store(res);
   const jar = await verifyFromLog(email, signUpJar);
+  // The sign-up answer is the same for every address; the session says who this is.
+  const session = await http(`${WEB}/api/auth/get-session`, { headers: { Cookie: jar.header() } });
+  const { user } = (await session.json()) as { user: { id: string } };
   return { userId: user.id, email, jar };
 }
 

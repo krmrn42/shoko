@@ -4,7 +4,7 @@ import { validateAuthorizationCode } from "better-auth/oauth2";
 import type { Config } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
 import type { Database } from "@shoko/db";
-import { consumeCounter, refundCounter } from "@shoko/db/counters";
+import { consumeCounter, peekCounter, refundCounter } from "@shoko/db/counters";
 import { eq } from "drizzle-orm";
 import { schema } from "@shoko/db";
 import {
@@ -218,6 +218,12 @@ export async function admitIdentity(
   }
   const refused = identityRefusal(profile, user.emailVerified);
   if (refused) return refused;
+  // What was decided before Better Auth looked the address up (`claimForGoogle`) holds:
+  // limits reached, a sign-up being written, or a conflict while settling which account the
+  // identity belongs to (fifth review, N1). Setting it aside there is not enough, because
+  // Better Auth carries on to link or sign in; here it is refused, whatever the action.
+  const decided = currentRequestState()?.googleRefusal;
+  if (decided) return { error: decided, errorDescription: "" };
   if (source.action === "sign-in") {
     // Rule 5. Google keys an account by its id, which outlives the address; Shoko's account
     // belongs to an address. A Google account that has moved to another address no longer
@@ -296,6 +302,39 @@ export async function releaseAddressInFlight(db: Database): Promise<void> {
   await refundCounter(db, held);
 }
 
+/** The longest page query carried through the trip to Google (an OAuth `state` can be long). */
+export const MAX_RETURN_QUERY = 16_384;
+
+/** The page query the button sent along (server.ts stores it in the signed state). */
+export async function googleReturnQuery(): Promise<string | null> {
+  const state = (await getOAuthState()) as { serverContext?: Record<string, unknown> } | null;
+  const query = state?.serverContext?.returnQuery;
+  return typeof query === "string" ? query : null;
+}
+
+/**
+ * The callback's redirect back to the sign-in or sign-up page after a refusal, with the
+ * page's own query put back in front of the `error` (N4). `location` is a path on this site
+ * already (`errorCallbackURL` passed `sitePath`); the query is parsed and written again
+ * by URLSearchParams, parameter by parameter, so nothing in it can change where the redirect
+ * goes, and the callback's own parameters win. Any other redirect is returned as it is.
+ */
+export function withReturnQuery(
+  location: string | null,
+  baseUrl: string,
+  returnQuery: string | null,
+): string | null {
+  if (!location || !returnQuery) return location;
+  const url = new URL(location, baseUrl);
+  const own = url.searchParams;
+  if (url.origin !== new URL(baseUrl).origin || !own.has("error")) return location;
+  if (url.pathname !== "/sign-in" && url.pathname !== "/sign-up") return location;
+  const query = new URLSearchParams(returnQuery);
+  for (const name of ["error", "error_description", "notice"]) query.delete(name);
+  for (const [name, value] of own) query.append(name, value);
+  return `${url.pathname}?${query.toString()}`;
+}
+
 /** The sign-up source the sign-in page sent along (server.ts stores it, already checked). */
 export async function googleSignupSource(): Promise<string | null> {
   const state = (await getOAuthState()) as { serverContext?: Record<string, unknown> } | null;
@@ -363,6 +402,14 @@ export async function claimForGoogle(
     }
     if (settled.movedFrom) {
       if (state) state.googleMoved = true;
+      // Settings shows its notice from this record, not from anything in the URL.
+      if (settled.userId) {
+        await consumeCounter(options.db, {
+          key: movedNoticeKey(settled.userId),
+          windowMs: MOVED_NOTICE_MS,
+          max: Number.MAX_SAFE_INTEGER,
+        });
+      }
       await options.notify?.(
         "google-identity-moved",
         googleIdentityMovedEmail(settled.movedFrom, options.webUrl ?? ""),
@@ -412,6 +459,15 @@ export function googleIdentityReplacedEmail(to: string, webUrl: string): EmailMe
   };
 }
 
+/** How long Settings says that the Google account just moved here from another account. */
+export const MOVED_NOTICE_MS = 10 * 60_000;
+const movedNoticeKey = (userId: string) => `google-moved-notice:${userId}`;
+
+/** Whether a Google sign-in moved its identity to this account in the last few minutes. */
+export async function googleMovedRecently(db: Database, userId: string): Promise<boolean> {
+  return (await peekCounter(db, movedNoticeKey(userId), MOVED_NOTICE_MS)).count > 0;
+}
+
 /** What an account's address is told when the Google account that opened it moved elsewhere. */
 export function googleIdentityMovedEmail(to: string, webUrl: string): EmailMessage {
   return {
@@ -448,6 +504,8 @@ export const SIGN_IN_SOCIAL_FIELDS: ReadonlySet<string> = new Set([
   "errorCallbackURL",
   // Shoko's sign-up source (`ref`), checked and carried in the signed state.
   "signupSource",
+  // The query of the page the button is on, put back behind the return path on a refusal.
+  "returnQuery",
   // The MCP authorization this sign-in continues (@better-auth/oauth-provider; signed).
   "oauth_query",
 ]);
