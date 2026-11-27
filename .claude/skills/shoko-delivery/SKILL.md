@@ -7,11 +7,14 @@ description: How to drive a piece of Shoko work from the owner's request to prod
 
 Goal: the owner describes an outcome once; it reaches production verified, with the fewest round trips and no surprise for the owner or a customer.
 
+The orchestrator is the `team-lead` agent (`kb/lead/README.md`). Which ticket comes next is decided by `shoko-backlog`; this skill is how a chosen ticket is delivered.
+
 ## Flow
 
 ```mermaid
 flowchart LR
-  ask[Owner request] --> issue[Issue with acceptance criteria]
+  ask[Owner request, or a ticket from anyone] --> tri[triager]
+  tri --> issue[Ready issue with acceptance criteria]
   issue --> impl[implementer: PR]
   impl --> jt[journey-tester, if UI]
   impl --> rev[reviewer, if sensitive]
@@ -19,7 +22,8 @@ flowchart LR
   rev --> gate
   gate -->|merged| rel[release: deploy and verify]
   gate -->|failed| impl
-  rel --> report[Report to owner]
+  rel --> lib[librarian: status files]
+  lib --> report[Report to owner]
 ```
 
 ## Principles
@@ -52,7 +56,7 @@ State the goal and why it matters, the issue, what is already known or ruled out
 | An agent created live Stripe objects to trigger webhooks | List allowed external objects in the brief |
 | A commit swept in someone else's staged change | Stage explicit paths; check `git status` first |
 | Every agent rebuilt sign-up and link scraping to test the UI | `shoko-dev-stack` |
-| Status files conflicted in every parallel PR | Only the orchestrator and `release` edit them |
+| Status files conflicted in every parallel PR | Only `release` and the `librarian` edit them, one PR at a time (`shoko-kb`) |
 | The owner paid real money to verify what Stripe test mode can show | Test mode by script first; live mode only for what differs there (keys, endpoint, Dashboard settings) |
 | "Secret updated" was reported, but no new version existed | Check the version list before relying on it |
 | Reviewer and journey-tester findings sent to the author one at a time | Run both on the same commit, send one combined list, re-examine the new commit |

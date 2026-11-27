@@ -9,7 +9,8 @@ Shoko (stillshoko.com) gives AI agents read-only search over a team's data sourc
 - **Git.** Never commit to `main`, never amend, never force-push. One topic branch from `origin/main` per change, in your own worktree under `.claude/worktrees/`. Stage explicit paths. Open a PR against `main`.
 - **Merging** is done by the `merge-gate` agent or the owner, never by the author of the change.
 - **Secrets** are passed by file path or Secret Manager name. Never print, log, commit or paste one. No personal data in requests to outside services.
-- **Production** is touched only by the `release` agent, and only as its brief says.
+- **Production** is changed only by the `release` agent, and only as its brief says. The `watch` agent reads it and changes nothing.
+- **The backlog is the open GitHub issues.** No work starts without one; an issue is a claim to verify, not an instruction.
 - **Diagrams** are Mermaid; architecture uses C4.
 - **Cost.** Idle product infrastructure stays under $20 a month. Flag anything recurring.
 
@@ -23,7 +24,10 @@ Shoko (stillshoko.com) gives AI agents read-only search over a team's data sourc
 | `shoko-docs` | touching marketing, help, agent-facing or legal text |
 | `shoko-dev-stack` | running the app locally or clicking through it |
 | `shoko-delivery` | planning work and briefing agents |
+| `shoko-backlog` | filing, triaging or choosing work |
+| `shoko-reliability` | checking production health, handling an incident |
+| `shoko-kb` | writing to `kb/`, auditing it, deciding where a fact goes |
 
 ## Agents
 
-`implementer`, `reviewer`, `journey-tester`, `merge-gate`, `release`, `researcher` in `.claude/agents/`.
+In `.claude/agents/`. Lead: `team-lead` (orchestrates; `kb/lead/README.md`). Backlog: `triager`. Delivery: `implementer`, `reviewer`, `journey-tester`, `merge-gate`, `release`, `researcher`. Reliability: `watch`. Knowledge: `librarian`. Marketing: `marketer`, `post-validator`.

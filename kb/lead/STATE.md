@@ -1,0 +1,41 @@
+# State
+
+Last run: 2026-11-27 (the structure was defined; not a daily run). Rewrite this file every run; keep it under 60 lines.
+
+Overall: **NOT COMPLETE.** ❌ No daily run has happened yet.
+
+## Health
+
+- ✅ CI on `main` green at `f2ed675` (2026-11-27 15:34 UTC).
+- ❌ Deploy workflow run 46029061424 failed at 2026-11-27 15:54 UTC on `f2ed675`, in "Build and push images". Seen, not investigated.
+- ❌ `watch` has never run; `kb/reliability.md` holds no measurement.
+
+## In flight
+
+- Nothing briefed by the lead. 0 open PRs on 2026-11-27.
+
+## Merged, not live
+
+- The last deploy recorded in `kb/plan.md` is `b6ae7b2` (2026-11-27 07:11 UTC); `main` is at `f2ed675`. Not checked against production.
+
+## Backlog
+
+- 42 open issues on 2026-11-27, all untriaged (none carries a priority label).
+- Untriaged: `gh issue list --state open --search "-label:P0 -label:P1 -label:P2 -label:P3"`. Ready: `gh issue list --label ready`.
+
+## Waiting on owner
+
+- Merge of the PR that adds this structure (agents and skills are owner-only).
+- The priority definitions (`shoko-backlog`) and the proposed targets (`kb/reliability.md`): confirm or change.
+
+## Blockers
+
+- None known.
+
+## Rotation
+
+- Security sweep (monthly): next is auth. Kb audit (weekly): next is `plan.md`, whose current-state paragraph is far over the size rule in `shoko-kb`.
+
+## Next run's first action
+
+Triage all 42 open issues (`triager`, in batches by area) and run the first full `watch` check, in parallel. Then find out why the Deploy workflow failed and what production runs.
