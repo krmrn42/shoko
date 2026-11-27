@@ -35,6 +35,7 @@ import {
   verifyWithProof,
 } from "./accounts";
 import { requireAddressKey } from "./address";
+import { sitePath } from "./site-path";
 import {
   SIGN_UP_PROOF_MAX_AGE_S,
   newSignUpSecret,
@@ -180,6 +181,17 @@ export function betterAuthLogLevel<L extends "debug" | "info" | "warn" | "error"
 ): L | "warn" {
   return level === "error" && REFUSED_REQUEST_MESSAGE.test(message) ? "warn" : level;
 }
+
+/**
+ * The request fields in which a caller names where Better Auth should send the browser
+ * (its origin-check middleware reads the same ones). Each must be a `sitePath`.
+ */
+export const REDIRECT_TARGET_FIELDS = [
+  "callbackURL",
+  "errorCallbackURL",
+  "newUserCallbackURL",
+  "redirectTo",
+] as const;
 
 export interface CreateAuthOptions {
   config?: Config;
@@ -693,6 +705,29 @@ export function createAuth(options: CreateAuthOptions = {}) {
     },
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        // Every redirect target a caller can hand Better Auth, on every endpoint, in the
+        // query or the body, must be a path on this site by the one rule (site-path.ts).
+        // Better Auth's own check of these fields is not relied on: it is off under
+        // NODE_ENV=test (then `//host` and `/<TAB>/host` pass), and when it is on, as in
+        // production, 1.7.27 accepts a dot segment (`/.//host`, `/%2e//host`, `/x/..//host`)
+        // that its `appendQueryParams` then normalises into `//host`. A verification
+        // link is answered like any dead link; anything else is refused before any counter,
+        // hold or lookup, with the same answer for every address. What passes is replaced
+        // by its normalised form, so Better Auth never redirects to the caller's own text.
+        for (const source of [ctx.query, ctx.body] as (Record<string, unknown> | undefined)[]) {
+          if (!source || typeof source !== "object") continue;
+          for (const field of REDIRECT_TARGET_FIELDS) {
+            if (source[field] === undefined) continue;
+            const path = sitePath(source[field], webUrl);
+            if (path === null) {
+              if (ctx.path === "/verify-email") {
+                throw ctx.redirect(`${webUrl}/sign-in?notice=verification_link`);
+              }
+              throw APIError.from("FORBIDDEN", BASE_ERROR_CODES.INVALID_CALLBACK_URL);
+            }
+            source[field] = path;
+          }
+        }
         // Gap C: while email is down, every email-sending request answers the same retry
         // message before anything is looked up or created (see email-delivery.ts).
         if (EMAIL_PATHS.has(ctx.path) && (await inEmailOutage(db))) throw emailNotSent();

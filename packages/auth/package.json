@@ -15,7 +15,8 @@
     "./signup-source": "./src/signup-source.ts",
     "./accounts": "./src/accounts.ts",
     "./address": "./src/address.ts",
-    "./email-delivery": "./src/email-delivery.ts"
+    "./email-delivery": "./src/email-delivery.ts",
+    "./site-path": "./src/site-path.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
