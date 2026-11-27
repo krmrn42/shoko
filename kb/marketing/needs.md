@@ -36,3 +36,4 @@ Tools, accounts and access the marketer wants from the owner. Ask once, batched,
 | #80 | Decide on privacy-compatible traffic measurement (also `owner-action`) | N-02 |
 | #81 | Free sign-ups against the monthly budget cap (also `owner-action`) | N-11 |
 | #82 | Search Console and Bing Webmaster (also `owner-action`) | N-03 |
+
