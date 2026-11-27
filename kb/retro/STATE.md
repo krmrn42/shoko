@@ -14,10 +14,7 @@ Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PRs #151, #157, #16
 - Owner's words 20:26, issue 20:28, PR 20:47, review and journey test in parallel 20:55 to 21:02, one combined list, fixes 21:18, re-review 21:20. Held 9 h 40 min on the Stripe key (R-007). Merge of main 07:32, review 07:37, journey test 07:50, gate 07:53 (owner only: one terms sentence). Owner merged 10:31 at the judged head (`9de96ca` parent `b374cd3`). First deploy 17:09 (`d5b16e9`, attempt 4), release record #140 18:03, `## Live` 18:05. Never `ready`: lead time from creation 21 h 37 min.
 - About 220k subagent output tokens: implementer 92k, reviews 15k, 9k, 16k, journey tests 24k, 43k, gate 21k. The round after the conflict with main cost about 80k of them.
 - Checked the brief's facts: the release's production row (`kb/infra.md:429`) and the merge at the judged head are true. #135 is owner-action and was filed by the triager, but it covers only the connection screens. No issue tracked the navigation's screen-reader pass, so I commented on #135 (comment 7225682900).
-- What went right, kept:
-  - The coordinator held the reviewer's Lows (20:58) until the journey test reported (21:02) and sent one list. The result was one fix round and a 9k re-review. This is R-001's practice, working before #151 merged.
-  - Ten measurable criteria were written from the owner's words in 2 minutes, and each became a journey check.
-  - The reviewer re-did the merge with `git merge-tree`, and the gate re-hashed all 90 screenshots.
+- Went right, kept: the coordinator held the reviewer's Lows (20:58) until the journey test reported (21:02) and sent one list, so there was one fix round and a 9k re-review (R-001's practice, before #151 merged). Ten measurable criteria came from the owner's words in 2 minutes, each a journey check. The reviewer re-did the merge with `git merge-tree`, and the gate re-hashed all 90 screenshots.
 
 ## Decided this run, and its pull requests
 
@@ -25,9 +22,7 @@ Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PRs #151, #157, #16
 
 ## Due next
 
-- R-001 to R-006: all still waiting for the owner (#151, #157, #164 unmerged). Nothing was measured.
-- R-003, seen again: #151's digest tool, run from its branch, read both project dirs with no hand copy.
-- R-002, seen again: the gate's verdict on #143 (18:27) ended with `--merge` after an earlier `--squash`. The lead squash-merged it by hand.
+- R-001 to R-006: all still waiting for the owner (#151, #157, #164 unmerged); nothing measured. R-003, seen again: #151's digest tool, run from its branch, read both project dirs with no hand copy. R-002, seen again: the gate's verdict on #143 (18:27) ended with `--merge` after an earlier `--squash`. The lead squash-merged it by hand.
 - R-001 measure caveat: #63's first review is inside "## Examination record", so the regex counts 0 commits after it. By the session the count is 3. Agents now post `## Review at`, so later PRs count correctly.
 - R-007: 2026-12-18, or after 3 billing-path PRs merge after #171.
 
