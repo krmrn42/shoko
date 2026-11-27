@@ -1,39 +1,39 @@
 # Retro state
 
-Last run: 2026-11-27, the second: the failed Deploy run 46029061424. Rewrite this file every run; keep it under 40 lines.
+Last run: 2026-11-27, the third: delivery of #67 (PR #68). Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Its changes (#157) and the first run's (#151) wait for the owner; the kb correction #158 is open.
+Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PRs #151, #157 and #164 wait for the owner; issues #158 and #165 are open.
 
 ## Watermark
 
-- Lead session `5d7a7958-4dff-41fe-a68e-5277c07c776b` (repository root's project dir), read up to `2026-11-27T18:20:28`.
-- The incident ran before the lead existed, in session `a1ca8f03-993f-4692-b824-8ce51e327f30` in `~/.claude/projects/-home-data-repos-github-com-krmrn42` (read whole, 16:28 to 17:14; `--dir`). `05002ebc` there (#102's author, 15:42 to 17:14) read for the incident only.
+- Lead session `5d7a7958-4dff-41fe-a68e-5277c07c776b` (repository root's project dir), read up to `2026-11-27T18:24:46`.
+- #68 was delivered before the lead existed, in session `14f8e74a-598b-4b06-b08f-7499ac7fa124` in `~/.claude/projects/-home-data-repos-github-com-krmrn42` (`--dir`), read 2026-11-26T23:00 to 2026-11-27T07:40 for #67 only.
 
-## Covered: failed Deploy run 46029061424
+## Covered: #67, PR #68
 
-- Four failed attempts, none changed a service; production stayed on `b6ae7b2`. 15:54 run 46029061424 and 16:50, 16:54 attempts 1 and 2 of 46036902952: WIF subject binding (`getAccessToken` denied). 16:56 attempt 3: #93's accessor bindings (`getIamPolicy` denied). 17:06 attempt 4 green. 75 min failure to green; 4 owner messages.
-- Corrected my first run's claim "fixed by #103": #103 needed a hand apply (16:53), and a second cause followed. `release` (#140, item 4) and `kb/infra.md` "Secrets" give the bindings as the cause of 46029061424: wrong, issue #158. `watch`'s account is right but omits attempts 1 to 3.
-- Went right: the deployer's lack of IAM rights stopped #93's versionless secrets before any service mounted them; diagnosis in 100 s from the log; live services checked after green, recorded (#107); about 29k output tokens in all.
+- Filed 00:17, PR 00:30, review verdict 01:42, L1 commit 01:44, gate refused 01:57 and 02:07, merged 02:09, deployed 07:11 on the owner's "release main", verified 07:16, `## Live` 18:05 (backfilled; #67 never had `ready`, so lead time is taken from creation to verification: 6 h 59 min, 5 h 02 min of it waiting for a release, now done by the Deploy workflow).
+- About 236k subagent output tokens (implementer 66k, reviews 90k and 19k, journey 28k, three gate runs 34k); PR #73, a follow-up closed unmerged, 8k.
+- Checked the brief's facts: the release's four probes (`kb/infra.md`, row "Redirect fix"), #39, the Stripe run not done, the triager's splits (#69 kept open as the list of #112, #113; #70 split into #114 to #117): all true. The Stripe run was untracked: filed #165.
+- Went right: the fix carried to `main` alone, byte-identical to #64's (gate checked blob ids), 13 min issue to PR; 67k hostile requests and 7M fuzz inputs; the reviewer's correction of the record reached the owner within an hour; the screenshot refusal became PR #75 the same night, and every UI PR since attached screenshots from an `evidence/` branch with no refusal (#63, #64, #94, #97, #100). Kept.
 
 ## Decided this run, and its pull requests
 
-- R-004 (apply out-of-workflow infra before the merge), R-005 (count Deploy attempts): changes PR #157, for the owner. Memory: this PR.
+- R-006 (records PRs meet the gate's checklist before the gate): changes PR #164, for the owner. Memory: this PR.
 
 ## Due next
 
-- R-001, R-002 (#151): once #151 merges, take the merge date; measure on 2026-12-04, or after 5 ticket PRs merged after #151, whichever is later.
-- R-003 (#151): at the next run after #151 merges. Seen this run, not the measure: `main`'s tool still fails ("no such project dir"); #151's version, run from its branch, listed and digested the repo root's sessions with no hand copy, and the parent dir's with `--dir`.
-- R-004: 2026-12-18, or after 3 qualifying infra PRs merged after #157. R-005: the next run after #157 that reports failed deploys.
-- Owed, possibly a delivery retro for #112 (PR #142, `## Live` about 18:11): the lead decides whether research counts as a delivered ticket.
+- R-001, R-002, R-003 (#151), R-004, R-005 (#157): all still waiting for the owner; nothing measured. R-003, seen again: `main`'s digest tool still cannot read the repo root's sessions; #151's version, run from its branch, read both dirs with no hand copy.
+- R-006: 2026-12-11, or after 5 records PRs judged after #164.
 
 ## Watched, not changed (seen once)
 
-- The incident session's 16:30 report put "apply by hand" last and offered to do it only after the owner merged #103, re-ran and asked "So, is this fixed or not?" (16:52). R-004 removes the occasion; `team-lead.md` already says ask once with the exact step.
-- Attempt 2 started about a minute after the IAM apply and failed on propagation (about 4 min lost).
-- The Deploy workflow existed from 2026-11-22 and first ran during a delivery; `shoko-deploy` now has the lead check it before the first merge. Kept.
-- The gate's 18:18 report on #140 still gave `--merge`; the lead used `--squash` (R-002 waits on #151).
-- From the first run: the owner learning to start the lead (6 messages); 6.5 h merge to production for #94.
+- #67's first report and issue overstated what production exposed: the test harness skips Better Auth's origin check (`isTest()`), production does not; corrected to the owner at 01:43 (session 14f8e74a). #68 added an origin-check-on pass.
+- The first gate run on #68 was sent before the head had a journey test or a posted review (`kb/lead/README.md` step 6 now orders this).
+- Lows from five PRs were appended to one issue (#70) over six hours and split by the triager 11 h later: evidence for R-001, not a new row.
+- `infra/deploy.sh <sha> --plan` ignores the commit (#39, open since 2026-11-23), worked around by hand in at least four release records.
+- From earlier runs: the owner learning to start the lead; who decided to merge #93 before its precondition.
 
 ## Could not examine
 
-- When the repository's immutable OIDC subject was switched on; who decided to merge #93 before its precondition, and why (no gate comment, no session found).
+- Whether `scripts/e2e-stripe-test.sh` deletes an organization that has a connection (#165 asks).
+- Whether #45 was judged by a gate, and why it merged without the Stripe run (#64 was the owner's merge).
