@@ -4,11 +4,12 @@
  * exits, and Cloud Run answers 503 for every request in flight on that instance.
  */
 import net from "node:net";
+import { resetConfigForTests } from "@shoko/config";
 import { createLogger } from "@shoko/config/logger";
 import { sql } from "drizzle-orm";
 import type pg from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createDb, type Database } from "../src/client";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { closeDb, createDb, getDb, type Database } from "../src/client";
 import { TEST_DATABASE_URL } from "../src/testing";
 
 /** A second handle, to end the first one's backend the way the server side would. */
@@ -174,6 +175,42 @@ describe("createDb when the server ends a connection", () => {
       expect(await backendPid(plain)).not.toBe(pid);
     } finally {
       await plain.$client.end();
+    }
+  });
+
+  it("guards the process-wide handle every service uses, logging at the configured level", async () => {
+    const saved = { ...process.env };
+    Object.assign(process.env, {
+      DATABASE_URL: TEST_DATABASE_URL,
+      DATABASE_POOL_MAX: "1",
+      LOG_LEVEL: "warn",
+      BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret-0001",
+      WORKER_SHARED_SECRET: "test-worker-secret-0001",
+    });
+    resetConfigForTests();
+    const written: string[] = [];
+    const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    try {
+      const shared = getDb();
+      const pid = await backendPid(shared);
+      const removed = new Promise((resolve) => shared.$client.once("remove", resolve));
+      await terminate(pid);
+      await removed;
+
+      expect(uncaught).toEqual([]);
+      expect(written.map((line) => JSON.parse(line) as unknown)).toEqual([
+        expect.objectContaining({ severity: "WARN", service: "db" }),
+      ]);
+      expect(getDb()).toBe(shared);
+      expect(await backendPid(shared)).not.toBe(pid);
+    } finally {
+      write.mockRestore();
+      await closeDb();
+      process.env = saved;
+      resetConfigForTests();
     }
   });
 });
