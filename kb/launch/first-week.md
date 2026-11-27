@@ -1,6 +1,6 @@
 # First week
 
-Seven days after the first listing goes in, with a $0 budget (the monthly cap stays `kb/spend.md`: about $18 idle against $20). Nothing here costs money. Day 1 is the day the first submission is made, which is after checklist steps 1 to 11. Listings and prerequisites are in [listings.md](listings.md); text to paste is in [copy.md](copy.md).
+Seven days after the first listing goes in, with a $0 budget (the monthly cap stays `kb/spend.md`: about $18 idle against $20). Nothing here costs money. Day 1 is the day the first submission is made, which is after the checklist's steps 1 to 11 (steps 5, 9 and 11 are still 🚧 in `kb/launch-checklist.md`: finish or consciously accept each first). Listings and prerequisites are in [listings.md](listings.md); text to paste is in [copy.md](copy.md).
 
 One person runs this. Keep the time boxes: about two hours a day, plus two short triage passes.
 
@@ -42,7 +42,7 @@ where email not like '%@resend.dev'
 group by 1 order by 1;
 ```
 
-Sign-ups by source. Links you share carry `?ref=<tag>` (lower case, `[a-z0-9_-]`, at most 64 characters; `utm_source` is the fallback), for example `https://stillshoko.com/?ref=show-hn`. Use one tag per listing or post (`smithery`, `mcp-so`, `reddit-mcp`, ...) and record it in the tracking sheet. The marketing pages remember the tag in the browser tab (session storage, no cookie, nothing sent), and the sign-up form stores it on `users.signup_source` (`kb/dev-guide.md`, "Activation and sign-up source"). First touch wins; a re-claiming sign-up replaces it. Listings that link straight to the MCP URL (the registry, the directories) never pass the website, so their sign-ups show as `(none)`; ask those people in the first reply ("how did you find Shoko?"). Needs the deploy that carries migration `0010_activation` (merged into `build/launch`, not deployed yet; before it, `signup_source` does not exist and every sign-up is unattributed).
+Sign-ups by source. Links you share carry `?ref=<tag>` (lower case, `[a-z0-9_-]`, at most 64 characters; `utm_source` is the fallback), for example `https://stillshoko.com/?ref=show-hn`. Use one tag per listing or post (`smithery`, `mcp-so`, `reddit-mcp`, ...) and record it in the tracking sheet. The marketing pages remember the tag in the browser tab (session storage, no cookie, nothing sent), and the sign-up form stores it on `users.signup_source` (`kb/dev-guide.md`, "Activation and sign-up source"). First touch wins; a re-claiming sign-up replaces it. Listings that link straight to the MCP URL (the registry, the directories) never pass the website, so their sign-ups show as `(none)`; ask those people in the first reply ("how did you find Shoko?"). Migration `0010_activation` is deployed (production has migrations through 0014, `kb/launch-checklist.md` header), so `signup_source` exists.
 
 ```sql
 select coalesce(u.signup_source, '(none)') as source,
@@ -71,7 +71,7 @@ group by 1, 2 order by 1, 2;
 select date_trunc('day', created_at) as day, count(*) from libraries group by 1 order by 1;
 ```
 
-Also the failures: `select source_type, last_error, count(*) from libraries where status = 'error' group by 1, 2;`. This is the most useful list for finding stalls (D6 and `kb/owner-actions.md` action 11 explain the known ones).
+Also the failures: `select source_type, last_error, count(*) from libraries where status = 'error' group by 1, 2;`. This is the most useful list for finding stalls (D6 explains the `limit_reached` ones; the Voyage rate cap that once slowed first syncs was removed on 2026-11-23).
 
 ### 3. First sync finished (a library that is searchable)
 
@@ -102,7 +102,7 @@ Access tokens live an hour, so a connected agent produces new rows over time; a 
 
 ### 5. First successful agent search
 
-Table `mcp_tool_days` (migration `0010_activation`; same deploy caveat as query 1): one row per organization, UTC day, tool and principal type (`user` for OAuth clients, `agent` for API keys), with the count of tool calls that did not return an error. Errors, rate-limited and denied calls are not counted. It holds no query text, pattern, path, result or principal id (the privacy and security pages promise this). Tools: `list_libraries`, `search`, `grep`, `glob`, `read`; a first `list_libraries` alone means connected, not searched.
+Table `mcp_tool_days` (migration `0010_activation`, deployed): one row per organization, UTC day, tool and principal type (`user` for OAuth clients, `agent` for API keys), with the count of tool calls that did not return an error. Errors, rate-limited and denied calls are not counted. It holds no query text, pattern, path, result or principal id (the privacy and security pages promise this). Tools: `list_libraries`, `search`, `grep`, `glob`, `read`; a first `list_libraries` alone means connected, not searched.
 
 Which organizations have searched, and when first:
 
@@ -123,17 +123,17 @@ group by 1, 2 order by 1 desc, 2;
 
 The count is written fire-and-forget after the call: a failed write logs `activity counter write failed` in the `mcp` service and the call is unaffected, so search for that line in Cloud Logging if the numbers look low. `audit_log` still records dashboard actions only.
 
-Activation for the weekly review: the `activated` column of query 1 (the person created an organization that has had a successful tool call) divided by `verified`, for sign-ups in the last 7 days (add `and u.created_at > now() - interval '7 days'`). Target 35%, floor 20%. Before the deploy that carries migration 0010, fall back to sign-ups with a ready library (query 3) and a connected agent (query 4), by hand.
+Activation for the weekly review: the `activated` column of query 1 (the person created an organization that has had a successful tool call) divided by `verified`, for sign-ups in the last 7 days (add `and u.created_at > now() - interval '7 days'`). Target 35%, floor 20%.
 
 ### 6. Voyage spend
 
-- Actual: the Voyage AI dashboard (the project of the key in the repo `.env`, `VOYAGEAI_PROJECT_ID`), Usage and Billing. `voyage-4-lite` is about $5.50 per GB embedded, and `kb/spend.md` records a 200M-token free allowance. Watch tokens used against that allowance daily. I could not check what Voyage does when a card-less account passes it; look at the dashboard before it can.
+- Actual: the Voyage AI dashboard (the project of the key in the repo `.env`, `VOYAGEAI_PROJECT_ID`), Usage and Billing. `voyage-4-lite` is $0.02 per million tokens, about $7.70 per GB embedded (range $5.50 to $8.80, `kb/spend.md`), after a 200M-token free allowance. The account has a payment method since 2026-11-23 and the worker's rate cap is removed, so past the allowance every GB is charged to the card. Watch tokens used against the allowance daily.
 - Estimate from the database (bytes ingested by finished syncs; includes re-syncs):
 
 ```sql
 select date_trunc('day', finished_at) as day,
        round(sum(bytes_ingested) / 1e6, 1) as mb,
-       round(sum(bytes_ingested) / 1e9 * 5.5, 2) as usd_estimate
+       round(sum(bytes_ingested) / 1e9 * 7.7, 2) as usd_estimate
 from sync_runs where status = 'succeeded' group by 1 order by 1;
 ```
 
@@ -147,19 +147,19 @@ select key, count as bytes, window_start from counters where key like 'free-embe
 
 ### 7. turbopuffer spend
 
-- The turbopuffer dashboard: plan and usage. Owner action 2 is still open: confirm the plan is Launch at the $16 monthly minimum (`kb/spend.md`). Watch whether usage passes the minimum.
+- The turbopuffer dashboard: plan and usage. The plan is Launch at $16 a month, confirmed by the owner on 2026-11-22 (`kb/spend.md`, owner action 2). Watch whether usage passes the minimum.
 - Namespaces in use equals live libraries: `select count(*) from libraries where deletion_requested_at is null;`.
 
 ### 8. Everything else, once a day
 
-- Google Cloud spend: Cloud console, Billing, Reports, project `stillshoko`. The $5 monthly budget alert should stay quiet (expected about $0.25).
+- Google Cloud spend: Cloud console, Billing, Reports, project `stillshoko`. The $5 monthly budget alert should stay quiet (expected about $0.67, `kb/spend.md`).
 - Neon storage: the free plan caps a branch at 1 GiB of logical size (`kb/infra.md`). Console, project `damp-shape-40885855`, Monitoring. The manifest stores paths and hashes, not text, but sign-ups and tokens grow too.
 - Errors: `gcloud logging read 'resource.type="cloud_run_revision" AND severity>=WARNING' --project stillshoko --freshness 1d`. 4xx are expected; look for 5xx and `sync failed`.
 - Support: count of open mails and the oldest age.
 
 ## Feedback: collect and answer
 
-Collect. Everything goes to `support@stillshoko.com` (also printed on every page and as the error-message contact in the docs), a Google Workspace mailbox that reaches the owner (checklist step 10). Security reports go to `security@`, and are acknowledged the same day. Nothing else is needed: no form, no widget, no NPS (`kb/research/go-to-market.md` 3.4).
+Collect. Everything goes to `support@stillshoko.com` (also printed on every page and as the error-message contact in the docs), a Google Workspace mailbox that reaches the owner (the owner says it exists; not tested by an agent, checklist step 10, so Day 1's test mail matters). Security reports go to `security@`, and are acknowledged the same day. Nothing else is needed: no form, no widget, no NPS (`kb/research/go-to-market.md` 3.4).
 
 Label. Create these Gmail labels once: `shoko/setup` (could not connect or add a library), `shoko/bug`, `shoko/idea`, `shoko/question`, `shoko/security`, `shoko/waiting` (you replied, they owe an answer). Mark mail done by archiving it.
 
