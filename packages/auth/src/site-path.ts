@@ -14,8 +14,10 @@
  * 2. it starts with exactly one `/`;
  * 3. every `%` begins a well-formed escape (`%` and two hex digits);
  * 4. with its escapes decoded once, twice and three times it still has no control
- *    character, no backslash and no leading `//` (so `%09`, `%5C`, `%2F%2F` and their
- *    double encodings `%2509`… are refused, whoever decodes it later). The decoding is byte
+ *    character, no backslash and no leading `//`, and the URL parser's normal form of each
+ *    decoded text still starts with one `/` (so `%09`, `%5C`, `%2F%2F`, their double
+ *    encodings `%2509`…, and `%252e//host`, which decodes to a dot segment in front of two
+ *    slashes, are refused, whoever decodes and normalises it later). The decoding is byte
  *    by byte and cannot fail, so nothing skips this check;
  * 5. the WHATWG URL parser, given the site's origin as base, puts it on that origin, with
  *    no user name or password.
@@ -41,11 +43,23 @@ const DECODE_ROUNDS = 3;
 /** The parser's normal form is reached in one step; a few more are allowed, then refused. */
 const NORMALISE_ROUNDS = 4;
 
+const PROBE = "http://site.invalid";
+
 const oneLeadingSlash = (path: string) => path.startsWith("/") && !path.startsWith("//");
 
 /** Every escape replaced by the byte it stands for. Never fails, whatever the bytes. */
 const decodeEscapes = (text: string) =>
   text.replace(ESCAPE, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+
+/** Whether the URL parser's normal form of `text`, as a path on some site, keeps one slash. */
+function normalisesToOneSlash(text: string): boolean {
+  try {
+    const url = new URL(text, PROBE);
+    return url.origin === PROBE && oneLeadingSlash(url.pathname);
+  } catch {
+    return false;
+  }
+}
 
 /** Rules 1 to 4. */
 function acceptableText(text: string): boolean {
@@ -58,6 +72,9 @@ function acceptableText(text: string): boolean {
     if (next === decoded) break;
     decoded = next;
     if (CONTROL_OR_BACKSLASH.test(decoded) || !oneLeadingSlash(decoded)) return false;
+    // ...and whoever decodes it and then normalises it must still hold one leading slash:
+    // `/%252e//evil` decodes to `/%2e//evil`, which a parser turns into `//evil`.
+    if (!normalisesToOneSlash(decoded)) return false;
   }
   return true;
 }
