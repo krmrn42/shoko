@@ -4,7 +4,7 @@
  * review, F1; issue #67). The property: no response ever carries a Location that a browser would take
  * off this site, and a refusal is the same before anything is counted, created or sent.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
 import { REDIRECT_TARGET_FIELDS, createAuth, type Auth } from "@shoko/auth";
@@ -236,6 +236,84 @@ describe("every other endpoint that takes a redirect target", () => {
       const body = await res.text();
       expect(body, name).not.toContain("INVALID_CALLBACK_URL");
     }
+  });
+});
+
+// The rule must not get in the way of what Shoko's own pages send. On main no page sends
+// its query as a redirect target (only `next`, through `safeNext`); the signed authorization
+// query travels as `oauth_query`, which is not a redirect target and is not touched.
+describe("an MCP authorization through sign-in by email", () => {
+  it.each([
+    ["a 4000-character state", "s".repeat(4000)],
+    ["a state with a backslash and slashes", "a\\b//evil.example/..\t%5C%09"],
+  ])("completes with %s, and the state comes back unchanged", async (_what, state) => {
+    const person = await h.signUp("Agentowner");
+    const redirectUri = "http://127.0.0.1:8765/callback";
+    const registered = await auth.handler(
+      new Request(`${WEB}/api/auth/oauth2/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_name: "State test client",
+          redirect_uris: [redirectUri],
+          token_endpoint_auth_method: "none",
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+        }),
+      }),
+    );
+    const { client_id: clientId } = (await registered.json()) as { client_id: string };
+    const authorize = new URL(`${WEB}/api/auth/oauth2/authorize`);
+    authorize.search = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      scope: "openid offline_access libraries:read",
+      state,
+      code_challenge: createHash("sha256").update("verifier-verifier").digest("base64url"),
+      code_challenge_method: "S256",
+      resource: h.config.mcp.resource,
+    }).toString();
+    // Signed out: the authorization server sends the browser to sign-in with its query.
+    const toSignIn = await auth.handler(
+      new Request(authorize, {
+        headers: { Accept: "text/html", "Sec-Fetch-Mode": "navigate" },
+        redirect: "manual",
+      }),
+    );
+    const signInUrl = new URL(toSignIn.headers.get("location")!, WEB);
+    expect(signInUrl.origin + signInUrl.pathname).toBe(`${WEB}/sign-in`);
+    // The page's `next` is the dashboard, whatever the query holds.
+    expect(safeNext(signInUrl.searchParams.get("next"), WEB)).toBe("/app");
+    // What the sign-in form posts: the credentials and the page's query.
+    const post = (path: string, body: unknown, cookie = "") =>
+      auth.handler(
+        new Request(`${WEB}/api/auth${path}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: WEB, cookie },
+          body: JSON.stringify(body),
+        }),
+      );
+    const signedIn = await post("/sign-in/email", {
+      email: person.email,
+      password: "a-long-test-password",
+      oauth_query: signInUrl.search.slice(1),
+    });
+    expect(signedIn.status).toBe(200);
+    const cookie = h.cookieOf(signedIn);
+    const next = (await signedIn.json()) as { url: string; redirect: boolean };
+    const consentUrl = new URL(next.url, WEB);
+    expect(consentUrl.origin + consentUrl.pathname).toBe(`${WEB}/consent`);
+    const consent = await post(
+      "/oauth2/consent",
+      { accept: true, oauth_query: consentUrl.search.slice(1) },
+      cookie,
+    );
+    expect(consent.status).toBe(200);
+    const back = new URL(((await consent.json()) as { url: string }).url);
+    expect(back.origin + back.pathname).toBe(redirectUri);
+    expect(back.searchParams.get("code")).toBeTruthy();
+    expect(back.searchParams.get("state")).toBe(state);
   });
 });
 
