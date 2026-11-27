@@ -8,14 +8,15 @@ Overall: **NOT COMPLETE.**
 
 - ✅ CI on `main` green at `1e9fa7c` (run 46040588247).
 - ✅ `watch` weekly check 2026-11-27: healthy. Smoke MCP half 9/9; 0 ERROR in 24 h; MCP p95 1.14 s; web p95 0.35 s; 0 high or critical advisories. Cost not measured (no billing export). Numbers in PR #111.
-- ❌ Production runs `08c2e95` (Deploy run 46040536221, push, green, "Not smoke-tested"); not verified yet. Last verified deploy: `b6ae7b2`.
+- ✅ Production runs `08c2e95`, verified by `release` 2026-11-27 ~18:00 UTC (record PR #140; smoke `--sync` ok, 0 ERROR, journeys walked); lead checked revisions `web-00023-wv8`, `mcp-00024-gqx`, `worker-00023-nvp`. ❌ Not verified: anything past Google's page (#74), DB counts (the DB read was refused by the permission system).
 - ✅ The Deploy workflow table in `shoko-deploy` holds on real runs: push on `08c2e95` deployed; kb-only #107 (`1e9fa7c`) started no run. Memory PRs may now be armed for auto-merge.
 
 ## In flight
 
-- `release`: verify `08c2e95` (carries #94, #100, #97, #103, #104, #102), record in `kb/infra.md`; branch `release/verify-08c2e95`.
 - `implementer`: #109 (P1, pool error listener), #99 (P1, consent per organization; then `reviewer` + `journey-tester`), #95 (P1, log exclusion; `infra/`, owner merges).
-- `researcher`: #112 (P1, unblocks #113).
+- `researcher` done: #112 answered in PR #142 (strict rule: error page before consent, no redirect).
+- `merge-gate`: PRs #140, #111, #142 (kb only). PR #143 (`librarian`: D26 N5, budgets) waits for #140 (both touch `kb/spend.md`).
+- `retro`: #86 running.
 - `triager`: split the auth sweep's findings on #108 (1 Medium, 2 Low) into issues.
 - `librarian`: fix PR #111 (gate said DO NOT MERGE: stale header in `kb/reliability.md`); D26 accepted risk N5 (#74 owner decision); budgets in `kb/spend.md`.
 - Triage of all 41 issues ✅ done 2026-11-27 (children #112 to #135; #30, #46, #52, #59 closed with evidence).
@@ -26,7 +27,7 @@ Overall: **NOT COMPLETE.**
 
 ## Merged, not verified
 
-- #94, #100, #97 (and #103, #104, #102) since `b6ae7b2`. Issues #86, #87, #98 may be met by them; they stay open until `## Live`.
+- `## Live` posted 2026-11-27: #86 (closed), #61, #67, #77. #62, #87, #89 met on `main`, waiting on a real Google walk (#74) or a page check.
 
 ## Backlog
 
@@ -45,7 +46,7 @@ Overall: **NOT COMPLETE.**
 
 ## Blockers
 
-- Nothing merges that ships until `08c2e95` is verified (`shoko-deploy`, item 2).
+- None.
 
 ## Cadence
 
@@ -57,7 +58,7 @@ Overall: **NOT COMPLETE.**
 | Kb audit, weekly | never | the status files |
 | Archive pass, monthly | never | not due before 2026-12-22 |
 | Backlog hygiene, weekly | never | after the first triage |
-| `retro` | never | owed for each ticket delivered today |
+| `retro` | 🚧 #86 running | owed: #61, #67, #77, one at a time |
 
 ## Next run's first action
 
