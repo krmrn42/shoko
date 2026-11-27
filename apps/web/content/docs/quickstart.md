@@ -14,7 +14,7 @@ Four steps. The only part that takes time is the first sync of a large library.
 - **Continue with Google.** Choose your Google account and you are in: no password and no verification email. It works for Gmail addresses and for Google Workspace accounts; with a Google account on any other email address, use email and password. Shoko asks Google only for your name, email address and picture.
 - **Email and password.** Open the link we email you in the same browser: it verifies your address and signs you in. Opened on another device, it asks you to choose your password there first. You cannot sign in until the address is verified. Forgot your password? Use **Forgot password?** on the sign-in page.
 
-Both ways open the same account when the address is the same: if you signed up with an email and password, **Continue with Google** with that address signs you in to that account.
+Both ways open the same account when the address is the same: if you signed up with an email and password, **Continue with Google** with that address signs you in to that account, and we email you that a Google account was added. **Settings**, **Account**, **Ways to sign in** lists the password and every Google account that opens your account; you can remove a Google account there.
 
 ## 2. Add a library
 

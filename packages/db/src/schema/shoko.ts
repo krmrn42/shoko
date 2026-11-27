@@ -891,7 +891,13 @@ export const counters = pgTable(
     /** After this the row is stale and the tick deletes it. */
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   },
-  (t) => [index("counters_expires_idx").on(t.expiresAt)],
+  (t) => [
+    index("counters_expires_idx").on(t.expiresAt),
+    // Finding every key that starts with a prefix (the checks of one session that are under
+    // way, packages/auth server.ts) by index whatever the database's collation: the
+    // primary key's index serves `LIKE 'prefix%'` only under the C collation.
+    index("counters_key_prefix_idx").using("btree", t.key.op("text_pattern_ops")),
+  ],
 );
 
 /**
@@ -919,6 +925,32 @@ export const signUpProofs = pgTable("sign_up_proofs", {
   credentialDigest: text("credential_digest").notNull(),
   createdAt: createdAt(),
 });
+
+/**
+ * What Shoko knows of a Google identity of an account beyond Better Auth's `accounts` row
+ * (issue #87, D26): the name Google reported when the identity was first seen, so its owner
+ * can tell two identities with one address apart in Settings, and when it last signed in.
+ * An identity its owner REMOVED keeps a row with `removed_at`: it has no `accounts` row any
+ * more and the gate refuses to link it again until the owner allows it (which deletes the
+ * row). Per user, so no `organization_id`; dies with the account.
+ */
+export const googleIdentities = pgTable(
+  "google_identities",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Google's `sub`: the same value as `accounts.account_id` of the linked row. */
+    googleAccountId: text("google_account_id").notNull(),
+    /** As Google reported it, cleaned (text.ts); empty for one linked before this table. */
+    name: text("name").notNull().default(""),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("google_identities_user_identity_unique").on(t.userId, t.googleAccountId)],
+);
 
 // ---------------------------------------------------------------------------
 // Audit

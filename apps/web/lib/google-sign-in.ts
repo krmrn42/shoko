@@ -43,6 +43,24 @@ const MESSAGES: Record<string, GoogleSignInError> = {
     detail:
       "The email address of this Google account is not the address of the Shoko account it used to open. Sign in to that account with its email address and password; Forgot password sets one if you have none. Or create a Shoko account with the Google account's present address: once that address is verified, Continue with Google opens the new account.",
   },
+  // Its owner removed this Google account in Settings (@shoko/auth, identities.ts).
+  google_identity_removed: {
+    title: "This Google account was removed from your Shoko account.",
+    detail:
+      "Someone signed in to the Shoko account for this email address and removed this Google account from its ways to sign in. Sign in with the account's password or with another Google account that holds this address. To use this one again, open Settings, then Account, find it under Ways to sign in, and press Allow again.",
+  },
+  // The account holds as many Google accounts as it can, or took as many in an hour as it
+  // accepts (@shoko/auth, identities.ts).
+  google_too_many_accounts: {
+    title: "This Shoko account already has 10 Google accounts.",
+    detail:
+      "A Shoko account can be opened by at most 10 Google accounts, so this one was not added. Sign in with the account's password or with one of those Google accounts, remove one that is no longer used under Settings, Account, Ways to sign in, then press Continue with Google again.",
+  },
+  google_too_many_added: {
+    title: "Too many Google accounts were added to this Shoko account in the last hour.",
+    detail:
+      "A Shoko account accepts 10 newly added Google accounts an hour, so this one was not added. Try again in an hour, or sign in with the account's password or a Google account it already has.",
+  },
   google_sign_in_in_progress: {
     title: "Sign-in with Google was started twice.",
     detail: "Nothing was lost. Press Continue with Google once more.",
@@ -92,6 +110,90 @@ export function googleSignInError(
   return Object.hasOwn(MESSAGES, code) ? MESSAGES[code]! : FALLBACK;
 }
 
+/** Every code of the Google flow that has words of its own on the sign-in page. */
+export const GOOGLE_FLOW_ERROR_CODES: readonly string[] = Object.keys(MESSAGES);
+
+/**
+ * The same codes when they come back to SETTINGS, from "Continue with Google" pressed to
+ * confirm a change to the ways to sign in (issue #87). The person is signed in and has an
+ * account, so the sign-in page's words ("nothing was created", "create an account", "use
+ * your email and password") would be wrong: here nothing was CHANGED, they are still signed
+ * in, and the next step is another Google account from the list. Every code above has its
+ * own words here (a test fails on one that has none).
+ */
+const CHOOSE_ANOTHER =
+  "Nothing was changed and you are still signed in. To confirm, open the confirmation again below (Remove, Allow again or Sign out everywhere else), press Continue with Google and choose another Google account listed under Ways to sign in.";
+const SAME_AGAIN =
+  "Nothing was changed and you are still signed in. To confirm, open the confirmation again below (Remove, Allow again or Sign out everywhere else) and press Continue with Google.";
+const CONFIRMATION_MESSAGES: Record<string, GoogleSignInError> = {
+  access_denied: {
+    title: "You cancelled at Google.",
+    detail: SAME_AGAIN,
+  },
+  google_too_many_accounts: {
+    title: "That Google account is not one of this account's, and the account cannot take more.",
+    detail: `A Shoko account can be opened by at most 10 Google accounts. ${CHOOSE_ANOTHER}`,
+  },
+  google_too_many_added: {
+    title: "That Google account is not one of this account's, and too many were added this hour.",
+    detail: CHOOSE_ANOTHER,
+  },
+  google_email_not_verified: {
+    title: "Google has not verified that Google account's email address.",
+    detail: `So it cannot confirm this for you. ${CHOOSE_ANOTHER}`,
+  },
+  google_address_refused: {
+    title: "Shoko cannot use that Google account's email address.",
+    detail: CHOOSE_ANOTHER,
+  },
+  google_not_authoritative: {
+    title: "That Google account cannot sign in to Shoko.",
+    detail: `Continue with Google works for addresses that end in @gmail.com and for Google Workspace accounts. ${CHOOSE_ANOTHER}`,
+  },
+  google_address_changed: {
+    title: "That Google account no longer matches the Shoko account it used to open.",
+    detail: `Its email address changed at Google. ${CHOOSE_ANOTHER}`,
+  },
+  google_identity_removed: {
+    title: "That Google account was removed from this Shoko account.",
+    detail: `A removed Google account cannot confirm a change. ${CHOOSE_ANOTHER}`,
+  },
+  google_sign_in_in_progress: {
+    title: "Sign-in with Google was started twice.",
+    detail: SAME_AGAIN,
+  },
+  too_many_signups: {
+    title: "That Google account has no Shoko account.",
+    detail: `It is not one of this account's ways to sign in. ${CHOOSE_ANOTHER}`,
+  },
+  provider_not_allowed: {
+    title: "That way of signing in is not available.",
+    detail: CHOOSE_ANOTHER,
+  },
+  account_not_linked: {
+    title: "That Google account belongs to another address.",
+    detail: `Its address has a Shoko account of its own that is waiting for email verification. ${CHOOSE_ANOTHER}`,
+  },
+};
+for (const code of ["state_mismatch", "state_not_found", "please_restart_the_process"]) {
+  CONFIRMATION_MESSAGES[code] = {
+    title: "That trip to Google was already used or has expired.",
+    detail: SAME_AGAIN,
+  };
+}
+export const GOOGLE_CONFIRMATION_FALLBACK: GoogleSignInError = {
+  title: "Confirming with Google did not work.",
+  detail: SAME_AGAIN,
+};
+
+/** The message for an `error` code that came back to Settings; null when there is none. */
+export function googleConfirmationError(code: string | null | undefined): GoogleSignInError | null {
+  if (!code) return null;
+  return Object.hasOwn(CONFIRMATION_MESSAGES, code)
+    ? CONFIRMATION_MESSAGES[code]!
+    : GOOGLE_CONFIRMATION_FALLBACK;
+}
+
 /**
  * What Settings says after a Google sign-in that moved the Google account here from another
  * Shoko account (the address of the Google account changed; @shoko/auth, google.ts).
@@ -99,7 +201,7 @@ export function googleSignInError(
 export const GOOGLE_MOVED_NOTICE: GoogleSignInError = {
   title: "Continue with Google now opens this account.",
   detail:
-    "Your Google account's email address changed, and a Shoko account belongs to its address. Your other Shoko account, the one for the earlier address, is unchanged but no longer opens with Google: sign in to it with that email address and its password. If it has no password, use Forgot password on the sign-in page; we emailed that address how.",
+    "Your Google account's email address changed, and a Shoko account belongs to its address. Your other Shoko account, the one for the earlier address, is unchanged but no longer opens with this Google account: sign in to it with that email address and its password. If it has no password, use Forgot password on the sign-in page; we emailed that address how.",
 };
 
 /** Query parameters added on the way back to the page; dropped when its query is carried on. */

@@ -19,9 +19,6 @@ const REACHABLE = [
   "POST /sign-out",
   "GET,POST /get-session",
   "GET /list-sessions",
-  "POST /revoke-session",
-  "POST /revoke-sessions",
-  "POST /revoke-other-sessions",
   "POST /update-session",
   "GET /ok",
   "GET /error", // redirects to Shoko's sign-in page (onAPIError.errorURL)
@@ -33,7 +30,11 @@ const REACHABLE = [
   "GET /reset-password/:token",
   "POST /reset-password",
   "POST /change-password", // asks for the current password
-  "POST /verify-password",
+  // Issue #87: a Google identity of the account, removed or allowed again. Both ask for the
+  // password or a fresh Google sign-in; a session alone gets 403 (google-identities.test.ts).
+  "POST /sign-in-methods/remove-google",
+  "POST /sign-in-methods/allow-google",
+  "POST /sign-in-methods/sign-out-others", // every other session of the account; same proof
   // The account itself. change-email and delete-user are off in Better Auth unless
   // configured, and Shoko configures neither (asserted below).
   "POST /update-user",
@@ -92,6 +93,12 @@ const REACHABLE = [
 
 /** Switched off (404), by method. See DISABLED_PATHS in @shoko/auth for why. */
 const SWITCHED_OFF = [
+  // Second review of PR #97: ending sessions with a session alone, and a password oracle.
+  // Nothing of Shoko's calls them.
+  "POST /revoke-session",
+  "POST /revoke-sessions",
+  "POST /revoke-other-sessions",
+  "POST /verify-password",
   "GET /token",
   "POST /link-social",
   "POST /unlink-account",

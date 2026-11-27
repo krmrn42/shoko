@@ -13,6 +13,7 @@ import {
   updateProfileAction,
 } from "../actions";
 import { PasswordForm, SetPasswordForm } from "../settings-forms";
+import { SignInMethods } from "../sign-in-methods";
 
 export const metadata = { title: "Account" };
 
@@ -62,6 +63,8 @@ export default async function AccountSettingsPage() {
           )}
         </div>
       </Section>
+
+      <SignInMethods ctx={ctx} email={user?.email ?? ""} />
 
       <Section
         id="delete-account"

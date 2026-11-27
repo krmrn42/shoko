@@ -330,23 +330,6 @@ export async function claimUnverifiedAccountForGoogle(
   });
 }
 
-/**
- * The provider id of the mark an account keeps of a Google identity that moved away from it.
- * No sign-in uses it; `accountId` is `<user id>:<the identity's sub>`.
- */
-export const GOOGLE_MOVED_PROVIDER = "google-moved";
-
-export interface GoogleSettlement {
-  /** The identity was linked to another account, whose link is now only a mark. */
-  moved: boolean;
-  /** This account's earlier Google identity (linked, or one that moved away) was replaced. */
-  replaced: boolean;
-  /** The address of the account the identity moved away from, to tell it. */
-  movedFrom: string | null;
-  /** The account the identity belongs to now (null when there is none at its address). */
-  userId: string | null;
-}
-
 /** Another request is settling the same identity; nothing was changed. */
 export class GoogleIdentityBusyError extends Error {
   constructor() {
@@ -366,63 +349,32 @@ export function isTransactionConflict(error: unknown): boolean {
 }
 
 /**
- * One Google identity per account, and one account per Google identity (reviews of issue
- * #62: N3, then R2 and R3). Called for a Google identity that is verified and authoritative
- * for `email`, when a verified Shoko account exists at that address. In one transaction
- * under the address lock:
+ * A Google identity belongs with the account of the address it holds NOW (reviews of issue
+ * #62, R3; kept by issue #87). Google keys an account by `sub`, which outlives its address;
+ * a Shoko account belongs to an address. Called for an identity that is verified and
+ * authoritative for `email`, when a verified Shoko account exists at that address.
  *
- * - `moved`: the identity is still linked to ANOTHER account (its address changed at Google
- *   since). That link stops being a way to sign in and becomes a mark on the old account,
- *   which is otherwise untouched and stays reachable by its password or Forgot password;
- *   its address is told. The identity now belongs with the account of the address it holds
- *   today (Better Auth links it, or the next point repoints).
- * - `replaced`: this account is linked to a DIFFERENT Google identity. Google says the
- *   address is this identity's now (an address belongs to one Google account at a time), so
- *   the link is pointed at it and everything the earlier holder could still sign in with
- *   goes: every session, the account's password, and password links already sent. The caller
- *   signs the new holder in and tells the address. API keys and connected applications are
- *   NOT revoked: they belong to the organization's work, and the email says where to
- *   review them.
+ * If the identity is still linked to ANOTHER account (its address changed at Google since),
+ * that link, which no longer opens anything, is removed there, in one transaction under
+ * both addresses' locks. The old account keeps everything else: its password, its other
+ * Google identities, its sessions. Returns its address, to tell it; null when there was
+ * nothing to move. Better Auth then links the identity to the account at `email`, next to
+ * whatever that account already has (the gate decides).
  *
- *   The same when the account has no Google identity but bears the mark of one that moved
- *   away (F2): whoever arrives next with a different identity is a new holder of the
- *   address, and what the earlier holder could sign in with goes before they are let in.
- *   Doing this at the time of the move instead would lock the person who moved out of an
- *   account they may still own; the mark defers it to the moment someone else proves the
- *   address.
- *
- * Nothing happens when the account has no Google identity and no such mark (Better Auth
- * links the first one) or already has this one.
+ * Nothing is marked on the old account and nothing is replaced on either (PR #64 did both,
+ * for a rule of one Google identity per account that issue #87 dropped).
  */
-export async function settleGoogleIdentity(
+export async function detachMovedGoogleIdentity(
   db: Database,
-  input: { email: string; googleAccountId: string; newAccountId: string },
-): Promise<GoogleSettlement> {
+  input: { email: string; googleAccountId: string },
+): Promise<string | null> {
   const email = input.email.toLowerCase();
   const identity = and(
     eq(schema.accounts.providerId, "google"),
     eq(schema.accounts.accountId, input.googleAccountId),
   );
-  // F5: the identity may sit on another account, whose address this transaction must lock
-  // too. Every transaction here locks the addresses it needs in one order (sorted), so two
-  // identities that swapped addresses cannot wait on each other. The other address is read
-  // before locking and checked again under the locks.
-  const [elsewhere] = await db
-    .select({ email: schema.users.email })
-    .from(schema.accounts)
-    .innerJoin(schema.users, eq(schema.users.id, schema.accounts.userId))
-    .where(identity)
-    .limit(1);
-  const addresses = [...new Set([email, elsewhere?.email ?? email])].sort();
-  return db.transaction(async (tx) => {
-    for (const address of addresses) await lockAddress(tx, address);
-    const { rows } = await tx.execute<{ id: string }>(
-      sql`SELECT id FROM ${schema.users} WHERE email = ${email} AND email_verified = true FOR UPDATE`,
-    );
-    const userId = rows[0]?.id ?? null;
-    const none = { moved: false, replaced: false, movedFrom: null, userId };
-    if (!userId) return none;
-    const [held] = await tx
+  const heldBy = (from: Pick<Database, "select">) =>
+    from
       .select({
         id: schema.accounts.id,
         userId: schema.accounts.userId,
@@ -432,75 +384,36 @@ export async function settleGoogleIdentity(
       .innerJoin(schema.users, eq(schema.users.id, schema.accounts.userId))
       .where(identity)
       .limit(1);
-    if (held?.userId === userId) return none;
+  // Read before locking, checked again under the locks: the common case (the identity is
+  // not linked anywhere else) opens no transaction at all.
+  const [elsewhere] = await heldBy(db);
+  if (!elsewhere || elsewhere.email === email) return null;
+  // F5: every transaction here locks the addresses it needs in one order (sorted), so two
+  // identities that swapped addresses cannot wait on each other.
+  const addresses = [email, elsewhere.email].sort();
+  return db.transaction(async (tx) => {
+    for (const address of addresses) await lockAddress(tx, address);
+    const { rows } = await tx.execute<{ id: string }>(
+      sql`SELECT id FROM ${schema.users} WHERE email = ${email} AND email_verified = true FOR UPDATE`,
+    );
+    if (rows.length === 0) return null;
+    const [held] = await heldBy(tx);
+    if (!held || held.email === email) return null;
     // The identity moved on to an address this transaction did not lock: someone else is
     // settling it right now. The caller says "press once more".
-    if (held && !addresses.includes(held.email)) throw new GoogleIdentityBusyError();
-    if (held) {
-      // The old account keeps a mark of the identity that left it (not a way to sign in),
-      // so that the NEXT Google identity to arrive there is treated as a replacement (F2).
-      await tx
-        .delete(schema.accounts)
-        .where(
-          and(
-            eq(schema.accounts.userId, held.userId),
-            eq(schema.accounts.providerId, GOOGLE_MOVED_PROVIDER),
-          ),
-        );
-      await tx
-        .update(schema.accounts)
-        .set({
-          providerId: GOOGLE_MOVED_PROVIDER,
-          accountId: `${held.userId}:${input.googleAccountId}`,
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.accounts.id, held.id));
-    }
-    const moved = Boolean(held);
-    const movedFrom = held?.email ?? null;
-    const [linked] = await tx
-      .select({ id: schema.accounts.id })
-      .from(schema.accounts)
-      .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.providerId, "google")))
-      .limit(1);
-    const marks = await tx
-      .delete(schema.accounts)
+    if (!addresses.includes(held.email)) throw new GoogleIdentityBusyError();
+    await tx.delete(schema.accounts).where(eq(schema.accounts.id, held.id));
+    // What the old account's Settings showed of it goes with the link: it moved, its owner
+    // did not remove it, so nothing stops it from coming back with its address.
+    await tx
+      .delete(schema.googleIdentities)
       .where(
         and(
-          eq(schema.accounts.userId, userId),
-          eq(schema.accounts.providerId, GOOGLE_MOVED_PROVIDER),
+          eq(schema.googleIdentities.userId, held.userId),
+          eq(schema.googleIdentities.googleAccountId, input.googleAccountId),
         ),
-      )
-      .returning({ accountId: schema.accounts.accountId });
-    // An identity that left this account and now comes back is no replacement.
-    const leftBySomeoneElse = marks.some(
-      (m) => m.accountId !== `${userId}:${input.googleAccountId}`,
-    );
-    if (!linked && !leftBySomeoneElse) return { moved, replaced: false, movedFrom, userId };
-    if (linked) {
-      await tx
-        .update(schema.accounts)
-        .set({ accountId: input.googleAccountId, updatedAt: new Date() })
-        .where(eq(schema.accounts.id, linked.id));
-    } else {
-      // In the same commit as what is removed below, as for a claim: Better Auth then finds
-      // the identity and signs it in.
-      const now = new Date();
-      await tx.insert(schema.accounts).values({
-        id: input.newAccountId,
-        accountId: input.googleAccountId,
-        providerId: "google",
-        userId,
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
-    await tx.delete(schema.sessions).where(eq(schema.sessions.userId, userId));
-    await tx
-      .delete(schema.accounts)
-      .where(and(eq(schema.accounts.userId, userId), eq(schema.accounts.providerId, "credential")));
-    await forgetResetTokens(tx, userId);
-    return { moved, replaced: true, movedFrom, userId };
+      );
+    return held.email;
   });
 }
 
@@ -625,12 +538,15 @@ export async function choosePasswordAndVerify(
 
 /**
  * A password reset on a never-verified account (R4): verify it only if, under the address
- * lock, the credential still holds the password the reset set (`stillOurs`); a sign-up that
- * re-claimed the address in between wins and nothing is verified.
+ * lock, the credential still holds `passwordHash`: the hash the caller read and CHECKED
+ * against the password this reset set, before calling. A sign-up that re-claimed the
+ * address in between wrote another hash, wins, and nothing is verified. The check itself
+ * (a password hash, tens of milliseconds on a thread pool) is the caller's, outside this
+ * transaction: no connection and no address lock is held across it (third review of PR #97).
  */
 export async function verifyAfterReset(
   db: Database,
-  input: { userId: string; email: string; stillOurs: (hash: string) => Promise<boolean> },
+  input: { userId: string; email: string; passwordHash: string | null },
 ): Promise<"verified" | "changed" | "already-verified"> {
   return db.transaction(async (tx) => {
     await lockAddress(tx, input.email);
@@ -645,7 +561,7 @@ export async function verifyAfterReset(
         and(eq(schema.accounts.userId, input.userId), eq(schema.accounts.providerId, "credential")),
       )
       .limit(1);
-    if (!credential?.password || !(await input.stillOurs(credential.password))) return "changed";
+    if (!credential?.password || credential.password !== input.passwordHash) return "changed";
     await tx
       .update(schema.users)
       .set({ emailVerified: true, createdAt: new Date(), updatedAt: new Date() })

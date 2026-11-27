@@ -1,6 +1,14 @@
 /** Newest first. Never rewrite an old entry; add a new one. */
 export const changelog: { date: string; title: string; body: string[] }[] = [
   {
+    date: "2026-11-27",
+    title: "See and remove the Google accounts that sign in",
+    body: [
+      "Settings now lists every way into your account: whether it has a password, and each Google account that opens it, with the name Google gave us and when it was added and last used. You can remove a Google account there; it then no longer opens your account, and every other browser is signed out.",
+      "When a Google account signs in to your account for the first time, it is added next to what you have, nothing is removed, and we email you. Removing one asks for your password, or for a fresh sign-in with another of your Google accounts.",
+    ],
+  },
+  {
     date: "2026-11-26",
     title: "Sign in with Google",
     body: [

@@ -8,13 +8,15 @@ import {
   formCsrfMiddleware,
   getSessionFromCtx,
   sendVerificationEmailFn,
+  sensitiveSessionMiddleware,
 } from "better-auth/api";
 import type { BetterAuthPlugin } from "better-auth";
+import { randomUUID } from "node:crypto";
 import { jwtVerify } from "jose";
 import { JWTExpired } from "jose/errors";
 import { jwt, organization } from "better-auth/plugins";
 import { nextCookies } from "better-auth/next-js";
-import { setSessionCookie } from "better-auth/cookies";
+import { deleteSessionCookie, setSessionCookie } from "better-auth/cookies";
 import { mcp } from "@better-auth/mcp";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
@@ -23,7 +25,8 @@ import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
-import { and, eq, isNull } from "drizzle-orm";
+import { consumeCounter, peekCounter } from "@shoko/db/counters";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import * as z from "zod";
 import {
   alignPersonalOrganization,
@@ -39,6 +42,17 @@ import {
   verifyWithProof,
 } from "./accounts";
 import { requireAddressKey } from "./address";
+import {
+  ALLOW_AGAIN_PER_HOUR,
+  allowGoogleIdentity,
+  confirmGoogleSession,
+  currentPasswordHash,
+  recordGoogleSignIn,
+  refuseRemovedGoogleLink,
+  removeGoogleIdentity,
+  signOutOtherSessions,
+  type IdentityChangeRefusal,
+} from "./identities";
 import { sitePath } from "./site-path";
 import { hasUnstorableText, isAcceptableImage, isAcceptableName } from "./text";
 import {
@@ -91,6 +105,11 @@ import {
   GOOGLE_PROVIDER_ID,
   SIGN_IN_SOCIAL_FIELDS,
   admitIdentity,
+  GOOGLE_SIGN_IN_ERRORS,
+  googleIdentityAddedEmail,
+  googleIdentityAllowedEmail,
+  googleIdentityManyChangesEmail,
+  googleIdentityRemovedEmail,
   googleProviderConfig,
   isAcceptableReturnQuery,
   googleReturnQuery,
@@ -99,8 +118,10 @@ import {
   pointGoogleAtFake,
   refusalRedirect,
   releaseAddressInFlight,
+  type GoogleIdentityNotice,
   type IdentityToAdmit,
 } from "./google";
+import { HashGate } from "./hash-gate";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
 import { revokeToken } from "./revocation";
 import { parseSignupSource } from "./signup-source";
@@ -116,6 +137,69 @@ export const RESET_PASSWORD_TOKEN_TTL_S = 60 * 60;
  */
 export const CHOOSE_PASSWORD_PATH = "/choose-password";
 export const CHOOSE_PASSWORD_ENDPOINT = "/verify-email/choose-password";
+
+/**
+ * Issue #87: remove a Google identity from the signed-in account, allow a removed one
+ * again, and end every other session. All need proof beyond the session cookie
+ * (identities.ts).
+ */
+export const REMOVE_GOOGLE_IDENTITY_ENDPOINT = "/sign-in-methods/remove-google";
+export const ALLOW_GOOGLE_IDENTITY_ENDPOINT = "/sign-in-methods/allow-google";
+export const SIGN_OUT_OTHERS_ENDPOINT = "/sign-in-methods/sign-out-others";
+
+/**
+ * WRONG passwords one session may offer to those endpoints per quarter of an hour (review
+ * of PR #97, M1). Counted per SESSION and only for a wrong password: a request without
+ * proof, a correct password, a Google proof and every other session of the account spend
+ * nothing and are refused by nothing here, so nobody can lock the owner out of removing an
+ * identity. Through THESE endpoints a borrowed cookie learns of at most this many passwords
+ * per window that they are wrong, and can at most exhaust the one session it shares with
+ * its owner, who signs in again (the message says so) and gets a session with its own
+ * count. An account-wide count would be the lockout again.
+ *
+ * This is not the bound on guessing an account's password as a whole. Two other endpoints
+ * answer whether a password is right, and they have only Better Auth's limiter (production
+ * only, per client address and path, 3 requests per 10 seconds for paths that start with
+ * `/sign-in` or `/change-password`; these endpoints' paths start with `/sign-in` too):
+ * `/sign-in/email`, for anyone who knows the address, and `/change-password`, for a session
+ * holder. `/verify-password` was a third and is switched off (DISABLED_PATHS).
+ */
+export const WRONG_PASSWORDS_PER_SESSION = 5;
+export const WRONG_PASSWORDS_WINDOW_MS = 15 * 60_000;
+
+/**
+ * Second review of PR #97, N1: the emails about an account's Google identities, bounded.
+ * Nothing limited them, and remove, allow again, sign in again could be looped: each turn
+ * three emails, on the provider's rate and quota that verification and reset emails need.
+ *
+ * - "Allow again" is the one step such a loop cannot do without, and it is no security
+ *   action, so IT is bounded and refused past the bound, with a message. A removal and
+ *   "Sign out everywhere else" are never refused and never counted.
+ * - Independently, the emails that are repeats fold (`notifyGoogleIdentity` says which are
+ *   repeats and which are always sent): at most REPEAT_NOTICES_PER_HOUR an hour per
+ *   address, the last one carrying the change that triggered it and saying what is no
+ *   longer emailed one by one this hour. A removal and the first addition of an identity
+ *   in an hour never fold, so neither can be hidden behind noise.
+ * - A notice that fails to send does not count towards the email outage (email-delivery.ts).
+ */
+export { ALLOW_AGAIN_PER_HOUR };
+// 20, not the 11 one account can reach in an hour within ALLOW_AGAIN_PER_HOUR: an
+// account's own changes never meet the fold; it takes repeats from several accounts or
+// identities aimed at one address.
+export const REPEAT_NOTICES_PER_HOUR = 20;
+/** What became of a notice: sent; a repeat past the hour's bound; or the send failed. */
+export type IdentityNoticeOutcome = "sent" | "not-sent-many" | "failed";
+
+/**
+ * Third review of PR #97, M1: password hashes of the sign-in-method endpoints that run at
+ * once in one process. Better Auth verifies with `node:crypto` scrypt, on libuv's thread
+ * pool (4 threads by default, shared with file and DNS work), so a burst of checks must
+ * not take all of it. Requests over this wait in memory, holding no database connection.
+ */
+export const PASSWORD_HASHES_AT_ONCE = 2;
+/** How long a check counts as under way if it never reports back (its process died). */
+export const CHECK_UNDER_WAY_MS = 60_000;
+const HOUR_MS = 60 * 60_000;
 
 export type VerificationLink =
   { state: "valid"; userId: string; email: string } | { state: "expired" | "invalid" };
@@ -226,7 +310,10 @@ export function betterAuthLogLevel<L extends "debug" | "info" | "warn" | "error"
  * them: linking and unlinking by request (accounts are linked only by the gate in
  * google.ts, and unlinking the password account would let a session replace a password it
  * does not know), reading or refreshing a provider's tokens (Shoko keeps none), and the
- * provider's profile and the account list (Settings reads its own table).
+ * provider's profile and the account list (Settings reads its own table). Issue #87 looked
+ * at opening `/link-social` and `/unlink-account` for several Google identities and kept
+ * both off (google.ts says why); a Google identity is removed through Shoko's own endpoint
+ * (REMOVE_GOOGLE_IDENTITY_ENDPOINT), which asks for proof beyond the session.
  * `apps/web/test/auth-endpoints.test.ts` lists every endpoint that is reachable, so a new
  * one in a Better Auth upgrade fails there until it is decided.
  */
@@ -253,6 +340,16 @@ function consentOrganizationChanged(): APIError {
 export const AUTH_ERROR_PATH = "/auth-error";
 
 export const DISABLED_PATHS = [
+  // Second review of PR #97 (N2, N3). Three ways to end sessions with a session alone: an
+  // earlier holder's day-old cookie ended the present holder's fresh session and stayed
+  // in. Nothing of Shoko's calls them (sign-out is `/sign-out`; "Sign out my other
+  // browsers" is an option of `/change-password`; "Sign out everywhere else" is Shoko's
+  // endpoint with proof). And `/verify-password`, a password oracle for whoever holds a
+  // session, which nothing of Shoko's calls either.
+  "/revoke-session",
+  "/revoke-sessions",
+  "/revoke-other-sessions",
+  "/verify-password",
   "/token",
   "/link-social",
   "/unlink-account",
@@ -287,6 +384,8 @@ export interface CreateAuthOptions {
   sendEmail?: (message: EmailMessage) => Promise<void>;
   /** Waits between email retries (tests pass a fake clock). */
   sleep?: (ms: number) => Promise<void>;
+  /** The time, for the wrong-password bound of the sign-in-method endpoints (tests move it). */
+  now?: () => Date;
   /**
    * Better Auth's own per-address rate limits (sign-in, reset, resend, client registration).
    * Default: on in production only. Tests turn them on to check how addresses are counted.
@@ -488,6 +587,63 @@ export function createAuth(options: CreateAuthOptions = {}) {
    * the password, verifies the address, revokes sessions, grants and keys, forgets the proof
    * and outstanding reset links, then signs the person in.
    */
+  // A notice about an account's Google identities, not a step of what caused it: sent
+  // through the delivery that retries account emails; if it still fails, that is logged (by
+  // `deliver`) and the sign-in or removal stands.
+  /**
+   * The emails about an account's Google identities, bounded without ever hiding what
+   * matters (N1, then L1 of the third review). Whatever happens here, the change it tells
+   * of stands.
+   *
+   * - `always`: a removal, and every addition (a link). Sent
+   *   every time, naming the account; never folded, because these are the changes an
+   *   attacker would want to hide behind noise.
+   * - the rest (allowed again, moved) are repeats: at most
+   *   REPEAT_NOTICES_PER_HOUR an hour per address, the last one saying, with the change
+   *   that triggered it, that further repeats this hour are not emailed one by one.
+   *
+   * Nothing stands between an `always` notice and its sending (fifth review: a ceiling
+   * checked first let a removal go untold). What is always sent is bounded where it
+   * arises: an account holds at most MAX_GOOGLE_IDENTITIES and accepts at most
+   * GOOGLE_IDENTITIES_ADDED_PER_HOUR links an hour (the gate, google.ts), so in an hour
+   * its address gets at most that many additions and, with the ones it had, twice that
+   * many removals.
+   *
+   * Returns what became of the notice, for the page that reports the change: it must
+   * never say "we emailed you" when nothing was sent.
+   */
+  async function notifyGoogleIdentity(
+    kind: GoogleIdentityNotice,
+    message: EmailMessage,
+    always = false,
+  ): Promise<IdentityNoticeOutcome> {
+    let last = false;
+    if (!always) {
+      const repeats = await consumeCounter(db, {
+        key: `identity-repeat-notices:${message.to.toLowerCase()}`,
+        windowMs: HOUR_MS,
+        max: REPEAT_NOTICES_PER_HOUR,
+      });
+      if (!repeats.allowed) {
+        authLogger.warn("identity notice not sent: a repeat over the hourly bound", { kind });
+        return "not-sent-many";
+      }
+      last = repeats.count === REPEAT_NOTICES_PER_HOUR;
+    }
+    // A failed send is logged by `deliver`: a notice only.
+    return deliver(
+      last ? "google-identity-many" : kind,
+      last ? googleIdentityManyChangesEmail(message, webUrl) : message,
+    ).then(
+      () => "sent" as const,
+      () => "failed" as const,
+    );
+  }
+
+  /** The password hashes of the endpoints below: few at once, fair between sessions. */
+  const hashGate = new HashGate(PASSWORD_HASHES_AT_ONCE);
+  const now = options.now ?? (() => new Date());
+
   const choosePassword = createAuthEndpoint(
     CHOOSE_PASSWORD_ENDPOINT,
     {
@@ -534,25 +690,184 @@ export function createAuth(options: CreateAuthOptions = {}) {
       return ctx.json({ status: true, signedIn: true });
     },
   );
+
+  /**
+   * Issue #87: what a request to change the ways into its account must show before anything
+   * is looked up for it. A session (read from the database, never a cached cookie), then
+   * proof beyond the session: the account's password when one is sent, otherwise the
+   * session itself must be a Google sign-in a few minutes old (checked under the lock,
+   * identities.ts). JSON only, so a cross-site form cannot send it, and Better Auth's
+   * origin check applies. Only a wrong password is counted, per session
+   * (WRONG_PASSWORDS_PER_SESSION): the place is taken before the password is checked, so
+   * guesses sent together cannot pass the bound, and given back when the password is right.
+   */
+  const signInMethodBody = {
+    // An empty password is a mistake in the form, not a guess: refused as a bad request.
+    password: z.string().min(1).max(MAX_PASSWORD_LENGTH).optional(),
+  };
+  async function offeredProof(ctx: {
+    body: { password?: string };
+    context: {
+      session: { user: { id: string }; session: { id: string } };
+      password: { verify: (p: { hash: string; password: string }) => Promise<boolean> };
+    };
+  }) {
+    const { user, session } = ctx.context.session;
+    const password = ctx.body.password;
+    if (password === undefined) {
+      return { userId: user.id, sessionId: session.id, verifiedPasswordHash: null };
+    }
+    // Third review of PR #97, M1: no database connection is held while a password is
+    // hashed or while a request waits for another of its session (one version held a
+    // transaction and a lock across both, and one session could pin the whole pool).
+    //
+    // Two records, each meaning one thing (fourth review, Low 2: one counter for both had
+    // the answer "still being checked" given when nothing was):
+    // - `wrong`: the session's wrong passwords of the last quarter of an hour.
+    // - one row per check under way, the check's own, written before the hash and deleted
+    //   after it, right or wrong. It lapses by itself after a minute, so a process that
+    //   died mid-check cannot leave one standing for longer.
+    // A check is admitted only while (checks under way, itself included) + wrong stays
+    // within WRONG_PASSWORDS_PER_SESSION. It reads the rows first and the wrong ones
+    // second, and a check that was wrong records that BEFORE it deletes its row, so every
+    // other check is seen in one of the two: however many requests are sent together, at
+    // most the bound are hashed and at most the bound of wrong ones answered per window.
+    // A request that is not admitted is not hashed, and is told the truth: too many wrong
+    // passwords when those alone reach the bound; "still being checked, press once more"
+    // only when another check of this session really is under way, which a single correct
+    // request never meets. Requests of one session that overlap see each other: when more
+    // than the bound overlap, ALL are told to press once more and none is hashed. So
+    // whoever keeps a flood of them running on a session (its cookie-holder) keeps that
+    // session's own password proofs waiting; another browser, with its own session, is
+    // not affected, and a Google proof needs no password check. A check under way for
+    // longer than CHECK_UNDER_WAY_MS would no longer be seen; the service ends a request
+    // at 60 seconds, so there is none.
+    const at = now();
+    const prefix = `sign-in-method-checking:${session.id}:`;
+    const own = { key: `${prefix}${randomUUID()}`, windowMs: CHECK_UNDER_WAY_MS };
+    const wrong = {
+      key: `sign-in-method-wrong-password:${session.id}`,
+      windowMs: WRONG_PASSWORDS_WINDOW_MS,
+    };
+    const tooManyWrong = () =>
+      new APIError("TOO_MANY_REQUESTS", {
+        code: "TOO_MANY_WRONG_PASSWORDS",
+        message:
+          "Too many wrong passwords from this browser. Sign out and sign in again, then try once more, or wait 15 minutes. If you forgot the password, use Forgot password on the sign-in page.",
+      });
+    const wrongSoFar = async () => (await peekCounter(db, wrong.key, wrong.windowMs, at)).count;
+    if ((await wrongSoFar()) >= WRONG_PASSWORDS_PER_SESSION) throw tooManyWrong();
+    await consumeCounter(db, { ...own, max: 1, now: at });
+    let verifiedPasswordHash: string;
+    try {
+      const lapsed = new Date(at.getTime() - CHECK_UNDER_WAY_MS).toISOString();
+      const { rows } = await db.execute<{ n: number }>(
+        sql`SELECT count(*)::int AS n FROM counters
+             WHERE key LIKE ${`${prefix.replace(/[\\%_]/g, "\\$&")}%`}
+               AND count > 0 AND window_start > ${lapsed}::timestamptz`,
+      );
+      const underWay = rows[0]?.n ?? 1;
+      const before = await wrongSoFar();
+      if (before >= WRONG_PASSWORDS_PER_SESSION) throw tooManyWrong();
+      if (underWay + before > WRONG_PASSWORDS_PER_SESSION) {
+        throw new APIError("TOO_MANY_REQUESTS", {
+          code: "PASSWORD_CHECK_IN_PROGRESS",
+          message: "Your password is still being checked. Press the button once more.",
+        });
+      }
+      const hash = await currentPasswordHash(db, user.id);
+      const right = hash
+        ? await hashGate.run(session.id, () => ctx.context.password.verify({ hash, password }))
+        : false;
+      if (!hash || !right) {
+        await consumeCounter(db, { ...wrong, max: Number.MAX_SAFE_INTEGER, now: at });
+        throw APIError.from("FORBIDDEN", BASE_ERROR_CODES.INVALID_PASSWORD);
+      }
+      verifiedPasswordHash = hash;
+    } finally {
+      // Right, wrong, refused or a fault: this check is no longer under way.
+      await db.delete(schema.counters).where(eq(schema.counters.key, own.key));
+    }
+    return { userId: user.id, sessionId: session.id, verifiedPasswordHash };
+  }
+  function refuseIdentityChange(why: IdentityChangeRefusal): never {
+    if (why === "proof-required") {
+      throw new APIError("FORBIDDEN", {
+        code: "PROOF_REQUIRED",
+        message:
+          "Confirm with your password, or sign in with another Google account of this Shoko account and try again within 5 minutes.",
+      });
+    }
+    if (why === "too-many") {
+      throw new APIError("TOO_MANY_REQUESTS", {
+        code: "TOO_MANY_ALLOWED_AGAIN",
+        message: `Google accounts were allowed again ${ALLOW_AGAIN_PER_HOUR} times on this account in the last hour. Wait an hour, then allow this one. Removing a Google account and signing out other browsers still work.`,
+      });
+    }
+    // Not this account's, or not there: one answer.
+    throw new APIError("NOT_FOUND", {
+      code: "GOOGLE_IDENTITY_NOT_FOUND",
+      message: "That Google account is not in the list any more. Reload the page.",
+    });
+  }
+  const signedIn = { method: "POST" as const, use: [sensitiveSessionMiddleware] };
+  const removeGoogle = createAuthEndpoint(
+    REMOVE_GOOGLE_IDENTITY_ENDPOINT,
+    { ...signedIn, body: z.object({ accountId: z.string().min(1).max(200), ...signInMethodBody }) },
+    async (ctx) => {
+      const change = await removeGoogleIdentity(db, await offeredProof(ctx), ctx.body.accountId);
+      if (!change.done) refuseIdentityChange(change.why);
+      // A notice, not a step of the removal: a failed send is logged and the removal stands.
+      const notice = await notifyGoogleIdentity(
+        "google-identity-removed",
+        googleIdentityRemovedEmail(ctx.context.session.user.email, webUrl, change.name),
+        // A removal is always told, naming the account.
+        true,
+      );
+      return ctx.json({ status: true, notice });
+    },
+  );
+  const allowGoogle = createAuthEndpoint(
+    ALLOW_GOOGLE_IDENTITY_ENDPOINT,
+    {
+      ...signedIn,
+      body: z.object({ identityId: z.string().min(1).max(200), ...signInMethodBody }),
+    },
+    async (ctx) => {
+      const change = await allowGoogleIdentity(db, await offeredProof(ctx), ctx.body.identityId);
+      if (!change.done) refuseIdentityChange(change.why);
+      // L3: who may get in changed, so the address is told now, not only when the identity
+      // next signs in.
+      const notice = await notifyGoogleIdentity(
+        "google-identity-allowed",
+        googleIdentityAllowedEmail(ctx.context.session.user.email, webUrl, change.name),
+      );
+      return ctx.json({ status: true, notice });
+    },
+  );
+  // "Sign out everywhere else": with linking, an earlier holder's sessions keep working and
+  // nobody sees them. Same proof; no email (the person did it and sees the count drop).
+  const signOutOthers = createAuthEndpoint(
+    SIGN_OUT_OTHERS_ENDPOINT,
+    { ...signedIn, body: z.object(signInMethodBody) },
+    async (ctx) => {
+      const change = await signOutOtherSessions(db, await offeredProof(ctx));
+      if (!change.done) refuseIdentityChange(change.why);
+      return ctx.json({ status: true, ended: change.ended });
+    },
+  );
   const shokoEndpoints = {
     id: "shoko-verification",
-    endpoints: { choosePasswordWithLink: choosePassword },
+    endpoints: {
+      choosePasswordWithLink: choosePassword,
+      removeGoogleIdentity: removeGoogle,
+      allowGoogleIdentity: allowGoogle,
+      signOutOtherSessions: signOutOthers,
+    },
   } satisfies BetterAuthPlugin;
 
   // Issue #62: sign-in with Google, when its OAuth client is configured (google.ts).
-  const googleSignIn = {
-    db,
-    logger: authLogger,
-    webUrl,
-    // A notice, not a step of signing in: sent through the delivery that retries account
-    // emails; if it still fails, that is logged (by `deliver`) and the sign-in goes on.
-    notify: async (
-      kind: "google-identity-replaced" | "google-identity-moved",
-      message: EmailMessage,
-    ) => {
-      await deliver(kind, message).catch(() => undefined);
-    },
-  };
+  const googleSignIn = { db, logger: authLogger, webUrl, notify: notifyGoogleIdentity };
 
   const auth = betterAuth({
     appName: "Shoko",
@@ -570,8 +885,14 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // K1: without a Google client, anyone's POST to /sign-in/social is "provider not
         // found": a refusal. With one configured the same line is a fault, and stays one.
         const refusedProvider = !config.google && message.startsWith("Provider not found");
+        // A Google sign-in refused its session because its identity had been removed while
+        // it was under way (L1): Shoko's refusal, not a fault of creating sessions.
+        const refusedSession =
+          message === "unable_to_create_session" && currentRequestState()?.googleSignInUndone;
         authLogger[
-          refusedProvider && level === "error" ? "warn" : betterAuthLogLevel(level, message, error)
+          (refusedProvider || refusedSession) && level === "error"
+            ? "warn"
+            : betterAuthLogLevel(level, message, error)
         ](message, error ? { error } : {});
       },
     },
@@ -656,11 +977,15 @@ export function createAuth(options: CreateAuthOptions = {}) {
         if (!user.emailVerified) {
           // R4: verify only if, under the address lock, the credential still holds the
           // password this reset set (a sign-up re-claiming the address in between wins).
+          // The hash is read and checked here, with no lock and no transaction held; the
+          // lock then only compares (third review of PR #97: no connection across a hash).
           const check = state?.resetPasswordCheck;
+          const stored = await currentPasswordHash(db, user.id);
+          const ours = stored && check ? await check(stored) : false;
           const outcome = await verifyAfterReset(db, {
             userId: user.id,
             email: user.email,
-            stillOurs: (hash) => (check ? check(hash) : Promise.resolve(false)),
+            passwordHash: ours ? stored : null,
           });
           if (outcome === "changed") {
             throw new APIError("CONFLICT", {
@@ -758,6 +1083,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
           ctx.headers?.get(CLIENT_IP_HEADER) ?? null,
         ),
     },
+    // Issue #87: which Google identity started the session (set by the session hook below,
+    // never by a client, never returned to one).
+    session: {
+      additionalFields: {
+        googleAccountId: { type: "string", required: false, input: false, returned: false },
+      },
+    },
     socialProviders: googleProviderConfig(config, googleSignIn),
     account: {
       // Shoko keeps no Google token (see databaseHooks.account), so there is nothing to
@@ -839,6 +1171,39 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // exists, under the address lock, and only to the exact hash it created.
           after: async (account) => {
             const state = currentRequestState();
+            // Issue #87: a Google identity was linked to an existing account (the gate
+            // admitted it as a link).
+            if (account.providerId === GOOGLE_PROVIDER_ID && state?.googleLinking) {
+              state.googleLinking = false;
+              // L1: the account's owner may have removed this identity after the callback
+              // looked. Decided again under the address lock; a link for a removed identity
+              // is undone, and the session hook below then refuses the sign-in.
+              const undone = await refuseRemovedGoogleLink(db, {
+                userId: account.userId,
+                accountId: account.id,
+                googleAccountId: account.accountId,
+              });
+              if (undone) {
+                state.googleSignInUndone = true;
+                return;
+              }
+              // The address is told that it has a new way in.
+              const [owner] = await db
+                .select({ email: schema.users.email })
+                .from(schema.users)
+                .where(eq(schema.users.id, account.userId))
+                .limit(1);
+              if (owner) {
+                // Every link is told, by name, and never folded (sixth review: an addition
+                // must always be emailed). The gate bounds links per account per hour.
+                await notifyGoogleIdentity(
+                  "google-identity-added",
+                  googleIdentityAddedEmail(owner.email, webUrl, state.googleIdentity?.name),
+                  true,
+                );
+              }
+              return;
+            }
             const password = (account as { password?: string | null }).password;
             if (
               !state?.signUpSecret ||
@@ -874,7 +1239,34 @@ export function createAuth(options: CreateAuthOptions = {}) {
               .limit(1);
             if (!user?.verified) return false;
             const orgId = await firstOrganizationIdForUser(db, session.userId);
-            return { data: { ...session, activeOrganizationId: orgId } };
+            // Issue #87: a session a Google sign-in starts carries which identity it was
+            // (Settings marks it; a fresh one is proof for removing another).
+            const state = currentRequestState();
+            const google = state?.googleIdentity;
+            const googleAccountId = google
+              ? await recordGoogleSignIn(db, { userId: session.userId, ...google })
+              : null;
+            // L1: a Google sign-in whose identity is not linked to this account (it was
+            // removed while the sign-in was under way) gets no session.
+            if (google && !googleAccountId) {
+              state.googleSignInUndone = true;
+              return false;
+            }
+            return { data: { ...session, activeOrganizationId: orgId, googleAccountId } };
+          },
+          // L1, the other half: the link may go between the look above and the insert. Under
+          // the address lock, which a removal holds until it commits, a session whose
+          // identity is not linked any more is deleted again, before its cookie is sent.
+          after: async (session) => {
+            const state = currentRequestState();
+            const google = state?.googleIdentity;
+            if (!google) return;
+            const kept = await confirmGoogleSession(db, {
+              userId: session.userId,
+              sessionId: session.id,
+              googleAccountId: google.googleAccountId,
+            });
+            if (!kept) state.googleSignInUndone = true;
           },
         },
       },
@@ -1214,6 +1606,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
             webUrl,
             await googleReturnQuery(),
           );
+          // L1: the identity was removed while this sign-in was under way; whatever it had
+          // made is gone again. Its browser is told, and holds no session.
+          if (requestState?.googleSignInUndone) {
+            // The session row is gone; so is the cookie Better Auth had set for it.
+            deleteSessionCookie(ctx);
+            throw ctx.redirect(`${webUrl}/sign-in?error=${GOOGLE_SIGN_IN_ERRORS.identityRemoved}`);
+          }
           if (instead && instead !== location) throw ctx.redirect(instead);
           // F4: the Google account moved here from another Shoko account. A person landing
           // on the dashboard's front page lands on Settings, Account instead, which says so.

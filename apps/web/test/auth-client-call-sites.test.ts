@@ -408,9 +408,10 @@ describe("apps/web", () => {
         "app/(auth)/consent/organization-picker.tsx: authClient.organization.setActive",
         "app/(auth)/consent/consent-form.tsx: authClient.oauth2.consent",
         "app/(auth)/google-button.tsx: authClient.signIn.social",
+        "app/(app)/app/settings/sign-in-methods-forms.tsx: authClient.signIn.social",
         "app/(auth)/sign-in/sign-in-form.tsx: authClient.signIn.email",
       ]),
     );
-    expect(calls.length).toBeGreaterThanOrEqual(14);
+    expect(calls.length).toBeGreaterThanOrEqual(15);
   });
 });

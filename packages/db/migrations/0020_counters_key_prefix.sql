@@ -1,0 +1,1 @@
+CREATE INDEX "counters_key_prefix_idx" ON "counters" USING btree ("key" text_pattern_ops);

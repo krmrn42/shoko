@@ -84,3 +84,86 @@ export async function sendSetPasswordLink(ctx: DashboardContext) {
     throw new ActionError(authErrorMessage(error, "Could not send the link. Try again."));
   }
 }
+
+/**
+ * What Better Auth's refusal of a change to the ways in means to the person (issue #87).
+ * A wrong password is a field error; the rest are said as the endpoint says them.
+ */
+function signInMethodError(error: unknown, fallback: string): Error {
+  const code = (error as { body?: { code?: string } })?.body?.code;
+  if (code === "INVALID_PASSWORD") {
+    return new ValidationError({ password: "That is not your password." });
+  }
+  return new ActionError(authErrorMessage(error, fallback));
+}
+
+/**
+ * What became of the email about a change to the ways in (the endpoint's own answer), so
+ * the page says only what is true: sent; not sent because such changes were made many
+ * times this hour; the send failed; or, for a change nobody is emailed about, null.
+ */
+export type SignInChangeNotice = "sent" | "not-sent-many" | "failed" | null;
+export interface SignInChangeResult {
+  notice: SignInChangeNotice;
+}
+
+/**
+ * The proof a Settings form sent. `asked` is whether the form showed the password field:
+ * left empty, that is answered at the field, here, before any endpoint is asked (the
+ * endpoint refuses an empty password too, and counts neither).
+ */
+function offered(input: { password: unknown; passwordAsked?: boolean }) {
+  const password = String(input.password ?? "");
+  if (input.passwordAsked && !password) {
+    throw new ValidationError({ password: "Enter your password." });
+  }
+  return password ? { password } : {};
+}
+
+/**
+ * Remove a Google account from the ways into the signed-in account (issue #87), through
+ * the endpoint that asks for proof beyond the session: the password typed here, or a
+ * sign-in with another linked Google account in the last few minutes. `accountId` is the
+ * id Settings listed it with.
+ */
+export async function removeGoogleIdentity(
+  ctx: DashboardContext,
+  input: { accountId: unknown; password: unknown; passwordAsked?: boolean },
+): Promise<SignInChangeResult> {
+  const body = { accountId: String(input.accountId ?? ""), ...offered(input) };
+  try {
+    const answer = await ctx.auth.api.removeGoogleIdentity({ headers: ctx.headers, body });
+    return { notice: answer.notice };
+  } catch (error) {
+    throw signInMethodError(error, "Could not remove the Google account. Try again.");
+  }
+}
+
+/** Allow a removed Google account to be added again at its next sign-in; same proof. */
+export async function allowGoogleIdentity(
+  ctx: DashboardContext,
+  input: { identityId: unknown; password: unknown; passwordAsked?: boolean },
+): Promise<SignInChangeResult> {
+  const body = { identityId: String(input.identityId ?? ""), ...offered(input) };
+  try {
+    const answer = await ctx.auth.api.allowGoogleIdentity({ headers: ctx.headers, body });
+    return { notice: answer.notice };
+  } catch (error) {
+    throw signInMethodError(error, "Could not allow the Google account. Try again.");
+  }
+}
+
+/** End every other session of the signed-in account ("Sign out everywhere else"); same proof. */
+export async function signOutEverywhereElse(
+  ctx: DashboardContext,
+  input: { password: unknown; passwordAsked?: boolean },
+): Promise<SignInChangeResult> {
+  const body = offered(input);
+  try {
+    await ctx.auth.api.signOutOtherSessions({ headers: ctx.headers, body });
+    // Nobody is emailed about this one (the person did it and sees the count).
+    return { notice: null };
+  } catch (error) {
+    throw signInMethodError(error, "Could not sign out the other browsers. Try again.");
+  }
+}

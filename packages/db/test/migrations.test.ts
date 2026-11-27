@@ -167,6 +167,8 @@ describe("migration chain", () => {
       "0016_connection_client",
       "0017_connection_client_required",
       "0018_accounts_provider_account_unique",
+      "0019_google_identities",
+      "0020_counters_key_prefix",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -562,7 +564,7 @@ describe("migration chain", () => {
     }
   });
 
-  it("0018 keeps every existing account and then allows one row per provider identity and one Google identity per user", async () => {
+  it("0018 keeps every existing account and then allows one row per provider identity; 0019 lifts its one Google identity per user", async () => {
     const name = dbName("mig_step17");
     await recreate(name);
     await migrateTo(urlFor(fresh), migrationsFolder);
@@ -583,8 +585,9 @@ describe("migration chain", () => {
          VALUES ('a-a', 'u-a', 'credential', 'u-a', 'hash-a', now(), now()),
                 ('a-b', 'u-b', 'credential', 'u-b', 'hash-b', now(), now())`,
       );
-      await migrateTo(urlFor(name), migrationsFolder);
-      expect(await schemaOf(urlFor(name))).toEqual(await schemaOf(urlFor(fresh)));
+      const through0018 = folderThrough("0018_accounts_provider_account_unique");
+      tmpDirs.push(through0018);
+      await migrateTo(urlFor(name), through0018);
       const { rows } = await c.query(`SELECT id, password FROM accounts ORDER BY id`);
       expect(rows).toEqual([
         { id: "a-a", password: "hash-a" },
@@ -604,13 +607,70 @@ describe("migration chain", () => {
       await expect(add("g-b", "google-sub-1", "google", "u-b")).rejects.toThrow(
         /accounts_provider_account_unique/,
       );
-      // A second Google identity on the same account: refused (it replaces, never adds).
+      // As 0018 left it: a second Google identity on the same account is refused.
       await expect(add("g-a2", "google-sub-2", "google", "u-a")).rejects.toThrow(
         /accounts_one_google_per_user/,
       );
       // Another account's Google identity, and the same id at another provider, are fine.
       await add("g-b2", "google-sub-2", "google", "u-b");
       await add("x-a", "u-a", "other", "u-a");
+      // What PR #64 could have written before 0019: the mark of an identity that moved
+      // away, and a session.
+      await add("m-a", "u-a:google-sub-9", "google-moved", "u-a");
+      await c.query(
+        `INSERT INTO sessions (id, token, user_id, expires_at, created_at, updated_at)
+         VALUES ('s-a', 't-a', 'u-a', now() + interval '1 day', now(), now())`,
+      );
+
+      // Issue #87: 0019 on that data.
+      await migrateTo(urlFor(name), migrationsFolder);
+      expect(await schemaOf(urlFor(name))).toEqual(await schemaOf(urlFor(fresh)));
+      // Every way in is kept; only the mark is gone.
+      expect(
+        (await c.query(`SELECT id FROM accounts ORDER BY id`)).rows.map(
+          (r: { id: string }) => r.id,
+        ),
+      ).toEqual(["a-a", "a-b", "g-a", "g-b2", "x-a"]);
+      // Each linked Google identity has its row, dated as the link, with no name yet.
+      const identities = await c.query(
+        `SELECT i.user_id, i.google_account_id, i.name, i.last_used_at, i.removed_at,
+                i.created_at = a.created_at AS dated
+           FROM google_identities i
+           JOIN accounts a ON a.user_id = i.user_id AND a.account_id = i.google_account_id
+          ORDER BY i.user_id`,
+      );
+      expect(identities.rows).toEqual([
+        {
+          user_id: "u-a",
+          google_account_id: "google-sub-1",
+          name: "",
+          last_used_at: null,
+          removed_at: null,
+          dated: true,
+        },
+        {
+          user_id: "u-b",
+          google_account_id: "google-sub-2",
+          name: "",
+          last_used_at: null,
+          removed_at: null,
+          dated: true,
+        },
+      ]);
+      expect(
+        (await c.query(`SELECT google_account_id FROM sessions WHERE id = 's-a'`)).rows,
+      ).toEqual([{ google_account_id: null }]);
+      // A second Google identity on the same account is now accepted; the same identity on
+      // two accounts, or twice, still is not.
+      await add("g-a2", "google-sub-3", "google", "u-a");
+      await expect(add("g-b3", "google-sub-3", "google", "u-b")).rejects.toThrow(
+        /accounts_provider_account_unique/,
+      );
+      await expect(
+        c.query(
+          `INSERT INTO google_identities (id, user_id, google_account_id) VALUES ('i-x', 'u-a', 'google-sub-1')`,
+        ),
+      ).rejects.toThrow(/google_identities_user_identity_unique/);
     } finally {
       await c.end();
       await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
