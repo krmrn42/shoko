@@ -1,6 +1,6 @@
 # Marketing tools
 
-Plumbing for the `marketer` agent's posting and launch. Small bash scripts; they need only `curl`, `jq`, `openssl`. Last verified 2026-11-26 (`bash -n`; `shellcheck` is not installed here).
+Plumbing for the `marketer` agent's posting and launch. Small bash scripts; they need only `curl`, `jq`, `openssl`. Last verified 2026-11-27 (`bash -n`; `shellcheck` is not installed here).
 
 ## Where the credentials live
 
@@ -61,7 +61,7 @@ Nothing goes out without a PASS. Every post is recorded in `kb/marketing/posts.m
 | Script | Does |
 |---|---|
 | `start.sh` | Interactive: `cd` into the worktree, then `claude --agent marketer`. |
-| `daily-run.sh` | Unattended: `claude -p "<prompt>" --agent marketer ...`, logs to `~/.local/state/shoko-marketing/`. |
+| `daily-run.sh` | Unattended: `claude -p "<prompt>" --agent marketer ...` with `--permission-mode dontAsk` and a narrow `--allowedTools` list (README.md, "Scheduling"); stdin closed; one log per run, `~/.local/state/shoko-marketing/run-YYYY-MM-DD-HHMM.json` and `.err`; the body is one function so branch switches do not disturb the running script; `MARKETER_PROMPT` overrides the prompt for smoke tests. Changes only by a merged PR. |
 | `mcp.example.json` | Optional extra MCP servers, used with `--mcp-config`. |
 
 What the Claude Code docs (https://code.claude.com/docs, read 2026-11-26) say, and what they do not:
@@ -73,7 +73,7 @@ What the Claude Code docs (https://code.claude.com/docs, read 2026-11-26) say, a
 | Separate MCP config | `--mcp-config` "Load MCP servers from JSON files or strings (space-separated)"; `--strict-mcp-config` "Skip the MCP servers configured in places such as `.mcp.json`, `~/.claude.json`, or a plugin, and load the ones you pass with `--mcp-config`". Agent frontmatter `mcpServers` also works in a `--agent` session. | cli-reference, sub-agents |
 | Environment variables | Docs name no env-file flag. The session inherits the launching shell's environment (`start.sh` exports `SHOKO_MARKETING_ENV`); settings files also have an `env` key (not used). `--settings <file-or-json>` exists. NOT VERIFIED: any dotenv-style loading by Claude Code itself. | cli-reference |
 | Non-interactive | `claude -p "query"` / `--print`; `--output-format` `text`, `json`, `stream-json`; `--permission-mode` `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`; `--permission-prompts none` (v2.1.259+); `--allowedTools`; `--max-budget-usd` (print mode only); `--max-turns`. "In a Manual mode `claude -p` run, a call that needs approval is denied unless something approves it". | headless, cli-reference |
-| Without an open window | Session `/loop` tasks need an open session (Requires open session: Yes). Desktop tasks: "only fires while the app is open and your computer is awake". Cloud tasks: "Requires machine on: No" but "Access to local files: No (fresh clone)"; local env file and key unavailable. So: systemd user timer or cron running `daily-run.sh`. NOT VERIFIED: the docs do not describe systemd or cron; the units below are ordinary systemd. | scheduled-tasks, desktop-scheduled-tasks |
+| Without an open window | Session `/loop` tasks need an open session (Requires open session: Yes). Desktop tasks: "only fires while the app is open and your computer is awake". Cloud tasks: "Requires machine on: No" but "Access to local files: No (fresh clone)"; local env file and key unavailable. So: a systemd user timer running `daily-run.sh` (installed, below). NOT VERIFIED: the docs do not describe systemd; the units are ordinary systemd. | scheduled-tasks, desktop-scheduled-tasks |
 | Gmail connector when non-interactive | "Connectors from claude.ai are fetched only when your active authentication method is a claude.ai subscription login." They are not loaded when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `apiKeyHelper` is active, or "`CLAUDE_CODE_OAUTH_TOKEN` holds a token from `claude setup-token`, which can only make model requests". `--bare` "does not read OAuth credentials" and skips MCP discovery. Terminal and Agent SDK sessions fetch connectors, so a plain `claude -p` run under the stored `/login` should have them. NOT VERIFIED by a real run: do one `daily-run.sh` by hand and check `mcp_servers` in the JSON log. | mcp, authentication, headless |
 | Login lifetime | `claude auth status --text` shows "Sign-in ends"; when under 10 days away `claude -p` warns on stderr. The owner must `/login` again before then. | authentication |
 
@@ -90,35 +90,16 @@ Keep it minimal; the config file is optional.
 | GitHub MCP server | No | Posting uses `gh` with the app token; an MCP server would need a PAT in a header, a second secret outside this folder. |
 | Anything that posts (Bluesky, dev.to, X MCP servers) | No | The scripts enforce `--validated`, limits and the ledger discipline; a generic poster skips them. |
 
-### Example systemd user timer (text only; not installed)
+### The daily timer (installed)
 
-`~/.config/systemd/user/shoko-marketer.service`:
+| Item | Value |
+|---|---|
+| Units | `~/.config/systemd/user/shoko-marketer.service` and `.timer`; installed and enabled 2026-11-26; linger is on |
+| Schedule | Every day 09:07 local time, up to 10 minutes random delay, `Persistent=true` (catches up after downtime), 3 hour timeout |
+| Smoke test | Passed 2026-11-26 with the same flags: agent `marketer` loaded, subagents available, the Gmail send tool present as a deferred tool (load with ToolSearch before use) |
+| Full unattended run | ❌ Not started: the first is 2026-11-27. Read its log, then extend the allowlist by a PR if something needed was denied |
 
-```ini
-[Unit]
-Description=Shoko marketer daily run
-
-[Service]
-Type=oneshot
-# systemd user units have a minimal PATH; list where claude, gh, git, jq live
-Environment=PATH=/home/shav/.local/bin:/usr/local/bin:/usr/bin
-ExecStart=/home/data/repos/github.com/krmrn42/shoko/.claude/worktrees/marketing/kb/marketing/tools/daily-run.sh
-TimeoutStartSec=3h
-```
-
-`~/.config/systemd/user/shoko-marketer.timer`:
-
-```ini
-[Unit]
-Description=Shoko marketer, once a day
-
-[Timer]
-OnCalendar=*-*-* 09:07:00
-Persistent=true
-RandomizedDelaySec=10min
-
-[Install]
-WantedBy=timers.target
-```
-
-To enable (owner, later): `systemctl --user daemon-reload && systemctl --user enable --now shoko-marketer.timer`; `loginctl enable-linger $USER` so it runs with no login session. Equivalent cron line: `7 9 * * * /home/data/repos/github.com/krmrn42/shoko/.claude/worktrees/marketing/kb/marketing/tools/daily-run.sh`.
+- Check: `systemctl --user list-timers shoko-marketer.timer`; `journalctl --user -u shoko-marketer.service`; logs in `~/.local/state/shoko-marketing/`.
+- Pause: `systemctl --user disable --now shoko-marketer.timer`. Resume: `systemctl --user enable --now shoko-marketer.timer`.
+- Run once by hand: `systemctl --user start shoko-marketer.service`, or `kb/marketing/tools/daily-run.sh` from the worktree (smoke test: set `MARKETER_PROMPT`).
+- The Gmail connector needs the stored claude.ai login, which expires: the owner signs in again before it lapses (`claude auth status --text`).
