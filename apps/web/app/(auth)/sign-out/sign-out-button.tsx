@@ -41,7 +41,9 @@ export function SignOutButton(props: Omit<ButtonProps, "onClick">) {
   }
 
   return (
-    <>
+    // The message stands under the button, on the side the button is on (in a page header
+    // that is the right; on the sign-out page the button spans the width).
+    <div className="flex min-w-0 flex-col items-end gap-2">
       <Button
         {...props}
         disabled={pending}
@@ -61,10 +63,10 @@ export function SignOutButton(props: Omit<ButtonProps, "onClick">) {
         {pending ? "Signing out" : "Sign out"}
       </Button>
       {failure ? (
-        <p role="alert" className="text-xs font-semibold">
+        <p role="alert" className="max-w-sm text-right text-xs font-semibold">
           {failure}
         </p>
       ) : null}
-    </>
+    </div>
   );
 }
