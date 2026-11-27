@@ -3,6 +3,13 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-11-26 (owner's evening answers)
+
+- Did: recorded X allowed, Reddit via the owner only, one-to-one over public, warm chats with engineers only, cold outreach off with an open topic, credentials received, the Claude account rule; edited `guardrails.md`, `persona.md`, `channels.md`, `needs.md`, `plan.md`, `README.md`.
+- Result: 🚧 In progress. Memory updated; evidence: this PR. PR #84 waits for the owner; GitHub App and the Bluesky and dev.to credentials are being verified.
+- Decided: M-009 and N-12 reworded to feedback chats; new M-025 (outreach options), M-026 (first validated post), N-13 to N-15; channel ranking unchanged.
+- Next: read `tools/README.md`, run the credential check, M-026, then the M-009 script.
+
 ## 2026-11-26 (owner decisions)
 
 - Did: recorded the owner's 10 decisions in `guardrails.md`, `marketer.md`, `README.md`, `needs.md`, `plan.md`; brand, persona and the `post-validator` agent written; launch copy fixed (M-012 🚧 In progress); filed issues #76 to #82 (label `marketing`).

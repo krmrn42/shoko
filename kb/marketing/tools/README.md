@@ -1,0 +1,124 @@
+# Marketing tools
+
+Plumbing for the `marketer` agent's posting and launch. Small bash scripts; they need only `curl`, `jq`, `openssl`. Last verified 2026-11-26 (`bash -n`; `shellcheck` is not installed here).
+
+## Where the credentials live
+
+| What | Where | Mode |
+|---|---|---|
+| Account credentials and settings | `/home/data/repos/github.com/krmrn42/shoko/.env.marketing` (main checkout, gitignored by `.env.*`; override with `SHOKO_MARKETING_ENV`) | 600 |
+| GitHub App private key | `~/.config/shoko-marketing/github-app.pem` | file 600, dir 700 |
+
+Never in the repo, in chat or in a command line. The tools refuse an env file that is not mode 600, pass secrets to `curl` through a private temp file, and never print them. `start.sh` does not export the secrets into the Claude session; only the env file's path.
+
+## Variable names (values never written here)
+
+| Variable | Used by | Secret |
+|---|---|---|
+| `BSKY_HANDLE`, `BSKY_APP_PASSWORD` | `bsky.sh` | password: yes |
+| `BSKY_PDS` (optional, default `https://bsky.social`) | `bsky.sh` | no |
+| `DEV_TO_API_KEY` | `devto.sh` | yes |
+| `GITHUB_APP_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_KEY_PATH` | `gh-app-token.sh` | no (the key file is) |
+| `SHOKO_MARKETING_ENV` | all | no |
+
+## Tools
+
+All accept `--dry-run` (prints what would be sent; no login, no write). Every write command also requires `--validated`, your statement that `post-validator` returned PASS for that exact text.
+
+| Tool | Does |
+|---|---|
+| `gh-app-token.sh token <owner>` | Prints an installation access token (1 hour) for the app installed on `<owner>`. Use: `GH_TOKEN=$(kb/marketing/tools/gh-app-token.sh token stillshoko) gh ...` |
+| `gh-app-token.sh whoami` | App slug, id, owner, permissions, events, installations and their repositories. Read-only (minting a token changes nothing). |
+| `bsky.sh whoami` | Logs in; prints handle, display name, bio, avatar present, labels, self-labels, whether the `bot` self-label is set. |
+| `bsky.sh post <file> --validated` | Text post with link facets (UTF-8 byte offsets) and the 300-grapheme limit enforced (warns above persona.md's 280). |
+| `bsky.sh reply <at-uri-or-bsky.app-url> <file> --validated` | Reply with correct root and parent. Only where the persona rules allow (tagged). |
+| `devto.sh whoami` | `GET /api/users/me`. |
+| `devto.sh draft <md-file> --validated` | Creates an article with `published: false`. |
+| `devto.sh publish <id> --validated` | Sets `published: true`. No comments tool exists on purpose (persona.md). |
+
+## The posting rule
+
+```mermaid
+flowchart LR
+  d[Draft in drafts/] --> v[post-validator]
+  v -->|PASS| r1[Row in posts.md: planned]
+  r1 --> t[Tool with --validated]
+  t --> r2[Row in posts.md: URL, verdict, outcome]
+  v -->|FAIL| x[Fix or drop]
+```
+
+Nothing goes out without a PASS. Every post is recorded in `kb/marketing/posts.md` before (verdict) and after (URL, outcome). The tools do not write the ledger; the marketer does.
+
+## Add a platform
+
+1. Read the platform's rules; add a row to `persona.md` and get the account created by the owner (guardrails).
+2. Put variable names in `.env.marketing`; add them to the table above.
+3. Copy `devto.sh`: source `lib.sh`, implement `whoami` first, then write commands behind `--validated` and `--dry-run`. Use `http` from `lib.sh` (secrets through headers file, loud failures).
+4. Run `whoami`, then `--dry-run`. Add the platform's `post-validator` rules before any real call.
+
+## Launching
+
+| Script | Does |
+|---|---|
+| `start.sh` | Interactive: `cd` into the worktree, then `claude --agent marketer`. |
+| `daily-run.sh` | Unattended: `claude -p "<prompt>" --agent marketer ...`, logs to `~/.local/state/shoko-marketing/`. |
+| `mcp.example.json` | Optional extra MCP servers, used with `--mcp-config`. |
+
+What the Claude Code docs (https://code.claude.com/docs, read 2026-11-26) say, and what they do not:
+
+| Need | Flag or setting, verbatim | Source |
+|---|---|---|
+| Run as the project agent | `claude --agent <name>`: "start a session where the main thread itself takes on that subagent's tool restrictions and model". CLI: "`--agent` Specify an agent for the current session". Project agents live in `.claude/agents/`. | sub-agents, cli-reference |
+| Same, as a setting | `"agent": "code-reviewer"` in `.claude/settings.json`; "The CLI flag overrides the setting". Not used here (we edit no settings). | sub-agents |
+| Separate MCP config | `--mcp-config` "Load MCP servers from JSON files or strings (space-separated)"; `--strict-mcp-config` "Skip the MCP servers configured in places such as `.mcp.json`, `~/.claude.json`, or a plugin, and load the ones you pass with `--mcp-config`". Agent frontmatter `mcpServers` also works in a `--agent` session. | cli-reference, sub-agents |
+| Environment variables | Docs name no env-file flag. The session inherits the launching shell's environment (`start.sh` exports `SHOKO_MARKETING_ENV`); settings files also have an `env` key (not used). `--settings <file-or-json>` exists. NOT VERIFIED: any dotenv-style loading by Claude Code itself. | cli-reference |
+| Non-interactive | `claude -p "query"` / `--print`; `--output-format` `text`, `json`, `stream-json`; `--permission-mode` `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`; `--permission-prompts none` (v2.1.259+); `--allowedTools`; `--max-budget-usd` (print mode only); `--max-turns`. "In a Manual mode `claude -p` run, a call that needs approval is denied unless something approves it". | headless, cli-reference |
+| Without an open window | Session `/loop` tasks need an open session (Requires open session: Yes). Desktop tasks: "only fires while the app is open and your computer is awake". Cloud tasks: "Requires machine on: No" but "Access to local files: No (fresh clone)"; local env file and key unavailable. So: systemd user timer or cron running `daily-run.sh`. NOT VERIFIED: the docs do not describe systemd or cron; the units below are ordinary systemd. | scheduled-tasks, desktop-scheduled-tasks |
+| Gmail connector when non-interactive | "Connectors from claude.ai are fetched only when your active authentication method is a claude.ai subscription login." They are not loaded when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `apiKeyHelper` is active, or "`CLAUDE_CODE_OAUTH_TOKEN` holds a token from `claude setup-token`, which can only make model requests". `--bare` "does not read OAuth credentials" and skips MCP discovery. Terminal and Agent SDK sessions fetch connectors, so a plain `claude -p` run under the stored `/login` should have them. NOT VERIFIED by a real run: do one `daily-run.sh` by hand and check `mcp_servers` in the JSON log. | mcp, authentication, headless |
+| Login lifetime | `claude auth status --text` shows "Sign-in ends"; when under 10 days away `claude -p` warns on stderr. The owner must `/login` again before then. | authentication |
+
+Consequence: do not use `claude setup-token` or an API key for the daily run if the Gmail connector matters; the stored claude.ai login is what carries the connector. `daily-run.sh` refuses those variables.
+
+### Recommended MCP servers for the marketer
+
+Keep it minimal; the config file is optional.
+
+| Server | Recommendation | Why |
+|---|---|---|
+| Gmail (claude.ai connector) | Keep (account-level, no config) | The owner email rule. Gmail cannot be added locally: the docs say Anthropic-hosted Gmail "doesn't support local OAuth from Claude Code". |
+| Chrome extension, Playwright | Already in the session; none in the file by default | Reading community rules and verifying posts. `mcp.example.json` holds Playwright only, for a session that lacks it. |
+| GitHub MCP server | No | Posting uses `gh` with the app token; an MCP server would need a PAT in a header, a second secret outside this folder. |
+| Anything that posts (Bluesky, dev.to, X MCP servers) | No | The scripts enforce `--validated`, limits and the ledger discipline; a generic poster skips them. |
+
+### Example systemd user timer (text only; not installed)
+
+`~/.config/systemd/user/shoko-marketer.service`:
+
+```ini
+[Unit]
+Description=Shoko marketer daily run
+
+[Service]
+Type=oneshot
+# systemd user units have a minimal PATH; list where claude, gh, git, jq live
+Environment=PATH=/home/shav/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=/home/data/repos/github.com/krmrn42/shoko/.claude/worktrees/marketing/kb/marketing/tools/daily-run.sh
+TimeoutStartSec=3h
+```
+
+`~/.config/systemd/user/shoko-marketer.timer`:
+
+```ini
+[Unit]
+Description=Shoko marketer, once a day
+
+[Timer]
+OnCalendar=*-*-* 09:07:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target
+```
+
+To enable (owner, later): `systemctl --user daemon-reload && systemctl --user enable --now shoko-marketer.timer`; `loginctl enable-linger $USER` so it runs with no login session. Equivalent cron line: `7 9 * * * /home/data/repos/github.com/krmrn42/shoko/.claude/worktrees/marketing/kb/marketing/tools/daily-run.sh`.

@@ -21,6 +21,7 @@ The `marketer` agent (`.claude/agents/marketer.md`) runs once a day and has no m
 | [persona.md](persona.md) | The brand persona posts go out under, and the accounts it needs. |
 | [posts.md](posts.md) | Ledger of every post made, with its validator verdict. |
 | [needs.md](needs.md) | Tools, accounts and access wanted from the owner, with status. |
+| [tools/](tools/) | Posting and checking tools, the marketing MCP config and the credential contract. |
 | [drafts/](drafts/) | Content waiting for approval or publishing, one file per piece, `YYYY-MM-DD-channel-slug.md`. |
 | [log-archive/](log-archive/) | Monthly summaries of old log entries. |
 
@@ -75,7 +76,7 @@ Send to the owner (from and to the owner's own Gmail through the Gmail connector
 - (a) you are blocked on something only the owner can give, and it is already recorded in `needs.md`;
 - (b) you have a concrete idea to improve the process;
 - (c) something went wrong in public;
-- (d) a post for the owner to publish in an engineering or professional community (exact text, place, why; `post-validator` PASS first); or
+- (d) a post for the owner to publish, rarely: an engineering or professional community, or any Reddit post (the persona never posts on Reddit); exact text, place or subreddit link, why, and for Reddit that subreddit's rules and karma or account-age needs; `post-validator` PASS first; or
 - (e) a campaign budget proposal (hypothesis, amount, metric, stop rule).
 
 At most one email a day. Subject starts `[shoko-marketing]`. Lead with what is needed and the exact step; batch all asks. Everything else waits in `STATE.md`, "Waiting on owner".
@@ -88,11 +89,11 @@ Posts are drafted in `drafts/`, then judged by the independent `post-validator` 
 flowchart TD
   d[Draft] --> v[post-validator]
   v -->|PASS, persona channel| p[Persona posts] --> l[Record in posts.md]
-  v -->|PASS, owner channel| e[Email the owner: text, place, why]
+  v -->|PASS, owner channel incl. Reddit| e[Email the owner: text, place, why]
   v -->|FAIL| f[Fix and re-validate, or drop]
 ```
 
-Owner channel: engineering or professional communities only. Never post as the owner yourself. Rules: [guardrails.md](guardrails.md).
+Owner channel: rare; engineering or professional communities, and every Reddit post. One-to-one beats public. Never post as the owner yourself. Rules: [guardrails.md](guardrails.md).
 
 ## Scheduling
 
