@@ -40,8 +40,17 @@ resource "google_iam_workload_identity_pool_provider" "github" {
 
 locals {
   deploy_workflow_ref = "${var.github_repository}/.github/workflows/deploy.yml@refs/heads/main"
-  # GitHub's `sub` for a job that uses an environment.
-  deploy_subject = "repo:${var.github_repository}:environment:production"
+  # GitHub's `sub` for a job that uses an environment. The repository has GitHub's
+  # immutable subject turned on (gh api repos/<owner>/<name>/actions/oidc/customization/sub
+  # shows use_immutable_subject: true), so the subject names owner and repository with
+  # their numeric ids: repo:<owner>@<owner_id>/<name>@<repo_id>:environment:production.
+  # A binding to the plain repo:<owner>/<name>:... form passes the provider condition but
+  # fails impersonation with iam.serviceAccounts.getAccessToken denied.
+  deploy_subject = format(
+    "repo:%s@%s/%s@%s:environment:production",
+    split("/", var.github_repository)[0], var.github_owner_id,
+    split("/", var.github_repository)[1], var.github_repository_id,
+  )
 }
 
 # Only that one subject (the condition above already pins workflow and branch).
