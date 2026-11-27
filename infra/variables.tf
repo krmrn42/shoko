@@ -24,6 +24,12 @@ variable "github_repository" {
   default     = "krmrn42/shoko"
 }
 
+variable "github_owner_id" {
+  description = "Numeric id of the owner of github_repository (gh api users/<owner> --jq .id); part of GitHub's immutable OIDC subject."
+  type        = string
+  default     = "4686460"
+}
+
 variable "github_repository_id" {
   description = "Numeric id of github_repository (gh api repos/<owner>/<name> --jq .id); WIF accepts only this id."
   type        = string
