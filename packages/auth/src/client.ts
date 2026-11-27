@@ -61,27 +61,85 @@ export function isServerAnswer(error: ClientError): boolean {
 }
 
 /**
+ * Shoko's words for the codes Better Auth answers with. Its own ("Invalid request body.",
+ * "Invitation not found!", "Password too short") are written for a developer reading a
+ * response, not for the person at the form. A form may have better words for a code in its
+ * place (`own` of `wordsFor`); these are what is said otherwise.
+ */
+export const OWN_WORDS: Readonly<Record<string, string>> = {
+  VALIDATION_ERROR: "Check what you entered and try again.",
+  INVALID_EMAIL: "Enter a valid email address.",
+  INVALID_EMAIL_OR_PASSWORD: "Wrong email or password.",
+  PASSWORD_TOO_SHORT: "Use at least 10 characters for the password.",
+  PASSWORD_TOO_LONG: "Use 128 characters or fewer for the password.",
+  INVALID_TOKEN: "This link no longer works. Ask for a new one.",
+  UNAUTHORIZED: "You are signed out. Sign in and try again.",
+  INVITATION_NOT_FOUND: "This invitation is no longer open.",
+  YOU_ARE_NOT_THE_RECIPIENT_OF_THE_INVITATION: "This invitation was sent to another email address.",
+  ORGANIZATION_MEMBERSHIP_LIMIT_REACHED: "This organization cannot take more members.",
+  EMAIL_VERIFICATION_REQUIRED_BEFORE_ACCEPTING_OR_REJECTING_INVITATION:
+    "Verify your email address first.",
+  USER_IS_NOT_A_MEMBER_OF_THE_ORGANIZATION: "You are not a member of that organization.",
+  ORGANIZATION_NOT_FOUND: "That organization no longer exists.",
+  PROVIDER_NOT_FOUND: "Signing in with Google is not available.",
+};
+/** Better Auth's own rate limit ("Too many requests. Please try again later."), which has no code. */
+export const TOO_MANY_ATTEMPTS = "Too many attempts. Wait a minute and try again.";
+/**
+ * Codes whose message Shoko's server wrote for the person, shown as it is whatever the
+ * status (the email one is a 503).
+ */
+const SHOKO_CODES: ReadonlySet<string> = new Set([
+  "EMAIL_NOT_SENT",
+  "TOO_MANY_SIGNUPS",
+  "TOO_MANY_EMAILS",
+  "ALREADY_VERIFIED",
+  "SIGN_UP_CHANGED",
+  "SIGN_IN_REQUEST_NOT_ALLOWED",
+  "EMAIL_NOT_VERIFIED",
+  "ORGANIZATION_CHANGED",
+  "YOU_HAVE_REACHED_THE_MAXIMUM_NUMBER_OF_ORGANIZATIONS",
+]);
+
+/** The words for an error the server answered with, or undefined when there are none to show. */
+function answered(error: ClientError, own: Readonly<Record<string, string>>): string | undefined {
+  const code = error.code ?? "";
+  const said = (error.message ?? "").trim();
+  if (own[code]) return own[code];
+  if (SHOKO_CODES.has(code) && said) return said;
+  if (OWN_WORDS[code]) return OWN_WORDS[code];
+  if (error.status === 429 && !code) return TOO_MANY_ATTEMPTS;
+  // A 4xx with a code this table does not know: the server's words, rather than nothing.
+  return isServerAnswer(error) && said ? said : undefined;
+}
+
+/**
  * Why a call failed, as a sentence a person can read, or "" when nothing useful is known:
- * the server's words when it answered (a 4xx), "The server could not be reached." when it
- * could not, and nothing for anything else. A control puts this beside what it knows itself
+ * Shoko's words for the server's answer, "The server could not be reached." when it could
+ * not, and nothing for anything else. A control puts this beside what it knows itself
  * ("Could not decline the invitation. … It is still open.").
  */
-export function reasonFor(error: ClientError): string {
+export function reasonFor(error: ClientError, own: Readonly<Record<string, string>> = {}): string {
   if (error.code === SERVER_UNREACHABLE) return "The server could not be reached.";
-  const said = isServerAnswer(error) ? (error.message ?? "").trim() : "";
+  const said = answered(error, own) ?? "";
   if (!said) return "";
   return /[.!?]$/.test(said) ? said : `${said}.`;
 }
 
 /**
- * The one message a form shows for a failed call: the server's words when it answered (a
- * 4xx), "Could not reach the server. Try again." when it could not be reached, and the
- * form's own `fallback` for anything else. No form reads `error.message` itself, so no raw
- * server text reaches a person.
+ * The one message a form shows for a failed call: Shoko's words for the server's answer
+ * (`own` first, for the codes this form has better words for), "Could not reach the server.
+ * Try again." when it could not be reached, and the form's own `fallback` for anything else.
+ * No form reads `error.message` itself, so neither a raw server text ("Internal server
+ * error") nor Better Auth's developer wording reaches a person.
  */
-export function wordsFor(error: ClientError, fallback: string): string {
+export function wordsFor(
+  error: ClientError,
+  fallback: string,
+  own: Readonly<Record<string, string>> = {},
+): string {
   if (error.code === SERVER_UNREACHABLE) return SERVER_UNREACHABLE_MESSAGE;
-  return (isServerAnswer(error) ? error.message : undefined) || fallback;
+  return answered(error, own) ?? fallback;
 }
 
 /**

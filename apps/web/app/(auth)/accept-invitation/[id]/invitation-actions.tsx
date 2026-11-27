@@ -34,6 +34,12 @@ export const JOINED_NOT_OPENED = "You joined, but we could not open the organiza
 /** The invitation can no longer be answered. */
 export const INVITATION_CLOSED =
   "This invitation is no longer open. It may have expired, been used or been withdrawn.";
+/**
+ * The invitation is used up and the person is not in the organization: nothing on this page
+ * can add them. Only a new invitation can.
+ */
+export const usedNotJoined = (inviter: string) =>
+  `This invitation was used, but you are not a member of the organization. Ask ${inviter} to invite you again.`;
 export const ALREADY_ACCEPTED = "You already accepted this invitation.";
 export const ALREADY_DECLINED = "This invitation was declined.";
 
@@ -43,7 +49,10 @@ export const ALREADY_DECLINED = "This invitation was declined.";
  * for the invitation (a server action for the recipient only; Better Auth's own
  * `get-invitation` answers "not found" for every invitation that is no longer pending, so
  * it cannot say whether a lost Accept was carried out) and follows that:
- *  - accepted (the answer to Accept was lost): go on to open the organization;
+ *  - accepted, which means they are a member now (the answer to Accept was lost): go on to
+ *    open the organization;
+ *  - used without their being a member (Better Auth marks the invitation accepted before
+ *    it adds the member, and the second can fail): say so and who can invite them again;
  *  - declined (the answer to Decline was lost): go on to the dashboard;
  *  - no longer open, any other way: say so, and stop offering Accept and Decline;
  *  - still open: say so, with the reason when one is known;
@@ -59,10 +68,13 @@ export const ALREADY_DECLINED = "This invitation was declined.";
 export function InvitationActions({
   invitationId,
   organizationId,
+  inviter,
   readState,
 }: {
   invitationId: string;
   organizationId: string;
+  /** Who sent it: the one to ask for another. */
+  inviter: string;
   /** What the server holds for the invitation now, for this person. */
   readState: (invitationId: string) => Promise<InvitationState>;
 }) {
@@ -107,6 +119,7 @@ export function InvitationActions({
     if (error) {
       const state = await stateNow();
       if (state === "rejected") return stop(ALREADY_DECLINED, true);
+      if (state === "used") return stop(usedNotJoined(inviter), true);
       if (state === "gone") return stop(INVITATION_CLOSED, true);
       if (state === "pending") return stop(stillOpen("accept", error));
       if (state === null) return stop(notKnown("accept", error));
@@ -123,6 +136,7 @@ export function InvitationActions({
     if (error) {
       const state = await stateNow();
       if (state === "accepted") return stop(ALREADY_ACCEPTED, true);
+      if (state === "used") return stop(usedNotJoined(inviter), true);
       if (state === "gone") return stop(INVITATION_CLOSED, true);
       if (state === "pending") return stop(stillOpen("decline", error));
       if (state === null) return stop(notKnown("decline", error));

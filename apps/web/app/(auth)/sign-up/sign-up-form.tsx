@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { authClient, wordsFor } from "@shoko/auth/client";
 import { Button, Field, Input, Notice } from "@shoko/ui";
+import { SIGN_UP_FAILED, SIGN_UP_WORDS } from "@/lib/auth-words";
 import { rememberedSignupSource } from "@/lib/signup-source";
 import { CheckEmail } from "../check-email";
 import type { GoogleSignInError } from "@/lib/google-sign-in";
@@ -53,7 +54,7 @@ export function SignUpForm({
     });
     setPending(false);
     if (error) {
-      setError(wordsFor(error, "Could not create the account. Try again."));
+      setError(wordsFor(error, SIGN_UP_FAILED, SIGN_UP_WORDS));
       return;
     }
     setSentTo(email);
