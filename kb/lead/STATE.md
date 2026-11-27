@@ -16,12 +16,12 @@ Overall: **NOT COMPLETE.** ❌ No daily run has happened yet.
 
 ## Merged, not live
 
-- The last deploy recorded in `kb/plan.md` is `b6ae7b2` (2026-11-27 07:11 UTC); `main` is at `f2ed675`. Not checked against production.
+- The last deploy recorded in `kb/infra.md` is `b6ae7b2` (2026-11-27 07:11 UTC); `main` is at `f2ed675`. Not checked against production.
 
 ## Backlog
 
 - 42 open issues on 2026-11-27, all untriaged (none carries a priority label).
-- Untriaged: `gh issue list --state open --search "-label:P0 -label:P1 -label:P2 -label:P3"`. Ready: `gh issue list --label ready`.
+- Untriaged: `gh issue list --state open --limit 500 --search "-label:P0 -label:P1 -label:P2 -label:P3"`. Ready: `gh issue list --limit 500 --label ready`.
 
 ## Waiting on owner
 
@@ -32,9 +32,16 @@ Overall: **NOT COMPLETE.** ❌ No daily run has happened yet.
 
 - None known.
 
-## Rotation
+## Cadence
 
-- Security sweep (monthly): next is auth. Kb audit (weekly): next is `plan.md`, whose current-state paragraph is far over the size rule in `shoko-kb`.
+| Check | Last done | Next |
+|---|---|---|
+| `watch`, daily | never | first run |
+| `watch`, weekly | never | first run |
+| Security sweep, monthly | never | auth |
+| Kb audit, weekly | never | the status files (`plan.md` opens with one paragraph far over the size rule) |
+| Archive pass, monthly | never | not due before 2026-12-22 (no record is 30 days old) |
+| Backlog hygiene, weekly | never | after the first triage |
 
 ## Next run's first action
 

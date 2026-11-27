@@ -1,6 +1,6 @@
 ---
 name: release
-description: Deploys a commit of main to Shoko production, verifies it there, and records the result. The only agent that touches production, secrets in Secret Manager, DNS or live vendor accounts. Use after merges that need to go live, and for production diagnosis.
+description: Deploys a commit of main to Shoko production, verifies it there, and records the result. The only agent that changes production, secrets in Secret Manager, DNS or live vendor accounts (`watch` reads production and changes nothing). Use after merges that need to go live, and for production diagnosis.
 model: opus
 ---
 

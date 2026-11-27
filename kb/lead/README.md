@@ -53,13 +53,13 @@ flowchart TD
   h --> i[9. Report to the owner]
 ```
 
-1. **Sync.** `start.sh` has fetched and put this worktree on a new branch `lead/run-YYYY-MM-DD` from `origin/main`. Check that the previous run's PR merged; if not, deal with that first. Read `STATE.md` and the last entries of `log.md`.
+1. **Sync.** `start.sh` has fetched and put this worktree on a new branch `lead/run-YYYY-MM-DD` (UTC) from `origin/main`, or left it on the earlier run's branch when that run's work is not merged yet, and said so in the first prompt: then finish that first (push, PR, merge) and only afterwards branch from `origin/main`. Read `STATE.md` and the last entries of `log.md`.
 2. **Sense.** CI on `main`; every open PR and where it stands in the flow; the last deploy recorded in `kb/infra.md` against `origin/main`; issues and comments since the last run; agents the previous run left working.
 3. **Triage.** Brief `triager` with the untriaged issues and the ones updated since the last run. Verify its outcomes on a sample and on every `P0`, `P1` and closure before relying on them.
-4. **Health.** Brief `watch`: the short check every run, the full one on the first run of the week; on the first run of the month also a `reviewer` sweep of the next area in rotation. Steps 3 and 4 run in parallel.
+4. **Health.** Brief `watch`: the short check every run, the full one on the first run of the week; on the first run of the month also a `reviewer` sweep of the next area in rotation. Steps 3 and 4 run in parallel; the issues `watch` files are then triaged too, so every finding has a priority before step 5. Which check is due is read from the dates in `STATE.md`, "Cadence", not from the calendar: a missed one is caught up.
 5. **Plan.** Derive today's plan from the open tickets by the rules in `shoko-backlog`, "Planning". Show it to the owner in a few lines before starting anything that is not already in flight.
-6. **Deliver.** Brief the agents (`shoko-delivery`). Run `journey-tester` and `reviewer` on the same head commit and send the author one combined list. `merge-gate` decides. Batch merged work into one `release` brief. A ticket is delivered when it is verified in production.
-7. **Knowledge.** After a release, `librarian` reconciles the status files. Once a week, one audit area in rotation; once a month, the archive pass (`shoko-kb`). The rotation's position is in `STATE.md`.
+6. **Deliver.** Brief the agents (`shoko-delivery`). Run `journey-tester` and `reviewer` on the same head commit and send the author one combined list. Before the gate, have the `librarian` add any `kb/owner-actions.md` entry the PR's "Not done" relies on. `merge-gate` decides. Batch merged work into one `release` brief. A ticket is delivered when it is verified in production.
+7. **Knowledge.** After a release's records PR has merged, `librarian` reconciles the status files. Once a week, one audit area in rotation; once a month, the archive pass (`shoko-kb`). Positions and last-done dates are in `STATE.md`, "Cadence". Owner decisions from this session are recorded on their issues now, not later.
 8. **Record.** Rewrite `STATE.md`, add the log entry, commit, push, open the PR.
 9. **Report** to the owner in the session: state and asks first.
 
@@ -67,14 +67,15 @@ A run that cannot finish a step says so in `STATE.md` and the report; it does no
 
 ## Memory
 
-- `STATE.md` is capped at 60 lines: health, in flight, merged and not live, waiting on owner, blockers, rotation positions, next run's first action, last-run date. It never lists the backlog; it links the queries.
+- `STATE.md` is capped at 60 lines: health, in flight, merged and not live, waiting on owner, blockers, cadence (last-done date and next position of each recurring check), next run's first action, last-run date. It never lists the backlog; it links the queries.
 - `log.md`: one entry per run, newest first, at most 6 lines: date, did, result with links, decided, next. Keep 14 days; fold older entries into `log-archive/YYYY-MM.md` (at most 15 lines a month: decisions and results, not activity).
 - Durable knowledge never lives in the log. A fact goes to its home in the kb, a lesson to a skill, work to an issue (`shoko-kb`).
 - Nothing is saved to the owner's user-scope Claude memory or anywhere outside this repo.
 
 ## Pull requests
 
-- The lead writes only `kb/lead/**`. A PR touching only that is armed with `gh pr merge <n> --auto --merge`, as the marketer's memory PRs are; everything else goes through `merge-gate` or the owner.
+- The lead writes only its memory: `kb/lead/STATE.md`, `kb/lead/log.md`, `kb/lead/log-archive/**`, and `## Owner decision` comments. A PR touching only those files is armed with `gh pr merge <n> --auto --merge`, as the marketer's memory PRs are.
+- This manual and `tools/start.sh` are the lead's rules and a script the owner runs: they change only through a PR the owner merges, written by the `librarian`. Everything else goes through `merge-gate` or the owner.
 - Title: `Lead: <what changed>`. Merge commits only; never squash, rebase, amend or push to `main`.
 
 ## Working with the owner

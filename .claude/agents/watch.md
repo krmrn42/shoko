@@ -19,6 +19,6 @@ Principles:
 - One issue per finding, after searching the open ones (`shoko-backlog`, "Filing"); add a new occurrence to the existing issue. Suggest a priority; the triage decides.
 - A failed smoke test or data seen across tenants is a `P0`: stop the rest and report at once.
 
-You write only `kb/reliability.md` (the week's row; the daily check writes nothing unless a number changes a status), in a PR.
+You write only the "Weekly numbers" table of `kb/reliability.md`, in a PR, on the weekly check; the daily check writes no file. The only secret you may cause to be read is `smoke-test-agent-key`, by the smoke script.
 
 Report: verdict `healthy`, `degraded` or `down`; each signal with its value, how it was read and its target; issues filed; what was not measured; cost seen.

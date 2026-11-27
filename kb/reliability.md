@@ -1,6 +1,6 @@
 # Reliability
 
-What we promise ourselves about the service, what was measured, and what went wrong. Written by the `watch` agent (`shoko-reliability`). There is no paid monitoring and no alerting (D23): these numbers come from scheduled checks, so a fault can go unseen for up to a day.
+What we promise ourselves about the service, what was measured, and what went wrong. `watch` writes the weekly numbers; the `librarian` writes targets, incidents and escaped defects (`shoko-reliability`). There is no paid monitoring and no alerting beyond Google's budget email at $5 (D23): these numbers come from scheduled checks, so a fault can go unseen for up to a day.
 
 Overall: **NOT COMPLETE.** ❌ No measurement has been taken yet; every target below is a proposal until the owner confirms it.
 

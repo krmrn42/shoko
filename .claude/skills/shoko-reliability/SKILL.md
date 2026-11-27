@@ -7,7 +7,7 @@ description: How Shoko keeps the service reliable between deploys: the signals w
 
 Goal: we learn that something is wrong before a customer tells us, and every failure that reaches production makes the next one less likely.
 
-There is no paid monitoring and no alerting (D23). The scheduled `watch` run is the monitoring, so a fault can go unseen for up to a day. Say so when reporting; do not describe the service as monitored.
+There is no paid monitoring and no alerting beyond Google's budget email at $5 (D23). The scheduled `watch` run is the monitoring, so a fault can go unseen for up to a day. Say so when reporting; do not describe the service as monitored.
 
 ## Who does what
 
@@ -19,7 +19,7 @@ There is no paid monitoring and no alerting (D23). The scheduled `watch` run is 
 | Availability | none | Smoke test, error logs, sync health |
 | Cost | "Flag anything recurring" (`CLAUDE.md`) | Spend against D23 |
 
-`watch` reads production and never changes it. `release` is the only agent that changes it. `reviewer` attacks a local stack, never production.
+`watch` reads production and never changes it: logs, metrics, configuration, and the MCP half of the smoke test with the secret `smoke-test-agent-key`, no other secret. `release` is the only agent that changes production and the only one that verifies a deploy. `reviewer` attacks a local stack, never production.
 
 ## Signals
 
@@ -27,7 +27,7 @@ There is no paid monitoring and no alerting (D23). The scheduled `watch` run is 
 |---|---|---|---|
 | `main` is green | `gh run list --branch main` | daily | Red: `P1`, fixed before anything else merges |
 | Production runs `main` | Latest "Verified" heading in `kb/infra.md` against `origin/main` | daily | Merged work waiting more than 2 days, or any security fix waiting: brief `release` |
-| Core journey works | `scripts/smoke-prod.sh` (the MCP half: reads only) | daily | Fail: `P0` |
+| Core journey works | `scripts/smoke-prod.sh` with no flag (the MCP half: read tools only; its calls are metered like any agent's) | daily | Fail: `P0` |
 | Errors | `gcloud logging read 'severity>=ERROR'` over 24 h, grouped by message, counts only | daily | A new error class: `P1` if users see it, else `P2` |
 | Sync health | Worker log: failed and stuck syncs, counts only | daily | A class of failure, not one run: `P1` or `P2` |
 | Latency | p50 and p95 of the request logs for MCP tools and web pages; cold start | weekly | Over target two weeks running: `P2` |
@@ -35,18 +35,18 @@ There is no paid monitoring and no alerting (D23). The scheduled `watch` run is 
 | Expiries | Dated tokens, keys, certificates and the domain named in the kb | weekly | A ticket 14 days ahead; `owner-action` when it is the owner's |
 | Dependencies | `pnpm audit --prod` | weekly | High or critical in code we run: `P1`; else `P2` |
 | Flaky tests | A CI rerun that passed with no change | weekly | `P2`: a test that needs retrying is a defect (`shoko-testing`) |
-| Security sweep | `reviewer` on one area in rotation: auth, access, billing, connectors, MCP | monthly | Findings by the rating map in `shoko-backlog` |
+| Security sweep | `reviewer` on one area in rotation: auth, access, billing, connectors, MCP. It reports as a comment on an issue `Security sweep: <area>, <month>` filed by the lead | monthly | Findings by the rating map in `shoko-backlog` |
 | Residual risks | `kb/security-review.md`, "Residual risks" and "Not covered" | monthly | Still accepted, or a ticket |
 
-A number that was not measured is written "not measured", never estimated. Customer data is read as counts and statuses only. A finding is filed once: search the open issues first and add the new occurrence to the existing one.
+A number that was not measured is written "not measured", never estimated. Customer data is read as counts and statuses only. A finding is filed once: search the open issues first and add the new occurrence to the existing one. Findings of a health check are triaged in the same run, before the plan is made.
 
 ## Targets
 
-Targets and the weekly numbers live in `kb/reliability.md`. A target changes only with the owner. A target with no measurement behind it is a proposal, and is marked so.
+Targets and the weekly numbers live in `kb/reliability.md`. `watch` writes the weekly numbers; the `librarian` writes targets, incidents and escaped defects, on the lead's brief. A target changes only with an `## Owner decision` (`shoko-backlog`). A target with no measurement behind it is a proposal, and is marked so.
 
 ## Escaped defects
 
-A bug found in production, or by the owner, after its PR merged is an escaped defect. Its fix carries a regression test, and its issue answers one question: which gate should have caught it (tests, `journey-tester`, `reviewer`, `merge-gate`, `release` verification)? The answer becomes a change to that gate's skill or agent, in a PR for the owner. One line per defect goes in `kb/reliability.md`.
+A bug found in production, or by the owner, after its PR merged is an escaped defect. Its fix carries a regression test, and its issue answers one question: which gate should have caught it (tests, `journey-tester`, `reviewer`, `merge-gate`, `release` verification)? The answer becomes a change to that gate's skill or agent, in a `librarian` PR for the owner. One line per defect goes in `kb/reliability.md`.
 
 ## Incident
 
