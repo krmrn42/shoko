@@ -30,11 +30,11 @@ flowchart TD
 
 ## Next up: the unattended run can start these tomorrow, no owner input, in this order
 
-1. M-027 then M-026: Bluesky bio and `bot` self-label, then the first validated post.
-2. M-029: first truth check (Google sign-in shipped in PR #64; check `kb/launch/`, `messaging.md` "Proof", persona bios).
-3. M-031: survey $0 directories the agent can submit to itself; record rules in `kb/launch/listings.md`.
-4. M-013: copy for problem page 1, "Claude Code across many repos: three ways", filed as a `marketing` issue.
-5. M-028: first dev.to article written, validated and uploaded as an unpublished draft.
+1. M-020: validate and post the add-dir draft (`drafts/2026-11-27-bluesky-add-dir.txt`), not before 2026-11-28; the first post went live 2026-11-27.
+2. M-013: copy for problem page 1, "Claude Code across many repos: three ways", filed as a `marketing` issue.
+3. M-028: first dev.to article written, validated and uploaded as an unpublished draft.
+4. M-031 follow-ups in `kb/launch/listings.md`: the places still "not verified" (Cursor, LobeHub, GitHub MCP Registry, Docker catalog's closed-source question).
+5. M-034: batched owner email; it now also carries the push blocker (N-21).
 
 ## Targets for 2026-12-31 (all inferences: no audience, no outreach, no baseline)
 
@@ -43,7 +43,7 @@ flowchart TD
 | Paying organizations (not the owner) | 0 (1 is upside) | Listings at most weeks old; no audience | Stripe; `subscriptions` |
 | Verified sign-ups (not the owner) | 3 | Registry and Claude directory if the owner acts in week 1; search barely starts | `first-week.md` query 1 (#78 or owner) |
 | Activated organizations | 1 | | query 5 |
-| Listings live | 2 if #76 and M-002 get owner time; 0 if not | The agent alone can submit to none known today | each listing URL |
+| Listings live | 2 if #76 and M-002 get owner time; 0 if not | The survey confirmed the agent alone can submit to none (2026-11-27) | each listing URL |
 | dev.to articles / Bluesky posts | 4 / 8 | Agent alone, inside `persona.md` caps | `posts.md` |
 | Page copy filed as `marketing` issues / pages live | 5 (M-013 x2, M-024, M-030, M-014) / 2 | Filing is agent alone; going live needs the owner's merge | `gh issue list --label marketing`; the site |
 | Web search "stillshoko" returns stillshoko.com | yes | Not found on 2026-11-26 (`baseline.md` 6) | M-032 |
@@ -69,10 +69,10 @@ Labels: ✅ Done, 🚧 In progress, ❌ Not started; parked items say so. "Alone
 
 | id | item | alone | status | blocked-by | done-when |
 |---|---|---|---|---|---|
-| M-027 | Bluesky profile: bio from `persona.md`, display name "StillShoko Bot", `bot` self-label; add a `bsky.sh profile` command (`--dry-run`, `--validated`) | yes | ❌ Not started | none (N-14) | `bsky.sh whoami` shows the bio and the `bot` label |
-| M-026 | Verify the posting tools end to end; first post after `post-validator` PASS (`tools/README.md`) | yes | ❌ Not started | M-027 | One post live, its row in `posts.md` |
-| M-029 | Weekly truth check: merged PRs since the last check vs `kb/launch/**`, `messaging.md` "Proof", `persona.md` bios, drafts and open `marketing` issues with copy; fix `kb/` by PR, comment on issues | yes | ❌ Not started | none | A dated row per week in `log.md`; every contradiction fixed or filed |
-| M-031 | Survey $0 MCP directories and lists beyond `kb/launch/listings.md` that take a PR, issue, API or registry import; quote rules; class each: agent now, after token, after #76, needs browser or owner | yes | ❌ Not started | none | New rows in `listings.md` with sources and dates |
+| M-027 | Bluesky profile: bio from `persona.md`, display name "StillShoko Bot", `bot` self-label; add a `bsky.sh profile` command (`--dry-run`, `--validated`) | yes | ✅ Done 2026-11-27 (evidence: `bsky.sh whoami` shows the bio, `hasBotSelfLabel: true`, avatar, 0 posts) | none (N-14) | `bsky.sh whoami` shows the bio and the `bot` label |
+| M-026 | Verify the posting tools end to end; first post after `post-validator` PASS (`tools/README.md`) | yes | ✅ Done 2026-11-27: first post live after PASS (v1 failed gate 5 only, Markdown backticks; v2 passed), row in `posts.md`; profile, post and `whoami` tools verified end to end | M-027 done | One post live, its row in `posts.md` |
+| M-029 | Weekly truth check: merged PRs since the last check vs `kb/launch/**`, `messaging.md` "Proof", `persona.md` bios, drafts and open `marketing` issues with copy; fix `kb/` by PR, comment on issues | yes | 🚧 In progress: first check 2026-11-27 (Google sign-in is live; fixed in `kb/launch/copy.md`, `first-week.md`, `messaging.md`, `audience.md`; `baseline.md` conversion path still open); next Monday 2026-11-30 | none | A dated row per week in `log.md`; every contradiction fixed or filed |
+| M-031 | Survey $0 MCP directories and lists beyond `kb/launch/listings.md` that take a PR, issue, API or registry import; quote rules; class each: agent now, after token, after #76, needs browser or owner | yes | ✅ Done 2026-11-27: see `kb/launch/listings.md` "Survey 2026-11-27" | none | New rows in `listings.md` with sources and dates |
 | M-013 | Problem pages, GitHub path only: "Claude Code across many repos: three ways" (honest trade-offs) and "Read-only repo access for an unattended agent (API keys)" | part | ❌ Not started | Copy by `marketing` issue; owner merges and deploys | 2 issues filed with full copy; pages live, in sitemap and `llms.txt` |
 | M-028 | dev.to: 1 disclosed article a week from the first topics; draft with `devto.sh draft`, publish after PASS | part | ❌ Not started | Profile disclosure on dev.to (N-14): check if the API can set summary and website; else one line in M-034 | 4 articles live by 12-31, rows in `posts.md` |
 | M-020 | Bluesky: 2 own-timeline how-to posts a week (X waits on N-13) | yes | ❌ Not started | M-026 | 8 posts by 12-31 in `posts.md` |
@@ -83,9 +83,9 @@ Labels: ✅ Done, 🚧 In progress, ❌ Not started; parked items say so. "Alone
 | M-030 | Agent-facing discovery proposals as one `marketing` issue: `llms.txt` links to the new pages and a "when to use Shoko" section, `server.json` on the site, `/.well-known/mcp/server-card.json`; no overlap with #79 | part | ❌ Not started | Owner merges | Issue filed |
 | M-024 | Comparison page "Shoko and vendor MCP servers" (honest, no numbers we did not measure) | part | ❌ Not started | Copy by `marketing` issue; owner merges | Issue filed; page live |
 | M-010 | Find 10 open GitHub questions Shoko's knowledge answers; draft answers in `drafts/`; knowledge only on vendor trackers | part | ❌ Not started | Posting: classic `public_repo` token (N-17, requested); discussions also need a tool script (`gh api` is not allowed in the run) | 10 drafts; posted ones in `posts.md` |
-| M-005 | Pull request to jaw9c/awesome-remote-mcp-servers; guidelines quoted in `log.md` | no | ❌ Not started | Classic token for `stillshokobot` (N-17) | PR opened, then merged |
+| M-005 | Pull request to punkpeye/awesome-remote-mcp-servers first, jaw9c/awesome-remote-mcp-servers second; guidelines quoted in `log.md` | no | ❌ Not started | M-001, the Glama connector badge, and the classic token for `stillshokobot` (N-17); the account opening the PR must star the repo | PR opened, then merged |
 | M-004 | Contents of public repo `stillshoko/mcp`: README, `server.json`, `.mcp.json`, changelog | part | ❌ Not started | Owner creates the repo and decides who pushes (N-10) | Repo public with the files |
-| M-008 | Check whether Glama, PulseMCP and VS Code pick Shoko up from the registry; Smithery only if $0 and fits | yes | ❌ Not started | M-001 | Result in `channels.md` |
+| M-008 | Check whether Glama, PulseMCP and VS Code pick Shoko up from the registry; Smithery only if $0 and fits. Verified 2026-11-27: Glama syncs the registry hourly, automatically; PulseMCP is paused and reads the registry; Smithery is closed to submissions (skip). Still to check after M-001: that each lists Shoko | yes | ❌ Not started | M-001 | Result in `channels.md` |
 | M-006, M-007 | Submit to mcp.so (standard, not $39); to the Cursor directory | no | ❌ Not started | M-004; a signed-in browser session; Cursor also M-015 | Each listing URL saved |
 | M-014 | `marketing` issue: home-page proposals (`messaging.md` gaps), a "Start free" line at the end of quickstart, connect and source docs, a plain `hello@stillshoko.com` line; no setup call | part | ❌ Not started | Owner decides the subhead (D1) in the issue | Issue filed; decision recorded |
 | M-032 | Findability check: web search 10 target queries and "stillshoko"; registry search | yes | ❌ Not started | none | Rows in `metrics.md` on 12-15 and 12-31 |

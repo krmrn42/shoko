@@ -31,7 +31,7 @@ These queries are read-only. Never paste results that contain emails or library 
 
 ### 1. Sign-ups
 
-Table `users`. A never-verified account is re-claimed in place by the next sign-up for its address (same row, same `created_at`; third security review R1), so unverified counts are a lower bound.
+Table `users`. A never-verified account is re-claimed in place by the next sign-up for its address (same row, same `created_at`; third security review R1), so unverified counts are a lower bound. Accounts made with Continue with Google are created verified and carry `signup_source` like the others (D26).
 
 ```sql
 select date_trunc('day', created_at) as day,
@@ -167,7 +167,7 @@ Triage routine, twice a day (start and end of the day), 20 minutes:
 
 1. Open unlabelled mail. Label it. Security first, then setup, then bugs.
 2. Reply to everything within one business day. State your time zone once on the contact line if you have not.
-3. For "I signed up but cannot sign in": sign-in answers an account waiting for verification exactly as a wrong password, and the sign-in page then offers "Send it again", which emails a new verification link. A verification link signs in only in the browser that signed up; opened on another device or browser (a phone, a mail app's browser) it asks the person to choose a password, which verifies the address and signs in. Signing up again with the same address before verifying is also fine: it replaces the earlier sign-up, and links already in the inbox keep working.
+3. For "I signed up but cannot sign in": sign-in answers an account waiting for verification exactly as a wrong password, and the sign-in page then offers "Send it again", which emails a new verification link. A verification link signs in only in the browser that signed up; opened on another device or browser (a phone, a mail app's browser) it asks the person to choose a password, which verifies the address and signs in. Signing up again with the same address before verifying is also fine: it replaces the earlier sign-up, and links already in the inbox keep working. Since 2026-11-27 sign-in also offers Continue with Google (Gmail and Google Workspace addresses). A Google-only account has no password: it uses Continue with Google, or Settings, Account, "Email me a link to set a password" (or Forgot password?). Google refusals, removing a Google account and the limits are in `apps/web/content/docs/troubleshooting.md`.
 4. For a setup problem, ask for: which client and version, what the agent printed, and the library's name. Look up the library's `status` and `last_error` yourself (query 2); never ask for tokens or keys, and tell them to revoke one if pasted.
 5. For a bug, reproduce it or say you could not. If it is a docs error, fix the docs the same day.
 6. Add one line per message to a plain sheet: date, label, source (how they found Shoko, or their `signup_source`), client, one-line theme, state. This is the only feedback log.

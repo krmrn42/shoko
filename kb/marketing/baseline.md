@@ -64,6 +64,8 @@ Impossible today: visitors, unique visitors, sessions; traffic by channel or ref
 
 ## 4. Conversion path (from code and `kb/architecture.md`; no sign-up performed)
 
+Update 2026-11-27: sign-up also offers Continue with Google (Gmail and Google Workspace addresses); that path has no password and no verification-email step (`apps/web/content/docs/quickstart.md`).
+
 ```mermaid
 flowchart TD
   A["Landing: / or listing or docs"] --> B["Click Start free"]

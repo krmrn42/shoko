@@ -1,7 +1,7 @@
 # Messaging
 
 Purpose: what Shoko says, to whom, and which claims are allowed. Every public sentence must trace to a row in "Proof" or to `kb/launch/copy.md`'s claims table.
-Last reviewed: 2026-11-26
+Last reviewed: 2026-11-27
 
 Builds on `kb/research/go-to-market.md` 1 and `kb/research/market-and-pricing.md` 2. Brand rules: D21 (very few words, no hype) and `.claude/skills/shoko-docs/SKILL.md`.
 
@@ -82,7 +82,4 @@ Price line (use beside the pillars, not as one): "100 MB and 3 libraries free. T
 | `page.tsx` Access section | Read-only and groups | Add the bot hook: "Agents get their own API key, scoped like a person." |
 | `page.tsx` Pricing section | No $5 minimum, no "when you pay" | Add "$5 monthly minimum" and "You pay when you need a 4th library, more than 100 MB, or hourly sync." |
 | `page.tsx` | No client named | Add "Tested with Claude Code." near the paste-this prompt. |
-| `kb/launch/copy.md` "Before pasting" 1 and 2 | Billing variant A; indexing slow (Voyage cap) | Obsolete: Stripe live since 2026-11-23 (use variant B everywhere); Voyage cap removed 2026-11-23. Delete both caveats. |
-| `copy.md` Show HN draft | "pasting a token (a GitHub fine-grained token…)", "There are no OAuth apps for the sources yet", "Large first syncs are slow", GitHub app sync "in a local run" | Wrong since D24/D25 and 2026-11-23: GitHub uses the app (no token); app sync verified in production; slow-sync line gone. Add the multi-repo opener. |
-| `copy.md` 150-word and one-line | Lead with sources | Lead with "every repo"; keep the five sources in the second sentence. |
-| `copy.md` claims table | "Paid plans cannot be purchased yet" row | Remove; add "Stripe live" with `kb/launch-checklist.md` step 11 as source. |
+| `kb/launch/copy.md` (four rows removed 2026-11-27) | Billing caveat, slow-sync caveat, Show HN draft, 150-word and one-line lead, claims table | ✅ Done in `copy.md` (Stripe live, GitHub app, "every repo" lead, claims table updated); checked 2026-11-27 |
