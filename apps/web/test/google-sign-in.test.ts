@@ -1220,9 +1220,10 @@ describe("an MCP authorization with an unusual or long state, through Google", (
     }
   });
 
-  it("a page query that is not a string, or is longer than 16,384 characters, is refused", async () => {
-    for (const returnQuery of [7, { a: 1 }, "x".repeat(16_385)]) {
-      const res = await new Browser().send("/api/auth/sign-in/social", {
+  // Sixth review, L3: the cap is on what will stand in the URL, not on the count of characters.
+  it("a page query is refused when it is not a string or would be longer than 8,192 characters once encoded; one that fits comes back whole", async () => {
+    const press = (browser: Browser, returnQuery: unknown) =>
+      browser.send("/api/auth/sign-in/social", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1232,7 +1233,29 @@ describe("an MCP authorization with an unusual or long state, through Google", (
           returnQuery,
         }),
       });
+    for (const returnQuery of [
+      7,
+      { a: 1 },
+      `state=${"x".repeat(8_193)}`,
+      // 1,000 characters, 9,000 once encoded.
+      `state=${"山".repeat(1_000)}`,
+      // Characters that grow when written back (a quote becomes three).
+      `state=${'"'.repeat(3_000)}`,
+    ]) {
+      const res = await press(new Browser(), returnQuery);
       expect(res.status).toBe(400);
+      expect(((await res.json()) as { code: string }).code).toBe("VALIDATION_ERROR");
+    }
+    for (const state of ["x".repeat(8_000), "é".repeat(1_300), "山".repeat(900)]) {
+      const browser = new Browser();
+      const res = await press(browser, `next=%2Fapp&state=${encodeURIComponent(state)}`);
+      expect(res.status).toBe(200);
+      const { url } = (await res.json()) as { url: string };
+      // Cancelled at Google: the Location that comes back holds the query and stays short.
+      const back = await browser.send(google.choose(url, "cancel"));
+      const location = back.headers.get("location")!;
+      expect(location.length).toBeLessThan(8_192 + 64);
+      expect(new URL(location, WEB).searchParams.get("state")).toBe(state);
     }
   });
 });
@@ -1302,10 +1325,12 @@ describe("what the sign-in page says", () => {
     }
     expect(googleSignInError(null, false)).toBeNull();
     expect(
+      // (`notice` too: the "Create one" and "Sign in" links carry the page's query on.)
       withoutGoogleError({
         next: "/app",
         error: "access_denied",
         error_description: "x",
+        notice: "verification_link",
         sig: "s",
       }),
     ).toEqual({ next: "/app", sig: "s" });
@@ -2667,6 +2692,28 @@ describe("the Google identity of an account", () => {
       },
     );
 
+    // Sixth review, L1: the same inside the takeover of a pending sign-up.
+    it.each(errors)(
+      "%s when Google takes over a pending sign-up: nothing is taken over, and the retry works",
+      async (_what, make) => {
+        const email = await h.signUpUnverified("ConflictPending", "the-pending-password");
+        const [claim] = await usersWith(email);
+        const before = await accountsOf(claim!.id);
+        await h.db.execute(sql`delete from counters`);
+        lines.length = 0;
+        const browser = Object.assign(new Browser("10.62.80.1"), { auth });
+        const account = workspace("Owner", email);
+        await refusedCleanly(await during(browser, account, make()), browser);
+        expect((await usersWith(email))[0]).toEqual(claim);
+        expect(await accountsOf(claim!.id)).toEqual(before);
+        // The sign-up slot it had taken is given back.
+        expect((await consumeCounter(h.db, slotOf("10.62.80.1"))).count).toBe(0);
+        expect((await browser.google({ account })).pathname).toBe("/app");
+        expect((await usersWith(email))[0]).toMatchObject({ id: claim!.id, emailVerified: true });
+        expect((await accountsOf(claim!.id)).map((a) => a.providerId)).toEqual(["google"]);
+      },
+    );
+
     it("any other failure is a failure, not a retry", async () => {
       const existing = await h.signUp("ConflictOther");
       await new Browser().google({
@@ -2802,6 +2849,14 @@ describe("a verification link that can no longer be used", () => {
     await owner.google({ account: workspace("Owner", email) });
     const res = await owner.send(link);
     expect(new URL(res.headers.get("location")!, WEB).pathname).toBe("/app");
+    // Signed in and the link was altered (a return address that is not Shoko's): the
+    // dashboard too, not the sign-in form.
+    for (const target of ["//evil.example", "/%09/evil.example", "https://evil.example/"]) {
+      const altered = await owner.send(
+        `${link.split("&callbackURL=")[0]}&callbackURL=${encodeURIComponent(target)}`,
+      );
+      expect(altered.headers.get("location")).toBe(`${WEB}/app`);
+    }
     // And a link that works still signs in and goes where it said.
     const fresh = await h.signUpUnverified("FreshLink");
     await expect(h.verifyEmail(fresh)).resolves.toContain("session_token");

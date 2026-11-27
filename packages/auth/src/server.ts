@@ -90,7 +90,7 @@ import {
   SIGN_IN_SOCIAL_FIELDS,
   admitIdentity,
   googleProviderConfig,
-  MAX_RETURN_QUERY,
+  isAcceptableReturnQuery,
   googleReturnQuery,
   googleSignupSource,
   withReturnQuery,
@@ -887,7 +887,12 @@ export function createAuth(options: CreateAuthOptions = {}) {
             const path = sitePath(source[field], webUrl);
             if (path === null) {
               if (ctx.path === "/verify-email") {
-                throw ctx.redirect(`${webUrl}/sign-in?notice=verification_link`);
+                // Someone who is signed in is where they wanted to be: the dashboard, not
+                // the sign-in form.
+                const session = await getSessionFromCtx(ctx).catch(() => null);
+                throw ctx.redirect(
+                  session ? `${webUrl}/app` : `${webUrl}/sign-in?notice=verification_link`,
+                );
               }
               throw APIError.from("FORBIDDEN", BASE_ERROR_CODES.INVALID_CALLBACK_URL);
             }
@@ -963,12 +968,7 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // the fixed path the person returns to, so an authorization with any `state`
           // survives the trip. Kept server-side in the signed state, never in a URL to Google.
           if (body.returnQuery !== undefined) {
-            if (
-              typeof body.returnQuery !== "string" ||
-              body.returnQuery.length > MAX_RETURN_QUERY
-            ) {
-              throw invalidBody();
-            }
+            if (!isAcceptableReturnQuery(body.returnQuery)) throw invalidBody();
             await addOAuthServerContext({ returnQuery: body.returnQuery });
           }
         }

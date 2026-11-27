@@ -302,8 +302,26 @@ export async function releaseAddressInFlight(db: Database): Promise<void> {
   await refundCounter(db, held);
 }
 
-/** The longest page query carried through the trip to Google (an OAuth `state` can be long). */
-export const MAX_RETURN_QUERY = 16_384;
+/**
+ * The longest page query carried through the trip to Google, measured as it will stand in
+ * the URL the browser is sent back to: percent-encoded, as URLSearchParams writes it (one
+ * non-ASCII character becomes up to twelve). 8,192 characters: half of the 16 KiB Node
+ * accepts by default for the request line and headers of one request
+ * (`--max-http-header-size`), which the browser's next request for that URL has to fit in
+ * together with its cookies and other headers. The limit of the platform in front of Node
+ * (Cloud Run) was not looked up: if it is lower than Node's, lower this number. An OAuth
+ * `state` of 4,000 ASCII characters fits.
+ */
+export const MAX_RETURN_QUERY = 8_192;
+
+/** Whether a page query is short enough to be put back in a URL (see MAX_RETURN_QUERY). */
+export function isAcceptableReturnQuery(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= MAX_RETURN_QUERY &&
+    new URLSearchParams(value).toString().length <= MAX_RETURN_QUERY
+  );
+}
 
 /** The page query the button sent along (server.ts stores it in the signed state). */
 export async function googleReturnQuery(): Promise<string | null> {
@@ -430,6 +448,13 @@ export async function claimForGoogle(
       signupSource: await googleSignupSource(),
       newAccountId: randomUUID(),
     });
+  } catch (error) {
+    // Postgres gave up on this transaction so that another could finish (sixth review, L1):
+    // nothing was taken over, and the person is told to press once more, as for a conflict
+    // while settling. Anything else is a fault and stays one.
+    if (!isTransactionConflict(error) && !(error instanceof GoogleIdentityBusyError)) throw error;
+    refuse({ error: GOOGLE_SIGN_IN_ERRORS.inProgress, errorDescription: "" });
+    return;
   } finally {
     // Only a claim that became an account keeps the slot.
     if (outcome !== "claimed") await refundAll(options.db, ledger);
