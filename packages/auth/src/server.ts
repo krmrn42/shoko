@@ -80,6 +80,8 @@ import {
 import { canSendEmail, sendEmail, type EmailMessage } from "./email";
 import { createDisconnectToken } from "./reset-disconnect";
 import {
+  CONSENT_ORGANIZATION_CHANGED,
+  CONSENT_ORGANIZATION_HEADER,
   JWT_KEY_GRACE_S,
   JWT_KEY_ROTATION_S,
   LIBRARIES_READ_SCOPE,
@@ -922,6 +924,16 @@ export function createAuth(options: CreateAuthOptions = {}) {
             },
           });
         }
+        // The organization the page showed. A connection is bound to the session's active
+        // organization at the moment Allow is pressed, and that can differ from what the
+        // person is looking at: they switched in another tab, or a switch reached the server
+        // and its answer was lost. The consent page sends the organization it shows; it is
+        // kept for `consentReferenceId` below, which refuses when the session holds another.
+        if (ctx.path === "/oauth2/consent") {
+          const shown = ctx.headers?.get(CONSENT_ORGANIZATION_HEADER);
+          const state = currentRequestState();
+          if (shown && state) state.consentOrganizationShown = shown;
+        }
         // Research 1.4 / risk 4: without `resource`, the provider issues an opaque token
         // that the MCP server cannot verify. Refuse up front with RFC 8707 invalid_target.
         if (ctx.path === "/oauth2/authorize") {
@@ -1338,6 +1350,16 @@ export function createAuth(options: CreateAuthOptions = {}) {
           consentReferenceId: ({ session }) => {
             const orgId = session.activeOrganizationId as string | null | undefined;
             if (!orgId) throw new APIError("FORBIDDEN", { message: "No active organization" });
+            // Compared against the same session row the connection is about to be bound to,
+            // so nothing can change between the check and the grant. A request that names no
+            // organization (not from the consent page) is bound to the session's, as before.
+            const shown = currentRequestState()?.consentOrganizationShown;
+            if (shown && shown !== orgId) {
+              throw new APIError("CONFLICT", {
+                code: CONSENT_ORGANIZATION_CHANGED,
+                message: "The organization changed. Check the one shown, then allow again.",
+              });
+            }
             return orgId;
           },
         },

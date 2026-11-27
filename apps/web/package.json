@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@better-auth/core": "1.7.27",
     "@better-auth/oauth-provider": "1.7.27",
     "@shoko/access": "workspace:*",
     "@shoko/auth": "workspace:*",

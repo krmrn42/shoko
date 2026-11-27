@@ -177,6 +177,14 @@ describe("Continue with Google: every ending that stays on the page frees the bu
     expect(requests).toEqual([START]);
   });
 
+  it("the server answers 200 with an address the client will not go to (its scheme)", async () => {
+    // The client's own rule for leaving: an address, told to go, and a safe scheme.
+    network(() => Response.json({ url: "javascript:alert(1)", redirect: true }));
+    await press();
+    expectUsableAgain(GOOGLE_UNREACHED);
+    expect(requests).toEqual([START]);
+  });
+
   it("the browser never leaves (navigation stopped): usable again after a while, nothing said", async () => {
     vi.useFakeTimers();
     try {

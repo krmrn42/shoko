@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { isSafeUrlScheme } from "@better-auth/core/utils/url";
 import { SERVER_UNREACHABLE, authClient } from "@shoko/auth/client";
 import { GOOGLE_ERROR_PARAMS, singleFlight } from "../../lib/google-sign-in";
 import { rememberedSignupSource } from "../../lib/signup-source";
@@ -81,11 +82,10 @@ export function GoogleButton({
         ? GOOGLE_UNREACHED
         : (error.message ?? GOOGLE_UNREACHED);
     }
-    // The client sends the browser to `url` itself. An answer without one (or one that says
-    // not to go) starts no trip, whatever its status.
-    const answer = data as { url?: unknown; redirect?: unknown } | null;
-    const leaving =
-      typeof answer?.url === "string" && answer.url !== "" && answer.redirect !== false;
+    // The client sends the browser to `url` itself, on exactly this condition (better-auth's
+    // `redirectPlugin`). An answer that does not meet it starts no trip, whatever its status.
+    const answer = data as { url?: string; redirect?: boolean } | null;
+    const leaving = Boolean(answer?.url && answer.redirect && isSafeUrlScheme(answer.url));
     return leaving ? null : GOOGLE_UNREACHED;
   }
 

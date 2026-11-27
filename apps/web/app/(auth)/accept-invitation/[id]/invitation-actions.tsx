@@ -6,16 +6,24 @@ import { authClient } from "@shoko/auth/client";
 import { Button, Notice } from "@shoko/ui";
 
 export const ACCEPT_FAILED = "Could not accept the invitation. Try again.";
+/** The server says the invitation is still waiting for an answer. */
 export const DECLINE_FAILED = "Could not decline the invitation. It is still open. Try again.";
+/** Neither the answer nor the look at the invitation came back. */
+export const ANSWER_UNCONFIRMED = "Could not confirm what happened to the invitation. Try again.";
 /** Accepted, but the dashboard still shows the organization they were in before. */
 export const JOINED_NOT_OPENED = "You joined, but we could not open the organization.";
 
 /**
  * Accept or decline an invitation. Each step goes on only when the server confirmed the one
- * before. Accepting is two steps: joining, then making the organization the one the
- * dashboard shows. When the second fails the person has joined all the same: they are told
- * so, and "Open the organization" repeats only that step (the invitation is used up, so
- * accepting again would be refused).
+ * before. An error answer does not say which way it went (the request can reach the server
+ * and its answer be lost), so after one the invitation is read again and the page follows
+ * what the server holds: accepted, declined, still open, or, when that is not answered
+ * either, not known.
+ *
+ * Accepting is two steps: joining, then making the organization the one the dashboard shows.
+ * When the second fails the person has joined all the same: they are told so, and "Open the
+ * organization" repeats only that step (the invitation is used up, so accepting again would
+ * be refused).
  */
 export function InvitationActions({
   invitationId,
@@ -29,6 +37,20 @@ export function InvitationActions({
   const [pending, setPending] = useState<"accept" | "reject" | "open" | null>(null);
   const [joined, setJoined] = useState(false);
 
+  /** What the server holds for the invitation now; null when it could not say. */
+  async function statusNow(): Promise<string | null> {
+    const { data, error } = await authClient.organization.getInvitation({
+      query: { id: invitationId },
+    });
+    if (error) return null;
+    return (data as { status?: string } | null)?.status ?? null;
+  }
+
+  function leave() {
+    router.push("/app");
+    router.refresh();
+  }
+
   /** The second step of accepting, and its retry. */
   async function open() {
     setPending("open");
@@ -39,8 +61,7 @@ export function InvitationActions({
       setError(JOINED_NOT_OPENED);
       return;
     }
-    router.push("/app");
-    router.refresh();
+    leave();
   }
 
   async function accept() {
@@ -48,9 +69,13 @@ export function InvitationActions({
     setError(null);
     const { error } = await authClient.organization.acceptInvitation({ invitationId });
     if (error) {
-      setPending(null);
-      setError(error.message ?? ACCEPT_FAILED);
-      return;
+      const status = await statusNow();
+      if (status === "rejected" || status === "canceled") return leave();
+      if (status !== "accepted") {
+        setPending(null);
+        setError(status === null ? ANSWER_UNCONFIRMED : (error.message ?? ACCEPT_FAILED));
+        return;
+      }
     }
     // Joining the Everyone group happens in @shoko/auth's afterAcceptInvitation hook.
     setJoined(true);
@@ -62,12 +87,18 @@ export function InvitationActions({
     setError(null);
     const { error } = await authClient.organization.rejectInvitation({ invitationId });
     if (error) {
-      setPending(null);
-      setError(error.message ?? DECLINE_FAILED);
-      return;
+      const status = await statusNow();
+      if (status === "accepted") {
+        setJoined(true);
+        return open();
+      }
+      if (status !== "rejected" && status !== "canceled") {
+        setPending(null);
+        setError(status === "pending" ? DECLINE_FAILED : ANSWER_UNCONFIRMED);
+        return;
+      }
     }
-    router.push("/app");
-    router.refresh();
+    leave();
   }
 
   return (
