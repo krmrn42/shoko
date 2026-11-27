@@ -15,7 +15,7 @@ import { jwtVerify } from "jose";
 import { JWTExpired } from "jose/errors";
 import { jwt, organization } from "better-auth/plugins";
 import { nextCookies } from "better-auth/next-js";
-import { setSessionCookie } from "better-auth/cookies";
+import { deleteSessionCookie, setSessionCookie } from "better-auth/cookies";
 import { mcp } from "@better-auth/mcp";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
@@ -24,8 +24,8 @@ import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
-import { consumeCounter, refundCounter } from "@shoko/db/counters";
-import { and, eq, isNull } from "drizzle-orm";
+import { consumeCounter, peekCounter } from "@shoko/db/counters";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import * as z from "zod";
 import {
   alignPersonalOrganization,
@@ -42,6 +42,7 @@ import {
 } from "./accounts";
 import { requireAddressKey } from "./address";
 import {
+  ALLOW_AGAIN_PER_HOUR,
   allowGoogleIdentity,
   confirmGoogleSession,
   currentPasswordHash,
@@ -104,6 +105,7 @@ import {
   GOOGLE_SIGN_IN_ERRORS,
   googleIdentityAddedEmail,
   googleIdentityAllowedEmail,
+  googleIdentityManyChangesEmail,
   googleIdentityRemovedEmail,
   googleProviderConfig,
   isAcceptableReturnQuery,
@@ -146,14 +148,41 @@ export const SIGN_OUT_OTHERS_ENDPOINT = "/sign-in-methods/sign-out-others";
  * of PR #97, M1). Counted per SESSION and only for a wrong password: a request without
  * proof, a correct password, a Google proof and every other session of the account spend
  * nothing and are refused by nothing here, so nobody can lock the owner out of removing an
- * identity. A borrowed cookie can still guess, at this rate and no faster, and can at most
- * exhaust the one session it shares with its owner, who signs in again (the message says
- * so) and gets a session with its own count. An account-wide count would be the lockout
- * again, and it would bound nothing more: new sessions take the password or a Google
- * identity, and whoever has one of those needs no guess.
+ * identity. Through THESE endpoints a borrowed cookie learns of at most this many passwords
+ * per window that they are wrong, and can at most exhaust the one session it shares with
+ * its owner, who signs in again (the message says so) and gets a session with its own
+ * count. An account-wide count would be the lockout again.
+ *
+ * This is not the bound on guessing an account's password as a whole. Two other endpoints
+ * answer whether a password is right, and they have only Better Auth's limiter (production
+ * only, per client address and path, 3 requests per 10 seconds for paths that start with
+ * `/sign-in` or `/change-password`; these endpoints' paths start with `/sign-in` too):
+ * `/sign-in/email`, for anyone who knows the address, and `/change-password`, for a session
+ * holder. `/verify-password` was a third and is switched off (DISABLED_PATHS).
  */
 export const WRONG_PASSWORDS_PER_SESSION = 5;
 export const WRONG_PASSWORDS_WINDOW_MS = 15 * 60_000;
+
+/**
+ * Second review of PR #97, N1: the emails about an account's Google identities, bounded.
+ * Nothing limited them, and remove, allow again, sign in again could be looped: each turn
+ * three emails, on the provider's rate and quota that verification and reset emails need.
+ *
+ * - "Allow again" is the one step such a loop cannot do without, and it is no security
+ *   action, so IT is bounded and refused past the bound, with a message. A removal and
+ *   "Sign out everywhere else" are never refused and never counted.
+ * - Independently, an address gets at most IDENTITY_NOTICES_PER_HOUR of these emails an
+ *   hour. The last of them is not about one change: it says that many were made and that
+ *   further ones this hour are not emailed one by one (`googleIdentityManyChangesEmail`),
+ *   so a change cannot be hidden behind noise without the person having been told, in the
+ *   last email they got, to look at Settings itself. The bound sits above what the limit
+ *   on "Allow again" lets one account reach with a few identities, so in practice only a
+ *   stream of distinct Google accounts for one address gets there.
+ * - A notice that fails to send does not count towards the email outage (email-delivery.ts).
+ */
+export { ALLOW_AGAIN_PER_HOUR };
+export const IDENTITY_NOTICES_PER_HOUR = 12;
+const HOUR_MS = 60 * 60_000;
 
 export type VerificationLink =
   { state: "valid"; userId: string; email: string } | { state: "expired" | "invalid" };
@@ -286,6 +315,16 @@ export const REDIRECT_TARGET_FIELDS = [
 export const AUTH_ERROR_PATH = "/auth-error";
 
 export const DISABLED_PATHS = [
+  // Second review of PR #97 (N2, N3). Three ways to end sessions with a session alone: an
+  // earlier holder's day-old cookie ended the present holder's fresh session and stayed
+  // in. Nothing of Shoko's calls them (sign-out is `/sign-out`; "Sign out my other
+  // browsers" is an option of `/change-password`; "Sign out everywhere else" is Shoko's
+  // endpoint with proof). And `/verify-password`, a password oracle for whoever holds a
+  // session, which nothing of Shoko's calls either.
+  "/revoke-session",
+  "/revoke-sessions",
+  "/revoke-other-sessions",
+  "/verify-password",
   "/token",
   "/link-social",
   "/unlink-account",
@@ -524,8 +563,24 @@ export function createAuth(options: CreateAuthOptions = {}) {
   // A notice about an account's Google identities, not a step of what caused it: sent
   // through the delivery that retries account emails; if it still fails, that is logged (by
   // `deliver`) and the sign-in or removal stands.
+  // At most IDENTITY_NOTICES_PER_HOUR an hour per address, the last one saying that more
+  // may follow unannounced (N1). Whatever happens here, the change it tells of stands.
   async function notifyGoogleIdentity(kind: GoogleIdentityNotice, message: EmailMessage) {
-    await deliver(kind, message).catch(() => undefined);
+    const sent = await consumeCounter(db, {
+      key: `identity-notices:${message.to.toLowerCase()}`,
+      windowMs: HOUR_MS,
+      max: IDENTITY_NOTICES_PER_HOUR,
+    });
+    if (!sent.allowed) {
+      authLogger.warn("identity notice not sent: over the hourly bound", { kind });
+      return;
+    }
+    const last = sent.count === IDENTITY_NOTICES_PER_HOUR;
+    // A failed send is logged by `deliver`: a notice only.
+    await deliver(
+      last ? "google-identity-many" : kind,
+      last ? googleIdentityManyChangesEmail(message.to, webUrl) : message,
+    ).catch(() => undefined);
   }
 
   const choosePassword = createAuthEndpoint(
@@ -597,27 +652,36 @@ export function createAuth(options: CreateAuthOptions = {}) {
     };
   }) {
     const { user, session } = ctx.context.session;
-    let verifiedPasswordHash: string | null = null;
-    if (ctx.body.password !== undefined) {
-      const guesses = {
-        key: `sign-in-method-wrong-password:${session.id}`,
-        windowMs: WRONG_PASSWORDS_WINDOW_MS,
-      };
-      const place = await consumeCounter(db, { ...guesses, max: WRONG_PASSWORDS_PER_SESSION });
-      if (!place.allowed) {
-        throw new APIError("TOO_MANY_REQUESTS", {
-          code: "TOO_MANY_WRONG_PASSWORDS",
-          message:
-            "Too many wrong passwords from this browser. Sign out and sign in again, then try once more, or wait 15 minutes. If you forgot the password, use Forgot password on the sign-in page.",
-        });
-      }
-      const hash = await currentPasswordHash(db, user.id);
-      if (!hash || !(await ctx.context.password.verify({ hash, password: ctx.body.password }))) {
-        throw APIError.from("FORBIDDEN", BASE_ERROR_CODES.INVALID_PASSWORD);
-      }
-      await refundCounter(db, { ...guesses, resetAt: place.resetAt });
-      verifiedPasswordHash = hash;
+    const password = ctx.body.password;
+    if (password === undefined) {
+      return { userId: user.id, sessionId: session.id, verifiedPasswordHash: null };
     }
+    // One password of a session is checked at a time (a lock per session, held for the
+    // check): the count is read, the password checked, and only a wrong one counted. So
+    // the bound is exact however many are sent together, and copies of a CORRECT password
+    // sent together are all accepted: none takes a place another needs.
+    const guesses = {
+      key: `sign-in-method-wrong-password:${session.id}`,
+      windowMs: WRONG_PASSWORDS_WINDOW_MS,
+    };
+    const outcome = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${guesses.key}))`);
+      const used = await peekCounter(tx, guesses.key, guesses.windowMs);
+      if (used.count >= WRONG_PASSWORDS_PER_SESSION) return "too-many" as const;
+      const hash = await currentPasswordHash(tx, user.id);
+      if (hash && (await ctx.context.password.verify({ hash, password }))) return { hash };
+      await consumeCounter(tx, { ...guesses, max: WRONG_PASSWORDS_PER_SESSION });
+      return "wrong" as const;
+    });
+    if (outcome === "too-many") {
+      throw new APIError("TOO_MANY_REQUESTS", {
+        code: "TOO_MANY_WRONG_PASSWORDS",
+        message:
+          "Too many wrong passwords from this browser. Sign out and sign in again, then try once more, or wait 15 minutes. If you forgot the password, use Forgot password on the sign-in page.",
+      });
+    }
+    if (outcome === "wrong") throw APIError.from("FORBIDDEN", BASE_ERROR_CODES.INVALID_PASSWORD);
+    const verifiedPasswordHash = outcome.hash;
     return { userId: user.id, sessionId: session.id, verifiedPasswordHash };
   }
   function refuseIdentityChange(why: IdentityChangeRefusal): never {
@@ -626,6 +690,12 @@ export function createAuth(options: CreateAuthOptions = {}) {
         code: "PROOF_REQUIRED",
         message:
           "Confirm with your password, or sign in with another Google account of this Shoko account and try again within 5 minutes.",
+      });
+    }
+    if (why === "too-many") {
+      throw new APIError("TOO_MANY_REQUESTS", {
+        code: "TOO_MANY_ALLOWED_AGAIN",
+        message: `Google accounts were allowed again ${ALLOW_AGAIN_PER_HOUR} times on this account in the last hour. Wait an hour, then allow this one. Removing a Google account and signing out other browsers still work.`,
       });
     }
     // Not this account's, or not there: one answer.
@@ -707,8 +777,14 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // K1: without a Google client, anyone's POST to /sign-in/social is "provider not
         // found": a refusal. With one configured the same line is a fault, and stays one.
         const refusedProvider = !config.google && message.startsWith("Provider not found");
+        // A Google sign-in refused its session because its identity had been removed while
+        // it was under way (L1): Shoko's refusal, not a fault of creating sessions.
+        const refusedSession =
+          message === "unable_to_create_session" && currentRequestState()?.googleSignInUndone;
         authLogger[
-          refusedProvider && level === "error" ? "warn" : betterAuthLogLevel(level, message, error)
+          (refusedProvider || refusedSession) && level === "error"
+            ? "warn"
+            : betterAuthLogLevel(level, message, error)
         ](message, error ? { error } : {});
       },
     },
@@ -1385,6 +1461,8 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // L1: the identity was removed while this sign-in was under way; whatever it had
           // made is gone again. Its browser is told, and holds no session.
           if (requestState?.googleSignInUndone) {
+            // The session row is gone; so is the cookie Better Auth had set for it.
+            deleteSessionCookie(ctx);
             throw ctx.redirect(`${webUrl}/sign-in?error=${GOOGLE_SIGN_IN_ERRORS.identityRemoved}`);
           }
           if (instead && instead !== location) throw ctx.redirect(instead);

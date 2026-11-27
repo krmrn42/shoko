@@ -15,6 +15,7 @@ import {
   isTransactionConflict,
 } from "./accounts";
 import { AGENTS_PATH, CONNECTED_CLIENTS_PATH, SIGN_IN_METHODS_PATH } from "./constants";
+import { neutralizeUntrustedName } from "./invitation-email";
 import { googleIdentityRemoved } from "./identities";
 import type { EmailMessage } from "./email";
 import { addressKey } from "./address";
@@ -137,6 +138,7 @@ export type GoogleIdentityNotice =
   | "google-identity-added"
   | "google-identity-removed"
   | "google-identity-allowed"
+  | "google-identity-many"
   | "google-identity-moved";
 
 export interface GoogleSignInOptions {
@@ -497,8 +499,16 @@ export async function claimForGoogle(
 /** Where a person writes when something is wrong with their account (the public pages' address). */
 export const SUPPORT_ADDRESS = "support@stillshoko.com";
 
-/** "The Google account "Ada"", or "A Google account" when Shoko has no name for it. */
-const namedAccount = (name: string) => (name ? `The Google account "${name}"` : "A Google account");
+/**
+ * "The Google account "Ada"", or "A Google account" when Shoko has no name for it. The name
+ * is text its holder chose at Google, in an email from Shoko's domain: it goes through the
+ * rule the invitation email has for such text (invitation-email.ts): nothing invisible or
+ * direction-changing, no line break, quotes that cannot close the quotation, nothing a
+ * mail client would turn into a link or an address, 60 characters. Settings shows the
+ * stored name as it is, as plain text.
+ */
+const namedAccount = (name: string) =>
+  name ? `The Google account "${neutralizeUntrustedName(name)}"` : "A Google account";
 
 /** Where the ways into an account are reviewed; each address on a line of its own. */
 function whereToReview(webUrl: string): string[] {
@@ -552,6 +562,24 @@ export function googleIdentityAllowedEmail(to: string, webUrl: string, name = ""
       "Nothing else changed.",
       ...whereToReview(webUrl),
       `If this was you, there is nothing to do. If it was not, choose a new password (Forgot password on the sign-in page, which signs out every browser), remove the Google account again in Settings when it appears, and write to ${SUPPORT_ADDRESS}.`,
+    ].join("\n\n"),
+  };
+}
+
+/**
+ * The last notice of an hour (IDENTITY_NOTICES_PER_HOUR, server.ts): sent in place of the
+ * one that would have passed the bound. It names no single change, because more may follow
+ * unannounced until the hour ends; it says so and where everything is listed.
+ */
+export function googleIdentityManyChangesEmail(to: string, webUrl: string): EmailMessage {
+  return {
+    to,
+    subject: "Many changes to the ways to sign in to your Shoko account",
+    text: [
+      "The ways to sign in to your Shoko account were changed many times in the last hour (Google accounts added, removed or allowed again). We emailed you about each change so far. Further changes within this hour are NOT emailed one by one, so that these emails cannot be used to flood your inbox.",
+      "Look at what is there now, not only at the emails:",
+      ...whereToReview(webUrl),
+      `If this was you, there is nothing more to do. If it was not, choose a new password (Forgot password on the sign-in page, which signs out every browser), remove any Google account you do not recognise, sign out everywhere else, and write to ${SUPPORT_ADDRESS}.`,
     ].join("\n\n"),
   };
 }

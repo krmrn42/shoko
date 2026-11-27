@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, gt, isNotNull, ne, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
+import { consumeCounter } from "@shoko/db/counters";
 import { lockAddress } from "./sign-up-proof";
 
 /**
@@ -40,6 +41,14 @@ import { lockAddress } from "./sign-up-proof";
  *   again. The record goes when the owner allows the identity again (same proof), and with
  *   the account.
  */
+
+/**
+ * How often an account may allow removed Google identities again per hour (second review of
+ * PR #97, N1). Remove, allow again, sign in again is the loop that sends identity emails
+ * without end, and "Allow again" is the one step it cannot do without and the one that is
+ * no security action: so it is bounded, and a removal never is.
+ */
+export const ALLOW_AGAIN_PER_HOUR = 3;
 
 /** How old a Google sign-in may be to count as proof for removing or allowing an identity. */
 export const GOOGLE_PROOF_MAX_AGE_MS = 5 * 60_000;
@@ -281,7 +290,7 @@ export interface OfferedProof {
   now?: Date;
 }
 
-export type IdentityChangeRefusal = "proof-required" | "not-found" | "no-account";
+export type IdentityChangeRefusal = "proof-required" | "not-found" | "no-account" | "too-many";
 /** What became of a change; `name` is the Google account's, for the notice to the address. */
 export type IdentityChange =
   { done: true; name: string } | { done: false; why: IdentityChangeRefusal };
@@ -399,17 +408,29 @@ export async function allowGoogleIdentity(
 ): Promise<IdentityChange> {
   const change = await withAccountLocked(db, proof.userId, async (tx) => {
     if (!(await proofHolds(tx, proof, null))) return refused("proof-required");
-    const gone = await tx
-      .delete(schema.googleIdentities)
-      .where(
-        and(
-          eq(schema.googleIdentities.id, identityId),
-          eq(schema.googleIdentities.userId, proof.userId),
-          isNotNull(schema.googleIdentities.removedAt),
-        ),
-      )
-      .returning({ name: schema.googleIdentities.name });
-    return gone[0] ? { done: true as const, name: gone[0].name } : refused("not-found");
+    const record = and(
+      eq(schema.googleIdentities.id, identityId),
+      eq(schema.googleIdentities.userId, proof.userId),
+      isNotNull(schema.googleIdentities.removedAt),
+    );
+    const [found] = await tx
+      .select({ name: schema.googleIdentities.name })
+      .from(schema.googleIdentities)
+      .where(record)
+      .limit(1);
+    if (!found) return refused("not-found");
+    // Counted here, under the account's lock and only once the proof held and the record
+    // was found: exact however many are sent together, and nothing a request without
+    // proof can spend.
+    const place = await consumeCounter(tx, {
+      key: `identity-allow-again:${proof.userId}`,
+      windowMs: 60 * 60_000,
+      max: ALLOW_AGAIN_PER_HOUR,
+      now: proof.now,
+    });
+    if (!place.allowed) return refused("too-many");
+    await tx.delete(schema.googleIdentities).where(record);
+    return { done: true as const, name: found.name };
   });
   return change ?? refused("no-account");
 }
@@ -478,6 +499,9 @@ export async function confirmGoogleSession(
 }
 
 /** The account's current password hash, for checking an offered password against. */
-export async function currentPasswordHash(db: Database, userId: string): Promise<string | null> {
+export async function currentPasswordHash(
+  db: Pick<Database, "select">,
+  userId: string,
+): Promise<string | null> {
   return passwordHashOf(db, userId);
 }

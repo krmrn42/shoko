@@ -87,6 +87,7 @@ export type EmailKind =
   | "google-identity-added"
   | "google-identity-removed"
   | "google-identity-allowed"
+  | "google-identity-many"
   | "google-identity-moved";
 
 /**
@@ -244,6 +245,20 @@ export function createDelivery(options: DeliveryOptions) {
           const retryAfter = error instanceof EmailSendError ? error.retryAfterMs : undefined;
           await sleep(Math.min(retryAfter ?? BACKOFF_MS[attempt]!, MAX_RETRY_AFTER_MS));
           continue;
+        }
+        // A notice about an account's Google identities (review of PR #97, N1) is not an
+        // email anyone needs to get in: it retries like one, but its failure neither marks
+        // the request nor counts towards the outage that makes sign-up and reset answer
+        // 503 for everyone. It is logged, and the caller carries on.
+        if (kind.startsWith("google-identity-")) {
+          logger.error("email not sent", {
+            kind,
+            outage: false,
+            declaredOutage: false,
+            attempts: attempt + 1,
+            ...failureFields(error),
+          });
+          throw emailNotSent();
         }
         const outage = retryable(error);
         const state = requestState.getStore();

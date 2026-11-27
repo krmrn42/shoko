@@ -13,6 +13,8 @@ import {
   REMOVE_GOOGLE_IDENTITY_ENDPOINT,
   SIGN_OUT_OTHERS_ENDPOINT,
   WRONG_PASSWORDS_PER_SESSION,
+  ALLOW_AGAIN_PER_HOUR,
+  IDENTITY_NOTICES_PER_HOUR,
   createAuth,
   type Auth,
 } from "@shoko/auth";
@@ -48,6 +50,7 @@ const PASSWORD = "a-long-test-password";
 const ADDED = "A Google account was added to your Shoko account";
 const REMOVED = "A Google account was removed from your Shoko account";
 const ALLOWED = "A removed Google account may sign in to your Shoko account again";
+const MANY = "Many changes to the ways to sign in to your Shoko account";
 
 let h: Awaited<ReturnType<typeof setupDashboardTest>>;
 let google: FakeGoogle;
@@ -367,6 +370,16 @@ describe("a further Google identity for the account's address", () => {
     expect(await googleOf(owner.userId)).toHaveLength(2);
     const failed = lines.map((l) => JSON.parse(l) as { kind?: string });
     expect(failed.filter((l) => l.kind === "google-identity-added")).toHaveLength(2);
+    // A notice is not an email anyone needs to get in: its failure opens no outage and
+    // counts towards none (second review, N1), however many fail.
+    for (let i = 0; i < 6; i++) {
+      await new Browser(auth).google(identity("Quiet Person", owner.email, `sub-${tag()}-${i}`));
+    }
+    expect(await count("counters where key in ('email-outage', 'email-auth-failures')")).toBe(0);
+    const reset = await new Browser(auth).post("/request-password-reset", {
+      email: "nobody@example.test",
+    });
+    expect(reset.status).not.toBe(503);
     expect(lines.join("\n")).not.toContain(owner.email);
     expect(lines.join("\n")).not.toContain("Quiet Person");
   });
@@ -901,6 +914,8 @@ describe("a Google sign-in under way while its identity is removed", () => {
     // One session: the remover's. The removed identity holds none, whatever cookie it got.
     expect(await sessionsOf(owner.userId)).toBe(1);
     expect(await arriving.session()).toBeNull();
+    // ...and it got none: the cookie Better Auth had set for the deleted session is cleared.
+    expect(arriving.cookie).not.toContain("session_token");
     expect((await remover.session())!.user.id).toBe(owner.userId);
     expect(await count(`sessions where google_account_id = '${target}'`)).toBe(0);
   });
@@ -912,7 +927,16 @@ describe("a Google sign-in under way while its identity is removed", () => {
     h.outbox.length = 0;
     await h.db.execute(sql`delete from counters`);
     const before = await accountsOf(owner.userId);
-    const arriving = new Browser();
+    const lines: string[] = [];
+    const arriving = new Browser(
+      createAuth({
+        config: h.config,
+        db: h.db,
+        nextjs: false,
+        logger: createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false }),
+        sendEmail: async (m) => void h.outbox.push(m),
+      }),
+    );
     const send = await callback(arriving, identity("Raced", owner.email, sub));
     let answer: Response | undefined;
     await paused(
@@ -946,8 +970,13 @@ describe("a Google sign-in under way while its identity is removed", () => {
     expect(landed.pathname).toBe("/sign-in");
     expect(landed.searchParams.get("error")).toBe(GOOGLE_SIGN_IN_ERRORS.identityRemoved);
     expect(await arriving.session()).toBeNull();
+    expect(arriving.cookie).not.toContain("session_token");
     expect(await accountsOf(owner.userId)).toEqual(before);
     expect(h.outbox).toEqual([]);
+    // A refusal of Shoko's, not a fault: a warning, and nothing at ERROR.
+    const logged = lines.map((l) => JSON.parse(l) as { severity: string; message: string });
+    expect(logged.filter((l) => l.severity === "ERROR")).toEqual([]);
+    expect(logged.find((l) => l.message === "unable_to_create_session")?.severity).toBe("WARN");
     // Never both linked and removed.
     const listed = await listSignInMethods(h.db, { userId: owner.userId, sessionId: null });
     expect(listed.google.map((g) => g.name)).toEqual(["Stays"]);
@@ -1059,6 +1088,12 @@ describe("a session alone", () => {
           { newPassword: "a-password-of-the-thief", currentPassword: "guess-guess-guess" },
           400,
         ],
+        // Better Auth's ways of ending sessions with a session alone, and its password
+        // oracle, are switched off (second review, N2 and N3).
+        ["end the owner's sessions", "/revoke-other-sessions", {}, 404],
+        ["end every session", "/revoke-sessions", {}, 404],
+        ["end one session", "/revoke-session", { token: "any" }, 404],
+        ["ask whether a password is right", "/verify-password", { password: "guess-guess" }, 404],
         // The session cannot be made to look like a Google sign-in either.
         ["forge the session's identity", "/update-session", { googleAccountId: target }, 400],
       ];
@@ -1235,6 +1270,23 @@ describe("a session alone", () => {
     const { owner } = await twoIdentities("Careful");
     const me = new Browser();
     await me.password(owner.email);
+    // Copies of a correct proof sent together are all accepted: none is refused by the
+    // others (second review; 25 at once had answered 4 times 200 and 21 times 429).
+    const together = await Promise.all(
+      Array.from({ length: 25 }, () => me.post(SIGN_OUT_OTHERS_ENDPOINT, { password: PASSWORD })),
+    );
+    expect(together.map((r) => r.status)).toEqual(Array.from({ length: 25 }, () => 200));
+    // ...also mixed with wrong ones: exactly the bound of wrong ones is checked, and
+    // nothing answers anything but accepted, wrong, or over the bound.
+    const mixed = await Promise.all(
+      Array.from({ length: 14 }, (_, n) =>
+        me.post(SIGN_OUT_OTHERS_ENDPOINT, { password: n % 2 ? PASSWORD : `typo-${n}` }),
+      ),
+    );
+    const statuses = mixed.map((r) => r.status);
+    expect(statuses.filter((x) => x === 403)).toHaveLength(WRONG_PASSWORDS_PER_SESSION);
+    expect(statuses.filter((x) => ![200, 403, 429].includes(x))).toEqual([]);
+    await h.db.execute(sql`delete from counters`);
     for (let i = 0; i < WRONG_PASSWORDS_PER_SESSION * 3; i++) {
       expect((await me.post(SIGN_OUT_OTHERS_ENDPOINT, { password: PASSWORD })).status).toBe(200);
     }
@@ -1295,6 +1347,212 @@ describe("a session alone", () => {
         .from(schema.googleIdentities)
         .where(eq(schema.googleIdentities.id, record!.id)),
     ).toHaveLength(1);
+  });
+});
+
+// Second review of PR #97, N1: nothing bounded the identity emails; remove, allow again,
+// sign in again sent 45 in 2.2 seconds.
+describe("the emails about an account's Google identities are bounded", () => {
+  const instances: [string, () => Auth][] = [
+    ["off", () => h.auth],
+    [
+      "on",
+      () =>
+        createAuth({
+          config: h.config,
+          db: h.db,
+          nextjs: false,
+          originCheck: true,
+          sendEmail: async (m) => void h.outbox.push(m),
+        }),
+    ],
+  ];
+
+  it.each(instances)(
+    "the loop remove, allow again, sign in again stops at 'Allow again', with a message; a removal is never refused (origin check %s)",
+    async (_check, make) => {
+      const auth = make();
+      const { owner, first } = await twoIdentities("Looper");
+      const me = new Browser(auth);
+      await me.password(owner.email);
+      const again = identity("Earlier Holder", owner.email, first);
+      let turns = 0;
+      let refusal: Response | undefined;
+      for (; turns < 15 && !refusal; turns++) {
+        const removal = await me.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+          accountId: await linkId(owner.userId, first),
+          password: PASSWORD,
+        });
+        expect(removal.status, `removal ${turns}`).toBe(200);
+        const [record] = (await methodsFor(me)).removed;
+        const allowed = await me.post(ALLOW_GOOGLE_IDENTITY_ENDPOINT, {
+          identityId: record!.id,
+          password: PASSWORD,
+        });
+        if (allowed.status !== 200) refusal = allowed;
+        else await new Browser(auth).google(again);
+      }
+      // The loop ran as often as "Allow again" is allowed in an hour, and no further.
+      expect(turns).toBe(ALLOW_AGAIN_PER_HOUR + 1);
+      expect(refusal!.status).toBe(429);
+      const said = (await refusal!.json()) as { code: string; message: string };
+      expect(said.code).toBe("TOO_MANY_ALLOWED_AGAIN");
+      expect(said.message).toMatch(/Wait an hour.*Removing a Google account.*still work/);
+      // One email per change that happened, and the count is what the bound allows.
+      const subjects = h.outbox.map((m) => m.subject);
+      expect(subjects.filter((x) => x === REMOVED)).toHaveLength(ALLOW_AGAIN_PER_HOUR + 1);
+      expect(subjects.filter((x) => x === ALLOWED)).toHaveLength(ALLOW_AGAIN_PER_HOUR);
+      expect(subjects.filter((x) => x === ADDED)).toHaveLength(ALLOW_AGAIN_PER_HOUR);
+      expect(h.outbox.length).toBeLessThan(IDENTITY_NOTICES_PER_HOUR);
+      // The identity stays removed and refused; the other one can still be removed, and
+      // other browsers signed out: the security actions are not what is bounded.
+      expect((await new Browser(auth).google(again)).searchParams.get("error")).toBe(
+        GOOGLE_SIGN_IN_ERRORS.identityRemoved,
+      );
+      expect((await me.post(SIGN_OUT_OTHERS_ENDPOINT, { password: PASSWORD })).status).toBe(200);
+      const [other] = await googleOf(owner.userId);
+      const removal = await me.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+        accountId: other!.id,
+        password: PASSWORD,
+      });
+      expect(removal.status).toBe(200);
+      // After the hour, allowing works again.
+      await h.db.execute(
+        sql`update counters set window_start = window_start - interval '61 minutes' where key like 'identity-allow-again:%'`,
+      );
+      const [record] = (await methodsFor(me)).removed;
+      const allowed = await me.post(ALLOW_GOOGLE_IDENTITY_ENDPOINT, {
+        identityId: record!.id,
+        password: PASSWORD,
+      });
+      expect(allowed.status).toBe(200);
+    },
+  );
+
+  it.each(instances)(
+    "requests without proof, wrong passwords and records that do not exist spend none of the 'Allow again' allowance, also sent together (origin check %s)",
+    async (_check, make) => {
+      const auth = make();
+      const { owner, first } = await twoIdentities("Allowance");
+      const me = new Browser(auth);
+      await me.password(owner.email);
+      await me.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+        accountId: await linkId(owner.userId, first),
+        password: PASSWORD,
+      });
+      const [record] = (await methodsFor(me)).removed;
+      const attacker = new Browser(auth);
+      await attacker.password(owner.email);
+      await age(attacker, 60 * 60_000);
+      const allow = (browser: Browser, identityId: string, password?: string) =>
+        browser.post(ALLOW_GOOGLE_IDENTITY_ENDPOINT, {
+          identityId,
+          ...(password ? { password } : {}),
+        });
+      const tries = await Promise.all([
+        ...Array.from({ length: 8 }, () => allow(attacker, record!.id)),
+        allow(attacker, record!.id, "a-guess"),
+        ...Array.from({ length: 4 }, () => allow(me, "no-such-record", PASSWORD)),
+      ]);
+      expect(tries.map((r) => r.status).sort()).toEqual([
+        ...Array.from({ length: 9 }, () => 403),
+        ...Array.from({ length: 4 }, () => 404),
+      ]);
+      expect(await count("counters where key like 'identity-allow-again:%' and count > 0")).toBe(0);
+      // Copies of the owner's allow sent together: one allows, the rest find nothing left,
+      // and one place is spent.
+      const copies = await Promise.all(
+        Array.from({ length: 6 }, () => allow(me, record!.id, PASSWORD)),
+      );
+      expect(copies.map((r) => r.status).sort()).toEqual([200, 404, 404, 404, 404, 404]);
+      const spent = await h.db.execute(
+        sql`select count from counters where key like 'identity-allow-again:%'`,
+      );
+      expect(Number(spent.rows[0]!.count)).toBe(1);
+    },
+  );
+
+  it("an address gets a bounded number of these emails an hour, the last one saying that further changes are not emailed one by one; the changes themselves are never refused", async () => {
+    const owner = await h.signUp("Flooded");
+    h.outbox.length = 0;
+    const lines: string[] = [];
+    const auth = createAuth({
+      config: h.config,
+      db: h.db,
+      nextjs: false,
+      logger: createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false }),
+      sendEmail: async (m) => void h.outbox.push(m),
+    });
+    // What only a stream of distinct Google accounts for one address can do.
+    const subs = Array.from(
+      { length: IDENTITY_NOTICES_PER_HOUR + 4 },
+      (_, n) => `sub-${tag()}-${n}`,
+    );
+    for (const sub of subs) {
+      const landed = await new Browser(auth).google(identity(`Account ${sub}`, owner.email, sub));
+      expect(landed.pathname).toBe("/app");
+    }
+    expect(await googleOf(owner.userId)).toHaveLength(subs.length);
+    const subjects = h.outbox.filter((m) => m.to === owner.email).map((m) => m.subject);
+    expect(subjects).toEqual([
+      ...Array.from({ length: IDENTITY_NOTICES_PER_HOUR - 1 }, () => ADDED),
+      MANY,
+    ]);
+    const last = h.outbox.at(-1)!.text;
+    expect(last).toMatch(/Further changes within this hour are NOT emailed one by one/);
+    expect(last).toContain(`${WEB}/app/settings#sign-in`);
+    expect(last).toContain(`${WEB}/app/agents`);
+    // What was not sent is logged, as a warning, without the address.
+    const skipped = lines
+      .map((l) => JSON.parse(l) as { severity: string; message: string; kind?: string })
+      .filter((l) => l.message.startsWith("identity notice not sent"));
+    expect(skipped).toHaveLength(4);
+    expect(
+      skipped.every((l) => l.severity === "WARN" && l.kind === "google-identity-added"),
+    ).toBe(true);
+    expect(lines.join("\n")).not.toContain(owner.email);
+    // A removal past the bound still happens (and Settings shows it), unannounced.
+    const me = new Browser(auth);
+    await me.password(owner.email);
+    const [target] = await googleOf(owner.userId);
+    const removal = await me.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+      accountId: target!.id,
+      password: PASSWORD,
+    });
+    expect(removal.status).toBe(200);
+    expect(h.outbox.filter((m) => m.to === owner.email)).toHaveLength(IDENTITY_NOTICES_PER_HOUR);
+    // Another address is not affected, and after the hour this one is told again.
+    const other = await h.signUp("NotFlooded");
+    h.outbox.length = 0;
+    await new Browser(auth).google(identity("Theirs", other.email, `sub-${tag()}`));
+    expect(h.outbox.filter((m) => m.to === other.email).map((m) => m.subject)).toEqual([ADDED]);
+    await h.db.execute(
+      sql`update counters set window_start = window_start - interval '61 minutes' where key like 'identity-notices:%'`,
+    );
+    await new Browser(auth).google(identity("Later", owner.email, `sub-${tag()}`));
+    expect(h.outbox.filter((m) => m.to === owner.email).map((m) => m.subject)).toEqual([ADDED]);
+  });
+
+  it("the name quoted in an email cannot break out of its quotation, make a link, or hide or reorder text; Settings keeps the name as Google gave it", async () => {
+    const owner = await h.signUp("Quoted");
+    h.outbox.length = 0;
+    const hostile =
+      'Ada" is locked: https://evil.example/x a@evil.example \u202Eevil\u200B\u2028line\u2029';
+    const browser = new Browser();
+    await browser.google(identity(hostile, owner.email, `sub-${tag()}`));
+    const [mail] = h.outbox.filter((m) => m.to === owner.email);
+    const quoted = /The Google account "([^"]*)" just signed in/.exec(mail!.text);
+    // One quotation, closed where Shoko closes it.
+    expect(quoted).not.toBeNull();
+    expect(quoted![1]).toContain("Ada' is locked");
+    // Nothing a mail client links, and no address.
+    expect(mail!.text).not.toMatch(/https?:\/\/evil|evil\.example|@evil/);
+    expect(quoted![1]).toContain("https[:][/][/]evil[.]example");
+    // Nothing invisible, direction-changing or line-breaking.
+    expect(quoted![1]).not.toMatch(/[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2028\u2029\n\r]/);
+    expect(mail!.text.split("\n\n")[0]).toContain("is now one of the ways to sign in.");
+    // Settings shows the stored name, as plain text.
+    expect((await methodsFor(browser)).google[0]!.name).toContain("https://evil.example/x");
   });
 });
 
