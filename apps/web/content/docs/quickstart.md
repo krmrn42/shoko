@@ -57,7 +57,12 @@ Or follow the page for your client:
 
 Interactive clients sign in with OAuth in a browser. Headless agents use an API key.
 
-In the browser, Shoko asks you to allow the client and names the organization it will read: one connection reads one organization. If you are in more than one organization, check the **Organization** shown, change it there if needed, then press **Allow**. A client you have allowed in two or more of your organizations gets this page every time it connects, so Shoko never picks the organization for you. A client allowed in only one organization reconnects without asking while that organization is the one open in your dashboard.
+A client connects to one organization. When it asks to connect, Shoko shows a page with the organization it would read. If you are in more than one organization, check **Organization** on that page and change it if needed, then press **Allow**.
+
+When a client connects again:
+
+- If you allowed it in two or more of your organizations, the page comes back every time and you choose the organization again.
+- If you allowed it in one organization, and that organization is marked **Current** under **Settings**, **Your organizations**, it reconnects without asking. Otherwise the page comes back.
 
 ## 4. Check that it works
 

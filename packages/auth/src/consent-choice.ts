@@ -31,8 +31,16 @@ export function authorizationClientId(source: { query?: unknown; body?: unknown 
 /**
  * Whether connecting `clientId` must show the consent page so the person names the
  * organization: the client is allowed in more than one organization the person is still a
- * member of. An organization the person left keeps its consent row until #108, but the
- * client cannot be connected to it any more, so it does not count.
+ * member of. An organization the person left, or was removed from, keeps its consent row
+ * until #108 and does not count here.
+ *
+ * That leaves one case without the page: the person was removed from the organization
+ * their session still holds (a removal does not change the session's active
+ * organization), and the client is allowed there and in one other. Only one of the two
+ * counts, so the client gets a code at once, bound by `consentReferenceId` to the
+ * organization the person was removed from. That connection reads nothing: the MCP server refuses its token because the
+ * person is no longer a member (`verify.ts`, "The user is no longer a member of the
+ * organization"). The same happens on `main` without this rule.
  */
 export async function mustChooseOrganization(
   db: Database,
