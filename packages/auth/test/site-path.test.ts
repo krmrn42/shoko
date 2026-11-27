@@ -146,6 +146,7 @@ describe("sitePath", () => {
       let decoded = path;
       for (let round = 0; round < 3; round++) {
         decoded = decode(decoded);
+        // eslint-disable-next-line no-control-regex -- matching control characters is the point
         expect(/^\/(?!\/)/.test(decoded) && !/[\u0000-\u001f\u007f\\]/.test(decoded), context).toBe(
           true,
         );
