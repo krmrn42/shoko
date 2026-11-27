@@ -16,7 +16,12 @@ import {
 } from "./accounts";
 import { AGENTS_PATH, CONNECTED_CLIENTS_PATH, SIGN_IN_METHODS_PATH } from "./constants";
 import { neutralizeUntrustedName } from "./invitation-email";
-import { googleIdentityRemoved } from "./identities";
+import {
+  GOOGLE_IDENTITIES_ADDED_PER_HOUR,
+  MAX_GOOGLE_IDENTITIES,
+  googleIdentityRemoved,
+  linkedGoogleIdentities,
+} from "./identities";
 import type { EmailMessage } from "./email";
 import { addressKey } from "./address";
 import { currentRequestState } from "./email-delivery";
@@ -106,6 +111,8 @@ export const GOOGLE_SIGN_IN_ERRORS = {
   inProgress: "google_sign_in_in_progress",
   addressChanged: "google_address_changed",
   identityRemoved: "google_identity_removed",
+  tooManyIdentities: "google_too_many_accounts",
+  tooManyAdded: "google_too_many_added",
   tooManySignUps: "too_many_signups",
   providerNotAllowed: "provider_not_allowed",
 } as const;
@@ -147,7 +154,11 @@ export interface GoogleSignInOptions {
   /** Shoko's public web URL (links in the notice below). */
   webUrl?: string;
   /** Sends a notice about the account's Google identity; never throws. */
-  notify?: (kind: GoogleIdentityNotice, message: EmailMessage, always?: boolean) => Promise<void>;
+  notify?: (
+    kind: GoogleIdentityNotice,
+    message: EmailMessage,
+    always?: boolean,
+  ) => Promise<unknown>;
 }
 
 /**
@@ -281,12 +292,54 @@ export async function admitIdentity(
   const address = addressKey(profile.email)!;
   if (source.action === "link-account") {
     const held = await holdAddress(options, address, busy);
+    if (held) return held;
+    // With the address held (one link at a time): an account holds at most
+    // MAX_GOOGLE_IDENTITIES, and accepts at most GOOGLE_IDENTITIES_ADDED_PER_HOUR new
+    // links an hour (fifth review of PR #97). So what its address is always emailed about,
+    // additions and removals, is bounded by construction.
+    if (user.id && typeof profile.sub === "string") {
+      const refusal = await tooManyIdentities(options, user.id, profile.sub, true);
+      if (refusal) return refusal;
+    }
     // The link Better Auth writes next adds a way into an existing account: its address is
     // told once the row is there (server.ts, `databaseHooks.account.create.after`).
-    if (!held && state) state.googleLinking = true;
-    return held;
+    if (state) state.googleLinking = true;
+    return undefined;
   }
   return (await holdAddressForCreation(options, address, busy)) ?? signUpSlotRefusal(options, ip);
+}
+
+/**
+ * Whether the account can take one more Google identity: the refusal, or nothing. `count`
+ * also takes a place in the hour's additions (only the gate does that, once the address is
+ * held; the look before anything is moved does not).
+ */
+async function tooManyIdentities(
+  { db }: GoogleSignInOptions,
+  userId: string,
+  googleAccountId: string,
+  count: boolean,
+): Promise<Refusal | undefined> {
+  const has = await linkedGoogleIdentities(db, { userId, googleAccountId });
+  if (has.linked) return undefined;
+  if (has.count >= MAX_GOOGLE_IDENTITIES) {
+    return {
+      error: GOOGLE_SIGN_IN_ERRORS.tooManyIdentities,
+      errorDescription: "This Shoko account has as many Google accounts as it can hold.",
+    };
+  }
+  if (!count) return undefined;
+  const added = await consumeCounter(db, {
+    key: `identity-links:${userId}`,
+    windowMs: 60 * 60_000,
+    max: GOOGLE_IDENTITIES_ADDED_PER_HOUR,
+  });
+  return added.allowed
+    ? undefined
+    : {
+        error: GOOGLE_SIGN_IN_ERRORS.tooManyAdded,
+        errorDescription: "Too many Google accounts were added to this Shoko account this hour.",
+      };
 }
 
 /**
@@ -436,6 +489,9 @@ export async function claimForGoogle(
     ) {
       return refuse({ error: GOOGLE_SIGN_IN_ERRORS.identityRemoved, errorDescription: "" });
     }
+    // ...or an account that is full: nothing is moved for a link that will be refused.
+    const full = await tooManyIdentities(options, existing.id, profile.sub, false);
+    if (full) return refuse(full);
     // Rule 5: this identity belongs with the account of the address it holds now.
     let movedFrom: string | null;
     try {

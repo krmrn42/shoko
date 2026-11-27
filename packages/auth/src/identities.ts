@@ -50,6 +50,38 @@ import { lockAddress } from "./sign-up-proof";
  */
 export const ALLOW_AGAIN_PER_HOUR = 3;
 
+/**
+ * How many Google identities one account can hold (fifth review of PR #97). Without a
+ * bound, an account could collect them without end, and with them the removals and
+ * additions its address is always emailed about. Ten is far more than a person has for one
+ * address (one, or two while an organization moves to a new Workspace).
+ */
+export const MAX_GOOGLE_IDENTITIES = 10;
+/** New links (first or repeated) one account accepts in an hour. */
+export const GOOGLE_IDENTITIES_ADDED_PER_HOUR = 10;
+/**
+ * How many removal records an account keeps. A removal is never refused: when one more
+ * would be kept, the OLDEST record goes, and that Google account is then no longer refused
+ * (it would be added again, with an email, if it signed in and Google still called it
+ * authoritative for the address).
+ */
+export const MAX_REMOVED_GOOGLE_IDENTITIES = 10;
+
+/** How many Google identities are linked to the account, and whether this one is. */
+export async function linkedGoogleIdentities(
+  db: Pick<Database, "select">,
+  input: { userId: string; googleAccountId: string },
+): Promise<{ count: number; linked: boolean }> {
+  const rows = await db
+    .select({ googleAccountId: schema.accounts.accountId })
+    .from(schema.accounts)
+    .where(and(eq(schema.accounts.userId, input.userId), eq(schema.accounts.providerId, "google")));
+  return {
+    count: rows.length,
+    linked: rows.some((r) => r.googleAccountId === input.googleAccountId),
+  };
+}
+
 /** How old a Google sign-in may be to count as proof for removing or allowing an identity. */
 export const GOOGLE_PROOF_MAX_AGE_MS = 5 * 60_000;
 
@@ -383,6 +415,13 @@ export async function removeGoogleIdentity(
         // when it was last used are not kept.
         set: { removedAt: now, createdAt: now, lastUsedAt: null },
       });
+    // At most MAX_REMOVED_GOOGLE_IDENTITIES records: the oldest go.
+    await tx.execute(sql`
+      DELETE FROM ${schema.googleIdentities}
+       WHERE user_id = ${proof.userId} AND removed_at IS NOT NULL AND id NOT IN (
+         SELECT id FROM ${schema.googleIdentities}
+          WHERE user_id = ${proof.userId} AND removed_at IS NOT NULL
+          ORDER BY removed_at DESC, id LIMIT ${MAX_REMOVED_GOOGLE_IDENTITIES})`);
     await endOtherSessions(tx, proof);
     return { done: true as const, name: target.name ?? "" };
   });

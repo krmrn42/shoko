@@ -187,7 +187,8 @@ export { ALLOW_AGAIN_PER_HOUR };
 // account's own changes never meet the fold; it takes repeats from several accounts or
 // identities aimed at one address.
 export const REPEAT_NOTICES_PER_HOUR = 20;
-export const IDENTITY_NOTICES_CEILING = 50;
+/** What became of a notice: sent; a repeat past the hour's bound; or the send failed. */
+export type IdentityNoticeOutcome = "sent" | "not-sent-many" | "failed";
 
 /**
  * Third review of PR #97, M1: password hashes of the sign-in-method endpoints that run at
@@ -596,54 +597,47 @@ export function createAuth(options: CreateAuthOptions = {}) {
    *
    * - `always`: a removal, and the first time in an hour that an identity is added. Sent
    *   every time, naming the account; never folded, because these are the changes an
-   *   attacker would want to hide behind noise. Their number is bounded by what can be
-   *   done: removals by the identities an account has, first additions by the distinct
-   *   Google accounts Google calls authoritative for the address (in practice one or two).
+   *   attacker would want to hide behind noise.
    * - the rest (allowed again, added again within the hour, moved) are repeats: at most
    *   REPEAT_NOTICES_PER_HOUR an hour per address, the last one saying, with the change
    *   that triggered it, that further repeats this hour are not emailed one by one.
-   * - a ceiling over both (IDENTITY_NOTICES_CEILING), far above anything a person's account
-   *   does: past it nothing is sent and an error with an alert tag is logged. That is a
-   *   log line and nothing more: the project has no alert policy (D23), so nobody is paged;
-   *   it is there to be found when someone reads the errors.
+   *
+   * Nothing stands between an `always` notice and its sending (fifth review: a ceiling
+   * checked first let a removal go untold). What is always sent is bounded where it
+   * arises: an account holds at most MAX_GOOGLE_IDENTITIES and accepts at most
+   * GOOGLE_IDENTITIES_ADDED_PER_HOUR links an hour (the gate, google.ts), so in an hour
+   * its address gets at most that many additions and, with the ones it had, twice that
+   * many removals.
+   *
+   * Returns what became of the notice, for the page that reports the change: it must
+   * never say "we emailed you" when nothing was sent.
    */
   async function notifyGoogleIdentity(
     kind: GoogleIdentityNotice,
     message: EmailMessage,
     always = false,
-  ) {
-    const address = message.to.toLowerCase();
-    const all = await consumeCounter(db, {
-      key: `identity-notices:${address}`,
-      windowMs: HOUR_MS,
-      max: IDENTITY_NOTICES_CEILING,
-    });
-    if (!all.allowed) {
-      authLogger.error("identity notice not sent: over the hourly ceiling for one address", {
-        alert: "identity-notice-ceiling",
-        kind,
-        perHour: IDENTITY_NOTICES_CEILING,
-      });
-      return;
-    }
+  ): Promise<IdentityNoticeOutcome> {
     let last = false;
     if (!always) {
       const repeats = await consumeCounter(db, {
-        key: `identity-repeat-notices:${address}`,
+        key: `identity-repeat-notices:${message.to.toLowerCase()}`,
         windowMs: HOUR_MS,
         max: REPEAT_NOTICES_PER_HOUR,
       });
       if (!repeats.allowed) {
         authLogger.warn("identity notice not sent: a repeat over the hourly bound", { kind });
-        return;
+        return "not-sent-many";
       }
       last = repeats.count === REPEAT_NOTICES_PER_HOUR;
     }
     // A failed send is logged by `deliver`: a notice only.
-    await deliver(
+    return deliver(
       last ? "google-identity-many" : kind,
       last ? googleIdentityManyChangesEmail(message, webUrl) : message,
-    ).catch(() => undefined);
+    ).then(
+      () => "sent" as const,
+      () => "failed" as const,
+    );
   }
 
   /** The password hashes of the endpoints below: few at once, fair between sessions. */
@@ -741,8 +735,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
     // A request that is not admitted is not hashed, and is told the truth: too many wrong
     // passwords when those alone reach the bound; "still being checked, press once more"
     // only when another check of this session really is under way, which a single correct
-    // request never meets. (Many copies sent in the same instant may all see each other
-    // and all be told to press once more; the next press is checked.)
+    // request never meets. Requests of one session that overlap see each other: when more
+    // than the bound overlap, ALL are told to press once more and none is hashed. So
+    // whoever keeps a flood of them running on a session (its cookie-holder) keeps that
+    // session's own password proofs waiting; another browser, with its own session, is
+    // not affected, and a Google proof needs no password check. A check under way for
+    // longer than CHECK_UNDER_WAY_MS would no longer be seen; the service ends a request
+    // at 60 seconds, so there is none.
     const at = now();
     const prefix = `sign-in-method-checking:${session.id}:`;
     const own = { key: `${prefix}${randomUUID()}`, windowMs: CHECK_UNDER_WAY_MS };
@@ -764,7 +763,8 @@ export function createAuth(options: CreateAuthOptions = {}) {
       const lapsed = new Date(at.getTime() - CHECK_UNDER_WAY_MS).toISOString();
       const { rows } = await db.execute<{ n: number }>(
         sql`SELECT count(*)::int AS n FROM counters
-             WHERE starts_with(key, ${prefix}) AND count > 0 AND window_start > ${lapsed}::timestamptz`,
+             WHERE key LIKE ${`${prefix.replace(/[\\%_]/g, "\\$&")}%`}
+               AND count > 0 AND window_start > ${lapsed}::timestamptz`,
       );
       const underWay = rows[0]?.n ?? 1;
       const before = await wrongSoFar();
@@ -818,13 +818,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
       const change = await removeGoogleIdentity(db, await offeredProof(ctx), ctx.body.accountId);
       if (!change.done) refuseIdentityChange(change.why);
       // A notice, not a step of the removal: a failed send is logged and the removal stands.
-      await notifyGoogleIdentity(
+      const notice = await notifyGoogleIdentity(
         "google-identity-removed",
         googleIdentityRemovedEmail(ctx.context.session.user.email, webUrl, change.name),
         // A removal is always told, naming the account.
         true,
       );
-      return ctx.json({ status: true });
+      return ctx.json({ status: true, notice });
     },
   );
   const allowGoogle = createAuthEndpoint(
@@ -838,11 +838,11 @@ export function createAuth(options: CreateAuthOptions = {}) {
       if (!change.done) refuseIdentityChange(change.why);
       // L3: who may get in changed, so the address is told now, not only when the identity
       // next signs in.
-      await notifyGoogleIdentity(
+      const notice = await notifyGoogleIdentity(
         "google-identity-allowed",
         googleIdentityAllowedEmail(ctx.context.session.user.email, webUrl, change.name),
       );
-      return ctx.json({ status: true });
+      return ctx.json({ status: true, notice });
     },
   );
   // "Sign out everywhere else": with linking, an earlier holder's sessions keep working and

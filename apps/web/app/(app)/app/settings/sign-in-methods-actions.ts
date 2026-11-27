@@ -1,6 +1,7 @@
 "use server";
 
 import {
+  type SignInChangeResult,
   allowGoogleIdentity,
   removeGoogleIdentity,
   signOutEverywhereElse,
@@ -17,7 +18,10 @@ const proof = (form: FormData) => ({
 // focus to it (sign-in-methods-forms.tsx).
 
 /** Remove a Google account from the ways into the signed-in account. */
-export async function removeGoogleIdentityAction(_prev: ActionResult | null, form: FormData) {
+export async function removeGoogleIdentityAction(
+  _prev: ActionResult<SignInChangeResult> | null,
+  form: FormData,
+) {
   return runAction(
     "user.google_identity.remove",
     (ctx) => removeGoogleIdentity(ctx, { accountId: str(form, "id"), ...proof(form) }),
@@ -26,7 +30,10 @@ export async function removeGoogleIdentityAction(_prev: ActionResult | null, for
 }
 
 /** Let a removed Google account be added again the next time it signs in. */
-export async function allowGoogleIdentityAction(_prev: ActionResult | null, form: FormData) {
+export async function allowGoogleIdentityAction(
+  _prev: ActionResult<SignInChangeResult> | null,
+  form: FormData,
+) {
   return runAction(
     "user.google_identity.allow",
     (ctx) => allowGoogleIdentity(ctx, { identityId: str(form, "id"), ...proof(form) }),
@@ -35,7 +42,10 @@ export async function allowGoogleIdentityAction(_prev: ActionResult | null, form
 }
 
 /** End every other session of the signed-in account. */
-export async function signOutEverywhereElseAction(_prev: ActionResult | null, form: FormData) {
+export async function signOutEverywhereElseAction(
+  _prev: ActionResult<SignInChangeResult> | null,
+  form: FormData,
+) {
   return runAction(
     "user.sessions.sign_out_others",
     (ctx) => signOutEverywhereElse(ctx, proof(form)),

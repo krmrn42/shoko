@@ -36,7 +36,7 @@ export function PasswordForm({ action }: { action: FormAction }) {
           />
           <label className="flex items-center gap-3 text-sm">
             <Checkbox name="signOutOthers" defaultChecked />
-            Sign out my other browsers
+            Also sign out my other browsers when the password changes
           </label>
           <SubmitButton pending={pending} variant="secondary" pendingLabel="Changing">
             Change password

@@ -9,7 +9,7 @@ export {
   WRONG_PASSWORDS_PER_SESSION,
   ALLOW_AGAIN_PER_HOUR,
   REPEAT_NOTICES_PER_HOUR,
-  IDENTITY_NOTICES_CEILING,
+  type IdentityNoticeOutcome,
   readVerificationLink,
   type VerificationLink,
   SIGN_UP_MINIMUM_MS,

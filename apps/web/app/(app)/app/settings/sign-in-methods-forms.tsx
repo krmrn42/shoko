@@ -5,14 +5,17 @@ import { useSearchParams } from "next/navigation";
 import { authClient, wordsFor } from "@shoko/auth/client";
 import { SIGN_IN_METHODS_PAGE, SIGN_IN_METHODS_PATH } from "@shoko/auth/constants";
 import { Badge, Button, List, Notice } from "@shoko/ui";
+import type { SignInChangeResult } from "@/lib/dashboard/account";
 import type { ActionResult, FormAction } from "@/lib/dashboard/result";
 import { googleConfirmationError } from "@/lib/google-sign-in";
+import { signInChangeDone } from "@/lib/sign-in-change-words";
 import { GOOGLE_TRIP_PATIENCE_MS, GOOGLE_UNREACHED } from "../../../(auth)/google-button";
 import { ActionForm, SubmitButton, TextField } from "../_components/action";
 
 /** How the person proves themselves for a change (@shoko/auth, identities.ts). */
 type Proof = "google" | "password" | "google-needed";
 type Kind = "remove" | "allow" | "sign-out";
+type ChangeAction = FormAction<SignInChangeResult>;
 
 export interface SignInMethodRow {
   key: string;
@@ -25,42 +28,30 @@ export interface SignInMethodRow {
   change?: { kind: Kind; id: string; proof: Proof } | "only-way-in";
 }
 
-const WORDS: Record<
-  Kind,
+const WORDS: Record<Kind, { open: string; submit: string; pending: string; consequence: string }> =
   {
-    open: string;
-    submit: string;
-    pending: string;
-    consequence: string;
-    done: (label: string) => string;
-  }
-> = {
-  remove: {
-    open: "Remove",
-    submit: "Remove this Google account",
-    pending: "Removing",
-    consequence:
-      "It will no longer be able to sign in to this account, and every other browser is signed out. You can allow it again later.",
-    done: (label) => `Removed ${label}. Every other browser was signed out, and we emailed you.`,
-  },
-  allow: {
-    open: "Allow again",
-    submit: "Allow this Google account again",
-    pending: "Allowing",
-    consequence:
-      "It is added to this account again the next time it signs in, if Google still says it holds this email address.",
-    done: (label) =>
-      `Allowed ${label} again. It is added back the next time it signs in. We emailed you.`,
-  },
-  "sign-out": {
-    open: "Sign out everywhere else",
-    submit: "Sign out every other browser",
-    pending: "Signing out",
-    consequence:
-      "Every browser signed in to this account, except this one, is signed out. API keys and connected AI clients keep working.",
-    done: () => "Every other browser was signed out.",
-  },
-};
+    remove: {
+      open: "Remove",
+      submit: "Remove this Google account",
+      pending: "Removing",
+      consequence:
+        "It will no longer be able to sign in to this account, and every other browser is signed out. You can allow it again later.",
+    },
+    allow: {
+      open: "Allow again",
+      submit: "Allow this Google account again",
+      pending: "Allowing",
+      consequence:
+        "It is added to this account again the next time it signs in, if Google still says it holds this email address.",
+    },
+    "sign-out": {
+      open: "Sign out everywhere else",
+      submit: "Sign out every other browser",
+      pending: "Signing out",
+      consequence:
+        "Every browser signed in to this account, except this one, is signed out, and your password stays as it is. API keys and connected AI clients keep working.",
+    },
+  };
 
 /** Text a person chose can be one unbroken run of 80 characters: it wraps anywhere. */
 const WRAP = "min-w-0 [overflow-wrap:anywhere]";
@@ -80,7 +71,7 @@ export function SignInMethodsList({
   actions,
 }: {
   rows: SignInMethodRow[];
-  actions: Record<Kind, FormAction>;
+  actions: Record<Kind, ChangeAction>;
 }) {
   const [done, setDone] = useState<{ text: string; at: number } | null>(null);
   const status = useRef<HTMLDivElement>(null);
@@ -103,6 +94,7 @@ export function SignInMethodsList({
             key={row.key}
             row={row}
             actions={actions}
+            onStart={() => setDone(null)}
             onDone={(text) => setDone({ text, at: Date.now() })}
           />
         ))}
@@ -114,14 +106,18 @@ export function SignInMethodsList({
 function Row({
   row,
   actions,
+  onStart,
   onDone,
 }: {
   row: SignInMethodRow;
-  actions: Record<Kind, FormAction>;
+  actions: Record<Kind, ChangeAction>;
+  /** A new change is being started or sent: an earlier result no longer stands above it. */
+  onStart: () => void;
   onDone: (text: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const panel = useId();
+  const region = useRef<HTMLDivElement>(null);
   const change = row.change;
   const control = change && change !== "only-way-in" ? change : null;
   const words = control ? WORDS[control.kind] : null;
@@ -147,28 +143,49 @@ function Row({
             aria-expanded={open}
             aria-controls={panel}
             aria-label={`${open ? "Cancel" : words.open}${about}`}
-            onClick={() => setOpen((was) => !was)}
+            onClick={() => {
+              onStart();
+              setOpen((was) => !was);
+            }}
           >
             {open ? "Cancel" : words.open}
           </Button>
         ) : null}
       </div>
       {open && control && words ? (
-        <div id={panel} role="group" aria-label={`${words.open}${about}`} className="max-w-xl">
+        <div
+          ref={region}
+          id={panel}
+          role="group"
+          tabIndex={-1}
+          aria-label={`${words.open}${about}`}
+          className="max-w-xl"
+        >
           {control.proof === "google-needed" ? (
             <ConfirmWithGoogle consequence={words.consequence} open={words.open} />
           ) : (
-            <ActionForm
-              // An empty password is answered here, at the field, without asking the server.
-              action={
-                control.proof === "password"
-                  ? async (previous, form) =>
-                      form.get("password") ? actions[control.kind](previous, form) : EMPTY_PASSWORD
-                  : actions[control.kind]
-              }
-              onSuccess={() => {
+            <ActionForm<SignInChangeResult>
+              action={async (previous, form) => {
+                onStart();
+                // An empty password is answered here, at the field, without asking the server.
+                const result =
+                  control.proof === "password" && !form.get("password")
+                    ? EMPTY_PASSWORD
+                    : await actions[control.kind](previous, form);
+                // The button that was pressed is disabled while it works, so after a
+                // refusal focus would fall to the page: it goes to the field to correct,
+                // or to the confirmation, whose error is read out.
+                if (!result.ok) {
+                  requestAnimationFrame(() => {
+                    const field = document.getElementById(`${panel}-password`);
+                    (result.fieldErrors?.password && field ? field : region.current)?.focus();
+                  });
+                }
+                return result;
+              }}
+              onSuccess={(data) => {
                 setOpen(false);
-                onDone(words.done(row.label));
+                onDone(signInChangeDone(control.kind, row.label, data.notice));
               }}
               label={`${words.submit}${about}`}
             >
@@ -207,7 +224,7 @@ function Row({
   );
 }
 
-const EMPTY_PASSWORD: ActionResult = {
+const EMPTY_PASSWORD: ActionResult<SignInChangeResult> = {
   ok: false,
   error: "Enter your password.",
   fieldErrors: { password: "Enter your password." },

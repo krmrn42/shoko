@@ -68,7 +68,7 @@ export async function SignInMethods({ ctx, email }: { ctx: DashboardContext; ema
       detail:
         others === 0
           ? "No other browser is signed in to this account."
-          : `${others} other ${others === 1 ? "browser is" : "browsers are"} signed in to this account.`,
+          : `${others} other ${others === 1 ? "browser is" : "browsers are"} signed in to this account. This signs them out without changing your password.`,
       ...(others > 0
         ? { change: { kind: "sign-out", id: "", proof: methods.signingOutOthers } as const }
         : {}),

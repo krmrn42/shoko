@@ -14,14 +14,16 @@ import {
   SIGN_OUT_OTHERS_ENDPOINT,
   WRONG_PASSWORDS_PER_SESSION,
   ALLOW_AGAIN_PER_HOUR,
-  IDENTITY_NOTICES_CEILING,
   REPEAT_NOTICES_PER_HOUR,
   createAuth,
   type Auth,
 } from "@shoko/auth";
 import { GOOGLE_SIGN_IN_ERRORS } from "@shoko/auth/google";
 import {
+  GOOGLE_IDENTITIES_ADDED_PER_HOUR,
   GOOGLE_PROOF_MAX_AGE_MS,
+  MAX_GOOGLE_IDENTITIES,
+  MAX_REMOVED_GOOGLE_IDENTITIES,
   allowGoogleIdentity as allowInDatabase,
   listSignInMethods,
   recordGoogleSignIn,
@@ -45,6 +47,7 @@ import {
   googleSignInError,
 } from "../lib/google-sign-in";
 import { TEST_DATABASE_URL } from "@shoko/db/testing";
+import { signInChangeDone } from "../lib/sign-in-change-words";
 import { setupDashboardTest, WEB } from "./helpers";
 
 const FAKE = "http://localhost:4187";
@@ -538,7 +541,7 @@ describe("removing a Google identity", () => {
 
     const res = await remove(me, target, PASSWORD);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: true });
+    expect(await res.json()).toEqual({ status: true, notice: "sent" });
     expect((await googleOf(owner.userId)).map((a) => a.accountId)).toEqual([second]);
     // Every session but the one that proved itself is gone: the removed identity's, and the
     // other identity's too.
@@ -1753,75 +1756,159 @@ describe("the emails about an account's Google identities are bounded", () => {
     expect(h.outbox[0]!.text).toContain('The Google account "Brand New" just signed in');
   });
 
-  it("many distinct Google accounts for one address are each announced; far above what an account does there is a ceiling, and reaching it is an error someone is alerted to", async () => {
-    const owner = await h.signUp("Flooded");
+  // Journey test of PR #97 at 404c5a2: 54 Google accounts on one address, then a removal
+  // that sent no email while the page said "we emailed you". The cause was an account that
+  // could hold any number of Google accounts.
+  it("an account holds at most 10 Google accounts and takes 10 new ones an hour; every one added and every one removed is emailed by name; the 11th is refused with what to do", async () => {
+    const owner = await h.signUp("Capped");
     h.outbox.length = 0;
-    const lines: string[] = [];
-    const auth = createAuth({
-      config: h.config,
-      db: h.db,
-      nextjs: false,
-      logger: createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false }),
-      sendEmail: async (m) => void h.outbox.push(m),
-    });
-    const link = (n: number | string) =>
-      new Browser(auth).google(identity(`Account ${n}`, owner.email, `sub-${tag()}-${n}`));
-    // More first links than the repeats' bound: every one is told, by name.
-    for (let n = 0; n < REPEAT_NOTICES_PER_HOUR + 3; n++) {
-      expect((await link(n)).pathname).toBe("/app");
+    const account = (n: number | string) =>
+      identity(`Account ${n}`, owner.email, `sub-capped-${n}`);
+    for (let n = 1; n <= MAX_GOOGLE_IDENTITIES; n++) {
+      expect((await new Browser().google(account(n))).pathname).toBe("/app");
     }
-    const told = h.outbox.filter((m) => m.to === owner.email);
-    expect(told.map((m) => m.subject)).toEqual(
-      Array.from({ length: REPEAT_NOTICES_PER_HOUR + 3 }, () => ADDED),
+    // Each addition was told, by name.
+    const added = h.outbox.filter((m) => m.to === owner.email);
+    expect(added.map((m) => m.subject)).toEqual(
+      Array.from({ length: MAX_GOOGLE_IDENTITIES }, () => ADDED),
     );
-    expect(told.at(-1)!.text).toContain(`"Account ${REPEAT_NOTICES_PER_HOUR + 2}"`);
-    // The ceiling: as if the address had already had all but one of an hour's emails.
-    await consumeCounter(h.db, {
-      key: `identity-notices:${owner.email}`,
-      windowMs: 60 * 60_000,
-      max: 1000,
-      amount: IDENTITY_NOTICES_CEILING - told.length - 1,
-    });
+    expect(added.at(-1)!.text).toContain(`"Account ${MAX_GOOGLE_IDENTITIES}"`);
+    // The 11th is refused at sign-in: nothing linked, nobody signed in, nobody emailed, and
+    // the page says why and what to do.
     h.outbox.length = 0;
-    await link("last");
-    await link("over");
-    // The change is never refused; only the email past the ceiling is not sent, loudly.
-    expect(await googleOf(owner.userId)).toHaveLength(REPEAT_NOTICES_PER_HOUR + 5);
-    expect(h.outbox.map((m) => m.subject)).toEqual([ADDED]);
-    const alerts = lines
-      .map((l) => JSON.parse(l) as { severity: string; alert?: string; kind?: string })
-      .filter((l) => l.alert === "identity-notice-ceiling");
-    expect(alerts).toEqual([
-      expect.objectContaining({ severity: "ERROR", kind: "google-identity-added" }),
-    ]);
-    expect(lines.join("\n")).not.toContain(owner.email);
-    // A removal past the ceiling still happens (it is never refused); its email is the
-    // one thing that is not sent, and that is logged the same way.
-    const me = new Browser(auth);
+    const before = await accountsOf(owner.userId);
+    const eleventh = new Browser();
+    const landed = await eleventh.google(account(11));
+    expect(landed.pathname).toBe("/sign-in");
+    expect(landed.searchParams.get("error")).toBe(GOOGLE_SIGN_IN_ERRORS.tooManyIdentities);
+    expect(await eleventh.session()).toBeNull();
+    expect(await accountsOf(owner.userId)).toEqual(before);
+    expect(h.outbox).toEqual([]);
+    const said = googleSignInError(GOOGLE_SIGN_IN_ERRORS.tooManyIdentities)!;
+    expect(`${said.title} ${said.detail}`).toMatch(
+      /already has 10 Google accounts.*remove one.*Settings, Account, Ways to sign in/,
+    );
+    // The ones it has still sign in.
+    expect((await new Browser().google(account(3))).pathname).toBe("/app");
+
+    // The tester's removal: emailed, by name, and the endpoint says so.
+    const me = new Browser();
     await me.password(owner.email);
-    const [target] = await googleOf(owner.userId);
     const removal = await me.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
-      accountId: target!.id,
+      accountId: await linkId(owner.userId, "sub-capped-7"),
       password: PASSWORD,
     });
-    expect(removal.status).toBe(200);
-    expect(await googleOf(owner.userId)).toHaveLength(REPEAT_NOTICES_PER_HOUR + 4);
-    expect(h.outbox.map((m) => m.subject)).toEqual([ADDED]);
-    expect(
-      lines.filter(
-        (l) => l.includes("identity-notice-ceiling") && l.includes("google-identity-removed"),
-      ),
-    ).toHaveLength(1);
-    // Another address is not affected, and after the hour this one is told again.
-    const other = await h.signUp("NotFlooded");
+    expect(await removal.json()).toEqual({ status: true, notice: "sent" });
+    expect(h.outbox.map((m) => [m.to, m.subject])).toEqual([[owner.email, REMOVED]]);
+    expect(h.outbox[0]!.text).toContain('The Google account "Account 7" was just removed');
+    // There is room again, but the hour's ten additions are used: refused with that reason,
+    // until the hour is over.
     h.outbox.length = 0;
-    await new Browser(auth).google(identity("Theirs", other.email, `sub-${tag()}`));
-    expect(h.outbox.filter((m) => m.to === other.email).map((m) => m.subject)).toEqual([ADDED]);
+    const waiting = await new Browser().google(account(11));
+    expect(waiting.searchParams.get("error")).toBe(GOOGLE_SIGN_IN_ERRORS.tooManyAdded);
+    expect(googleSignInError(GOOGLE_SIGN_IN_ERRORS.tooManyAdded)!.detail).toMatch(
+      /10 newly added Google accounts an hour.*Try again in an hour/,
+    );
+    expect(await googleOf(owner.userId)).toHaveLength(MAX_GOOGLE_IDENTITIES - 1);
+    expect(GOOGLE_IDENTITIES_ADDED_PER_HOUR).toBe(MAX_GOOGLE_IDENTITIES);
     await h.db.execute(
       sql`update counters set window_start = window_start - interval '61 minutes' where key like 'identity-%'`,
     );
-    await link("later");
-    expect(h.outbox.filter((m) => m.to === owner.email).map((m) => m.subject)).toEqual([ADDED]);
+    expect((await new Browser().google(account(11))).pathname).toBe("/app");
+    expect(h.outbox.map((m) => m.subject)).toEqual([ADDED]);
+    expect(await googleOf(owner.userId)).toHaveLength(MAX_GOOGLE_IDENTITIES);
+
+    // Every one of them can be removed in one hour, and each removal is emailed by name:
+    // nothing stands between a removal and its email.
+    h.outbox.length = 0;
+    await me.password(owner.email);
+    for (const link of await googleOf(owner.userId)) {
+      const res = await me.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+        accountId: link.id,
+        password: PASSWORD,
+      });
+      expect(await res.json()).toEqual({ status: true, notice: "sent" });
+    }
+    expect(h.outbox.map((m) => m.subject)).toEqual(
+      Array.from({ length: MAX_GOOGLE_IDENTITIES }, () => REMOVED),
+    );
+    expect(new Set(h.outbox.map((m) => /"Account [\d]+"/.exec(m.text)![0])).size).toBe(
+      MAX_GOOGLE_IDENTITIES,
+    );
+    // Eleven removals in all: the account keeps the ten newest records, and the oldest
+    // ("Account 7") is no longer refused.
+    const listed = await methodsFor(me);
+    expect(listed.removed).toHaveLength(MAX_REMOVED_GOOGLE_IDENTITIES);
+    expect(listed.removed.map((r) => r.name)).not.toContain("Account 7");
+    expect(listed.google).toEqual([]);
+  });
+
+  it("the page is told what became of the email, and says only that: sent, not sent because of many changes, or failed", async () => {
+    const { owner, first, second } = await twoIdentities("Honest");
+    const me = new Browser();
+    await me.password(owner.email);
+    const ctx = h.ctxFor({ ...owner, headers: me.headers });
+    // Sent.
+    expect(
+      await removeGoogleIdentity(ctx, {
+        accountId: await linkId(owner.userId, first),
+        password: PASSWORD,
+      }),
+    ).toEqual({ notice: "sent" });
+    const [record] = (await methodsFor(me)).removed;
+    // A repeat past the hour's bound: not sent, and the answer says so.
+    await consumeCounter(h.db, {
+      key: `identity-repeat-notices:${owner.email}`,
+      windowMs: 60 * 60_000,
+      max: 1000,
+      amount: REPEAT_NOTICES_PER_HOUR,
+    });
+    h.outbox.length = 0;
+    expect(await allowGoogleIdentity(ctx, { identityId: record!.id, password: PASSWORD })).toEqual({
+      notice: "not-sent-many",
+    });
+    expect(h.outbox).toEqual([]);
+    // Nobody is emailed about signing the other browsers out.
+    expect(await signOutEverywhereElse(ctx, { password: PASSWORD })).toEqual({ notice: null });
+    // The send fails: the removal stands, and the answer says the email did not go.
+    const failing = createAuth({
+      config: h.config,
+      db: h.db,
+      nextjs: false,
+      sleep: async () => undefined,
+      logger: createLogger("auth", "error", {}, () => undefined),
+      sendEmail: async () => {
+        throw new Error("provider down");
+      },
+    });
+    const there = new Browser(failing);
+    await there.password(owner.email);
+    expect(
+      await removeGoogleIdentity(
+        { ...h.ctxFor({ ...owner, headers: there.headers }), auth: failing },
+        { accountId: await linkId(owner.userId, second), password: PASSWORD },
+      ),
+    ).toEqual({ notice: "failed" });
+    expect(await googleOf(owner.userId)).toEqual([]);
+
+    // What the page writes for each, word for word.
+    expect(signInChangeDone("remove", "Google: Ada", "sent")).toBe(
+      "Removed Google: Ada. Every other browser was signed out. We emailed you about it.",
+    );
+    expect(signInChangeDone("remove", "Google: Ada", "failed")).toBe(
+      "Removed Google: Ada. Every other browser was signed out. We could not send the email about it.",
+    );
+    expect(signInChangeDone("allow", "Google: Ada", "not-sent-many")).toBe(
+      "Allowed Google: Ada again. It is added back the next time it signs in. We did not email you about it: changes like this were made many times this hour.",
+    );
+    expect(signInChangeDone("sign-out", "Other browsers", null)).toBe(
+      "Every other browser was signed out.",
+    );
+    for (const kind of ["remove", "allow", "sign-out"] as const) {
+      for (const notice of ["not-sent-many", "failed", null] as const) {
+        expect(signInChangeDone(kind, "x", notice)).not.toMatch(/We emailed you/);
+      }
+    }
   });
 
   it("the name quoted in an email cannot break out of its quotation, make a link, or hide or reorder text; Settings keeps the name as Google gave it", async () => {

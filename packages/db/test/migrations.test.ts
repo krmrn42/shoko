@@ -168,6 +168,7 @@ describe("migration chain", () => {
       "0017_connection_client_required",
       "0018_accounts_provider_account_unique",
       "0019_google_identities",
+      "0020_counters_key_prefix",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);

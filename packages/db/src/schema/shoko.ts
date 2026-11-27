@@ -891,7 +891,13 @@ export const counters = pgTable(
     /** After this the row is stale and the tick deletes it. */
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   },
-  (t) => [index("counters_expires_idx").on(t.expiresAt)],
+  (t) => [
+    index("counters_expires_idx").on(t.expiresAt),
+    // Finding every key that starts with a prefix (the checks of one session that are under
+    // way, packages/auth server.ts) by index whatever the database's collation: the
+    // primary key's index serves `LIKE 'prefix%'` only under the C collation.
+    index("counters_key_prefix_idx").using("btree", t.key.op("text_pattern_ops")),
+  ],
 );
 
 /**
