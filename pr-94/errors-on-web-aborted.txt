@@ -1,0 +1,9 @@
+2378-
+2379-
+2380:⨯ Error: aborted
+2381-    at ignore-listed frames {
+2382-  code: 'ECONNRESET'
+2383-}
+2384-⚠ ./apps/web/instrumentation.ts:27:48
+2385-Warning: A Node.js API is used (process.exit at line: 27) which is not supported in the Edge Runtime.
+2386-    Learn more: https://nextjs.org/docs/api-reference/edge-runtime
