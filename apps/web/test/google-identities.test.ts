@@ -1200,19 +1200,26 @@ describe("a session alone", () => {
         Array.from({ length: WRONG_PASSWORDS_PER_SESSION * 2 }, (_, n) => guess(n)),
       );
       const codes = await Promise.all(burst.map(codeOf));
-      expect(codes.filter((c) => c === "INVALID_PASSWORD")).toHaveLength(
-        WRONG_PASSWORDS_PER_SESSION,
-      );
-      // The rest were not hashed at all: every place of the session was taken, by a check
-      // under way ("press once more") or, by then, by a wrong password.
-      const notChecked = codes.filter((c) => c !== "INVALID_PASSWORD");
-      expect(notChecked).toHaveLength(WRONG_PASSWORDS_PER_SESSION);
+      // Never more than the bound are answered "wrong"; the rest were not hashed at all:
+      // they saw checks of this session under way ("press once more") or, by then, the
+      // bound reached.
+      let wrongAnswers = codes.filter((c) => c === "INVALID_PASSWORD").length;
+      expect(wrongAnswers).toBeLessThanOrEqual(WRONG_PASSWORDS_PER_SESSION);
       expect(
-        notChecked.every(
-          (c) => c === "PASSWORD_CHECK_IN_PROGRESS" || c === "TOO_MANY_WRONG_PASSWORDS",
+        codes.filter(
+          (c) =>
+            c !== "INVALID_PASSWORD" &&
+            c !== "PASSWORD_CHECK_IN_PROGRESS" &&
+            c !== "TOO_MANY_WRONG_PASSWORDS",
         ),
-      ).toBe(true);
-      expect(burst.filter((r) => r.status === 429)).toHaveLength(WRONG_PASSWORDS_PER_SESSION);
+      ).toEqual([]);
+      // One after another until the bound: in all, exactly the bound of wrong answers.
+      for (let n = 20; n < 20 + WRONG_PASSWORDS_PER_SESSION + 2; n++) {
+        const code = await codeOf(await guess(n));
+        if (code === "INVALID_PASSWORD") wrongAnswers++;
+        else expect(code).toBe("TOO_MANY_WRONG_PASSWORDS");
+      }
+      expect(wrongAnswers).toBe(WRONG_PASSWORDS_PER_SESSION);
       // From then on this session's passwords are not looked at, on any of the endpoints,
       // not even the right one (or the next guess could be it); the answer says what to do.
       for (const path of [ALLOW_GOOGLE_IDENTITY_ENDPOINT, SIGN_OUT_OTHERS_ENDPOINT]) {
@@ -1280,15 +1287,14 @@ describe("a session alone", () => {
     const { owner } = await twoIdentities("Careful");
     const me = new Browser();
     await me.password(owner.email);
-    // Copies of a correct proof sent together: at most the session's places are checked at
-    // once; each copy is accepted or, when every place is taken by a check under way, told
-    // to press once more. None is told its password is wrong or that there were too many,
+    // Copies of a correct proof sent together: at most the bound are checked at once; each
+    // copy is accepted or, seeing the others under way, told to press once more (the next
+    // press, alone, is accepted). None is told its password is wrong or that there were too many,
     // and no place stays taken afterwards.
     const together = await Promise.all(
       Array.from({ length: 25 }, () => me.post(SIGN_OUT_OTHERS_ENDPOINT, { password: PASSWORD })),
     );
     const answers = await Promise.all(together.map(async (r) => [r.status, await codeOf(r)]));
-    expect(answers.filter(([status]) => status === 200).length).toBeGreaterThanOrEqual(1);
     expect(
       answers.filter(([status, code]) => status !== 200 && code !== "PASSWORD_CHECK_IN_PROGRESS"),
     ).toEqual([]);
@@ -1335,10 +1341,109 @@ describe("a session alone", () => {
     expect((await me.post(SIGN_OUT_OTHERS_ENDPOINT, { password: PASSWORD })).status).toBe(200);
   });
 
+  // Fourth review of PR #97, Low 2: "still being checked, press once more" was answered
+  // when nothing was being checked, because wrong passwords and checks under way shared
+  // one counter. The reviewer's sequence, with a clock the test moves.
+  it.each(["off", "on"])(
+    "the answer says what is true: after wrong passwords spread over time a right one is told 'too many wrong', never 'still being checked'; a check left behind by a dead process lapses in a minute (origin check %s)",
+    async (check) => {
+      const { owner } = await twoIdentities("Truthful");
+      const clock = { now: new Date() };
+      const minutes = (n: number) => (clock.now = new Date(clock.now.getTime() + n * 60_000));
+      const auth = createAuth({
+        config: h.config,
+        db: h.db,
+        nextjs: false,
+        ...(check === "on" ? { originCheck: true } : {}),
+        now: () => clock.now,
+        sendEmail: async () => undefined,
+      });
+      const me = new Browser(auth);
+      await me.password(owner.email);
+      const offer = async (password: string) =>
+        codeOf(await me.post(SIGN_OUT_OTHERS_ENDPOINT, { password })).then((c) => c ?? "accepted");
+      // Right at t0.
+      expect(await offer(PASSWORD)).toBe("accepted");
+      // One wrong at +10 minutes.
+      minutes(10);
+      expect(await offer("typo-0")).toBe("INVALID_PASSWORD");
+      // Five wrong at +15: four reach the bound, the fifth is not looked at.
+      minutes(5);
+      for (let i = 1; i < WRONG_PASSWORDS_PER_SESSION; i++) {
+        expect(await offer(`typo-${i}`)).toBe("INVALID_PASSWORD");
+      }
+      expect(await offer("typo-5")).toBe("TOO_MANY_WRONG_PASSWORDS");
+      // From then on a right password is told what is true and what will work, for as
+      // long as the wrong ones count (15 minutes from the first of them, at +10).
+      for (const later of [0, 1, 5, 3.9]) {
+        minutes(later);
+        expect(await offer(PASSWORD)).toBe("TOO_MANY_WRONG_PASSWORDS");
+      }
+      minutes(0.2);
+      expect(await offer(PASSWORD)).toBe("accepted");
+      // Nothing is left behind by any of it.
+      expect(await count("counters where key like 'sign-in-method-checking:%'")).toBe(0);
+
+      // A check that never reported back (its process died): with four wrong passwords on
+      // the session, the next one waits for it, truthfully, for at most a minute.
+      const session = (await me.session())!.session.id;
+      for (let i = 0; i < WRONG_PASSWORDS_PER_SESSION - 1; i++) await offer(`typo-again-${i}`);
+      await consumeCounter(h.db, {
+        key: `sign-in-method-checking:${session}:left-behind`,
+        windowMs: 60_000,
+        max: 1,
+        now: clock.now,
+      });
+      expect(await offer(PASSWORD)).toBe("PASSWORD_CHECK_IN_PROGRESS");
+      minutes(1.1);
+      expect(await offer(PASSWORD)).toBe("accepted");
+      // With fewer wrong passwords it would not have waited at all.
+      await h.db.execute(sql`delete from counters where key like 'sign-in-method-wrong%'`);
+      await consumeCounter(h.db, {
+        key: `sign-in-method-checking:${session}:left-behind-2`,
+        windowMs: 60_000,
+        max: 1,
+        now: clock.now,
+      });
+      expect(await offer(PASSWORD)).toBe("accepted");
+    },
+  );
+
+  it("a fault while a password is checked is not a wrong password: nothing is counted, nothing is left under way, and the next one is checked", async () => {
+    const { owner } = await twoIdentities("Faulty");
+    const failing = { on: false };
+    // The same database, except that reading the account's password hash fails on demand.
+    const db = Object.assign(Object.create(h.db) as typeof h.db, {
+      select: (...args: Parameters<typeof h.db.select>) => {
+        const [fields] = args as [Record<string, unknown> | undefined];
+        if (failing.on && fields && Object.keys(fields).join() === "password") {
+          throw new Error("database unreachable");
+        }
+        return h.db.select(...args);
+      },
+    });
+    const auth = createAuth({
+      config: h.config,
+      db,
+      nextjs: false,
+      sendEmail: async () => undefined,
+    });
+    const me = new Browser(auth);
+    await me.password(owner.email);
+    failing.on = true;
+    const faults = await Promise.all(
+      Array.from({ length: 3 }, () => me.post(SIGN_OUT_OTHERS_ENDPOINT, { password: PASSWORD })),
+    );
+    failing.on = false;
+    expect(faults.map((r) => r.status)).toEqual([500, 500, 500]);
+    expect(await count("counters where key like 'sign-in-method%'")).toBe(0);
+    expect((await me.post(SIGN_OUT_OTHERS_ENDPOINT, { password: PASSWORD })).status).toBe(200);
+  });
+
   // Third review of PR #97, M1: the check ran inside a transaction, holding a pooled
   // connection through the hash and while waiting for the session's other requests; one
   // session pinned the pool of 5.
-  it("checking a password holds no database connection: no transaction is open while it is hashed, with a pool of one and many requests at once", async () => {
+  it("no transaction is opened to check a password, and a pool of ONE connection answers many requests at once", async () => {
     const { owner } = await twoIdentities("Pooled");
     // The same database through a pool of ONE connection, which reports its transactions.
     const single = createDb({ url: TEST_DATABASE_URL, max: 1 });
@@ -1375,9 +1480,9 @@ describe("a session alone", () => {
         Array.from({ length: 30 }, () => me.post(SIGN_OUT_OTHERS_ENDPOINT, { password: PASSWORD })),
       );
       const accepted = many.filter((r) => r.status === 200).length;
-      expect(accepted).toBeGreaterThanOrEqual(1);
       expect(many.filter((r) => r.status !== 200 && r.status !== 429)).toEqual([]);
       expect(opened).toHaveLength(accepted);
+      expect((await me.post(SIGN_OUT_OTHERS_ENDPOINT, { password: PASSWORD })).status).toBe(200);
       // While they ran, the pool never had a queue behind a connection that was waiting
       // for a hash: with one connection, a held one would have shown as waiting clients
       // for the length of every hash. After them, nothing is checked out.
@@ -1544,11 +1649,9 @@ describe("the emails about an account's Google identities are bounded", () => {
       // (or, when every place for checking this session's password is taken, are told to
       // press once more), and one place of the allowance is spent.
       const copies = await Promise.all(
-        Array.from({ length: 6 }, () => allow(me, record!.id, PASSWORD)),
+        Array.from({ length: 4 }, () => allow(me, record!.id, PASSWORD)),
       );
-      const statuses = copies.map((r) => r.status);
-      expect(statuses.filter((x) => x === 200)).toHaveLength(1);
-      expect(statuses.filter((x) => x !== 200 && x !== 404 && x !== 429)).toEqual([]);
+      expect(copies.map((r) => r.status).sort()).toEqual([200, 404, 404, 404]);
       const spent = await h.db.execute(
         sql`select count from counters where key like 'identity-allow-again:%'`,
       );
@@ -1559,7 +1662,16 @@ describe("the emails about an account's Google identities are bounded", () => {
   // Third review of PR #97, L1: after the fold, a removal and a first link were silent.
   it("burning the hour's emails hides nothing: a removal and a Google account's first sign-in are always emailed, each naming the account; only repeats fold, and the fold names what triggered it", async () => {
     const { owner, first, second } = await twoIdentities("Hidden");
-    const attacker = new Browser();
+    const lines: string[] = [];
+    const attacker = new Browser(
+      createAuth({
+        config: h.config,
+        db: h.db,
+        nextjs: false,
+        logger: createLogger("auth", "debug", {}, (l) => lines.push(l), { redact: false }),
+        sendEmail: async (m) => void h.outbox.push(m),
+      }),
+    );
     await attacker.password(owner.email);
     const repeatsKey = `identity-repeat-notices:${owner.email}`;
     const spent = (n: number) =>
@@ -1608,6 +1720,14 @@ describe("the emails about an account's Google identities are bounded", () => {
     // ...and once more round the loop: the removal is told; the "allowed again" and the
     // second addition within the hour are repeats past the bound, and are not.
     expect(h.outbox.map((m) => m.subject)).toEqual([REMOVED]);
+    // What was not sent is in the log, as a warning that names nobody.
+    const skipped = lines
+      .map((l) => JSON.parse(l) as { severity: string; message: string; kind?: string })
+      .filter((l) => l.message.startsWith("identity notice not sent"));
+    expect(skipped).toEqual([
+      expect.objectContaining({ severity: "WARN", kind: "google-identity-allowed" }),
+    ]);
+    expect(lines.join("\n")).not.toContain(owner.email);
 
     // Now the hiding attack: with the repeats spent, remove the victim's identity...
     h.outbox.length = 0;
@@ -1669,6 +1789,23 @@ describe("the emails about an account's Google identities are bounded", () => {
       expect.objectContaining({ severity: "ERROR", kind: "google-identity-added" }),
     ]);
     expect(lines.join("\n")).not.toContain(owner.email);
+    // A removal past the ceiling still happens (it is never refused); its email is the
+    // one thing that is not sent, and that is logged the same way.
+    const me = new Browser(auth);
+    await me.password(owner.email);
+    const [target] = await googleOf(owner.userId);
+    const removal = await me.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+      accountId: target!.id,
+      password: PASSWORD,
+    });
+    expect(removal.status).toBe(200);
+    expect(await googleOf(owner.userId)).toHaveLength(REPEAT_NOTICES_PER_HOUR + 4);
+    expect(h.outbox.map((m) => m.subject)).toEqual([ADDED]);
+    expect(
+      lines.filter(
+        (l) => l.includes("identity-notice-ceiling") && l.includes("google-identity-removed"),
+      ),
+    ).toHaveLength(1);
     // Another address is not affected, and after the hour this one is told again.
     const other = await h.signUp("NotFlooded");
     h.outbox.length = 0;

@@ -11,6 +11,7 @@ import {
   sensitiveSessionMiddleware,
 } from "better-auth/api";
 import type { BetterAuthPlugin } from "better-auth";
+import { randomUUID } from "node:crypto";
 import { jwtVerify } from "jose";
 import { JWTExpired } from "jose/errors";
 import { jwt, organization } from "better-auth/plugins";
@@ -24,8 +25,8 @@ import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
-import { consumeCounter, peekCounter, refundCounter } from "@shoko/db/counters";
-import { and, eq, isNull } from "drizzle-orm";
+import { consumeCounter, peekCounter } from "@shoko/db/counters";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import * as z from "zod";
 import {
   alignPersonalOrganization,
@@ -118,6 +119,7 @@ import {
   type GoogleIdentityNotice,
   type IdentityToAdmit,
 } from "./google";
+import { HashGate } from "./hash-gate";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
 import { revokeToken } from "./revocation";
 import { parseSignupSource } from "./signup-source";
@@ -179,7 +181,10 @@ export const WRONG_PASSWORDS_WINDOW_MS = 15 * 60_000;
  * - A notice that fails to send does not count towards the email outage (email-delivery.ts).
  */
 export { ALLOW_AGAIN_PER_HOUR };
-export const REPEAT_NOTICES_PER_HOUR = 12;
+// 20, not the 11 one account can reach in an hour within ALLOW_AGAIN_PER_HOUR: an
+// account's own changes never meet the fold; it takes repeats from several accounts or
+// identities aimed at one address.
+export const REPEAT_NOTICES_PER_HOUR = 20;
 export const IDENTITY_NOTICES_CEILING = 50;
 
 /**
@@ -189,6 +194,8 @@ export const IDENTITY_NOTICES_CEILING = 50;
  * not take all of it. Requests over this wait in memory, holding no database connection.
  */
 export const PASSWORD_HASHES_AT_ONCE = 2;
+/** How long a check counts as under way if it never reports back (its process died). */
+export const CHECK_UNDER_WAY_MS = 60_000;
 const HOUR_MS = 60 * 60_000;
 
 export type VerificationLink =
@@ -366,6 +373,8 @@ export interface CreateAuthOptions {
   sendEmail?: (message: EmailMessage) => Promise<void>;
   /** Waits between email retries (tests pass a fake clock). */
   sleep?: (ms: number) => Promise<void>;
+  /** The time, for the wrong-password bound of the sign-in-method endpoints (tests move it). */
+  now?: () => Date;
   /**
    * Better Auth's own per-address rate limits (sign-in, reset, resend, client registration).
    * Default: on in production only. Tests turn them on to check how addresses are counted.
@@ -584,8 +593,9 @@ export function createAuth(options: CreateAuthOptions = {}) {
    *   REPEAT_NOTICES_PER_HOUR an hour per address, the last one saying, with the change
    *   that triggered it, that further repeats this hour are not emailed one by one.
    * - a ceiling over both (IDENTITY_NOTICES_CEILING), far above anything a person's account
-   *   does: past it nothing is sent and an error with an alert tag is logged, because that
-   *   is an attack on the mail quota or a fault, and someone should look.
+   *   does: past it nothing is sent and an error with an alert tag is logged. That is a
+   *   log line and nothing more: the project has no alert policy (D23), so nobody is paged;
+   *   it is there to be found when someone reads the errors.
    */
   async function notifyGoogleIdentity(
     kind: GoogleIdentityNotice,
@@ -626,20 +636,9 @@ export function createAuth(options: CreateAuthOptions = {}) {
     ).catch(() => undefined);
   }
 
-  /** At most this many password hashes of the endpoints below run at once in a process. */
-  const hashing = { running: 0, waiting: [] as (() => void)[] };
-  async function oneHashAtATime<T>(hash: () => Promise<T>): Promise<T> {
-    if (hashing.running >= PASSWORD_HASHES_AT_ONCE) {
-      await new Promise<void>((resolve) => hashing.waiting.push(resolve));
-    } else hashing.running++;
-    try {
-      return await hash();
-    } finally {
-      const next = hashing.waiting.shift();
-      if (next) next();
-      else hashing.running--;
-    }
-  }
+  /** The password hashes of the endpoints below: few at once, fair between sessions. */
+  const hashGate = new HashGate(PASSWORD_HASHES_AT_ONCE);
+  const now = options.now ?? (() => new Date());
 
   const choosePassword = createAuthEndpoint(
     CHOOSE_PASSWORD_ENDPOINT,
@@ -715,57 +714,70 @@ export function createAuth(options: CreateAuthOptions = {}) {
       return { userId: user.id, sessionId: session.id, verifiedPasswordHash: null };
     }
     // Third review of PR #97, M1: no database connection is held while a password is
-    // hashed or while a request waits for another of its session (the version before held
-    // a transaction and a lock across both, and one session could pin the whole pool).
+    // hashed or while a request waits for another of its session (one version held a
+    // transaction and a lock across both, and one session could pin the whole pool).
     //
-    // A session has WRONG_PASSWORDS_PER_SESSION places per window. A check takes one in a
-    // single statement, hashes with nothing held, and settles in another statement: a
-    // wrong password keeps its place for the rest of the window, a right one gives it
-    // back. So places = wrong passwords + checks under way, never more than the bound:
-    // however many requests are sent together, at most that many are hashed, and at most
-    // that many wrong ones are answered per window. A request that finds every place
-    // taken is not hashed at all. If the places are taken by wrong passwords, that is the
-    // guessing bound; if some are checks still under way, it is told to press once more,
-    // which a single correct request never meets. A process that dies mid-check leaves its
-    // place taken until the window ends: the bound errs towards fewer checks, never more.
-    const window = { windowMs: WRONG_PASSWORDS_WINDOW_MS };
-    const places = { key: `sign-in-method-password:${session.id}`, ...window };
-    const wrong = { key: `sign-in-method-wrong-password:${session.id}`, ...window };
-    const place = await consumeCounter(db, { ...places, max: WRONG_PASSWORDS_PER_SESSION });
-    if (!place.allowed) {
-      const { count } = await peekCounter(db, wrong.key, wrong.windowMs);
-      if (count < WRONG_PASSWORDS_PER_SESSION) {
+    // Two records, each meaning one thing (fourth review, Low 2: one counter for both had
+    // the answer "still being checked" given when nothing was):
+    // - `wrong`: the session's wrong passwords of the last quarter of an hour.
+    // - one row per check under way, the check's own, written before the hash and deleted
+    //   after it, right or wrong. It lapses by itself after a minute, so a process that
+    //   died mid-check cannot leave one standing for longer.
+    // A check is admitted only while (checks under way, itself included) + wrong stays
+    // within WRONG_PASSWORDS_PER_SESSION. It reads the rows first and the wrong ones
+    // second, and a check that was wrong records that BEFORE it deletes its row, so every
+    // other check is seen in one of the two: however many requests are sent together, at
+    // most the bound are hashed and at most the bound of wrong ones answered per window.
+    // A request that is not admitted is not hashed, and is told the truth: too many wrong
+    // passwords when those alone reach the bound; "still being checked, press once more"
+    // only when another check of this session really is under way, which a single correct
+    // request never meets. (Many copies sent in the same instant may all see each other
+    // and all be told to press once more; the next press is checked.)
+    const at = now();
+    const prefix = `sign-in-method-checking:${session.id}:`;
+    const own = { key: `${prefix}${randomUUID()}`, windowMs: CHECK_UNDER_WAY_MS };
+    const wrong = {
+      key: `sign-in-method-wrong-password:${session.id}`,
+      windowMs: WRONG_PASSWORDS_WINDOW_MS,
+    };
+    const tooManyWrong = () =>
+      new APIError("TOO_MANY_REQUESTS", {
+        code: "TOO_MANY_WRONG_PASSWORDS",
+        message:
+          "Too many wrong passwords from this browser. Sign out and sign in again, then try once more, or wait 15 minutes. If you forgot the password, use Forgot password on the sign-in page.",
+      });
+    const wrongSoFar = async () => (await peekCounter(db, wrong.key, wrong.windowMs, at)).count;
+    if ((await wrongSoFar()) >= WRONG_PASSWORDS_PER_SESSION) throw tooManyWrong();
+    await consumeCounter(db, { ...own, max: 1, now: at });
+    let verifiedPasswordHash: string;
+    try {
+      const lapsed = new Date(at.getTime() - CHECK_UNDER_WAY_MS).toISOString();
+      const { rows } = await db.execute<{ n: number }>(
+        sql`SELECT count(*)::int AS n FROM counters
+             WHERE starts_with(key, ${prefix}) AND count > 0 AND window_start > ${lapsed}::timestamptz`,
+      );
+      const underWay = rows[0]?.n ?? 1;
+      const before = await wrongSoFar();
+      if (before >= WRONG_PASSWORDS_PER_SESSION) throw tooManyWrong();
+      if (underWay + before > WRONG_PASSWORDS_PER_SESSION) {
         throw new APIError("TOO_MANY_REQUESTS", {
           code: "PASSWORD_CHECK_IN_PROGRESS",
           message: "Your password is still being checked. Press the button once more.",
         });
       }
-      throw new APIError("TOO_MANY_REQUESTS", {
-        code: "TOO_MANY_WRONG_PASSWORDS",
-        message:
-          "Too many wrong passwords from this browser. Sign out and sign in again, then try once more, or wait 15 minutes. If you forgot the password, use Forgot password on the sign-in page.",
-      });
-    }
-    const giveBack = () => refundCounter(db, { ...places, resetAt: place.resetAt });
-    let hash: string | null;
-    let right: boolean;
-    try {
-      hash = await currentPasswordHash(db, user.id);
-      const stored = hash;
-      right = stored
-        ? await oneHashAtATime(() => ctx.context.password.verify({ hash: stored, password }))
+      const hash = await currentPasswordHash(db, user.id);
+      const right = hash
+        ? await hashGate.run(session.id, () => ctx.context.password.verify({ hash, password }))
         : false;
-    } catch (error) {
-      // A fault is not a wrong password.
-      await giveBack();
-      throw error;
+      if (!hash || !right) {
+        await consumeCounter(db, { ...wrong, max: Number.MAX_SAFE_INTEGER, now: at });
+        throw APIError.from("FORBIDDEN", BASE_ERROR_CODES.INVALID_PASSWORD);
+      }
+      verifiedPasswordHash = hash;
+    } finally {
+      // Right, wrong, refused or a fault: this check is no longer under way.
+      await db.delete(schema.counters).where(eq(schema.counters.key, own.key));
     }
-    if (!right || !hash) {
-      await consumeCounter(db, { ...wrong, max: Number.MAX_SAFE_INTEGER });
-      throw APIError.from("FORBIDDEN", BASE_ERROR_CODES.INVALID_PASSWORD);
-    }
-    await giveBack();
-    const verifiedPasswordHash = hash;
     return { userId: user.id, sessionId: session.id, verifiedPasswordHash };
   }
   function refuseIdentityChange(why: IdentityChangeRefusal): never {
