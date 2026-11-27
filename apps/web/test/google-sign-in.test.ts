@@ -6,8 +6,20 @@
 import { createHash, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { betterAuthLogLevel, createAuth, resetLinkSetsFirstPassword, type Auth } from "@shoko/auth";
-import { deleteUnverifiedAccount, reclaimNeverVerifiedAccount } from "@shoko/auth/accounts";
+import {
+  betterAuthLogLevel,
+  createAuth,
+  currentRequestState,
+  resetLinkSetsFirstPassword,
+  withEmailState,
+  type Auth,
+} from "@shoko/auth";
+import {
+  GoogleIdentityBusyError,
+  deleteUnverifiedAccount,
+  isTransactionConflict,
+  reclaimNeverVerifiedAccount,
+} from "@shoko/auth/accounts";
 import {
   GOOGLE_SIGN_IN_ERRORS,
   admitIdentity,
@@ -2322,6 +2334,53 @@ describe("the Google identity of an account", () => {
       expect(await subOf(a.userId)).toEqual([subB]);
       expect(await subOf(b.userId)).toEqual([subA]);
     }
+  });
+
+  it("a deadlock, a serialization failure or a concurrent settle is 'press once more', and any other failure is a failure", async () => {
+    expect(
+      isTransactionConflict(Object.assign(new Error("deadlock detected"), { code: "40P01" })),
+    ).toBe(true);
+    expect(
+      isTransactionConflict(
+        new Error("Failed query", { cause: Object.assign(new Error("x"), { code: "40001" }) }),
+      ),
+    ).toBe(true);
+    expect(isTransactionConflict(Object.assign(new Error("unique"), { code: "23505" }))).toBe(
+      false,
+    );
+    expect(isTransactionConflict(new Error("plain"))).toBe(false);
+    expect(isTransactionConflict(undefined)).toBe(false);
+
+    const existing = await h.signUp("Conflicted");
+    const profile = {
+      sub: "sub-conflict",
+      email: existing.email,
+      email_verified: true,
+      hd: "example.test",
+    };
+    const failing = (error: unknown) =>
+      Object.assign(Object.create(h.db) as typeof h.db, {
+        transaction: async () => {
+          throw error;
+        },
+      });
+    const logger = createLogger("auth", "error", {}, () => undefined);
+    for (const error of [
+      new Error("Failed query", {
+        cause: Object.assign(new Error("deadlock detected"), { code: "40P01" }),
+      }),
+      new GoogleIdentityBusyError(),
+    ]) {
+      const refusal = await withEmailState(async () => {
+        await claimForGoogle({ db: failing(error), logger }, profile);
+        return currentRequestState()?.googleRefusal;
+      });
+      expect(refusal).toBe(GOOGLE_SIGN_IN_ERRORS.inProgress);
+    }
+    await expect(
+      claimForGoogle({ db: failing(new Error("disk full")), logger }, profile),
+    ).rejects.toThrow("disk full");
+    expect(await subOf(existing.userId)).toEqual([]);
   });
 
   it("a failed notice does not stop the sign-in, and the database allows one Google identity per account", async () => {
