@@ -63,7 +63,7 @@ Use numbers that can be taken again from GitHub or the digest, the same way each
 | Failed deploys | Failed runs of the Deploy workflow per ten runs (`gh run list --workflow Deploy`); rollbacks from "Incidents" in `kb/reliability.md` |
 | Escaped defects | Rows added to `kb/reliability.md` |
 
-Token counts are output tokens: a measure of work done, comparable from run to run, not the bill. A delivery built outside the lead's session has no `#<issue>` subagent: its cost is the total of the session that built it, found with `grep -l '<PR branch>' ~/.claude/projects/-home-data-repos-github-com-krmrn42{,-shoko*}/*.jsonl` and named with the figure.
+Token counts are output tokens: a measure of work done, comparable from run to run, not the bill. A delivery built outside the lead's session has no `#<issue>` subagent: its cost is the total of the session that built it, the one that pushed its branch, found with `grep -lE 'git push[^"]*<PR branch>' ~/.claude/projects/-home-data-repos-github-com-krmrn42{,-shoko*}/*.jsonl`, named with the figure.
 
 A measure over fewer than three deliveries is written with its count ("2 deliveries: cannot tell").
 
