@@ -52,7 +52,10 @@ export default async function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings" />
-      <div className="space-y-14">
+      {/* Names here are text people chose (a person, an organization, a Google account):
+          one unbroken run of 80 characters must wrap, not widen the page at phone width.
+          `overflow-wrap` is inherited, so this covers every section below. */}
+      <div className="space-y-14 [overflow-wrap:anywhere]">
         <Section id="organization" title="Organization">
           <div className="max-w-xl">
             {me.can("member.manage") ? (

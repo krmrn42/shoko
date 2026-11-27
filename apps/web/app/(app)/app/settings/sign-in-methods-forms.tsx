@@ -3,21 +3,44 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { authClient } from "@shoko/auth/client";
-import { Badge, Button, Notice } from "@shoko/ui";
-import type { FormAction } from "@/lib/dashboard/result";
-import { googleSignInError } from "@/lib/google-sign-in";
+import { SIGN_IN_METHODS_PAGE, SIGN_IN_METHODS_PATH } from "@shoko/auth/constants";
+import { Badge, Button, List, Notice } from "@shoko/ui";
+import type { ActionResult, FormAction } from "@/lib/dashboard/result";
+import { googleConfirmationError } from "@/lib/google-sign-in";
 import { ActionForm, SubmitButton, TextField } from "../_components/action";
 
-/** How the person proves themselves for this change (@shoko/auth, identities.ts). */
-type Proof = "google" | "password" | "google-needed" | null;
+/** How the person proves themselves for a change (@shoko/auth, identities.ts). */
+type Proof = "google" | "password" | "google-needed";
+type Kind = "remove" | "allow" | "sign-out";
 
-const WORDS = {
+export interface SignInMethodRow {
+  key: string;
+  /** May hold text a person chose (a Google account's name): always wrapped, never trusted. */
+  label: string;
+  badge?: string | null;
+  badgeVariant?: "outline" | "solid" | "muted";
+  detail: string;
+  /** The one control of the row, or why it has none. */
+  change?: { kind: Kind; id: string; proof: Proof } | "only-way-in";
+}
+
+const WORDS: Record<
+  Kind,
+  {
+    open: string;
+    submit: string;
+    pending: string;
+    consequence: string;
+    done: (label: string) => string;
+  }
+> = {
   remove: {
     open: "Remove",
     submit: "Remove this Google account",
     pending: "Removing",
     consequence:
       "It will no longer be able to sign in to this account, and every other browser is signed out. You can allow it again later.",
+    done: (label) => `Removed ${label}. Every other browser was signed out, and we emailed you.`,
   },
   allow: {
     open: "Allow again",
@@ -25,72 +48,135 @@ const WORDS = {
     pending: "Allowing",
     consequence:
       "It is added to this account again the next time it signs in, if Google still says it holds this email address.",
+    done: (label) =>
+      `Allowed ${label} again. It is added back the next time it signs in. We emailed you.`,
   },
-} as const;
+  "sign-out": {
+    open: "Sign out everywhere else",
+    submit: "Sign out every other browser",
+    pending: "Signing out",
+    consequence:
+      "Every browser signed in to this account, except this one, is signed out. API keys and connected AI clients keep working.",
+    done: () => "Every other browser was signed out.",
+  },
+};
+
+/** Text a person chose can be one unbroken run of 80 characters: it wraps anywhere. */
+const WRAP = "min-w-0 [overflow-wrap:anywhere]";
 
 /**
- * One Google account in "Ways to sign in" (issue #87), with its one control: Remove, or
- * Allow again for a removed one. The control opens a confirmation in place that asks for
+ * The list of "Ways to sign in" (issue #87). Each row has at most one control (Remove,
+ * Allow again, Sign out everywhere else) that opens a confirmation in place asking for
  * proof beyond the session: the password, a Google sign-in made moments ago, or, when
  * neither is at hand, a new sign-in with another Google account of this Shoko account.
+ *
+ * After a change the row that was acted on is often gone. The result is written into a
+ * status region above the list, which is always there (so a screen reader announces it),
+ * and keyboard focus moves to it instead of falling to the page.
  */
-export function GoogleIdentityRow({
-  id,
-  kind,
-  action,
-  label,
-  badge,
-  detail,
-  proof,
+export function SignInMethodsList({
+  rows,
+  actions,
 }: {
-  id: string;
-  kind: keyof typeof WORDS;
-  action: FormAction;
-  label: string;
-  badge: string | null;
-  detail: string;
-  proof: Proof;
+  rows: SignInMethodRow[];
+  actions: Record<Kind, FormAction>;
+}) {
+  const [done, setDone] = useState<{ text: string; at: number } | null>(null);
+  const status = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (done) status.current?.focus();
+  }, [done]);
+  return (
+    <div className="max-w-2xl space-y-4">
+      <div
+        ref={status}
+        role="status"
+        tabIndex={-1}
+        className={done ? "border border-line px-4 py-3 text-sm font-medium" : "sr-only"}
+      >
+        <span className={WRAP}>{done?.text}</span>
+      </div>
+      <List>
+        {rows.map((row) => (
+          <Row
+            key={row.key}
+            row={row}
+            actions={actions}
+            onDone={(text) => setDone({ text, at: Date.now() })}
+          />
+        ))}
+      </List>
+    </div>
+  );
+}
+
+function Row({
+  row,
+  actions,
+  onDone,
+}: {
+  row: SignInMethodRow;
+  actions: Record<Kind, FormAction>;
+  onDone: (text: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const panel = useId();
-  const words = WORDS[kind];
+  const change = row.change;
+  const control = change && change !== "only-way-in" ? change : null;
+  const words = control ? WORDS[control.kind] : null;
+  // What the control acts on, for its accessible name.
+  const about = control?.kind === "sign-out" ? "" : `: ${row.label}`;
   return (
     <li className="space-y-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1 basis-48">
           <span className="flex flex-wrap items-center gap-2 text-sm font-medium">
-            <span className="break-words">{label}</span>
-            {badge ? <Badge variant={kind === "allow" ? "muted" : "outline"}>{badge}</Badge> : null}
+            <span className={WRAP}>{row.label}</span>
+            {row.badge ? <Badge variant={row.badgeVariant ?? "outline"}>{row.badge}</Badge> : null}
           </span>
-          <span className="block text-xs text-muted">{detail}</span>
+          <span className={`block text-xs text-muted ${WRAP}`}>{row.detail}</span>
         </div>
-        {proof === null ? (
+        {change === "only-way-in" ? (
           <span className="text-xs text-muted">The only way to sign in</span>
-        ) : (
+        ) : control && words ? (
           <Button
             type="button"
             size="sm"
             variant="secondary"
             aria-expanded={open}
             aria-controls={panel}
-            aria-label={`${open ? "Cancel" : words.open}: ${label}`}
+            aria-label={`${open ? "Cancel" : words.open}${about}`}
             onClick={() => setOpen((was) => !was)}
           >
             {open ? "Cancel" : words.open}
           </Button>
-        )}
+        ) : null}
       </div>
-      {open && proof ? (
-        <div id={panel} role="group" aria-label={`${words.open}: ${label}`} className="max-w-xl">
-          {proof === "google-needed" ? (
+      {open && control && words ? (
+        <div id={panel} role="group" aria-label={`${words.open}${about}`} className="max-w-xl">
+          {control.proof === "google-needed" ? (
             <ConfirmWithGoogle consequence={words.consequence} open={words.open} />
           ) : (
-            <ActionForm action={action} label={`${words.submit}: ${label}`}>
+            <ActionForm
+              // An empty password is answered here, at the field, without asking the server.
+              action={
+                control.proof === "password"
+                  ? async (previous, form) =>
+                      form.get("password") ? actions[control.kind](previous, form) : EMPTY_PASSWORD
+                  : actions[control.kind]
+              }
+              onSuccess={() => {
+                setOpen(false);
+                onDone(words.done(row.label));
+              }}
+              label={`${words.submit}${about}`}
+            >
               {({ fieldErrors, pending }) => (
                 <>
-                  <input type="hidden" name="id" value={id} />
+                  <input type="hidden" name="id" value={control.id} />
+                  <input type="hidden" name="proof" value={control.proof} />
                   <p className="text-sm">{words.consequence}</p>
-                  {proof === "password" ? (
+                  {control.proof === "password" ? (
                     <TextField
                       name="password"
                       id={`${panel}-password`}
@@ -103,8 +189,8 @@ export function GoogleIdentityRow({
                     />
                   ) : (
                     <p className="text-sm text-muted">
-                      You signed in with another Google account of this Shoko account in the last 5
-                      minutes, which confirms it is you.
+                      You signed in with {control.kind === "remove" ? "another" : "a"} Google
+                      account of this Shoko account in the last 5 minutes, which confirms it is you.
                     </p>
                   )}
                   <SubmitButton pending={pending} variant="secondary" pendingLabel={words.pending}>
@@ -120,6 +206,12 @@ export function GoogleIdentityRow({
   );
 }
 
+const EMPTY_PASSWORD: ActionResult = {
+  ok: false,
+  error: "Enter your password.",
+  fieldErrors: { password: "Enter your password." },
+};
+
 /**
  * No password and no fresh Google sign-in: the person signs in again with another Google
  * account of this Shoko account, and comes back here with a session that proves it.
@@ -132,10 +224,10 @@ function ConfirmWithGoogle({ consequence, open }: { consequence: string; open: s
     setError(null);
     const { error } = await authClient.signIn.social({
       provider: "google",
-      callbackURL: "/app/settings#sign-in",
+      callbackURL: SIGN_IN_METHODS_PATH,
       // A cancel or a refusal comes back here with a code, which GoogleConfirmationRefused
       // explains (the sign-in page would send a signed-in person on without a word).
-      errorCallbackURL: "/app/settings",
+      errorCallbackURL: SIGN_IN_METHODS_PAGE,
     });
     // On success the browser is already on its way to Google.
     if (error) {
@@ -160,8 +252,9 @@ function ConfirmWithGoogle({ consequence, open }: { consequence: string; open: s
 
 /**
  * Back from "Continue with Google" above without a sign-in (cancelled at Google, or a Google
- * account Shoko refuses): says why, by the code in the URL, in the words the sign-in page
- * uses. Only the code is read; the URL's own description is never shown.
+ * account Shoko refuses): says why, by the code in the URL, in words for someone who is
+ * signed in and was confirming a change. Only the code is read; the URL's own description
+ * is never shown.
  */
 export function GoogleConfirmationRefused() {
   const code = useSearchParams().get("error");
@@ -169,7 +262,7 @@ export function GoogleConfirmationRefused() {
   useEffect(() => {
     if (code) place.current?.scrollIntoView({ block: "center" });
   }, [code]);
-  const error = googleSignInError(code);
+  const error = googleConfirmationError(code);
   if (!error) return null;
   return (
     <div ref={place} className="max-w-2xl">

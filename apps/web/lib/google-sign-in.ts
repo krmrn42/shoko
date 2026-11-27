@@ -98,6 +98,83 @@ export function googleSignInError(
   return Object.hasOwn(MESSAGES, code) ? MESSAGES[code]! : FALLBACK;
 }
 
+/** Every code of the Google flow that has words of its own on the sign-in page. */
+export const GOOGLE_FLOW_ERROR_CODES: readonly string[] = Object.keys(MESSAGES);
+
+/**
+ * The same codes when they come back to SETTINGS, from "Continue with Google" pressed to
+ * confirm a change to the ways to sign in (issue #87). The person is signed in and has an
+ * account, so the sign-in page's words ("nothing was created", "create an account", "use
+ * your email and password") would be wrong: here nothing was CHANGED, they are still signed
+ * in, and the next step is another Google account from the list. Every code above has its
+ * own words here (a test fails on one that has none).
+ */
+const CHOOSE_ANOTHER =
+  "Nothing was changed and you are still signed in. To confirm, press Continue with Google again and choose another Google account listed under Ways to sign in.";
+const CONFIRMATION_MESSAGES: Record<string, GoogleSignInError> = {
+  access_denied: {
+    title: "You cancelled at Google.",
+    detail:
+      "Nothing was changed and you are still signed in. To confirm, press Continue with Google again.",
+  },
+  google_email_not_verified: {
+    title: "Google has not verified that Google account's email address.",
+    detail: `So it cannot confirm this for you. ${CHOOSE_ANOTHER}`,
+  },
+  google_address_refused: {
+    title: "Shoko cannot use that Google account's email address.",
+    detail: CHOOSE_ANOTHER,
+  },
+  google_not_authoritative: {
+    title: "That Google account cannot sign in to Shoko.",
+    detail: `Continue with Google works for addresses that end in @gmail.com and for Google Workspace accounts. ${CHOOSE_ANOTHER}`,
+  },
+  google_address_changed: {
+    title: "That Google account no longer matches the Shoko account it used to open.",
+    detail: `Its email address changed at Google. ${CHOOSE_ANOTHER}`,
+  },
+  google_identity_removed: {
+    title: "That Google account was removed from this Shoko account.",
+    detail: `A removed Google account cannot confirm a change. ${CHOOSE_ANOTHER}`,
+  },
+  google_sign_in_in_progress: {
+    title: "Sign-in with Google was started twice.",
+    detail:
+      "Nothing was changed and you are still signed in. Press Continue with Google once more.",
+  },
+  too_many_signups: {
+    title: "That Google account has no Shoko account.",
+    detail: `It is not one of this account's ways to sign in. ${CHOOSE_ANOTHER}`,
+  },
+  provider_not_allowed: {
+    title: "That way of signing in is not available.",
+    detail: CHOOSE_ANOTHER,
+  },
+  account_not_linked: {
+    title: "That Google account belongs to another address.",
+    detail: `Its address has a Shoko account of its own that is waiting for email verification. ${CHOOSE_ANOTHER}`,
+  },
+};
+for (const code of ["state_mismatch", "state_not_found", "please_restart_the_process"]) {
+  CONFIRMATION_MESSAGES[code] = {
+    title: "That trip to Google was already used or has expired.",
+    detail:
+      "Nothing was changed and you are still signed in. Press Continue with Google to start again.",
+  };
+}
+export const GOOGLE_CONFIRMATION_FALLBACK: GoogleSignInError = {
+  title: "Confirming with Google did not work.",
+  detail: "Nothing was changed and you are still signed in. Press Continue with Google again.",
+};
+
+/** The message for an `error` code that came back to Settings; null when there is none. */
+export function googleConfirmationError(code: string | null | undefined): GoogleSignInError | null {
+  if (!code) return null;
+  return Object.hasOwn(CONFIRMATION_MESSAGES, code)
+    ? CONFIRMATION_MESSAGES[code]!
+    : GOOGLE_CONFIRMATION_FALLBACK;
+}
+
 /**
  * What Settings says after a Google sign-in that moved the Google account here from another
  * Shoko account (the address of the Google account changed; @shoko/auth, google.ts).

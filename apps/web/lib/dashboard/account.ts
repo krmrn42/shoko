@@ -98,6 +98,19 @@ function signInMethodError(error: unknown, fallback: string): Error {
 }
 
 /**
+ * The proof a Settings form sent. `asked` is whether the form showed the password field:
+ * left empty, that is answered at the field, here, before any endpoint is asked (the
+ * endpoint refuses an empty password too, and counts neither).
+ */
+function offered(input: { password: unknown; passwordAsked?: boolean }) {
+  const password = String(input.password ?? "");
+  if (input.passwordAsked && !password) {
+    throw new ValidationError({ password: "Enter your password." });
+  }
+  return password ? { password } : {};
+}
+
+/**
  * Remove a Google account from the ways into the signed-in account (issue #87), through
  * the endpoint that asks for proof beyond the session: the password typed here, or a
  * sign-in with another linked Google account in the last few minutes. `accountId` is the
@@ -105,15 +118,11 @@ function signInMethodError(error: unknown, fallback: string): Error {
  */
 export async function removeGoogleIdentity(
   ctx: DashboardContext,
-  input: { accountId: unknown; password: unknown },
+  input: { accountId: unknown; password: unknown; passwordAsked?: boolean },
 ) {
-  const accountId = String(input.accountId ?? "");
-  const password = String(input.password ?? "");
+  const body = { accountId: String(input.accountId ?? ""), ...offered(input) };
   try {
-    await ctx.auth.api.removeGoogleIdentity({
-      headers: ctx.headers,
-      body: { accountId, ...(password ? { password } : {}) },
-    });
+    await ctx.auth.api.removeGoogleIdentity({ headers: ctx.headers, body });
   } catch (error) {
     throw signInMethodError(error, "Could not remove the Google account. Try again.");
   }
@@ -122,16 +131,25 @@ export async function removeGoogleIdentity(
 /** Allow a removed Google account to be added again at its next sign-in; same proof. */
 export async function allowGoogleIdentity(
   ctx: DashboardContext,
-  input: { identityId: unknown; password: unknown },
+  input: { identityId: unknown; password: unknown; passwordAsked?: boolean },
 ) {
-  const identityId = String(input.identityId ?? "");
-  const password = String(input.password ?? "");
+  const body = { identityId: String(input.identityId ?? ""), ...offered(input) };
   try {
-    await ctx.auth.api.allowGoogleIdentity({
-      headers: ctx.headers,
-      body: { identityId, ...(password ? { password } : {}) },
-    });
+    await ctx.auth.api.allowGoogleIdentity({ headers: ctx.headers, body });
   } catch (error) {
     throw signInMethodError(error, "Could not allow the Google account. Try again.");
+  }
+}
+
+/** End every other session of the signed-in account ("Sign out everywhere else"); same proof. */
+export async function signOutEverywhereElse(
+  ctx: DashboardContext,
+  input: { password: unknown; passwordAsked?: boolean },
+) {
+  const body = offered(input);
+  try {
+    await ctx.auth.api.signOutOtherSessions({ headers: ctx.headers, body });
+  } catch (error) {
+    throw signInMethodError(error, "Could not sign out the other browsers. Try again.");
   }
 }
