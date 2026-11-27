@@ -4,6 +4,14 @@ Caps: $30 to launch, $20 a month while there are no visitors.
 
 **What the caps cover (owner's rule, 2026-11-22):** the $30 launch and $20 monthly caps apply to Shoko's product infrastructure only (Google Cloud, Neon, turbopuffer, Voyage, Resend, Stripe fees, the domain and DNS). AI agent usage for building and testing Shoko, including `claude -p` test runs against production, is a separate budget and is not counted in any total here. Those runs are listed once, without a total, under "AI agent usage (not counted)".
 
+**Budget alerts on the billing account** (read 2026-11-27 18:02 UTC with `gcloud billing budgets list`, read only): three, each monthly, on actual spend with credits included, none with a notification channel or topic set. Only "Shoko monthly" is limited to Shoko's project, and only it is in Terraform (`infra/budget.tf`).
+
+| Budget | Amount | Covers | Alerts at |
+|---|---|---|---|
+| "Shoko monthly" | $5 | Project `stillshoko` only | 50%, 90%, 100% |
+| "$10 Monthly Budget Alert" | $10 | Every project on the billing account | 50%, 90%, 100%, 150% |
+| "GenAI" | $100 | Every project, two services only (`services/AEFD-7695-64FA`, `services/C7E2-9256-1C43`) | 50%, 90%, 100% |
+
 ## One-time
 
 | Date | Item | Amount | Status |
