@@ -58,7 +58,7 @@ Overall: **NOT COMPLETE.**
 | Kb audit, weekly | never | the status files |
 | Archive pass, monthly | never | not due before 2026-12-22 |
 | Backlog hygiene, weekly | never | after the first triage |
-| `retro` | ✅ #86, failed deploy, #67, #61; 🚧 #77 | owed: #112, one at a time; owner-only changes PRs #151, #157, #164, #171. For the next retro: the lead's brief to the `librarian` contradicted its definition (PR #143 gate 7) |
+| `retro` | ✅ #86, failed deploy, #67, #61; 🚧 #77 | owed: #112, one at a time; owner-only changes PRs #151, #157, #164, #171. For the next retro: two gate refusals caused by the lead's briefs, PR #143 gate 7 (brief contradicted the `librarian` definition) and PR #168 gates 1, 7 (brief bundled #160 into #144 against its frozen criteria) |
 
 ## Next run's first action
 
