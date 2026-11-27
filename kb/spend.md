@@ -14,6 +14,16 @@ Total spent so far: **about $15** (the domain; every Google Cloud, Voyage, turbo
 
 **Usage-priced since 2026-11-23, not in the idle figure:** the Voyage account has a payment method (owner action 11), so embedding past the free 200M tokens is charged to the card at $0.02 per million `voyage-4-lite` tokens (https://docs.voyageai.com/docs/pricing, read 2026-11-23: "$0.02" per million, "The first 200 million tokens" free), about $7.70 per GB of text indexed (kb/unit-economics.md, inputs 5 and 10); before, the account was held at 3 requests and 10,000 tokens a minute instead. Stripe is live: no monthly fee, 2.9% + $0.30 per card charge and 0.7% of billing volume (https://stripe.com/billing/pricing, not re-read today), taken from what customers pay.
 
+**Budget alerts (read 2026-11-27, `gcloud billing budgets list`, nothing changed):** three budgets on billing account `019291-2CC1C9-145786`, each monthly, on actual spend with credits, alerting at 50%, 90% and 100%. Only the first is Shoko's and in Terraform (`infra/budget.tf`):
+
+| Budget | Amount | Scope | Extra threshold | In Terraform |
+|---|---|---|---|---|
+| "Shoko monthly" | $5 | project `stillshoko` | — | yes |
+| "$10 Monthly Budget Alert" | $10 | every project on the account (3) | 150% | no |
+| "GenAI" | $100 | Gemini API and Vertex AI, every project | — | no |
+
+None sets a notification rule, so Google's default applies: email to the billing account's administrators and users (2 users hold `roles/billing.admin`). ❌ Who reads those mails, and whether any budget has sent an alert, is not verified. The $5 budget watches Google Cloud in `stillshoko` only; the $20 cap covers more (see above). Budgets cost nothing.
+
 ## Monthly run rate (expected at idle)
 
 | Item | $/month | Basis |
@@ -21,9 +31,9 @@ Total spent so far: **about $15** (the domain; every Google Cloud, Voyage, turbo
 | turbopuffer Launch plan minimum | 16.00 | Confirmed by the owner on 2026-11-22: Launch plan, $16 a month (owner action 2) |
 | Domain, spread over the year | 1.25 | |
 | Route 53 hosted zone | 0.50 | Created with the registration |
-| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.67 | Estimate with arithmetic in the 2026-11-22 and 2026-11-23 log entries (15 secret versions since the smoke-test secrets, 9 above the free 6: 9 x $0.06 = $0.54, plus Scheduler at most $0.10 and the registry; a 16th, the second `stripe-secret-key` version, existed for 80 minutes on 2026-11-23); no billing data in the CLI yet, and the $5 budget has sent no alert |
+| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.79 | Estimate with arithmetic in the 2026-11-22, 2026-11-23 and 2026-11-27 log entries (17 secret versions since the owner's two Google versions on 2026-11-27, counted 18:00 UTC, 11 above the free 6: 11 x $0.06 = $0.66, plus Scheduler at most $0.10 and the registry; a 16th, the second `stripe-secret-key` version, existed for 80 minutes on 2026-11-23); no billing data in the CLI yet, and whether the $5 budget has sent an alert is not verified |
 | Neon, Cloudflare, Resend free tiers | 0.00 | |
-| **Total** | **about 18.42** | Against the $20 a month cap: about $1.58 of headroom |
+| **Total** | **about 18.54** | Against the $20 a month cap: about $1.46 of headroom |
 
 Not in the idle figure: embedding cost (Voyage, $0.02 per million tokens after the free 200M: about $5.50 to $8.80 per GB indexed, central $7.70, kb/unit-economics.md) and research usage on the existing turbopuffer account (a few test writes and queries on 2026-11-21, well under a cent).
 
@@ -94,3 +104,4 @@ Separate budget (owner's rule above): never added to a total or compared with th
 - 2026-11-23 (07:05 to 07:50 UTC) — The owner's new Stripe key and first real payment; no deploy. Created by the owner: one secret version (`stripe-secret-key` v2), so 16 enabled versions, **+$0.06 a month** until v1 is destroyed after the next deploy (then back to 15 and about $18.42). One live payment of $5.00: Stripe's fee $0.45 (read from the balance transaction: amount 500, fee 45, net 455), which Stripe keeps when the $5.00 is refunded; a one-off, under "Stripe fees" in the caps. Planned, not created: an empty secret container `smoke-test-github-pat` ($0 without a version; $0.06 a month once the owner stores a token). The webhook loop (`scripts/smoke-prod.sh --webhook`) is a few GitHub API calls and one scheduled sync of a 12-byte library per run: $0.00.
 - 2026-11-23 (08:10 to 08:27 UTC) — Deploy of `51d5833` (PR #44) and its verification. Created: one empty secret container `smoke-test-github-pat` ($0 without a version). Destroyed: version 1 of `stripe-secret-key` and version 1 of `smoke-test-password` (the owner had added a version 2 of each), so 15 enabled versions again: **no change**, idle estimate about $18.42. No new service, queue, load balancer or min instance. Stripe: one $0 trial subscription created and cancelled, one meter event of 0, two throwaway customers created and deleted, three unpaid Checkout sessions expired: no charge, no fee. One throwaway Shoko account created and deleted; one verification email.
 - 2026-11-27 (07:03 to 07:17 UTC) — Deploy of `b6ae7b2` (connections, the redirect fix, sign-in with Google switched off) and its verification. Created: two empty secret containers `google-client-id` and `google-client-secret` ($0 without a version; **+$0.12 a month once the owner adds both versions**), still 15 enabled versions. Changed: the logging exclusion's filter ($0). No new service, queue, binding, load balancer or min instance: **no change**, idle estimate about $18.42. No Stripe action, no throwaway account, no email sent.
+- 2026-11-27 (17:09 to 18:13 UTC) — Deploys of `d5b16e9` and `08c2e95` by the Deploy workflow and their verification. The owner's version 1 of `google-client-id` and `google-client-secret` (added 17:05) are mounted on web: 17 enabled secret versions, **+$0.12 a month**, idle estimate about $18.54. No new service, queue, binding, load balancer or min instance. Two workflow builds pushed (the registry keeps the last 5 versions). Two throwaway Shoko accounts (one with a second organization and one OAuth client) created and deleted (the client's removal not verified, [#152](https://github.com/krmrn42/shoko/issues/152)); two verification emails to `@resend.dev` addresses; one manual sync of the 12-byte smoke library. No Stripe action.
