@@ -111,3 +111,23 @@ export function withoutGoogleError<T>(params: Record<string, T>): Record<string,
     Object.entries(params).filter(([key]) => !GOOGLE_ERROR_PARAMS.includes(key)),
   );
 }
+
+/**
+ * One trip to Google at a time. `start()` answers true to the first caller and false to every
+ * other until `finish()`. The button is disabled while it waits, but a second activation can
+ * arrive before the page has drawn that (a double click, Enter held down), and must not send
+ * a second request: each one would begin another sign-in state on the server.
+ */
+export function singleFlight(): { start: () => boolean; finish: () => void } {
+  let busy = false;
+  return {
+    start() {
+      if (busy) return false;
+      busy = true;
+      return true;
+    },
+    finish() {
+      busy = false;
+    },
+  };
+}

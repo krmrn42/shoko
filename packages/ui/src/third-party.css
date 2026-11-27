@@ -1,26 +1,36 @@
 /*
- * Third-party marks (D21a): the one place where colour, a radius and a font that are not
- * Shoko's appear, because the mark's owner specifies them. Nothing here is fetched from the
- * third party: every asset is a file in ./third-party/.
+ * Third-party marks (D21a): the one place where colour, a radius, a shadow and a font that
+ * are not Shoko's appear, because the mark's owner specifies them. Nothing here is fetched
+ * from the third party: every asset is a file in ./third-party/.
  *
- * Google: the "Sign in with Google" button, built to the custom-button specification of
- * Google's "Sign in with Google branding guidelines"
- * (https://developers.google.com/identity/branding-guidelines, read 2026-11-26):
- *   light    fill #FFFFFF, stroke #747775 1px inside, text #1F1F1F
- *   dark     fill #131314, stroke #8E918F 1px inside, text #E3E3E3
- *   neutral  fill #F2F2F2, no stroke,                 text #1F1F1F
- *   text     Google Sans Medium 14/20
- *   web      height 40, corner radius 4, 12px left of the logo, 10px between logo and text,
- *            12px right of the text; the logo is 20 by 20, in full colour, never recoloured
+ * Google: the "Sign in with Google" button. Two sources on Google's "Sign in with Google
+ * branding guidelines" (https://developers.google.com/identity/branding-guidelines), both
+ * read 2026-11-26:
+ *
+ * 1. The page's written custom-button specification, for the default state:
+ *      light    fill #FFFFFF, stroke #747775 1px inside, text #1F1F1F
+ *      dark     fill #131314, stroke #8E918F 1px inside, text #E3E3E3
+ *      neutral  fill #F2F2F2, no stroke,                 text #1F1F1F
+ *      text     Google Sans Medium 14/20
+ *      web      height 40, corner radius 4, 12px left of the logo, 10px between logo and
+ *               text, 12px right of the text; the logo 20 by 20, in full colour
+ * 2. The CSS of the page's own "HTML button element" configurator (class
+ *    `gsi-material-button`), for what the text does not cover: the layout of a button wider
+ *    than its content (up to 400px: logo at the left, label centred in the rest, ellipsis if
+ *    it cannot fit) and the hovered, focused, pressed and disabled states. Values are copied
+ *    as they are there; each rule below names the rule it comes from. Where the two
+ *    disagree the written specification wins: the snippet still has Roboto, 0.25px
+ *    letter-spacing, the four-colour "G" as inline SVG and `outline: none`.
+ *
  * Assets, all local:
  *   g-logo.png                      the "G" Google publishes on that page
  *                                   (https://developers.google.com/static/identity/images/g-logo.png),
  *                                   unmodified
  *   google-sans-medium-latin.woff2  Google Sans v14.000 (github.com/google/fonts,
  *                                   ofl/googlesans, SIL Open Font License 1.1, no reserved
- *                                   font name; OFL.txt beside it), the Medium (500) instance
- *                                   at the default optical size and grade, cut down to
- *                                   U+0020-007E
+ *                                   font name; OFL.txt and TRADEMARKS.md beside it), the
+ *                                   Medium (500) instance at the default optical size and
+ *                                   grade, cut down to U+0020-007E
  * Do not restyle this with Shoko's tokens; change it only when Google's page changes.
  */
 
@@ -34,68 +44,168 @@
   unicode-range: U+0020-007E;
 }
 
+/* .gsi-material-button, with the written specification's font and no letter-spacing. */
 .google-button {
+  /* Light theme: specification; state values from .gsi-material-button.light-mode. */
+  --google-fill: #ffffff;
+  --google-stroke: #747775;
+  --google-text: #1f1f1f;
+  --google-state: #303030;
+  --google-disabled-fill: #ffffff61;
+  --google-disabled-stroke: #1f1f1f1f;
+  --google-disabled-state: transparent;
+
+  position: relative;
   box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
+  width: auto;
+  min-width: min-content;
+  max-width: 400px;
   height: 40px;
   /* 12px to the logo and after the text, measured from the outer edge: 1px of it is stroke. */
   padding: 0 11px;
-  border: 1px solid #747775;
+  overflow: hidden;
+  border: 1px solid var(--google-stroke);
   border-radius: 4px;
-  background: #ffffff;
-  color: #1f1f1f;
+  background-color: var(--google-fill);
+  background-image: none;
+  color: var(--google-text);
   font-family: "Google Sans", Roboto, Arial, sans-serif;
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
   letter-spacing: 0;
+  text-align: center;
+  vertical-align: middle;
+  white-space: nowrap;
   /* Glyphs at their designed widths: without this, Chromium on Linux rounds each advance to
      a whole pixel and the label comes out 3px narrower than in Google's own assets. */
   text-rendering: geometricPrecision;
-  white-space: nowrap;
   cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 0.218s,
+    border-color 0.218s,
+    box-shadow 0.218s;
 }
 
-/* With no theme asked for, the button follows the page: light on light, dark on dark. */
+/* The configurator's "width": the button as wide as the place it stands in, up to 400px. */
+.google-button[data-google-width="fill"] {
+  width: 100%;
+}
+
+/* Dark theme (.gsi-material-button.dark-mode). With no theme asked for, the button follows
+   the page: light on light, dark on dark. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .google-button:not([data-google-theme]) {
-    border-color: #8e918f;
-    background: #131314;
-    color: #e3e3e3;
+    --google-fill: #131314;
+    --google-stroke: #8e918f;
+    --google-text: #e3e3e3;
+    --google-state: #ffffff;
+    --google-disabled-fill: #13131461;
+    --google-disabled-stroke: #8e918f1f;
+    --google-disabled-state: #e3e3e31f;
   }
 }
 
 :root[data-theme="dark"] .google-button:not([data-google-theme]),
 .google-button[data-google-theme="dark"] {
-  border-color: #8e918f;
-  background: #131314;
-  color: #e3e3e3;
+  --google-fill: #131314;
+  --google-stroke: #8e918f;
+  --google-text: #e3e3e3;
+  --google-state: #ffffff;
+  --google-disabled-fill: #13131461;
+  --google-disabled-stroke: #8e918f1f;
+  --google-disabled-state: #e3e3e31f;
 }
 
+/* Neutral theme (.gsi-material-button.neutral). */
 .google-button[data-google-theme="neutral"] {
+  --google-fill: #f2f2f2;
+  --google-state: #001d35;
+  --google-disabled-fill: #ffffff61;
+  --google-disabled-state: #1f1f1f1f;
   /* No stroke: the full 12px is padding. */
   padding: 0 12px;
   border: 0;
-  background: #f2f2f2;
 }
 
-/* Waiting for the redirect to Google: the mark stays as specified; only the pointer changes. */
-.google-button:disabled {
-  cursor: progress;
+/* .gsi-material-button-state: the layer that tints the button when hovered, focused or
+   pressed. */
+.google-button-state {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  opacity: 0;
+  transition: opacity 0.218s;
 }
 
+/* .gsi-material-button-content-wrapper */
+.google-button-content {
+  position: relative;
+  display: flex;
+  flex-flow: row nowrap;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 100%;
+}
+
+/* .gsi-material-button-icon, holding Google's current "G" instead of the snippet's SVG. */
 .google-button-g {
   flex: none;
   width: 20px;
+  min-width: 20px;
   height: 20px;
+  margin-right: 10px;
   background: url("./third-party/google/g-logo.png") center / contain no-repeat;
 }
 
-/* Google's assets set the label with its capitals centred on the logo: a baseline 1px lower
-   than a browser puts a 14/20 line of this font in a 40px box (measured against the @4x PNG). */
+/* .gsi-material-button-contents: the label takes the rest of the width, centred in it. */
 .google-button-label {
+  flex-grow: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* Google's assets set the label with its capitals centred on the logo: a baseline 1px
+     lower than a browser puts a 14/20 line of this font in a 40px box (measured against the
+     @4x PNG). */
   position: relative;
   top: 1px;
+}
+
+/* State: disabled (.gsi-material-button:disabled and its children). */
+.google-button:disabled {
+  border-color: var(--google-disabled-stroke);
+  background-color: var(--google-disabled-fill);
+  cursor: default;
+}
+
+.google-button:disabled .google-button-state {
+  background-color: var(--google-disabled-state);
+}
+
+.google-button:disabled .google-button-g,
+.google-button:disabled .google-button-label {
+  opacity: 38%;
+}
+
+/* State: pressed or focused (:not(:disabled):active, :focus). Shoko's focus ring is drawn as
+   well, outside the button; the snippet's `outline: none` is not taken. */
+.google-button:not(:disabled):active .google-button-state,
+.google-button:not(:disabled):focus .google-button-state {
+  background-color: var(--google-state);
+  opacity: 12%;
+}
+
+/* State: hovered (:not(:disabled):hover). */
+.google-button:not(:disabled):hover {
+  box-shadow:
+    0 1px 2px 0 rgba(60, 64, 67, 0.3),
+    0 1px 3px 1px rgba(60, 64, 67, 0.15);
+}
+
+.google-button:not(:disabled):hover .google-button-state {
+  background-color: var(--google-state);
+  opacity: 8%;
 }

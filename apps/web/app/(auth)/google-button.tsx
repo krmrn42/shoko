@@ -1,10 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { authClient } from "@shoko/auth/client";
-import { GoogleSignInButton, Notice } from "@shoko/ui";
-import { GOOGLE_ERROR_PARAMS } from "@/lib/google-sign-in";
+import { GOOGLE_ERROR_PARAMS, singleFlight } from "@/lib/google-sign-in";
 import { rememberedSignupSource } from "@/lib/signup-source";
+import { GoogleButtonView } from "./google-button-view";
 
 /**
  * "Continue with Google" on sign-in and sign-up (issue #62), shown only when the deployment
@@ -14,9 +14,7 @@ import { rememberedSignupSource } from "@/lib/signup-source";
  * During an MCP authorization the client plugin sends the page's signed query along, and the
  * server continues to the consent page instead of `next`.
  *
- * The button itself is Google's standard one (D21a, issue #86): its look comes from Google's
- * branding guidelines, not from Shoko's design system, so it keeps its own width and is
- * centred, and its words never change. "Going to Google" is said beside it instead.
+ * How it looks in each state is `GoogleButtonView`.
  */
 export function GoogleButton({
   next,
@@ -28,8 +26,11 @@ export function GoogleButton({
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const flight = useRef(singleFlight()).current;
 
   async function onClick() {
+    // A second activation before the button is drawn disabled sends nothing.
+    if (!flight.start()) return;
     setPending(true);
     setError(null);
     // Back to this page as it is (its `next` and any authorization query), minus an
@@ -51,25 +52,11 @@ export function GoogleButton({
     });
     // On success the browser is already on its way to Google.
     if (error) {
+      flight.finish();
       setPending(false);
       setError(error.message ?? "Could not reach Google. Try again.");
     }
   }
 
-  return (
-    <div className="space-y-5">
-      {error ? <Notice tone="error" title={error} /> : null}
-      <div className="flex flex-col items-center">
-        <GoogleSignInButton onClick={onClick} disabled={pending} aria-busy={pending} />
-        <p role="status" className="text-xs text-muted">
-          {pending ? <span className="mt-2 block">Going to Google</span> : null}
-        </p>
-      </div>
-      <div className="flex items-center gap-3 text-xs text-muted" role="separator">
-        <span className="h-px flex-1 border-t border-line" />
-        or
-        <span className="h-px flex-1 border-t border-line" />
-      </div>
-    </div>
-  );
+  return <GoogleButtonView pending={pending} error={error} onClick={onClick} />;
 }
