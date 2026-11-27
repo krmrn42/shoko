@@ -30,7 +30,7 @@ const faqs: { q: string; a: string }[] = [
   },
   {
     q: "Can I cap my bill?",
-    a: "Yes. Set a monthly spending limit in Billing ($50 to start). When the projected bill reaches it, new content waits, deletions are still applied, and what is indexed stays searchable.",
+    a: "Yes. Set a monthly spending limit in Settings, Billing ($50 to start). When the projected bill reaches it, new content waits, deletions are still applied, and what is indexed stays searchable.",
   },
   {
     q: "Is there a smallest size for fast syncs?",

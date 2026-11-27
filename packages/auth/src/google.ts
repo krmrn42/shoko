@@ -513,7 +513,7 @@ const namedAccount = (name: string) =>
 /** Where the ways into an account are reviewed; each address on a line of its own. */
 function whereToReview(webUrl: string): string[] {
   return [
-    `Settings lists every way to sign in under "Ways to sign in", and how many other browsers are signed in. There you can remove a Google account you do not recognise and sign out everywhere else:\n\n${webUrl}${SIGN_IN_METHODS_PATH}`,
+    `Settings, under Account, lists every way to sign in ("Ways to sign in") and how many other browsers are signed in. There you can remove a Google account you do not recognise and sign out everywhere else:\n\n${webUrl}${SIGN_IN_METHODS_PATH}`,
     `API keys and connected AI clients are separate from signing in: the ones set up earlier still work, whoever set them up, and nothing here revokes them. Review them, and remove any you do not recognise, here.\n\nAgents and their API keys: ${webUrl}${AGENTS_PATH}\nConnected clients: ${webUrl}${CONNECTED_CLIENTS_PATH}`,
   ];
 }
@@ -578,7 +578,7 @@ export function googleIdentityManyChangesEmail(notice: EmailMessage, webUrl: str
     subject: "Many changes to the ways to sign in to your Shoko account",
     text: [
       "The ways to sign in to your Shoko account were changed many times in the last hour. The latest change is described below. For the rest of this hour, a Google account that is allowed again, added again after it was removed, or moved to another Shoko account is NOT emailed each time, so that these emails cannot be used to flood your inbox. A Google account that is removed, and one that signs in to your account for the first time, are still emailed, every time.",
-      `What is there now is listed in Settings:\n\n${webUrl}${SIGN_IN_METHODS_PATH}`,
+      `What is there now is listed in Settings, under Account:\n\n${webUrl}${SIGN_IN_METHODS_PATH}`,
       "The latest change:",
       notice.text,
     ].join("\n\n"),

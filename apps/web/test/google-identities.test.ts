@@ -238,7 +238,7 @@ describe("a further Google identity for the account's address", () => {
     // One email, to the address, that says where to review it; a returning sign-in sends none.
     const told = h.outbox.filter((m) => m.to === owner.email);
     expect(told.map((m) => m.subject)).toEqual([ADDED]);
-    expect(told[0]!.text).toContain(`${WEB}/app/settings#sign-in`);
+    expect(told[0]!.text).toContain(`${WEB}/app/settings/account#sign-in`);
     expect(told[0]!.text).toMatch(/Nothing was removed or changed/);
     // What the present holder of a re-issued address must also do is said.
     expect(told[0]!.text).toMatch(/password that you did not choose.*Forgot password/);
@@ -547,7 +547,7 @@ describe("removing a Google identity", () => {
     expect((await me.session())!.user.id).toBe(owner.userId);
     expect(await sessionsOf(owner.userId)).toBe(1);
     expect(h.outbox.map((m) => [m.to, m.subject])).toEqual([[owner.email, REMOVED]]);
-    expect(h.outbox[0]!.text).toContain(`${WEB}/app/settings#sign-in`);
+    expect(h.outbox[0]!.text).toContain(`${WEB}/app/settings/account#sign-in`);
     expect(h.outbox[0]!.text).toContain('The Google account "Earlier Holder" was just removed');
     expect(h.outbox[0]!.text).toContain(`${WEB}/app/agents`);
     expect(h.outbox[0]!.text).toContain(`${WEB}/app/connect`);
@@ -603,7 +603,7 @@ describe("removing a Google identity", () => {
     expect(h.outbox[0]!.text).toContain(
       'The Google account "Earlier Holder", which had been removed',
     );
-    expect(h.outbox[0]!.text).toContain(`${WEB}/app/settings#sign-in`);
+    expect(h.outbox[0]!.text).toContain(`${WEB}/app/settings/account#sign-in`);
     expect(h.outbox[0]!.text).toContain(`${WEB}/app/agents`);
     const returned = new Browser();
     expect((await returned.google(identity("Earlier Holder", owner.email, first))).pathname).toBe(
@@ -656,7 +656,10 @@ describe("removing a Google identity", () => {
     const idB = await linkId(userId, b);
     expect(await codeOf(await remove(me, idB))).toBe("PROOF_REQUIRED");
     // What Settings' "Continue with Google" sends.
-    const pages = { callbackURL: "/app/settings#sign-in", errorCallbackURL: "/app/settings" };
+    const pages = {
+      callbackURL: "/app/settings/account#sign-in",
+      errorCallbackURL: "/app/settings/account",
+    };
     for (const [choice, error] of [
       ["cancel", "access_denied"],
       [{ name: "A", email, sub: a, emailVerified: false }, GOOGLE_SIGN_IN_ERRORS.emailNotVerified],
@@ -664,7 +667,10 @@ describe("removing a Google identity", () => {
       const back = await me.google(choice, pages);
       // A fixed code (and Shoko's own fixed description, which no page shows): nothing in
       // the URL names the person.
-      expect([back.pathname, back.searchParams.get("error")]).toEqual(["/app/settings", error]);
+      expect([back.pathname, back.searchParams.get("error")]).toEqual([
+        "/app/settings/account",
+        error,
+      ]);
       expect([...back.searchParams.keys()].sort()).toEqual(
         error === "access_denied" ? ["error"] : ["error", "error_description"],
       );
@@ -675,7 +681,7 @@ describe("removing a Google identity", () => {
       expect(await codeOf(await remove(me, idB))).toBe("PROOF_REQUIRED");
     }
     const back = await me.google({ name: "A", email, sub: a }, pages);
-    expect(`${back.pathname}${back.hash}`).toBe("/app/settings#sign-in");
+    expect(`${back.pathname}${back.hash}`).toBe("/app/settings/account#sign-in");
     expect((await methodsFor(me)).google.map((g) => [g.name, g.current, g.removal])).toEqual([
       ["A", true, "google-needed"],
       ["B", false, "google"],
@@ -1701,7 +1707,7 @@ describe("the emails about an account's Google identities are bounded", () => {
       /removed, and one that signs in to your account for the first time, are still emailed, every time/,
     );
     expect(fold).not.toMatch(/We emailed you about each change/);
-    expect(fold).toContain(`${WEB}/app/settings#sign-in`);
+    expect(fold).toContain(`${WEB}/app/settings/account#sign-in`);
     // The identity signs in: its first addition this hour, so it is told...
     h.outbox.length = 0;
     await new Browser().google(identity("Earlier Holder", owner.email, first));
@@ -1860,7 +1866,7 @@ describe("an identity whose Google address changed", () => {
 
     const browser = new Browser();
     const landed = await browser.google(identity("Mover", current.email, mover));
-    expect(`${landed.pathname}${landed.hash}`).toBe("/app/settings#profile");
+    expect(`${landed.pathname}${landed.hash}`).toBe("/app/settings/account#profile");
     expect((await browser.session())!.user.id).toBe(current.userId);
     // Linked next to the identity the new account already had; nothing replaced there.
     const now = await accountsOf(current.userId);
@@ -1886,7 +1892,9 @@ describe("an identity whose Google address changed", () => {
     );
     // Back at its old address, it is linked there again (it moved; nobody removed it).
     const back = new Browser();
-    expect((await back.google(identity("Mover", old.email, mover))).pathname).toBe("/app/settings");
+    expect((await back.google(identity("Mover", old.email, mover))).pathname).toBe(
+      "/app/settings/account",
+    );
     expect((await googleOf(old.userId)).map((a) => a.accountId).sort()).toEqual(
       [mover, stays].sort(),
     );

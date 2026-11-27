@@ -113,7 +113,7 @@ export default async function MembersPage() {
           title="Leave this organization"
           description={
             soleOwner
-              ? "You are the only owner. Make someone else an owner first, or delete the organization in Settings."
+              ? "You are the only owner. Make someone else an owner first, or delete the organization in Settings, Organization."
               : "You lose access to its libraries, and AI clients you connected here stop working."
           }
           className="border-t border-line pt-10"

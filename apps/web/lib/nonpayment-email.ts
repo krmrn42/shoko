@@ -87,7 +87,7 @@ async function noticeFor(
     .where(eq(schema.members.organizationId, row.organizationId));
   const owners = members.filter((m) => parseRoles(m.role).includes("owner"));
   const over = await librariesOverFreeAllowance(db, row.organizationId, row.endedForNonpaymentAt!);
-  const billing = `${webUrl.replace(/\/+$/, "")}/app/billing`;
+  const billing = `${webUrl.replace(/\/+$/, "")}/app/settings/billing`;
   const free = `${formatBytes(FREE_TIER.maxStoredBytes)} and ${FREE_TIER.maxLibraries} libraries, synced daily`;
   const lines = [
     `The paid plan of ${org.name} ended because the payment failed.`,
@@ -100,7 +100,7 @@ async function noticeFor(
           ...over.map((l) => `- ${l.name}`),
           "",
           `They stop being searchable on ${date(schedule.hideAt)} and are deleted on ${date(schedule.deleteAt)}.`,
-          `To keep them, upgrade again in Billing before then: ${billing}`,
+          `To keep them, upgrade again in Settings, Billing before then: ${billing}`,
           "Or delete libraries until the rest fits in the free plan.",
         ]
       : ["Everything in it fits in the free plan, so nothing is withheld or deleted."]),

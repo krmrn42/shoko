@@ -6,8 +6,7 @@ import { billingSummary } from "@/lib/dashboard/billing";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { listMyOrganizations } from "@/lib/dashboard/organization";
 import { onboardingState } from "@/lib/dashboard/overview";
-import { SignOutButton } from "../../(auth)/sign-out/sign-out-button";
-import { SidebarNav } from "./sidebar-nav";
+import { SidebarFooter, SidebarMenu } from "./sidebar-nav";
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
   const ctx = await getDashboardContext("/app");
@@ -34,28 +33,23 @@ export default async function DashboardLayout({ children }: { children: ReactNod
                 <Link href="/app" className="no-underline">
                   <Wordmark />
                 </Link>
-                <p className="truncate text-sm text-muted">
-                  <Link
-                    href="/app/settings"
-                    className="text-muted no-underline hover:underline"
-                    title={org.name}
-                  >
-                    {org.name}
-                  </Link>
-                </p>
+                {/* Named after the person by default, so shown only when there is a choice. */}
+                {orgs.length > 1 ? (
+                  <p className="truncate text-sm text-muted">
+                    <Link
+                      href="/app/settings#organizations"
+                      className="text-muted no-underline hover:underline"
+                      title={`${org.name}: switch organization`}
+                    >
+                      {org.name}
+                    </Link>
+                  </p>
+                ) : null}
               </div>
             }
-            footer={
-              <div className="space-y-2">
-                <p className="truncate text-sm font-medium" title={user?.email}>
-                  {user?.name}
-                </p>
-                <p className="truncate text-xs text-muted">{user?.email}</p>
-                <SignOutButton variant="ghost" size="sm" className="px-0!" />
-              </div>
-            }
+            footer={<SidebarFooter name={user?.name || user?.email || "Account"} />}
           >
-            <SidebarNav showStart={!onboarding.done} />
+            <SidebarMenu showStart={!onboarding.done} />
           </Sidebar>
         }
       >
@@ -63,7 +57,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
           <div className="mb-8 space-y-2">
             {urgent.map((n) => (
               <Notice key={n.title} tone="error" title={n.title}>
-                <Link href="/app/billing">Billing</Link>
+                <Link href="/app/settings/billing">Billing</Link>
               </Notice>
             ))}
           </div>

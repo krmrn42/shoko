@@ -1,0 +1,815 @@
+// @vitest-environment jsdom
+/**
+ * The controls that call the auth client and then carry on: sign out, accept and decline an
+ * invitation, the consent page's organization picker and Allow (issue #98; third to fifth
+ * reviews of PR #94). The rule they keep (kb/dev-guide.md): never stay busy, never report a
+ * success they did not get, and never state a failure they did not confirm.
+ *
+ * Nothing the server says is written by hand here. The real components run in a DOM with
+ * the real client, and every request goes to Better Auth's real handler over Postgres, as
+ * the browser of a signed-in person. What the test controls is the wire: a request can fail
+ * to arrive, be answered 500 in the server's place, or be carried out and its answer lost.
+ * What the server then holds is read back from it (the session, the invitation row, the
+ * stored consent), not assumed. (An earlier version faked `get-invitation` answering
+ * `{ status: "accepted" }`, which the real endpoint never does, and hid a dead branch.)
+ */
+import { createHash, randomBytes } from "node:crypto";
+import { act, createElement, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { and, eq } from "drizzle-orm";
+import { schema } from "@shoko/db";
+import { invitationState, type InvitationState } from "../lib/invitation-state";
+import { setupDashboardTest, WEB } from "./helpers";
+
+// The server runs in this process too, and the DOM environment has put the page's own
+// `URL`, `TextEncoder` and typed arrays in place of Node's. Server code compares them with
+// Node's (`fileURLToPath`, key material in `jose`), so Node's are put back before anything
+// is imported. The page's code here uses none of them in a way that differs.
+vi.hoisted(() => {
+  const node = process.getBuiltinModule;
+  const { URL, URLSearchParams } = node("node:url");
+  const { TextDecoder, TextEncoder } = node("node:util");
+  // Node's own typed array is the one `Buffer` extends.
+  const NodeUint8Array = Object.getPrototypeOf(Buffer) as Uint8ArrayConstructor;
+  Object.assign(globalThis, {
+    URL,
+    URLSearchParams,
+    TextDecoder,
+    TextEncoder,
+    Uint8Array: NodeUint8Array,
+    ArrayBuffer: new NodeUint8Array(0).buffer.constructor,
+  });
+  // Modules have page addresses here, not file ones: the database package is told where
+  // its migrations are instead of working it out from its own address.
+  process.env.MIGRATIONS_DIR ??= `${process.cwd()}/packages/db/migrations`;
+});
+const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => router }));
+
+const { SignOutButton } = await import("../app/(auth)/sign-out/sign-out-button");
+const {
+  ALREADY_ACCEPTED,
+  ALREADY_DECLINED,
+  INVITATION_CLOSED,
+  InvitationActions,
+  JOINED_NOT_OPENED,
+} = await import("../app/(auth)/accept-invitation/[id]/invitation-actions");
+const { OrganizationPicker, SWITCH_UNCONFIRMED } =
+  await import("../app/(auth)/consent/organization-picker");
+const { ConsentForm, ORGANIZATION_CHANGED } = await import("../app/(auth)/consent/consent-form");
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type Harness = Awaited<ReturnType<typeof setupDashboardTest>>;
+type Person = Awaited<ReturnType<Harness["signUp"]>>;
+let h: Harness;
+
+// --- The wire between the page and the server -----------------------------------------
+
+/** What happens to a request on its way, by path. Anything not named passes. */
+type Fate =
+  | "passes"
+  /** The server never sees it; the browser's fetch rejects. */
+  | "never arrives"
+  /** The server never sees it; something in front answers 500 with its own text. */
+  | "answered 500 in its place"
+  /** The server carries it out; the connection drops before the answer. */
+  | "carried out, answer lost"
+  /** The server carries it out; the front end answers 502 instead. */
+  | "carried out, answered 502"
+  /** Waits until `release()` is called, then passes. */
+  | "held";
+let fates: Record<string, Fate>;
+let requests: string[];
+let inFlight = 0;
+let release: () => void = () => {};
+/** The browser's cookies. */
+let jar: Map<string, string>;
+
+function browserOf(cookie: string) {
+  jar = new Map(
+    cookie
+      .split("; ")
+      .filter(Boolean)
+      .map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]),
+  );
+}
+const cookieHeader = () => [...jar].map(([name, value]) => `${name}=${value}`).join("; ");
+const browserHeaders = () => new Headers({ cookie: cookieHeader(), origin: WEB });
+
+async function wire(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const url = new URL(String(input), "http://localhost");
+  const path = url.pathname;
+  requests.push(path);
+  const fate = fates[path] ?? "passes";
+  inFlight++;
+  try {
+    if (fate === "held") await new Promise<void>((resolve) => (release = resolve));
+    if (fate === "never arrives") throw new TypeError("Failed to fetch");
+    if (fate === "answered 500 in its place") {
+      return Response.json(
+        { message: "Internal server error" },
+        { status: 500, statusText: "Internal Server Error" },
+      );
+    }
+    const headers = new Headers(init.headers);
+    headers.set("cookie", cookieHeader());
+    headers.set("origin", WEB);
+    const res = await h.auth.handler(
+      new Request(`${WEB}${path}${url.search}`, {
+        method: init.method ?? "GET",
+        headers,
+        body: init.body as string | undefined,
+        redirect: "manual",
+      }),
+    );
+    for (const line of res.headers.getSetCookie()) {
+      const [pair = ""] = line.split(";");
+      const [name, value] = [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)];
+      if (value === "" || /max-age=0/i.test(line)) jar.delete(name);
+      else jar.set(name, value);
+    }
+    if (fate === "carried out, answer lost") throw new TypeError("Failed to fetch");
+    if (fate === "carried out, answered 502") return new Response("Bad Gateway", { status: 502 });
+    return res;
+  } finally {
+    inFlight--;
+  }
+}
+
+/** The two ways a request fails without the server having done anything. */
+const NOT_DONE: Fate[] = ["never arrives", "answered 500 in its place"];
+/** The two ways the server does it and the page does not learn. */
+const DONE_UNHEARD: Fate[] = ["carried out, answer lost", "carried out, answered 502"];
+const unreachable = (fate: Fate) => fate === "never arrives" || fate === "carried out, answer lost";
+
+// --- The page ---------------------------------------------------------------------------
+
+let root: Root;
+let host: HTMLElement;
+let unhandled: unknown[];
+const onUnhandled = (reason: unknown) => unhandled.push(reason);
+
+/** Until the page and the server have nothing more to say to each other. */
+async function quiet() {
+  let calm = 0;
+  for (let i = 0; i < 400 && calm < 3; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    calm = inFlight === 0 ? calm + 1 : 0;
+  }
+}
+async function show(element: ReactElement) {
+  await act(async () => root.render(element));
+}
+const buttonNamed = (name: string) =>
+  [...host.querySelectorAll("button")].find((b) => b.textContent === name) as HTMLButtonElement;
+async function press(name: string) {
+  await act(async () => {
+    buttonNamed(name).click();
+    await quiet();
+  });
+}
+const alerts = () => [...host.querySelectorAll('[role="alert"]')].map((a) => a.textContent ?? "");
+/** The one message on the page, without the "Error." label of a notice. */
+const said = () => {
+  expect(alerts()).toHaveLength(1);
+  return alerts()[0]!.replace(/^Error[.:] /, "");
+};
+const went = () => [...router.push.mock.calls, ...router.replace.mock.calls].map((c) => c[0]);
+
+async function sessionNow() {
+  return h.auth.api.getSession({ headers: browserHeaders(), query: { disableCookieCache: true } });
+}
+
+beforeAll(async () => {
+  h = await setupDashboardTest();
+});
+
+beforeEach(() => {
+  fates = {};
+  requests = [];
+  unhandled = [];
+  release = () => {};
+  router.refresh.mockReset();
+  router.push.mockClear();
+  router.replace.mockClear();
+  vi.stubGlobal("fetch", wire);
+  process.on("unhandledRejection", onUnhandled);
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  await quiet();
+  process.off("unhandledRejection", onUnhandled);
+  vi.unstubAllGlobals();
+  expect(unhandled).toEqual([]);
+});
+
+const SIGN_OUT = "/api/auth/sign-out";
+const SESSION = "/api/auth/get-session";
+const DECLINE = "/api/auth/organization/reject-invitation";
+const ACCEPT = "/api/auth/organization/accept-invitation";
+const SET_ACTIVE = "/api/auth/organization/set-active";
+const CONSENT = "/api/auth/oauth2/consent";
+
+describe("Sign out", () => {
+  let person: Person;
+  beforeAll(async () => {
+    person = await h.signUp("Leaver");
+  });
+  beforeEach(async () => {
+    // A session of its own for each test.
+    browserOf(await h.signIn(person.email));
+    expect(await sessionNow()).not.toBeNull();
+  });
+
+  it("goes to the sign-in page once the server ended the session", async () => {
+    await show(createElement(SignOutButton));
+    await press("Sign out");
+    expect(requests).toEqual([SIGN_OUT]);
+    expect(router.replace).toHaveBeenCalledWith("/sign-in");
+    expect(alerts()).toEqual([]);
+    expect(await sessionNow()).toBeNull();
+  });
+
+  it.each(NOT_DONE)(
+    "the request %s: the server still has the session, the page says so and stays",
+    async (fate) => {
+      fates[SIGN_OUT] = fate;
+      await show(createElement(SignOutButton));
+      await press("Sign out");
+      expect(requests).toEqual([SIGN_OUT, SESSION]);
+      expect(await sessionNow()).not.toBeNull();
+      expect(went()).toEqual([]);
+      expect(said()).toBe(
+        unreachable(fate)
+          ? "Could not sign out. The server could not be reached. You are still signed in. Try again."
+          : "Could not sign out. You are still signed in. Try again.",
+      );
+      expect(buttonNamed("Sign out").disabled).toBe(false);
+      // Trying again with the wire mended signs out.
+      fates = {};
+      await press("Sign out");
+      expect(router.replace).toHaveBeenCalledWith("/sign-in");
+      expect(await sessionNow()).toBeNull();
+    },
+  );
+
+  it.each(DONE_UNHEARD)(
+    "the request is %s: the session is gone, so the page goes to the sign-in page",
+    async (fate) => {
+      fates[SIGN_OUT] = fate;
+      await show(createElement(SignOutButton));
+      await press("Sign out");
+      // The real answer of get-session without a session is what the page acts on.
+      expect(requests).toEqual([SIGN_OUT, SESSION]);
+      expect(await sessionNow()).toBeNull();
+      expect(router.replace).toHaveBeenCalledWith("/sign-in");
+      expect(alerts()).toEqual([]);
+    },
+  );
+
+  it.each(NOT_DONE)(
+    "neither request gets through (%s): says it could not be confirmed, claims neither state",
+    async (fate) => {
+      fates[SIGN_OUT] = fate;
+      fates[SESSION] = fate;
+      await show(createElement(SignOutButton));
+      await press("Sign out");
+      expect(went()).toEqual([]);
+      expect(said()).toBe(
+        unreachable(fate)
+          ? "Could not confirm that you are signed out. The server could not be reached. Try again."
+          : "Could not confirm that you are signed out. Try again.",
+      );
+      expect(said()).not.toMatch(/still signed in|Internal/);
+      expect(buttonNamed("Sign out").disabled).toBe(false);
+    },
+  );
+
+  it("pressing again after a sign-out that was carried out and not heard of is safe", async () => {
+    fates[SIGN_OUT] = "carried out, answer lost";
+    fates[SESSION] = "never arrives";
+    await show(createElement(SignOutButton));
+    await press("Sign out");
+    expect(await sessionNow()).toBeNull();
+    expect(said()).toMatch(/^Could not confirm that you are signed out\./);
+    fates = {};
+    await press("Sign out");
+    expect(router.replace).toHaveBeenCalledWith("/sign-in");
+    expect(alerts()).toEqual([]);
+  });
+});
+
+describe("An invitation", () => {
+  let invitee: Person;
+  let owner: Person;
+  let invitationId: string;
+  /** Whether the page's question about the invitation gets through. */
+  let stateReadable: boolean;
+  const readState = async (id: string): Promise<InvitationState> => {
+    if (!stateReadable) throw new TypeError("Failed to fetch");
+    return invitationState(h.db, { email: invitee.email, emailVerified: true }, id);
+  };
+  const actions = () =>
+    createElement(InvitationActions, {
+      invitationId,
+      organizationId: owner.organizationId,
+      readState,
+    });
+  async function statusInDatabase() {
+    const [row] = await h.db
+      .select({ status: schema.invitations.status })
+      .from(schema.invitations)
+      .where(eq(schema.invitations.id, invitationId));
+    return row?.status;
+  }
+  async function isMember() {
+    const rows = await h.db
+      .select({ id: schema.members.id })
+      .from(schema.members)
+      .where(
+        and(
+          eq(schema.members.userId, invitee.userId),
+          eq(schema.members.organizationId, owner.organizationId),
+        ),
+      );
+    return rows.length === 1;
+  }
+
+  beforeAll(async () => {
+    invitee = await h.signUp("Invitee");
+  });
+  beforeEach(async () => {
+    // A new organization invites the same person each time.
+    owner = await h.signUp("Inviter");
+    const invitation = await h.auth.api.createInvitation({
+      headers: owner.headers,
+      body: { email: invitee.email, role: "member", organizationId: owner.organizationId },
+    });
+    invitationId = invitation.id;
+    stateReadable = true;
+    browserOf(invitee.headers.get("cookie")!);
+    await show(actions());
+  });
+
+  describe("Accept", () => {
+    it("joins, opens the organization, goes to the dashboard", async () => {
+      await press("Accept");
+      expect(requests).toEqual([ACCEPT, SET_ACTIVE]);
+      expect(await statusInDatabase()).toBe("accepted");
+      expect(await isMember()).toBe(true);
+      expect((await sessionNow())?.session.activeOrganizationId).toBe(owner.organizationId);
+      expect(router.push).toHaveBeenCalledWith("/app");
+      expect(alerts()).toEqual([]);
+    });
+
+    it.each(NOT_DONE)(
+      "the request %s: nothing joined, the page says it is still open and why, and can be tried again",
+      async (fate) => {
+        fates[ACCEPT] = fate;
+        await press("Accept");
+        expect(await statusInDatabase()).toBe("pending");
+        expect(await isMember()).toBe(false);
+        expect(went()).toEqual([]);
+        expect(said()).toBe(
+          unreachable(fate)
+            ? "Could not accept the invitation. The server could not be reached. It is still open. Try again."
+            : "Could not accept the invitation. It is still open. Try again.",
+        );
+        expect(buttonNamed("Accept").disabled).toBe(false);
+        expect(buttonNamed("Decline").disabled).toBe(false);
+        fates = {};
+        await press("Accept");
+        expect(await isMember()).toBe(true);
+        expect(router.push).toHaveBeenCalledWith("/app");
+      },
+    );
+
+    it.each(DONE_UNHEARD)(
+      "the request is %s: the person IS a member, and the page goes on to open the organization",
+      async (fate) => {
+        fates[ACCEPT] = fate;
+        await press("Accept");
+        expect(await statusInDatabase()).toBe("accepted");
+        expect(await isMember()).toBe(true);
+        expect(requests).toEqual([ACCEPT, SET_ACTIVE]);
+        expect(router.push).toHaveBeenCalledWith("/app");
+        expect(alerts()).toEqual([]);
+        // Accept and Decline are not offered for an invitation that is used up.
+        expect(buttonNamed("Accept")).toBeUndefined();
+      },
+    );
+
+    it("withdrawn while the page was open: says it is no longer open, offers the dashboard", async () => {
+      await h.auth.api.cancelInvitation({ headers: owner.headers, body: { invitationId } });
+      await press("Accept");
+      expect(said()).toBe(INVITATION_CLOSED);
+      expect(INVITATION_CLOSED).toBe(
+        "This invitation is no longer open. It may have expired, been used or been withdrawn.",
+      );
+      expect(buttonNamed("Accept")).toBeUndefined();
+      expect(buttonNamed("Decline")).toBeUndefined();
+      expect(await isMember()).toBe(false);
+      await press("Go to the dashboard");
+      expect(router.push).toHaveBeenCalledWith("/app");
+    });
+
+    it("declined in another tab meanwhile: says so, does not join", async () => {
+      await h.auth.api.rejectInvitation({ headers: invitee.headers, body: { invitationId } });
+      await press("Accept");
+      expect(said()).toBe(ALREADY_DECLINED);
+      expect(await isMember()).toBe(false);
+      expect(buttonNamed("Accept")).toBeUndefined();
+    });
+
+    it("pressed by someone it was not sent to: the same answer as for one that does not exist", async () => {
+      const stranger = await h.signUp("Stranger");
+      browserOf(stranger.headers.get("cookie")!);
+      const asStranger = createElement(InvitationActions, {
+        invitationId,
+        organizationId: owner.organizationId,
+        readState: (id: string) =>
+          invitationState(h.db, { email: stranger.email, emailVerified: true }, id),
+      });
+      await show(asStranger);
+      await press("Accept");
+      expect(said()).toBe(INVITATION_CLOSED);
+      expect(await statusInDatabase()).toBe("pending");
+    });
+
+    it.each(NOT_DONE)(
+      "nothing can be learned (%s, and the question about it fails): says only that",
+      async (fate) => {
+        fates[ACCEPT] = fate;
+        stateReadable = false;
+        await press("Accept");
+        expect(said()).toBe(
+          unreachable(fate)
+            ? "Could not confirm what happened to the invitation. The server could not be reached. Try again."
+            : "Could not confirm what happened to the invitation. Try again.",
+        );
+        expect(said()).not.toMatch(/still open|Internal/);
+        expect(buttonNamed("Accept").disabled).toBe(false);
+      },
+    );
+
+    it("the server's own answer is what is known when the question about it fails", async () => {
+      await h.auth.api.cancelInvitation({ headers: owner.headers, body: { invitationId } });
+      stateReadable = false;
+      await press("Accept");
+      // Better Auth's words for it, with nothing added that is not known.
+      expect(said()).toBe("Could not accept the invitation. Invitation not found.");
+    });
+
+    it.each(NOT_DONE)(
+      "joined, but opening the organization %s: says they joined, retries only the opening",
+      async (fate) => {
+        fates[SET_ACTIVE] = fate;
+        await press("Accept");
+        expect(await isMember()).toBe(true);
+        expect(went()).toEqual([]);
+        expect(said()).toBe(JOINED_NOT_OPENED);
+        expect(buttonNamed("Accept")).toBeUndefined();
+        expect(buttonNamed("Decline")).toBeUndefined();
+        fates = {};
+        await press("Open the organization");
+        expect(requests.filter((p) => p === ACCEPT)).toHaveLength(1);
+        expect((await sessionNow())?.session.activeOrganizationId).toBe(owner.organizationId);
+        expect(router.push).toHaveBeenCalledWith("/app");
+      },
+    );
+  });
+
+  describe("Decline", () => {
+    it("declines, goes to the dashboard", async () => {
+      await press("Decline");
+      expect(requests).toEqual([DECLINE]);
+      expect(await statusInDatabase()).toBe("rejected");
+      expect(router.push).toHaveBeenCalledWith("/app");
+    });
+
+    it.each(NOT_DONE)(
+      "the request %s: still open, the page says so and why, and can be tried again",
+      async (fate) => {
+        fates[DECLINE] = fate;
+        await press("Decline");
+        expect(await statusInDatabase()).toBe("pending");
+        expect(went()).toEqual([]);
+        expect(said()).toBe(
+          unreachable(fate)
+            ? "Could not decline the invitation. The server could not be reached. It is still open. Try again."
+            : "Could not decline the invitation. It is still open. Try again.",
+        );
+        expect(said()).not.toMatch(/Internal/);
+        fates = {};
+        await press("Decline");
+        expect(await statusInDatabase()).toBe("rejected");
+        expect(router.push).toHaveBeenCalledWith("/app");
+      },
+    );
+
+    it.each(DONE_UNHEARD)(
+      "the request is %s: it IS declined, and the page goes to the dashboard",
+      async (fate) => {
+        fates[DECLINE] = fate;
+        await press("Decline");
+        expect(await statusInDatabase()).toBe("rejected");
+        expect(router.push).toHaveBeenCalledWith("/app");
+        expect(alerts()).toEqual([]);
+      },
+    );
+
+    it("accepted in another tab meanwhile: says so, declines nothing", async () => {
+      await h.acceptInvitation(invitee, invitationId);
+      await press("Decline");
+      expect(said()).toBe(ALREADY_ACCEPTED);
+      expect(await isMember()).toBe(true);
+      expect(buttonNamed("Decline")).toBeUndefined();
+    });
+
+    it("withdrawn while the page was open: says it is no longer open", async () => {
+      await h.auth.api.cancelInvitation({ headers: owner.headers, body: { invitationId } });
+      await press("Decline");
+      expect(said()).toBe(INVITATION_CLOSED);
+    });
+  });
+
+  describe("what the page may learn about an invitation (invitationState)", () => {
+    const asInvitee = (id: string, now?: Date) =>
+      invitationState(h.db, { email: invitee.email, emailVerified: true }, id, now);
+
+    it("tells pending, accepted and declined apart for the person it was sent to", async () => {
+      expect(await asInvitee(invitationId)).toBe("pending");
+      await h.acceptInvitation(invitee, invitationId);
+      expect(await asInvitee(invitationId)).toBe("accepted");
+    });
+
+    it("says declined once declined", async () => {
+      await h.auth.api.rejectInvitation({ headers: invitee.headers, body: { invitationId } });
+      expect(await asInvitee(invitationId)).toBe("rejected");
+    });
+
+    it("says gone for one that was withdrawn, has expired, or never existed", async () => {
+      expect(await asInvitee(invitationId, new Date(Date.now() + 400 * 24 * 3600 * 1000))).toBe(
+        "gone",
+      );
+      await h.auth.api.cancelInvitation({ headers: owner.headers, body: { invitationId } });
+      expect(await asInvitee(invitationId)).toBe("gone");
+      expect(await asInvitee("no-such-invitation")).toBe("gone");
+      expect(await asInvitee("")).toBe("gone");
+    });
+
+    it("says gone to anyone else, whatever its state, and to an unverified address", async () => {
+      const stranger = await h.signUp("Onlooker");
+      const asStranger = () =>
+        invitationState(h.db, { email: stranger.email, emailVerified: true }, invitationId);
+      expect(await asStranger()).toBe("gone");
+      await h.acceptInvitation(invitee, invitationId);
+      expect(await asStranger()).toBe("gone");
+      expect(
+        await invitationState(h.db, { email: invitee.email, emailVerified: false }, invitationId),
+      ).toBe("gone");
+      // The address is compared as Better Auth compares it.
+      expect(
+        await invitationState(
+          h.db,
+          { email: invitee.email.toUpperCase(), emailVerified: true },
+          invitationId,
+        ),
+      ).toBe("accepted");
+    });
+  });
+});
+
+describe("The consent page: Allow grants the organization shown, or nothing", () => {
+  let person: Person;
+  let first: string;
+  let second: string;
+  let clientId: string;
+  let organizations: Array<{ id: string; name: string }>;
+  /** `router.refresh()`: the page again, from what the server holds now. */
+  let refreshWorks: boolean;
+
+  const activeNow = async () => (await sessionNow())!.session.activeOrganizationId as string;
+  /** The page as the server renders it: picker and form both from the session it holds. */
+  const page = async () => {
+    const active = await activeNow();
+    return createElement(
+      "div",
+      null,
+      createElement(OrganizationPicker, { organizations, activeId: active }),
+      createElement(ConsentForm, { organizationId: active }),
+    );
+  };
+  const select = () => host.querySelector("select") as HTMLSelectElement;
+  async function choose(id: string) {
+    await act(async () => {
+      // As a person does: the control changes, then the page hears about it.
+      const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+      setValue?.call(select(), id);
+      select().dispatchEvent(new Event("change", { bubbles: true }));
+      await quiet();
+    });
+  }
+  async function granted() {
+    const rows = await h.db
+      .select({ referenceId: schema.oauthConsents.referenceId })
+      .from(schema.oauthConsents)
+      .where(eq(schema.oauthConsents.clientId, clientId));
+    return rows.map((row) => row.referenceId);
+  }
+  const post = (path: string, body: unknown) =>
+    h.auth.handler(
+      new Request(`${WEB}/api/auth${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", cookie: cookieHeader(), origin: WEB },
+        body: JSON.stringify(body),
+      }),
+    );
+
+  beforeAll(async () => {
+    person = await h.signUp("Chooser");
+    first = person.organizationId;
+    browserOf(person.headers.get("cookie")!);
+    const made = await post("/organization/create", { name: "Second Co", slug: "second-co-r51" });
+    second = ((await made.json()) as { id: string }).id;
+    organizations = [
+      { id: first, name: "First Co" },
+      { id: second, name: "Second Co" },
+    ];
+  });
+
+  beforeEach(async () => {
+    browserOf(await h.signIn(person.email));
+    await post("/organization/set-active", { organizationId: first });
+    expect(await activeNow()).toBe(first);
+    // A new application asks to connect, and the browser lands on the consent page.
+    const reg = await h.auth.handler(
+      new Request(`${WEB}/api/auth/oauth2/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_name: "An agent",
+          redirect_uris: ["http://127.0.0.1:8765/callback"],
+          token_endpoint_auth_method: "none",
+        }),
+      }),
+    );
+    clientId = ((await reg.json()) as { client_id: string }).client_id;
+    const authorize = new URL(`${WEB}/api/auth/oauth2/authorize`);
+    authorize.search = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: "http://127.0.0.1:8765/callback",
+      scope: "openid libraries:read",
+      state: "s",
+      code_challenge: createHash("sha256").update(randomBytes(32)).digest("base64url"),
+      code_challenge_method: "S256",
+      resource: `${h.config.mcp.resource}`,
+    }).toString();
+    const res = await h.auth.handler(
+      new Request(authorize, {
+        headers: {
+          cookie: cookieHeader(),
+          Accept: "text/html",
+          "Sec-Fetch-Mode": "navigate",
+          "Sec-Fetch-Dest": "document",
+        },
+        redirect: "manual",
+      }),
+    );
+    const location = res.headers.get("location") ?? ((await res.json()) as { url: string }).url;
+    const consent = new URL(location, WEB);
+    expect(consent.pathname).toBe("/consent");
+    window.history.replaceState(null, "", `/consent${consent.search}`);
+    refreshWorks = true;
+    router.refresh.mockImplementation(() => {
+      if (refreshWorks) void page().then(show);
+    });
+    // Allow sends the browser to the application's address; this DOM cannot go there.
+    vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      if (!String(args[0]).includes("Not implemented: navigation"))
+        throw new Error(String(args[0]));
+    });
+    await show(await page());
+    requests = [];
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("allows the organization shown", async () => {
+    expect(select().value).toBe(first);
+    await press("Allow");
+    expect(requests).toEqual([CONSENT]);
+    expect(await granted()).toEqual([first]);
+  });
+
+  it("a switch the server made and confirmed: the select follows, Allow grants it", async () => {
+    await choose(second);
+    expect(await activeNow()).toBe(second);
+    expect(select().value).toBe(second);
+    expect(alerts()).toEqual([]);
+    await press("Allow");
+    expect(await granted()).toEqual([second]);
+  });
+
+  it.each(DONE_UNHEARD)(
+    "the switch is %s: the select shows the NEW organization, and Allow grants that one",
+    async (fate) => {
+      fates[SET_ACTIVE] = fate;
+      await choose(second);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      expect(await activeNow()).toBe(second);
+      expect(select().value).toBe(second);
+      expect(select().disabled).toBe(false);
+      // Says only what is true whichever way it went.
+      expect(said()).toBe(SWITCH_UNCONFIRMED);
+      expect(said()).not.toMatch(/First Co|Second Co|still/);
+      await press("Allow");
+      expect(await granted()).toEqual([second]);
+    },
+  );
+
+  it.each(NOT_DONE)(
+    "the switch %s: the select shows the OLD organization, and Allow grants that one",
+    async (fate) => {
+      fates[SET_ACTIVE] = fate;
+      await choose(second);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      expect(await activeNow()).toBe(first);
+      expect(select().value).toBe(first);
+      expect(said()).toBe(SWITCH_UNCONFIRMED);
+      await press("Allow");
+      expect(await granted()).toEqual([first]);
+    },
+  );
+
+  it("a page that could not be shown again: Allow names what it shows, the server refuses, nothing is granted", async () => {
+    // The switch reached the server; its answer and the page's re-rendering were both lost.
+    fates[SET_ACTIVE] = "carried out, answer lost";
+    refreshWorks = false;
+    await choose(second);
+    expect(await activeNow()).toBe(second);
+    expect(select().value).toBe(first);
+    router.refresh.mockClear();
+    await press("Allow");
+    expect(await granted()).toEqual([]);
+    expect(alerts().some((text) => text.includes(ORGANIZATION_CHANGED))).toBe(true);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+    expect(buttonNamed("Allow").disabled).toBe(false);
+    // Shown again, it names what the server holds, and that is granted.
+    await show(await page());
+    await press("Allow");
+    expect(await granted()).toEqual([second]);
+  });
+
+  it("Allow and Deny wait while a switch is under way", async () => {
+    fates[SET_ACTIVE] = "held";
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+      setValue?.call(select(), second);
+      select().dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(select().disabled).toBe(true);
+    expect(buttonNamed("Allow").disabled).toBe(true);
+    expect(buttonNamed("Deny").disabled).toBe(true);
+    // Pressing it now does nothing.
+    buttonNamed("Allow").click();
+    expect(requests.filter((p) => p === CONSENT)).toEqual([]);
+    await act(async () => {
+      release();
+      await quiet();
+    });
+    expect(select().value).toBe(second);
+    expect(buttonNamed("Allow").disabled).toBe(false);
+    await press("Allow");
+    expect(await granted()).toEqual([second]);
+  });
+
+  it.each(NOT_DONE)(
+    "Allow itself %s: nothing granted, the page says so in its own words and can be tried again",
+    async (fate) => {
+      fates[CONSENT] = fate;
+      await press("Allow");
+      expect(await granted()).toEqual([]);
+      expect(said()).toBe(
+        unreachable(fate)
+          ? "Could not reach the server. Try again."
+          : "Could not complete the request. Try again.",
+      );
+      expect(said()).not.toMatch(/Internal/);
+      fates = {};
+      await press("Allow");
+      expect(await granted()).toEqual([first]);
+    },
+  );
+});

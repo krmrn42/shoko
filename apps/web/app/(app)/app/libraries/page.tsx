@@ -130,7 +130,7 @@ export default async function LibrariesPage({
         ) : null}
         {canManage && blocker && libraries.length > 0 ? (
           <Notice title={blocker}>
-            <Link href="/app/billing">See usage</Link>
+            <Link href="/app/settings/billing">See usage</Link>
           </Notice>
         ) : null}
 

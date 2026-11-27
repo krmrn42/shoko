@@ -12,7 +12,7 @@ import { createLogger } from "@shoko/config/logger";
 import { HOSTILE, browserDestination } from "../../../packages/auth/test/hostile-redirects";
 import { safeNext } from "../lib/safe-next";
 import { signInNotice } from "../lib/sign-in-notice";
-import { setupDashboardTest, WEB } from "./helpers";
+import { allowConsent, setupDashboardTest, WEB } from "./helpers";
 
 let h: Awaited<ReturnType<typeof setupDashboardTest>>;
 /** The same, with Better Auth's own origin check on, as production runs it. */
@@ -379,11 +379,7 @@ describe("an MCP authorization through sign-in by email", () => {
     const next = (await signedIn.json()) as { url: string; redirect: boolean };
     const consentUrl = new URL(next.url, WEB);
     expect(consentUrl.origin + consentUrl.pathname).toBe(`${WEB}/consent`);
-    const consent = await post(
-      "/oauth2/consent",
-      { accept: true, oauth_query: consentUrl.search.slice(1) },
-      cookie,
-    );
+    const consent = await allowConsent(auth, cookie, consentUrl.search.slice(1));
     expect(consent.status).toBe(200);
     const back = new URL(((await consent.json()) as { url: string }).url);
     expect(back.origin + back.pathname).toBe(redirectUri);

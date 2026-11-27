@@ -48,7 +48,8 @@ Neon Postgres · turbopuffer (index) · Voyage `voyage-4-lite` (embeddings, trai
 
 ## UI and UX canon
 
-- Black and white only, light and dark. IBM Plex Sans and Mono. No colour, shadow or radius. State is shown by weight, border, inversion and words.
+- Black and white only, light and dark. IBM Plex Sans and Mono. No colour, shadow or radius, except in a third party's mark (next rule). State is shown by weight, border, inversion and words.
+- A third party's mark or button is shown as its owner's brand guidelines require (colours, shape, typeface, wording, clear space), from local files in `@shoko/ui` (`third-party.css`), never restyled to ours and never fetched from the owner; read the owner's current page first and cite it with the date in D21a. No official file or no permission: a neutral glyph and the name.
 - Build from `@shoko/ui` primitives; a new primitive goes there, not in an app.
 - One obvious path per task. No dead controls, no choice the product can make itself, no field we can derive.
 - Words a non-engineer acts on: name the thing, say what happens next, quote limits with numbers.

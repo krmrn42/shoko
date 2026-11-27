@@ -94,6 +94,8 @@ import {
 import { canSendEmail, sendEmail, type EmailMessage } from "./email";
 import { createDisconnectToken } from "./reset-disconnect";
 import {
+  CONSENT_ORGANIZATION_CHANGED,
+  CONSENT_ORGANIZATION_HEADER,
   JWT_KEY_GRACE_S,
   JWT_KEY_ROTATION_S,
   LIBRARIES_READ_SCOPE,
@@ -324,6 +326,14 @@ export const REDIRECT_TARGET_FIELDS = [
   "newUserCallbackURL",
   "redirectTo",
 ] as const;
+
+/** The answer to an Allow that does not mean the organization the session holds. */
+function consentOrganizationChanged(): APIError {
+  return new APIError("CONFLICT", {
+    code: CONSENT_ORGANIZATION_CHANGED,
+    message: "The organization changed. Check the one shown, then allow again.",
+  });
+}
 
 /** Shoko's page for Better Auth's error redirects (apps/web/app/(auth)/auth-error). */
 export const AUTH_ERROR_PATH = "/auth-error";
@@ -1320,6 +1330,21 @@ export function createAuth(options: CreateAuthOptions = {}) {
             },
           });
         }
+        // The organization the page showed. A connection is bound to the session's active
+        // organization at the moment Allow is pressed, and that can differ from what the
+        // person is looking at: they switched in another tab, or a switch reached the server
+        // and its answer was lost. So Allow has to name the organization it means: the
+        // consent page sends the one it shows, it is kept for `consentReferenceId` below,
+        // which refuses when the session holds another, and an Allow that names none is
+        // refused here (a page loaded before this rule gets that answer and is shown again).
+        // Deny grants nothing and needs no name.
+        if (ctx.path === "/oauth2/consent") {
+          const shown = ctx.headers?.get(CONSENT_ORGANIZATION_HEADER)?.trim();
+          const accepting = (ctx.body as { accept?: unknown } | undefined)?.accept === true;
+          if (accepting && !shown) throw consentOrganizationChanged();
+          const state = currentRequestState();
+          if (shown && state) state.consentOrganizationShown = shown;
+        }
         // Research 1.4 / risk 4: without `resource`, the provider issues an opaque token
         // that the MCP server cannot verify. Refuse up front with RFC 8707 invalid_target.
         if (ctx.path === "/oauth2/authorize") {
@@ -1578,9 +1603,9 @@ export function createAuth(options: CreateAuthOptions = {}) {
           }
           if (instead && instead !== location) throw ctx.redirect(instead);
           // F4: the Google account moved here from another Shoko account. A person landing
-          // on the dashboard's front page lands on Settings instead, which says so.
+          // on the dashboard's front page lands on Settings, Account instead, which says so.
           if (requestState?.googleMoved && location === "/app") {
-            throw ctx.redirect(`${webUrl}/app/settings#profile`);
+            throw ctx.redirect(`${webUrl}/app/settings/account#profile`);
           }
         }
         // A verification link that signed nobody in (used, expired, malformed, or its address
@@ -1743,6 +1768,11 @@ export function createAuth(options: CreateAuthOptions = {}) {
           consentReferenceId: ({ session }) => {
             const orgId = session.activeOrganizationId as string | null | undefined;
             if (!orgId) throw new APIError("FORBIDDEN", { message: "No active organization" });
+            // Compared against the same session row the connection is about to be bound to,
+            // so nothing can change between the check and the grant. (Outside Allow, where this
+            // also runs, to find a consent already given, no organization is named.)
+            const shown = currentRequestState()?.consentOrganizationShown;
+            if (shown && shown !== orgId) throw consentOrganizationChanged();
             return orgId;
           },
         },

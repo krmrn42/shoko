@@ -573,7 +573,9 @@ describe("a paid plan that ends for non-payment (N7)", () => {
     expect(mine[0]!.text).toContain(
       "They stop being searchable on 24 December 2026 and are deleted on 9 January 2027.",
     );
-    expect(mine[0]!.text).toContain("http://web.test/app/billing");
+    expect(mine[0]!.text).toContain(
+      "upgrade again in Settings, Billing before then: http://web.test/app/settings/billing",
+    );
     // Once.
     sent.length = 0;
     await sendNonPaymentNotices(db, { send, webUrl: "http://web.test" });
