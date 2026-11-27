@@ -80,9 +80,9 @@ A run that cannot finish a step says so in `STATE.md` and the report; it does no
 
 ## Pull requests
 
-- The lead writes only its memory: `kb/lead/STATE.md`, `kb/lead/log.md`, `kb/lead/log-archive/**`, and `## Owner decision` comments. A PR touching only those files is armed with `gh pr merge <n> --auto --merge`, as the marketer's memory PRs are, provided the Deploy workflow skips merges that ship nothing (`shoko-deploy`, "What the Deploy workflow does"); until that is checked on a real run, do not arm it.
+- The lead writes only its memory: `kb/lead/STATE.md`, `kb/lead/log.md`, `kb/lead/log-archive/**`, and `## Owner decision` comments. A PR touching only those files is armed with `gh pr merge <n> --auto --squash`, as the marketer's memory PRs are, provided the Deploy workflow skips merges that ship nothing (`shoko-deploy`, "What the Deploy workflow does"); until that is checked on a real run, do not arm it.
 - This manual and `tools/start.sh` are the lead's rules and a script the owner runs: they change only through a PR the owner merges, written by `retro`. Everything else goes through `merge-gate` or the owner.
-- Title: `Lead: <what changed>`. Merge commits only; never squash, rebase, amend or push to `main`.
+- Title: `Lead: <what changed>`. Squash merges, the only method the `main` ruleset allows; never rebase, amend or push to `main`.
 
 ## Working with the owner
 

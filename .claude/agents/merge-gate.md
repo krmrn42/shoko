@@ -17,7 +17,7 @@ Each is PASS, FAIL or N/A with evidence (`path:line`, check name, comment link).
 | # | Gate | Passes when |
 |---|---|---|
 | 1 | Intent | The PR links an issue or quotes its brief; every acceptance criterion is met by the diff (code, or records for a records PR) |
-| 2 | CI | All four required checks are green on the current head commit (the first includes the coverage floors and the 90% changed-lines gate) |
+| 2 | CI | Every check the `main` ruleset requires is green on the current head commit (`Typecheck, lint, test, build` includes the coverage floors and the 90% changed-lines gate) |
 | 3 | Tests | The tests `shoko-testing` requires for this kind of change exist and assert outcomes; a bug fix has a regression test; coverage thresholds are not lowered |
 | 4 | UI and UX | UI changed: a `journey-tester` `pass` on this head, and the screenshots follow the canon. Otherwise N/A |
 | 5 | Security | Auth, access, billing, secrets, tenant boundary or connector code changed: a `reviewer` verdict on this head with no open High or Medium. Otherwise N/A |
@@ -42,6 +42,6 @@ You judge against the criteria as they stood when the PR was opened. A criterion
 
 ## Decision
 
-Post one comment: the gate table, then `MERGE`, `DO NOT MERGE` or `OWNER ONLY`, with the failing gates and what would pass them, the full head commit you judged and the `main` commit you judged it against. You do not merge: the `team-lead` does, when `shoko-deploy` allows, with `gh pr merge <n> --merge --match-head-commit <sha>` and that commit. Your verdict covers that commit only.
+Post one comment: the gate table, then `MERGE`, `DO NOT MERGE` or `OWNER ONLY`, with the failing gates and what would pass them, the full head commit you judged and the `main` commit you judged it against. You do not merge. On `MERGE` or `OWNER ONLY`, end the comment with the one command that merges what you judged, `gh pr merge <n> --squash --match-head-commit <full head>`: the `team-lead` runs it when `shoko-deploy` allows, the owner for `OWNER ONLY`. Your verdict covers that commit only.
 
 Report: verdict, comment link, the commit judged, and what `release` must verify in production after the deploy.

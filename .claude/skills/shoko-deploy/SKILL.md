@@ -12,7 +12,7 @@ Goal: work that is finished reaches users the day it is ready, and production is
 - `main` is production. Every merge to `main` that ships something is deployed by the Deploy workflow. There is no release branch, no batch, no deploy of a branch.
 - **The merge decision is the deploy decision.** Whatever must be true before production must be true before the merge; afterwards nobody is asked.
 - `merge-gate` judges the evidence and gives a verdict. The `team-lead` decides when, and merges. The author of a change never merges it.
-- What needs the owner ("Owner only" in `merge-gate`) stays open for the owner, who merges it; it blocks nothing else.
+- What needs the owner ("Owner only" in `merge-gate`) stays open for the owner, who merges it with the command the gate's comment ends with; it blocks nothing else.
 
 ```mermaid
 flowchart LR
@@ -56,7 +56,7 @@ All of these hold:
 
 Items 4 to 6 are evidence, and `merge-gate` checks them (gate 9). Items 2, 3 and 7 are timing, and the lead's call.
 
-**The verdict is for one commit on one `main`.** The gate's comment names the head it judged and the `main` commit it judged against. The lead merges only with `gh pr merge <n> --merge --match-head-commit <that head>`, which refuses any other head. If anything that ships has merged to `main` since that `main` commit, or the verdict is from an earlier day, `merge-gate` first looks again at gates 2, 7 and 9 on a branch updated from `main`; the lead does not judge this itself.
+**The verdict is for one commit on one `main`.** The gate's comment names the head it judged and the `main` commit it judged against. The lead merges only with `gh pr merge <n> --squash --match-head-commit <that head>` (squash is the only method the `main` ruleset allows), which refuses any other head. If anything that ships has merged to `main` since that `main` commit, or the verdict is from an earlier day, `merge-gate` first looks again at gates 2, 7 and 9 on a branch updated from `main`; the lead does not judge this itself.
 
 **Do not hold what is ready.** A change that meets the list merges now: not batched, not saved for a quieter time, not kept behind unrelated work. When several are ready: a fix for a `P0` or `P1` first, then by priority, then the oldest verdict. After each merge the other verdicts are stale as said above.
 
