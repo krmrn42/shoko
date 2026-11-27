@@ -16,7 +16,8 @@ Overall: **NOT COMPLETE.**
 - `implementer`: #109 (P1, pool error listener), #99 (P1, consent per organization; then `reviewer` + `journey-tester`), #95 (P1, log exclusion; `infra/`, owner merges).
 - `researcher` done: #112 answered in PR #142 (strict rule: error page before consent, no redirect).
 - Merged 2026-11-27 by the lead (squash, pinned head): #111 (`d8b693f`), #142 (`2a95ab9`, #112 closed with `## Live`). No Deploy run (kb only).
-- PR #140 (`release` record): gate DO NOT MERGE (stale sentences in `kb/plan.md`, `kb/infra.md:9`; untracked DB counts); `release` fixing. Then PR #143 (`librarian`) after it.
+- PR #140 (`release` record): fixed at `51cf39d`, `merge-gate` judging again. Then PR #143 (`librarian`) after it. DB counts: #152 (owner-action).
+- Retro of #86 done: changes PR #151 (owner-only: R-001 review rounds, R-002 `--squash`, R-003 digest), memory PR #153 merged (auto, squash). Checks due 2026-12-04.
 - `triager`: #138, #139 (marketing), #144, #147, re-triage #113.
 - Queue for `packages/auth/src/server.ts`, one at a time: #99 → #146 → #145 → #148; #113 after #145.
 - `retro`: #86 running.
@@ -61,7 +62,7 @@ Overall: **NOT COMPLETE.**
 | Kb audit, weekly | never | the status files |
 | Archive pass, monthly | never | not due before 2026-12-22 |
 | Backlog hygiene, weekly | never | after the first triage |
-| `retro` | 🚧 #86 running | owed: #61, #67, #77, #112, one at a time |
+| `retro` | ✅ #86; 🚧 failed Deploy run 46029061424 | owed: #61, #67, #77, #112, one at a time |
 
 ## Next run's first action
 
