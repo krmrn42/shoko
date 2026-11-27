@@ -32,11 +32,27 @@ describe("fetchOrUnreachable", () => {
     expect(SERVER_UNREACHABLE_MESSAGE).toBe("Could not reach the server. Try again.");
   });
 
-  it("does the same when sending throws at once instead of rejecting", async () => {
+  it("does the same when sending throws a TypeError at once instead of rejecting", async () => {
     const send = (() => {
-      throw new Error("blocked");
+      throw new TypeError("Failed to fetch");
     }) as unknown as typeof fetch;
     const answer = await fetchOrUnreachable(send, "/api/auth/x");
     expect(((await answer.json()) as { code: string }).code).toBe(SERVER_UNREACHABLE);
+  });
+
+  it("throws on a request that was aborted: nobody is told the server is unreachable", async () => {
+    const aborted = new DOMException("The operation was aborted.", "AbortError");
+    const send = (async () => {
+      throw aborted;
+    }) as typeof fetch;
+    await expect(fetchOrUnreachable(send, "/api/auth/x")).rejects.toBe(aborted);
+  });
+
+  it("throws on any other error: a bug is not reported as a network problem", async () => {
+    const bug = new RangeError("Invalid array length");
+    const send = (async () => {
+      throw bug;
+    }) as typeof fetch;
+    await expect(fetchOrUnreachable(send, "/api/auth/x")).rejects.toBe(bug);
   });
 });

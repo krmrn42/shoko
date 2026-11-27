@@ -15,6 +15,12 @@ export const SERVER_UNREACHABLE_MESSAGE = "Could not reach the server. Try again
  * answer like any other, with the code `SERVER_UNREACHABLE`. The client's calls then never
  * reject for it, so a form that handles `{ error }` also handles this, instead of staying
  * disabled on "Signing in" with nothing said and an unhandled rejection in the console.
+ *
+ * Only that: a request someone aborted (`AbortError`) and any other error are thrown on as
+ * they are, so a bug is not reported to the person as a network problem.
+ *
+ * The answer is a 503 made here, not one the server sent. If better-fetch's `retry` is ever
+ * configured on this client, it would retry on it like on a real 503.
  */
 export async function fetchOrUnreachable(
   send: typeof fetch,
@@ -23,7 +29,8 @@ export async function fetchOrUnreachable(
 ): Promise<Response> {
   try {
     return await send(input, init);
-  } catch {
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
     return Response.json(
       { code: SERVER_UNREACHABLE, message: SERVER_UNREACHABLE_MESSAGE },
       { status: 503, statusText: "Server unreachable" },

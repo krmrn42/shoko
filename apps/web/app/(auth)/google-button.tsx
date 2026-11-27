@@ -8,6 +8,12 @@ import { GoogleButtonView } from "./google-button-view";
 
 /** Said when the trip could not start and the server gave no better reason. */
 export const GOOGLE_UNREACHED = "Could not reach Google. Try again.";
+/**
+ * How long the button waits for the browser to leave for Google before it is usable again.
+ * The browser tells a page nothing when its navigation is stopped (Stop, Escape) or never
+ * completes, so without this the button would stay disabled until a reload.
+ */
+export const GOOGLE_TRIP_PATIENCE_MS = 20_000;
 
 /**
  * "Continue with Google" on sign-in and sign-up (issue #62), shown only when the deployment
@@ -32,12 +38,17 @@ export function GoogleButton({
   const [flight] = useState(singleFlight);
   // Which press the state belongs to: an answer to an earlier one changes nothing.
   const attempt = useRef(0);
+  // Still here long after the trip started (the person stopped the navigation, or it never
+  // completed): usable again, with nothing to report.
+  const patience = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => clearTimeout(patience.current ?? undefined), []);
 
   // The browser can show this page again as it was left (Back from Google, from its
   // back-forward cache): it would still say "Going to Google". Start afresh.
   useEffect(() => {
     function onPageShow(event: PageTransitionEvent) {
       if (!event.persisted) return;
+      clearTimeout(patience.current ?? undefined);
       attempt.current++;
       flight.finish();
       setPending(false);
@@ -56,7 +67,7 @@ export function GoogleButton({
     // The return path is this page's fixed path; its query (which may hold an application's
     // authorization request, with a `state` of any shape and length) travels separately and
     // is put back by the server, so it never has to pass as a redirect target.
-    const { error } = await authClient.signIn.social({
+    const { data, error } = await authClient.signIn.social({
       provider: "google",
       callbackURL: next,
       errorCallbackURL: window.location.pathname,
@@ -65,10 +76,17 @@ export function GoogleButton({
       // again and carries it through the trip to Google.
       ...((signupSource ? { signupSource } : {}) as object),
     });
-    if (!error) return null;
-    return error.code === SERVER_UNREACHABLE
-      ? GOOGLE_UNREACHED
-      : (error.message ?? GOOGLE_UNREACHED);
+    if (error) {
+      return error.code === SERVER_UNREACHABLE
+        ? GOOGLE_UNREACHED
+        : (error.message ?? GOOGLE_UNREACHED);
+    }
+    // The client sends the browser to `url` itself. An answer without one (or one that says
+    // not to go) starts no trip, whatever its status.
+    const answer = data as { url?: unknown; redirect?: unknown } | null;
+    const leaving =
+      typeof answer?.url === "string" && answer.url !== "" && answer.redirect !== false;
+    return leaving ? null : GOOGLE_UNREACHED;
   }
 
   async function onClick() {
@@ -82,7 +100,14 @@ export function GoogleButton({
     const failure = await start().catch(() => GOOGLE_UNREACHED);
     if (mine !== attempt.current) return;
     // Started: the browser is already on its way to Google, and the button stays as it is.
-    if (failure === null) return;
+    if (failure === null) {
+      patience.current = setTimeout(() => {
+        if (mine !== attempt.current) return;
+        flight.finish();
+        setPending(false);
+      }, GOOGLE_TRIP_PATIENCE_MS);
+      return;
+    }
     flight.finish();
     setPending(false);
     setError(failure);

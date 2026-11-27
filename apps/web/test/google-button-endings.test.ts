@@ -26,7 +26,8 @@ vi.mock("@shoko/auth/client", async (original) => {
   };
 });
 
-const { GOOGLE_UNREACHED, GoogleButton } = await import("../app/(auth)/google-button");
+const { GOOGLE_TRIP_PATIENCE_MS, GOOGLE_UNREACHED, GoogleButton } =
+  await import("../app/(auth)/google-button");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -97,7 +98,9 @@ afterEach(async () => {
   expect(unhandled).toEqual([]);
 });
 
-const started = () => Response.json({ url: "https://accounts.google.test/o", redirect: false });
+// The client sends the browser to `url` itself. In this DOM that is a move within the page,
+// the only kind of navigation it has.
+const started = () => Response.json({ url: `${window.location.href}#on-the-way`, redirect: true });
 const START = "/api/auth/sign-in/social";
 
 describe("Continue with Google: the trip starts", () => {
@@ -155,6 +158,51 @@ describe("Continue with Google: every ending that stays on the page frees the bu
     await press();
     expectWaiting();
     expect(requests).toEqual([START, START]);
+  });
+
+  it("the server answers 200 with no address to go to", async () => {
+    network(() => Response.json({ redirect: true }));
+    await press();
+    expectUsableAgain(GOOGLE_UNREACHED);
+    network(started);
+    await press();
+    expectWaiting();
+    expect(requests).toEqual([START, START]);
+  });
+
+  it("the server answers 200 with an address and says not to go there", async () => {
+    network(() => Response.json({ url: "https://accounts.google.test/o", redirect: false }));
+    await press();
+    expectUsableAgain(GOOGLE_UNREACHED);
+    expect(requests).toEqual([START]);
+  });
+
+  it("the browser never leaves (navigation stopped): usable again after a while, nothing said", async () => {
+    vi.useFakeTimers();
+    try {
+      network(started);
+      await act(async () => {
+        button().click();
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expectWaiting();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(GOOGLE_TRIP_PATIENCE_MS - 100);
+      });
+      expectWaiting();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expectUsableAgain(null);
+      await act(async () => {
+        button().click();
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expectWaiting();
+      expect(requests).toEqual([START, START]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("the client rejects", async () => {
