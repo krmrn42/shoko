@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import {
   SERVER_UNREACHABLE,
   SERVER_UNREACHABLE_MESSAGE,
+  OWN_WORDS,
+  TOO_MANY_ATTEMPTS,
   fetchOrUnreachable,
   isServerAnswer,
   reasonFor,
@@ -70,17 +72,34 @@ describe("what a person is shown for a failed call", () => {
     status: 503,
     message: SERVER_UNREACHABLE_MESSAGE,
   };
-  const refused = { code: "INVITATION_NOT_FOUND", status: 400, message: "Invitation not found" };
-  const limited = { status: 429, message: "Too many attempts. Try again in a minute." };
+  const refused = { code: "INVITATION_NOT_FOUND", status: 400, message: "Invitation not found!" };
+  const unknown4xx = { code: "SOMETHING_NEW", status: 422, message: "A new rule says no" };
+  const limited = { status: 429, message: "Too many requests. Please try again later." };
+  const ours = {
+    code: "TOO_MANY_EMAILS",
+    status: 429,
+    message: "Too many emails were sent to this address. Try again in an hour.",
+  };
+  const emailDown = {
+    code: "EMAIL_NOT_SENT",
+    status: 503,
+    message: "We could not send the email. Try again in a minute.",
+  };
   const broken = { status: 500, message: "Internal server error" };
   const gateway = { status: 502, message: "Bad Gateway" };
   const silent = { status: 400 };
   const shapeless = { message: "something" };
+  const fallback = "Could not sign in. Try again.";
 
   it("takes only a 4xx for the server's own answer", () => {
-    expect([refused, limited, silent].map(isServerAnswer)).toEqual([true, true, true]);
+    expect([refused, limited, silent, unknown4xx].map((e) => isServerAnswer(e))).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
     // Made here, not by the server; and a 5xx says nothing about what was done.
-    expect([unreachable, broken, gateway, shapeless].map(isServerAnswer)).toEqual([
+    expect([unreachable, broken, gateway, shapeless].map((e) => isServerAnswer(e))).toEqual([
       false,
       false,
       false,
@@ -90,18 +109,55 @@ describe("what a person is shown for a failed call", () => {
     expect(isServerAnswer({ status: 499 })).toBe(true);
   });
 
-  it("gives the reason as a sentence, or nothing when nothing useful is known", () => {
-    expect(reasonFor(unreachable)).toBe("The server could not be reached.");
-    expect(reasonFor(refused)).toBe("Invitation not found.");
-    expect(reasonFor(limited)).toBe("Too many attempts. Try again in a minute.");
-    expect(reasonFor({ status: 403, message: "  Not yours!  " })).toBe("Not yours!");
-    expect([broken, gateway, silent, shapeless].map(reasonFor)).toEqual(["", "", "", ""]);
+  it("says Better Auth's codes in Shoko's words, never in Better Auth's", () => {
+    expect(wordsFor(refused, fallback)).toBe("This invitation is no longer open.");
+    expect(
+      wordsFor(
+        { code: "VALIDATION_ERROR", status: 400, message: "Invalid request body." },
+        fallback,
+      ),
+    ).toBe("Check what you entered and try again.");
+    expect(
+      wordsFor({ code: "INVALID_EMAIL", status: 400, message: "Invalid email" }, fallback),
+    ).toBe("Enter a valid email address.");
+    expect(
+      wordsFor(
+        { code: "PASSWORD_TOO_SHORT", status: 400, message: "Password too short" },
+        fallback,
+      ),
+    ).toBe("Use at least 10 characters for the password.");
+    expect(wordsFor(limited, fallback)).toBe(TOO_MANY_ATTEMPTS);
+    expect(TOO_MANY_ATTEMPTS).toBe("Too many attempts. Wait a minute and try again.");
+    // Every entry of the table is a sentence of ours.
+    for (const words of Object.values(OWN_WORDS)) expect(words).toMatch(/^[A-Z].*[.]$/);
   });
 
-  it("gives a form one message, and never a server's text for a failure that is not its answer", () => {
-    const fallback = "Could not sign in. Try again.";
-    expect(wordsFor(refused, fallback)).toBe("Invitation not found");
-    expect(wordsFor(limited, fallback)).toBe("Too many attempts. Try again in a minute.");
+  it("lets a form say a code better than the table does", () => {
+    const own = { INVITATION_NOT_FOUND: "Ask for a new invitation." };
+    expect(wordsFor(refused, fallback, own)).toBe("Ask for a new invitation.");
+    expect(reasonFor(refused, own)).toBe("Ask for a new invitation.");
+  });
+
+  it("shows what Shoko's server wrote for the person as it is, whatever the status", () => {
+    expect(wordsFor(ours, fallback)).toBe(ours.message);
+    expect(wordsFor(emailDown, fallback)).toBe(emailDown.message);
+    expect(reasonFor(emailDown)).toBe(emailDown.message);
+  });
+
+  it("falls back to the server's words for a 4xx code nobody has given words yet", () => {
+    expect(wordsFor(unknown4xx, fallback)).toBe("A new rule says no");
+    expect(reasonFor(unknown4xx)).toBe("A new rule says no.");
+  });
+
+  it("gives the reason as a sentence, or nothing when nothing useful is known", () => {
+    expect(reasonFor(unreachable)).toBe("The server could not be reached.");
+    expect(reasonFor(refused)).toBe("This invitation is no longer open.");
+    expect(reasonFor(limited)).toBe(TOO_MANY_ATTEMPTS);
+    expect(reasonFor({ status: 403, message: "  Not yours!  " })).toBe("Not yours!");
+    expect([broken, gateway, silent, shapeless].map((e) => reasonFor(e))).toEqual(["", "", "", ""]);
+  });
+
+  it("never shows a server's text for a failure that is not its answer", () => {
     expect(wordsFor(unreachable, fallback)).toBe("Could not reach the server. Try again.");
     for (const error of [broken, gateway, silent, shapeless, { status: 400, message: "" }]) {
       expect(wordsFor(error, fallback)).toBe(fallback);

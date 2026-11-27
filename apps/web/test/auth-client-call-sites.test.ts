@@ -15,9 +15,12 @@
  *     to `error` does not start with an underscore (the linter lets such a name go unused)
  *     and is read at least once afterwards, a bare `void name;` not counting.
  *
- *  4. A file that uses the client does not read `.message` of anything: what a person is
- *     shown comes from `wordsFor` and `reasonFor` of the client module, so that a server's
- *     text for a failure that is not its answer ("Internal server error") is never shown.
+ *  4. No file under `app/(auth)`, and no file anywhere that uses the client, reads a
+ *     `message`: not `x.message`, not `x["message"]`, not `const { message } = x`. What a
+ *     person is shown comes from `wordsFor` and `reasonFor` of the client module, so that
+ *     neither a server's text for a failure that is not its answer ("Internal server error")
+ *     nor Better Auth's developer wording ("Invalid request body.") is shown. This holds
+ *     for a form that does its own `fetch` too.
  *
  * Allowed besides: the client's hooks (`authClient.useSession()`, any `authClient.useX()`),
  * which return state and not an answer to read, and types taken from it
@@ -89,6 +92,10 @@ function isRead(scope: ts.Node, name: string, from: number, file: ts.SourceFile)
 function clientCalls(source: string, fileName = "x.tsx"): Finding[] {
   const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
   const found: Finding[] = [];
+  /** Where rule 4 holds: the auth pages, and any file that uses the client. */
+  const showsToPeople =
+    /[\\/]app[\\/]\(auth\)[\\/]/.test(fileName) ||
+    /from\s+["']@shoko\/auth\/client["']/.test(source);
   const visit = (node: ts.Node) => {
     if (
       ts.isImportDeclaration(node) &&
@@ -134,11 +141,15 @@ function clientCalls(source: string, fileName = "x.tsx"): Finding[] {
       found.push({ call: "require", problem: "import the client by name: { authClient }" });
       return;
     }
-    if (
-      ts.isPropertyAccessExpression(node) &&
-      node.name.text === "message" &&
-      /from\s+["']@shoko\/auth\/client["']/.test(source)
-    ) {
+    const readsMessage =
+      (ts.isPropertyAccessExpression(node) && node.name.text === "message") ||
+      (ts.isElementAccessExpression(node) &&
+        ts.isStringLiteralLike(node.argumentExpression) &&
+        node.argumentExpression.text === "message") ||
+      (ts.isBindingElement(node) &&
+        ts.isObjectBindingPattern(node.parent) &&
+        (node.propertyName ?? node.name).getText(file) === "message");
+    if (readsMessage && showsToPeople) {
       found.push({
         call: node.getText(file),
         problem: "do not show a raw message: use wordsFor or reasonFor of the client module",
@@ -320,8 +331,27 @@ describe("the check itself", () => {
          const { error } = await authClient.signOut(); if (error) show(wordsFor(error, "x"));`,
       ).every((finding) => finding.problem === null),
     ).toBe(true);
+    // The other ways of reading it.
+    for (const read of [
+      `const { message } = error; show(message);`,
+      `const { message: words } = error; show(words);`,
+      `show(error["message"]);`,
+      `show(error?.message);`,
+    ]) {
+      expect(clientCalls(head + read).map((finding) => finding.problem)).toEqual([
+        expect.stringContaining("wordsFor"),
+      ]);
+    }
+    // A form under the auth pages that does its own fetch, without the client.
+    const ownFetch = `const body = await res.json(); setError(body.message ?? "x");`;
+    expect(
+      clientCalls(ownFetch, "/repo/apps/web/app/(auth)/choose-password/form.tsx").map(
+        (finding) => finding.problem,
+      ),
+    ).toEqual([expect.stringContaining("wordsFor")]);
     // Elsewhere `.message` is none of this check's business.
     expect(clientCalls(`show(problem.message);`)).toEqual([]);
+    expect(clientCalls(ownFetch, "/repo/apps/web/lib/x.ts")).toEqual([]);
   });
 
   it("refuses imports the check could not follow", () => {

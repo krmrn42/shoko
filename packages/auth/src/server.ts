@@ -937,13 +937,31 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // person is looking at: they switched in another tab, or a switch reached the server
         // and its answer was lost. So Allow has to name the organization it means: the
         // consent page sends the one it shows, it is kept for `consentReferenceId` below,
-        // which refuses when the session holds another, and an Allow that names none is
-        // refused here (a page loaded before this rule gets that answer and is shown again).
+        // which refuses when the session holds another, and an Allow that names none grants
+        // nothing here.
         // Deny grants nothing and needs no name.
         if (ctx.path === "/oauth2/consent") {
           const shown = ctx.headers?.get(CONSENT_ORGANIZATION_HEADER)?.trim();
           const accepting = (ctx.body as { accept?: unknown } | undefined)?.accept === true;
-          if (accepting && !shown) throw consentOrganizationChanged();
+          if (accepting && !shown) {
+            // Answered as "go to the consent page" rather than as an error: the consent page
+            // of a release before this rule names no organization and shows an error without
+            // ever being loaded again, but it does follow a `url` it is given. Sent back to
+            // its own address it comes up as the current page, which names the organization.
+            // Nothing is granted, and the address is this site's consent page whatever the
+            // query holds (the page checks the query's signature itself).
+            const query = (ctx.body as { oauth_query?: unknown }).oauth_query;
+            return new Response(
+              JSON.stringify({
+                url: `${webUrl}/consent${typeof query === "string" && query ? `?${query}` : ""}`,
+                redirect: true,
+              }),
+              {
+                status: 200,
+                headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+              },
+            );
+          }
           const state = currentRequestState();
           if (shown && state) state.consentOrganizationShown = shown;
         }

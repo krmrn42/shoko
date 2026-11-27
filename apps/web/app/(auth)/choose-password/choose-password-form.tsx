@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
+import { wordsFor, type ClientError } from "@shoko/auth/client";
 import { Button, Field, Input, Notice, buttonClass, cn } from "@shoko/ui";
 
 type Outcome = "verified" | "already" | "refused" | null;
@@ -41,12 +42,13 @@ export function ChoosePasswordForm({ token, next }: { token: string; next: strin
       setOutcome("verified");
       return;
     }
-    const body = (await res.json().catch(() => ({}))) as { code?: string; message?: string };
+    // The same shape the auth client gives a form, so the same words are chosen for it.
+    const body: ClientError = { ...(await res.json().catch(() => ({}))), status: res.status };
     if (body.code === "PASSWORD_TOO_SHORT") setFieldError("Use at least 10 characters.");
     else if (body.code === "PASSWORD_TOO_LONG") setFieldError("Use 128 characters or fewer.");
     else if (body.code === "ALREADY_VERIFIED") setOutcome("already");
     else if (body.code === "INVALID_TOKEN" || body.code === "TOKEN_EXPIRED") setOutcome("refused");
-    else setError(body.message ?? "Could not set the password. Try again.");
+    else setError(wordsFor(body, "Could not set the password. Try again."));
   }
 
   if (outcome === "verified") {

@@ -70,6 +70,7 @@ export default async function AcceptInvitationPage({
       <InvitationActions
         invitationId={invitation.id}
         organizationId={invitation.organizationId}
+        inviter={invitation.inviterEmail}
         readState={invitationStateAction}
       />
     </AuthFrame>

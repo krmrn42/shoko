@@ -148,16 +148,24 @@ describe("Continue with Google: every ending that stays on the page frees the bu
     expect(requests).toEqual([START, START]);
   });
 
-  it("the server answers with an error that says why: its words are shown", async () => {
-    network(() =>
-      Response.json({ message: "Too many attempts. Try again in a minute." }, { status: 429 }),
-    );
+  it("the server refuses with words it wrote for the person: they are shown", async () => {
+    const words = "Too many accounts were created from this network. Try again in an hour.";
+    network(() => Response.json({ code: "TOO_MANY_SIGNUPS", message: words }, { status: 429 }));
     await press();
-    expectUsableAgain("Too many attempts. Try again in a minute.");
+    expectUsableAgain(words);
     network(started);
     await press();
     expectWaiting();
     expect(requests).toEqual([START, START]);
+  });
+
+  it("Better Auth's own rate limit is said in Shoko's words", async () => {
+    network(() =>
+      Response.json({ message: "Too many requests. Please try again later." }, { status: 429 }),
+    );
+    await press();
+    expectUsableAgain("Too many attempts. Wait a minute and try again.");
+    expect(alertText()).not.toContain("Please try again later");
   });
 
   it("the server answers 200 with no address to go to", async () => {

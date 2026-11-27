@@ -174,16 +174,37 @@ describe("Allow binds the organization the page showed, or nothing", () => {
     ["none", {}],
     ["an empty one", { [CONSENT_ORGANIZATION_HEADER]: "" }],
     ["only spaces", { [CONSENT_ORGANIZATION_HEADER]: "   " }],
-  ])("refuses an Allow that names %s: nothing is bound by default", async (_, headers) => {
-    await switchTo(second);
-    const { clientId, query } = await consentQuery();
-    await expectRefused(
-      await post("/oauth2/consent", { accept: true, oauth_query: query }, headers),
-    );
-    expect(await granted(clientId)).toEqual([]);
-    // The page, shown again, names what the server holds, and that is granted.
-    await expectCode(await allow(query, await activeNow()));
-    expect(await granted(clientId)).toEqual([second]);
+  ])(
+    "an Allow that names %s grants nothing and is sent back to the consent page",
+    async (_, headers) => {
+      await switchTo(second);
+      const { clientId, query } = await consentQuery();
+      const res = await post("/oauth2/consent", { accept: true, oauth_query: query }, headers);
+      // What a consent page from before this rule does with it: it goes to `url`, which is
+      // the consent page again, now the current one.
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ url: `${WEB}/consent?${query}`, redirect: true });
+      expect(await granted(clientId)).toEqual([]);
+      // That page names what the server holds, and that is granted.
+      await expectCode(await allow(query, await activeNow()));
+      expect(await granted(clientId)).toEqual([second]);
+    },
+  );
+
+  it("sends such an Allow to this site's consent page whatever its query holds", async () => {
+    for (const query of [
+      "//evil.example/x",
+      "#@evil.example",
+      "\\evil.example",
+      "x=1&next=https://evil.example",
+    ]) {
+      const res = await post("/oauth2/consent", { accept: true, oauth_query: query });
+      const { url } = (await res.json()) as { url: string };
+      expect(new URL(url).origin).toBe(WEB);
+      expect(new URL(url).pathname).toBe("/consent");
+    }
+    const bare = await post("/oauth2/consent", { accept: true });
+    expect(await bare.json()).toEqual({ url: `${WEB}/consent`, redirect: true });
   });
 
   it.each([

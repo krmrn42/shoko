@@ -101,6 +101,10 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
         <select
           ref={ref}
           className={cn(controlBase, "h-10 appearance-none pr-9 text-sm", className)}
+          // A page shown again from history (Back, a restored tab) must show what the page
+          // holds, not the choice the browser remembers from last time: with this off the
+          // browser does not put its remembered choice back into the control.
+          autoComplete="off"
           {...props}
         >
           {children}
@@ -127,6 +131,8 @@ export const Checkbox = forwardRef<
         ref={ref}
         type="checkbox"
         className="peer size-4 appearance-none border border-line bg-bg checked:bg-fg disabled:border-dashed disabled:opacity-60"
+        // As for Select: a tick the browser remembers is not a tick the page holds.
+        autoComplete="off"
         {...props}
       />
       <svg

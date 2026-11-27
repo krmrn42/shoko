@@ -57,7 +57,8 @@ const {
 } = await import("../app/(auth)/accept-invitation/[id]/invitation-actions");
 const { OrganizationPicker, SWITCH_UNCONFIRMED } =
   await import("../app/(auth)/consent/organization-picker");
-const { ConsentForm, ORGANIZATION_CHANGED } = await import("../app/(auth)/consent/consent-form");
+const { ConsentForm, ORGANIZATION_CHANGED, ORGANIZATION_NOW_SHOWN } =
+  await import("../app/(auth)/consent/consent-form");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -79,7 +80,9 @@ type Fate =
   /** The server carries it out; the front end answers 502 instead. */
   | "carried out, answered 502"
   /** Waits until `release()` is called, then passes. */
-  | "held";
+  | "held"
+  /** The request is thrown out before it is sent, and not as a network failure. */
+  | "thrown";
 let fates: Record<string, Fate>;
 let requests: string[];
 let inFlight = 0;
@@ -107,6 +110,7 @@ async function wire(input: RequestInfo | URL, init: RequestInit = {}): Promise<R
   try {
     if (fate === "held") await new Promise<void>((resolve) => (release = resolve));
     if (fate === "never arrives") throw new TypeError("Failed to fetch");
+    if (fate === "thrown") throw new DOMException("The operation was aborted.", "AbortError");
     if (fate === "answered 500 in its place") {
       return Response.json(
         { message: "Internal server error" },
@@ -313,14 +317,30 @@ describe("An invitation", () => {
   let stateReadable: boolean;
   const readState = async (id: string): Promise<InvitationState> => {
     if (!stateReadable) throw new TypeError("Failed to fetch");
-    return invitationState(h.db, { email: invitee.email, emailVerified: true }, id);
+    return invitationState(h.db, asPerson(invitee), id);
   };
+  const asPerson = (person: Person, emailVerified = true) => ({
+    id: person.userId,
+    email: person.email,
+    emailVerified,
+  });
   const actions = () =>
     createElement(InvitationActions, {
       invitationId,
       organizationId: owner.organizationId,
+      inviter: owner.email,
       readState,
     });
+  /**
+   * What Better Auth leaves when adding the member fails after it marked the invitation
+   * accepted (it does the first before, and outside, the transaction of the second).
+   */
+  async function acceptedWithoutJoining() {
+    await h.db
+      .update(schema.invitations)
+      .set({ status: "accepted" })
+      .where(eq(schema.invitations.id, invitationId));
+  }
   async function statusInDatabase() {
     const [row] = await h.db
       .select({ status: schema.invitations.status })
@@ -433,13 +453,30 @@ describe("An invitation", () => {
       const asStranger = createElement(InvitationActions, {
         invitationId,
         organizationId: owner.organizationId,
-        readState: (id: string) =>
-          invitationState(h.db, { email: stranger.email, emailVerified: true }, id),
+        inviter: owner.email,
+        readState: (id: string) => invitationState(h.db, asPerson(stranger), id),
       });
       await show(asStranger);
       await press("Accept");
       expect(said()).toBe(INVITATION_CLOSED);
       expect(await statusInDatabase()).toBe("pending");
+    });
+
+    it("marked accepted but never joined: says so and who can invite them again, and does not loop", async () => {
+      await acceptedWithoutJoining();
+      expect(await isMember()).toBe(false);
+      await press("Accept");
+      expect(said()).toBe(
+        `This invitation was used, but you are not a member of the organization. Ask ${owner.email} to invite you again.`,
+      );
+      expect(said()).not.toMatch(/You joined/);
+      // Nothing on this page can add them: no Accept, no "Open the organization".
+      expect(buttonNamed("Accept")).toBeUndefined();
+      expect(buttonNamed("Open the organization")).toBeUndefined();
+      expect(requests.filter((p) => p === SET_ACTIVE)).toEqual([]);
+      expect(went()).toEqual([]);
+      await press("Go to the dashboard");
+      expect(router.push).toHaveBeenCalledWith("/app");
     });
 
     it.each(NOT_DONE)(
@@ -462,8 +499,8 @@ describe("An invitation", () => {
       await h.auth.api.cancelInvitation({ headers: owner.headers, body: { invitationId } });
       stateReadable = false;
       await press("Accept");
-      // Better Auth's words for it, with nothing added that is not known.
-      expect(said()).toBe("Could not accept the invitation. Invitation not found.");
+      // The server's answer, in Shoko's words, with nothing added that is not known.
+      expect(said()).toBe("Could not accept the invitation. This invitation is no longer open.");
     });
 
     it.each(NOT_DONE)(
@@ -532,6 +569,12 @@ describe("An invitation", () => {
       expect(buttonNamed("Decline")).toBeUndefined();
     });
 
+    it("marked accepted but never joined: the same true sentence, not 'you already accepted'", async () => {
+      await acceptedWithoutJoining();
+      await press("Decline");
+      expect(said()).toMatch(/^This invitation was used, but you are not a member/);
+    });
+
     it("withdrawn while the page was open: says it is no longer open", async () => {
       await h.auth.api.cancelInvitation({ headers: owner.headers, body: { invitationId } });
       await press("Decline");
@@ -540,8 +583,26 @@ describe("An invitation", () => {
   });
 
   describe("what the page may learn about an invitation (invitationState)", () => {
-    const asInvitee = (id: string, now?: Date) =>
-      invitationState(h.db, { email: invitee.email, emailVerified: true }, id, now);
+    const asInvitee = (id: string, now?: Date) => invitationState(h.db, asPerson(invitee), id, now);
+
+    it("says accepted only when the person is a member; an accepted invitation without one is used", async () => {
+      await acceptedWithoutJoining();
+      expect(await asInvitee(invitationId)).toBe("used");
+    });
+
+    it("says used again once a member who accepted has been removed", async () => {
+      await h.acceptInvitation(invitee, invitationId);
+      expect(await asInvitee(invitationId)).toBe("accepted");
+      await h.db
+        .delete(schema.members)
+        .where(
+          and(
+            eq(schema.members.userId, invitee.userId),
+            eq(schema.members.organizationId, owner.organizationId),
+          ),
+        );
+      expect(await asInvitee(invitationId)).toBe("used");
+    });
 
     it("tells pending, accepted and declined apart for the person it was sent to", async () => {
       expect(await asInvitee(invitationId)).toBe("pending");
@@ -566,19 +627,16 @@ describe("An invitation", () => {
 
     it("says gone to anyone else, whatever its state, and to an unverified address", async () => {
       const stranger = await h.signUp("Onlooker");
-      const asStranger = () =>
-        invitationState(h.db, { email: stranger.email, emailVerified: true }, invitationId);
+      const asStranger = () => invitationState(h.db, asPerson(stranger), invitationId);
       expect(await asStranger()).toBe("gone");
       await h.acceptInvitation(invitee, invitationId);
       expect(await asStranger()).toBe("gone");
-      expect(
-        await invitationState(h.db, { email: invitee.email, emailVerified: false }, invitationId),
-      ).toBe("gone");
+      expect(await invitationState(h.db, asPerson(invitee, false), invitationId)).toBe("gone");
       // The address is compared as Better Auth compares it.
       expect(
         await invitationState(
           h.db,
-          { email: invitee.email.toUpperCase(), emailVerified: true },
+          { ...asPerson(invitee), email: invitee.email.toUpperCase() },
           invitationId,
         ),
       ).toBe("accepted");
@@ -594,6 +652,8 @@ describe("The consent page: Allow grants the organization shown, or nothing", ()
   let organizations: Array<{ id: string; name: string }>;
   /** `router.refresh()`: the page again, from what the server holds now. */
   let refreshWorks: boolean;
+  /** How long the picker waits for an answer to a switch. */
+  let patienceMs: number;
 
   const activeNow = async () => (await sessionNow())!.session.activeOrganizationId as string;
   /** The page as the server renders it: picker and form both from the session it holds. */
@@ -602,7 +662,7 @@ describe("The consent page: Allow grants the organization shown, or nothing", ()
     return createElement(
       "div",
       null,
-      createElement(OrganizationPicker, { organizations, activeId: active }),
+      createElement(OrganizationPicker, { organizations, activeId: active, patienceMs }),
       createElement(ConsentForm, { organizationId: active }),
     );
   };
@@ -688,6 +748,7 @@ describe("The consent page: Allow grants the organization shown, or nothing", ()
     expect(consent.pathname).toBe("/consent");
     window.history.replaceState(null, "", `/consent${consent.search}`);
     refreshWorks = true;
+    patienceMs = 20_000;
     router.refresh.mockImplementation(() => {
       if (refreshWorks) void page().then(show);
     });
@@ -762,13 +823,63 @@ describe("The consent page: Allow grants the organization shown, or nothing", ()
     router.refresh.mockClear();
     await press("Allow");
     expect(await granted()).toEqual([]);
+    // Still the page that was refused: that is an error, and says so.
     expect(alerts().some((text) => text.includes(ORGANIZATION_CHANGED))).toBe(true);
     expect(router.refresh).toHaveBeenCalledTimes(1);
     expect(buttonNamed("Allow").disabled).toBe(false);
-    // Shown again, it names what the server holds, and that is granted.
+    // Shown again, it names what the server holds: nothing is wrong any more, so the error
+    // is gone and a plain note says why Allow is asked again.
     await show(await page());
+    expect(select().value).toBe(second);
+    // (The picker still says its switch was never confirmed, which stays true.)
+    expect(alerts().some((text) => text.includes(ORGANIZATION_CHANGED))).toBe(false);
+    expect(host.textContent).toContain(ORGANIZATION_NOW_SHOWN);
     await press("Allow");
     expect(await granted()).toEqual([second]);
+  });
+
+  it("a refused Allow shows the page again, and Allow waits for it", async () => {
+    // The organization was switched elsewhere; this page still shows the first.
+    await post("/organization/set-active", { organizationId: second });
+    await press("Allow");
+    expect(await granted()).toEqual([]);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+    expect(select().value).toBe(second);
+    expect(alerts()).toEqual([]);
+    expect(host.textContent).toContain(ORGANIZATION_NOW_SHOWN);
+    expect(buttonNamed("Allow").disabled).toBe(false);
+  });
+
+  describe("shown again from history", () => {
+    const shownAgain = (persisted: boolean) =>
+      act(async () => {
+        window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted }));
+        await quiet();
+      });
+
+    it("tells the browser not to put a remembered choice back into the select", () => {
+      expect(select().getAttribute("autocomplete")).toBe("off");
+    });
+
+    it("sets the select from the page again when the browser has put an old choice into it", async () => {
+      // What form restoration does: the control's value changes with no event.
+      select().value = second;
+      expect(select().value).toBe(second);
+      await shownAgain(false);
+      expect(select().value).toBe(first);
+      expect(router.refresh).not.toHaveBeenCalled();
+    });
+
+    it("asks the server for the page again when it comes out of the back-forward cache", async () => {
+      // Switched in another tab while this page sat in history.
+      await post("/organization/set-active", { organizationId: second });
+      select().value = first;
+      await shownAgain(true);
+      expect(router.refresh).toHaveBeenCalledTimes(1);
+      expect(select().value).toBe(second);
+      await press("Allow");
+      expect(await granted()).toEqual([second]);
+    });
   });
 
   it("Allow and Deny wait while a switch is under way", async () => {
@@ -793,6 +904,61 @@ describe("The consent page: Allow grants the organization shown, or nothing", ()
     expect(buttonNamed("Allow").disabled).toBe(false);
     await press("Allow");
     expect(await granted()).toEqual([second]);
+  });
+
+  it("a switch that throws: the page stops waiting, says it is unconfirmed, and Allow works", async () => {
+    fates[SET_ACTIVE] = "thrown";
+    await choose(second);
+    expect(select().disabled).toBe(false);
+    expect(buttonNamed("Allow").disabled).toBe(false);
+    expect(buttonNamed("Deny").disabled).toBe(false);
+    expect(said()).toBe(SWITCH_UNCONFIRMED);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+    expect(select().value).toBe(first);
+    await press("Allow");
+    expect(await granted()).toEqual([first]);
+  });
+
+  it("a switch that is never answered: after its patience the page stops waiting", async () => {
+    patienceMs = 150;
+    await show(await page());
+    fates[SET_ACTIVE] = "held";
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+      setValue?.call(select(), second);
+      select().dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(buttonNamed("Allow").disabled).toBe(true);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(select().disabled).toBe(false);
+    expect(buttonNamed("Allow").disabled).toBe(false);
+    expect(buttonNamed("Deny").disabled).toBe(false);
+    expect(said()).toBe(SWITCH_UNCONFIRMED);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+    // The answer that comes after the page gave up changes nothing on the page.
+    await act(async () => {
+      release();
+      await quiet();
+    });
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+    // The server did switch in the end; Allow names what the page shows, and is refused.
+    expect(await activeNow()).toBe(second);
+    await press("Allow");
+    expect(await granted()).toEqual([]);
+  });
+
+  it("an Allow that throws: the buttons come back, with the form's own words", async () => {
+    fates[CONSENT] = "thrown";
+    await press("Allow");
+    expect(buttonNamed("Allow").disabled).toBe(false);
+    expect(buttonNamed("Deny").disabled).toBe(false);
+    expect(said()).toBe("Could not complete the request. Try again.");
+    fates = {};
+    await press("Allow");
+    expect(await granted()).toEqual([first]);
   });
 
   it.each(NOT_DONE)(
