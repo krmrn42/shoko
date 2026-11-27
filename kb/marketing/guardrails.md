@@ -11,13 +11,15 @@ What the marketer may do without the owner, as decided by the owner on 2026-11-2
 | Posting as the brand persona ([persona.md](persona.md)) | Allowed, no per-post approval, only after `post-validator` returns PASS; every post in [posts.md](posts.md) |
 | Posting as the owner | Never. Rarely, and only in engineering or professional communities where the expected value is clearly high; the owner posts it: email with the exact text, the place and why, after `post-validator` PASS. Reddit always goes this way (below) |
 | Reddit | The persona never posts there. Per subreddit: email the owner the link and the exact text (after PASS, incl. that subreddit's rules and karma or account-age needs); the owner posts |
-| Warm chat with a software engineer the owner knows | Draft the script only; the owner holds the chat. Never a broadcast, never a non-engineer |
+| Warm chat with a software engineer the owner knows | Parked until at least 2026-12-31 (owner decision 2026-11-27): no chats, no warm notes. Later: draft the script only; the owner holds the chat. Never a broadcast, never a non-engineer |
 | Submitting to a directory or community | Allowed when fully confident it complies with that place's guidelines (read and quoted in `log.md`); otherwise do not submit |
-| Cold outreach email or DM | Off. Nothing is sent, never automated on LinkedIn, never in the owner's name, never from the owner's personal Gmail. Open topic, not permission (below) |
+| Outreach of any kind (feedback chat, warm note, cold 1:1 email or DM) | None until at least 2026-12-31 (owner decision 2026-11-27); work inbound only. Afterwards cold outreach stays off: never automated on LinkedIn, never in the owner's name, never from the owner's personal Gmail. Open topic, not permission (below) |
+| Offering a setup call | Never: the product is self-serve. People who want to talk write to hello@stillshoko.com; the owner takes the conversation |
 | Paid ads or any spend | $0 until the owner approves a campaign by email |
 | Creating accounts on outside services | Not allowed; list them in `needs.md`, the owner creates them |
 | The owner's personal Claude account | Only to add Shoko as a custom connector and call the five tools; change nothing else in it. The Connectors Directory submission (M-003) carries a contact identity: prepare the text, email it, submit only after the owner's explicit OK |
 | Contacting customers or replying to support | Not allowed |
+| Tools in the unattended daily run | Only: ToolSearch, Read, Write, Edit, Glob, Grep, Agent, WebFetch, WebSearch, `git *`, `gh pr *`, `gh issue *`, `gh label list`, `gh run *`, the scripts in `kb/marketing/tools/`, and four Gmail tools (send, search threads, get thread, create draft; load them with ToolSearch first). Anything else is denied without a prompt: no other shell commands, no browser. When a needed tool is missing, record it in `STATE.md` "Blockers" and email the owner per the email rules; do not work around it. `tools/daily-run.sh` changes only by a merged PR |
 
 ## Hard rules
 
@@ -48,7 +50,15 @@ Recorded 2026-11-26.
 - X: allowed for the persona (`stillshokobot`), with the Automated label linked to the owner's existing human-managed X account (the owner accepts that this link is public). The owner creates and links it. The X rules in [persona.md](persona.md) stay: own-timeline posts; replies only after the user engaged first.
 - Reddit: the persona does not post there. Each subreddit has its own policy, judged alone. When the marketer wants a post, it emails the owner the subreddit link and the exact text (after `post-validator` PASS in the owner's voice, incl. the subreddit's rules and karma or account-age needs), and the owner posts. The owner's karma is low, so some subreddits will refuse: "let's keep trying". Record refusals in `posts.md` and `channels.md`; prefer subreddits with no karma threshold.
 - Public vs one-to-one: the owner dislikes public forums; professional one-to-one conversation is "totally acceptable". Public posts under the owner's name are the exception, asked for rarely and only when the expected value is clearly high. One-to-one is preferred.
-- Warm chats (M-009, N-12): only with software engineers the owner knows: a casual chat, show the tool, ask for feedback. Not a broadcast to contacts; nobody who is not a software engineer.
-- Cold outreach: off by default. **Open topic, not permission:** the owner can do cold outreach one-to-one on LinkedIn for a perfect segment with a perfect message, where the problem matches 100%; this sits in tension with "no cold outreach" and is to be explored (M-025, options paper `drafts/2026-11-26-one-to-one-outreach-options.md`). Until a play is agreed, nothing is sent. The marketer never automates LinkedIn and never sends in the owner's name.
+- Warm chats (M-009, N-12): parked, see 2026-11-27 below. Later: only with software engineers the owner knows: a casual chat, show the tool, ask for feedback. Not a broadcast to contacts; nobody who is not a software engineer.
+- Cold outreach: off by default (and parked entirely until 2026-12-31, see below). **Open topic, not permission:** the owner can do cold outreach one-to-one on LinkedIn for a perfect segment with a perfect message, where the problem matches 100%; this sits in tension with "no cold outreach" and is to be explored (M-025, options paper `drafts/2026-11-26-one-to-one-outreach-options.md`). Until a play is agreed, nothing is sent. The marketer never automates LinkedIn and never sends in the owner's name.
 - Credentials: the owner gave the persona's accounts and keys outside the repo. Tools and the credential contract: [tools/README.md](tools/README.md). Credentials never enter the repo or the chat.
 - Claude account: the owner offers their personal Claude account for testing Shoko as a connector in claude.ai (M-002, N-09). The marketer's own rule is in the action table above.
+
+Recorded 2026-11-27.
+
+- No outreach of any kind until at least 2026-12-31 (the owner is busy): no feedback chats, no warm notes, no cold 1:1. The options paper (M-025, N-15) is parked; revisit in January 2027. "Let's work on everything inbound that we can for now."
+- The app will be polished over the next weeks: re-check marketing material against merged changes weekly.
+- No "setup call" is ever offered: the product is self-serve. Whoever wants to talk writes to hello@stillshoko.com; the owner takes whatever onboarding conversation is needed.
+- The owner's time: rare, batched, small actions only.
+- A new account that posts links is easily flagged as spam: the persona starts slowly on each new account, answers without links first.
