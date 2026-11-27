@@ -45,14 +45,16 @@ What `env.sh` sets, and why each one matters:
 
 The tools are copied into `$XDG_RUNTIME_DIR/shoko-agents/<role>/bin` at each launch, so switching the worktree to an older branch mid-session cannot take the credential helper away.
 
-**Limits, said plainly.** This keeps every ordinary `git` and `gh` call on the app's credential, and it fails loudly when that credential is broken. It is not a security boundary against a process that deliberately bypasses it (for example by unsetting `GH_CONFIG_DIR`): the session runs as the owner's Unix user. That user's `gh` keyring login and passphrase-protected SSH key are still on the machine, just not reachable through this environment. One agent's session could also read the other agent's `app.pem`. A hard boundary would need a separate Unix user or a sandbox that denies those paths. That is not built.
+**Limits, said plainly.** This keeps every ordinary `git` and `gh` call on the app's credential, and it fails loudly when that credential is broken. It is not a security boundary against a process that deliberately bypasses it (for example by unsetting `GH_CONFIG_DIR`): the session runs as the owner's Unix user. That user's `gh` keyring login and passphrase-protected SSH key are still on the machine, just not reachable through this environment. One agent's session could also read the other agent's `app.pem`. Enforcing on GitHub what the marketer may merge is issue #170.
+
+**Side effect of the D-Bus cut-off (not verified):** in an agent session, opening a browser from the desktop (`xdg-open`, an MCP sign-in, `/login`) probably fails and only shows the URL, and a Chrome started by a browser MCP server logs D-Bus errors. Copy the URL by hand. A hard boundary would need a separate Unix user or a sandbox that denies those paths. That is not built.
 
 ## Files
 
 | Where | What | Mode |
 |---|---|---|
 | `~/.config/shoko-agents/<role>/app.pem` | The app's private key | 600, dir 700 |
-| `~/.config/shoko-agents/<role>/app.json` | App id, slug, client id, bot login and noreply email. No secret | 600 |
+| `~/.config/shoko-agents/<role>/app.json` | No secret. The scripts read `client_id`, `slug`, `bot_login` (`<slug>[bot]`) and `bot_email` (`<bot id>+<slug>[bot]@users.noreply.github.com`; the bot id is `GET /users/<slug>[bot]`). `create-app.py` also records `app_id`, `owner`, `html_url`, `bot_id`, `permissions`, `created` | 600 |
 | `$XDG_RUNTIME_DIR/shoko-agents/<role>/` | Token cache, `gh/`, `gitconfig`, tool copies, `refresh.log`. tmpfs, rewritten at each launch (temp file, then rename). Without `XDG_RUNTIME_DIR`, as under cron, it is `~/.cache/shoko-agents/<role>/` on disk | dir 700 |
 
 | Tool | Does |
