@@ -12,9 +12,89 @@ concurrency:
 permissions:
   contents: read
 
+# Each job runs only for the paths it checks (#77). The `changes` job decides.
+#
+# Branch protection requires four checks by name: `Typecheck, lint, test, build` and
+# `Docker image (web|mcp|worker)`. A job skipped by its `if` reports success under its
+# own name, so `check` may skip as a whole. A skipped matrix job does not: it reports
+# once under the unexpanded name and the three required names stay pending forever. So
+# the docker jobs always start and skip their steps instead.
+#
+# Fail safe: if `changes` fails, every job runs in full. Otherwise a broken detector
+# would skip the required jobs, and skipped counts as green.
+
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # paths-filter lists a pull request's files through the API.
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      web: ${{ steps.filter.outputs.web }}
+      mcp: ${{ steps.filter.outputs.mcp }}
+      worker: ${{ steps.filter.outputs.worker }}
+      infra: ${{ steps.filter.outputs.infra }}
+      format: ${{ steps.filter.outputs.format }}
+    steps:
+      # Pushes to main are compared with the commit before the push, through git.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: |
+            # Changes every app's install or build: all code jobs and all images.
+            workspace: &workspace
+              - .github/workflows/ci.yml
+              - package.json
+              - pnpm-lock.yaml
+              - pnpm-workspace.yaml
+              - .nvmrc
+              - tsconfig.base.json
+              - packages/**
+              - scripts/bundle.mjs
+            # Typecheck, lint, format, test, build.
+            code:
+              - *workspace
+              - apps/**
+              - scripts/**
+              - eslint.config.mjs
+              - vitest.config.ts
+              - .prettierrc.json
+              - .prettierignore
+            # Each image is built from the whole repository minus .dockerignore.
+            web:
+              - *workspace
+              - .dockerignore
+              - apps/web/**
+            mcp:
+              - *workspace
+              - .dockerignore
+              - apps/mcp/**
+            worker:
+              - *workspace
+              - .dockerignore
+              - apps/worker/**
+            infra:
+              - .github/workflows/ci.yml
+              - infra/**
+            # Files Prettier checks outside the code paths (README, workflows, compose).
+            # kb/, .claude/ and CLAUDE.md are in .prettierignore, so nothing checks them.
+            format:
+              - "**/*.{md,yml,yaml,json}"
+              - "!kb/**"
+              - "!.claude/**"
+              - "!CLAUDE.md"
+
   check:
     name: Typecheck, lint, test, build
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -56,6 +136,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+      # The whole repository, so the `format` job need not run as well.
       - run: pnpm format:check
       # The whole suite; fails under a coverage floor in vitest.config.ts.
       - run: pnpm test:coverage
@@ -65,6 +146,9 @@ jobs:
 
   docker:
     name: Docker image (${{ matrix.app }})
+    needs: changes
+    # Always starts, so the three required check names report (see the top).
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -72,9 +156,24 @@ jobs:
       matrix:
         app: [web, mcp, worker]
     steps:
+      - name: Decide whether apps/${{ matrix.app }} changed
+        id: scope
+        env:
+          DETECTED: ${{ needs.changes.result }}
+          CHANGED: ${{ needs.changes.outputs[matrix.app] }}
+        run: |
+          if [ "$DETECTED" != success ] || [ "$CHANGED" = true ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Nothing that ${{ matrix.app }}'s image is built from changed; build skipped."
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.scope.outputs.build == 'true'
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.scope.outputs.build == 'true'
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: steps.scope.outputs.build == 'true'
         with:
           context: .
           file: apps/${{ matrix.app }}/Dockerfile
@@ -82,3 +181,42 @@ jobs:
           tags: shoko-${{ matrix.app }}:ci
           cache-from: type=gha,scope=${{ matrix.app }}
           cache-to: type=gha,mode=max,scope=${{ matrix.app }}
+
+  terraform:
+    name: Terraform fmt, validate
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.infra == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The version deploy.yml uses.
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.15.9
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive -diff
+      # No backend: validation needs the providers, not the state or any credentials.
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+
+  format:
+    name: Format (Markdown, YAML, JSON)
+    needs: changes
+    # When code changed, `check` runs Prettier over the whole repository already.
+    if: ${{ needs.changes.outputs.format == 'true' && needs.changes.outputs.code != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Enable pnpm (version from package.json packageManager)
+        run: npm install -g corepack@0.35.0 && corepack enable
+      # The root package's tools only (Prettier among them), not the apps' dependencies.
+      - run: pnpm install --frozen-lockfile --filter shoko
+      - run: pnpm format:check
