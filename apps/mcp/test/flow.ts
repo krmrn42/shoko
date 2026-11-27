@@ -293,7 +293,10 @@ export async function runOAuthFlow(opts: FlowOptions) {
   const session = await json<{
     session: { activeOrganizationId: string | null };
     user: { id: string };
-  }>(await http(`${webUrl}/api/auth/get-session`, { headers: { Cookie: jar.header() } }), "session");
+  }>(
+    await http(`${webUrl}/api/auth/get-session`, { headers: { Cookie: jar.header() } }),
+    "session",
+  );
   const user = session.user;
   const organizationId = session.session.activeOrganizationId;
   assert(organizationId, "personal organization is active after sign-up");

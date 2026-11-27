@@ -2990,7 +2990,7 @@ describe("names and pictures that cannot be stored", () => {
         const res = await new Browser("10.62.71.1").send("/api/auth/sign-up/email", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: "Ok", email, password: "a-long-test-password", ...extra }),
+          body: JSON.stringify({ email, password: "a-long-test-password", ...extra }),
         });
         answers.add(
           `${res.status} ${await res.text()} cookies=${res.headers.getSetCookie().length}`,
