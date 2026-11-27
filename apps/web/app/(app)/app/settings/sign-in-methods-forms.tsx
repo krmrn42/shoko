@@ -2,11 +2,12 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { authClient } from "@shoko/auth/client";
+import { authClient, wordsFor } from "@shoko/auth/client";
 import { SIGN_IN_METHODS_PAGE, SIGN_IN_METHODS_PATH } from "@shoko/auth/constants";
 import { Badge, Button, List, Notice } from "@shoko/ui";
 import type { ActionResult, FormAction } from "@/lib/dashboard/result";
 import { googleConfirmationError } from "@/lib/google-sign-in";
+import { GOOGLE_TRIP_PATIENCE_MS, GOOGLE_UNREACHED } from "../../../(auth)/google-button";
 import { ActionForm, SubmitButton, TextField } from "../_components/action";
 
 /** How the person proves themselves for a change (@shoko/auth, identities.ts). */
@@ -219,21 +220,38 @@ const EMPTY_PASSWORD: ActionResult = {
 function ConfirmWithGoogle({ consequence, open }: { consequence: string; open: string }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  async function onClick() {
-    setPending(true);
-    setError(null);
-    const { error } = await authClient.signIn.social({
+  // Still here long after the trip started (the navigation was stopped): usable again.
+  const patience = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => clearTimeout(patience.current ?? undefined), []);
+
+  /** Asks the server to start the trip; the reason it did not start, or null when it did. */
+  async function start(): Promise<string | null> {
+    const { data, error } = await authClient.signIn.social({
       provider: "google",
       callbackURL: SIGN_IN_METHODS_PATH,
       // A cancel or a refusal comes back here with a code, which GoogleConfirmationRefused
       // explains (the sign-in page would send a signed-in person on without a word).
       errorCallbackURL: SIGN_IN_METHODS_PAGE,
     });
-    // On success the browser is already on its way to Google.
-    if (error) {
-      setPending(false);
-      setError(error.message ?? "Could not reach Google. Try again.");
+    // The server's own words when it answered; ours when it could not be reached.
+    if (error) return wordsFor(error, GOOGLE_UNREACHED);
+    // The client sends the browser to `url` itself; an answer without one starts no trip.
+    const answer = data as { url?: string; redirect?: boolean } | null;
+    return answer?.url && answer.redirect ? null : GOOGLE_UNREACHED;
+  }
+
+  async function onClick() {
+    setPending(true);
+    setError(null);
+    // Every way the trip can fail to start ends with the button usable again.
+    const failure = await start().catch(() => GOOGLE_UNREACHED);
+    if (failure === null) {
+      // On its way to Google: the button stays as it is, for a while.
+      patience.current = setTimeout(() => setPending(false), GOOGLE_TRIP_PATIENCE_MS);
+      return;
     }
+    setPending(false);
+    setError(failure);
   }
   return (
     <div className="space-y-5">
