@@ -53,7 +53,7 @@ State the goal and why it matters, the issue, what is already known or ruled out
 |---|---|
 | Two branches added a migration with the same number, or an older journal `when`; Drizzle skipped one silently | One migration writer at a time; check order after every merge of `main` |
 | A test passed locally through `.env` and failed in CI | Run the full check with no `.env` |
-| Six security review rounds on sign-up, each finding a sibling of the last fix | Threat-model auth flows before building; fix the class; turn each proof into a test; re-review the diff |
+| Six or more review rounds, each answering the last one's findings (sign-up; #94 and #97, 2026-11-27): #94's rounds 3 to 6 grew from one Low marked "older than this PR" | Threat-model auth flows before building. A finding `main` already has, which the issue's criteria do not need, becomes its own issue, not another round. Turn each proof into a test |
 | Pages claimed a vendor did not train on data; its default terms said otherwise | Cite vendor terms in `kb/research/` before claiming |
 | Free-tier rate limits made syncs look stuck | Check vendor tier limits before judging performance |
 | The owner hit a 404 on a route that was merged but not deployed | Deploy before handing the owner a step |
@@ -64,7 +64,7 @@ State the goal and why it matters, the issue, what is already known or ruled out
 | Status files conflicted in every parallel PR | Only `release` and the `librarian` edit them, one PR at a time (`shoko-kb`) |
 | The owner paid real money to verify what Stripe test mode can show | Test mode by script first; live mode only for what differs there (keys, endpoint, Dashboard settings) |
 | "Secret updated" was reported, but no new version existed | Check the version list before relying on it |
-| Reviewer and journey-tester findings sent to the author one at a time | Run both on the same commit, send one combined list, re-examine the new commit |
+| Reviewer and journey-tester findings sent to the author one at a time; the slower test then reported on a head already gone | Run both on the same commit; once both have reported, send one combined list; re-examine the new commit |
 | Parallel agents ran tests in the shared `shoko_test` and wiped each other | Own test database per worktree |
 | gcloud used a default project that was being deleted | `--project stillshoko` always |
 
