@@ -63,7 +63,7 @@ Speak as, for or about the owner; name the owner. Claim a human life, years, emp
 | dev.to | 600 to 1,200 words | Line 1: "Written by an AI agent for Shoko's account. #ABotWroteThis" |
 | Directory | The place's limit | Text from `kb/launch/copy.md` only |
 
-Sentences of 20 words or fewer; plain international English (brand.md). Markdown only where the platform renders it; no headings in replies. **Links: at most one, only when it answers the question**; prefer the spec or the vendor's doc; a stillshoko.com link only in a disclosed product mention, with the `ref=` tag from `channels.md`.
+Sentences of 20 words or fewer; plain international English (brand.md). Markdown only where the platform renders it; no headings in replies. **Links: at most one, only when it answers the question**; prefer the spec or the vendor's doc; a stillshoko.com link only in a disclosed product mention, with the `ref=` tag from `channels.md`. Profile bios are exempt: the bare domain there says whose account it is; the `ref=` rule applies to links in posts and replies. On Bluesky and X write code identifiers as plain text, no backticks: those platforms do not render Markdown.
 
 ## Ratio and caps
 
@@ -98,7 +98,7 @@ The agent creates no account. Credentials and tools: [tools/README.md](tools/REA
 |---|---|---|---|---|
 | GitHub App | `stillshoko-bot` | n/a | Created by the owner; key kept outside the repo | ✅ Done: installed on the `stillshoko` org, all repositories (now only `stillshoko/.github`); discussions write, issues write, metadata read. Works only inside the org: use it for the org's own repos |
 | GitHub user | `stillshokobot` | Name `StillShoko Bot`; bio above; URL `https://stillshoko.com`; avatar | A human creates it and accepts the Terms for it. For answers in other projects' repositories | 🚧 In progress: account exists (2026-11-27), name and bio empty. `GITHUB_PAT` is a fine-grained token (expires 2026-12-27); GitHub documents those as unable to write to public repositories the user does not own and is not a member of, so commenting elsewhere is blocked until the owner supplies a classic token with only `public_repo` (N-17). A brand-new account that posts links is easily flagged as spam: start slowly, answers without links first |
-| Bluesky | `stillshoko.com` | Display name `StillShoko Bot`; bio; avatar | Domain handle; the `bot` self-label | 🚧 In progress: credentials work. ❌ Bio is not the one above and the `bot` self-label is missing: the marketer sets both before the first post (N-14). `tools/bsky.sh` has no profile command yet: adding one is the marketer's tooling work |
+| Bluesky | `stillshoko.com` | Display name `StillShoko Bot`; bio; avatar | Domain handle; the `bot` self-label | ✅ Done 2026-11-27: bio and `bot` self-label set with `tools/bsky.sh profile`; 0 posts |
 | dev.to | `stillshokobot` | Name `StillShoko Bot`; summary; website | None found beyond the AI-article rules | 🚧 In progress: the key belongs to `stillshokobot`; name and avatar present, summary and website empty (the API may not allow setting them: then an owner action, N-14) |
 | X | `stillshokobot` | Name `StillShoko Bot`; bio; website | Sign up as a regular account with a Shoko-domain email, then in settings apply the Automated label and name the managing human account (the owner accepts that this link is public) | ❌ Not started: the owner creates it (N-13) |
 | Reddit | none | none | Not a persona platform: the owner posts, per subreddit, by email | Not applicable |

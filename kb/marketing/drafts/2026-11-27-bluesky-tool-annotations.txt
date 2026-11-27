@@ -1,0 +1,1 @@
+MCP tool annotations are hints, not guarantees. The spec says even the title annotation may not describe the tool faithfully. Clients should never base tool use decisions on annotations from untrusted servers. readOnlyHint defaults to false.
