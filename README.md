@@ -1,4 +1,4 @@
-# Shoko
+# Shoko 
 
 Let your agent search your docs. Shoko gives AI agents read-only search over a team's data sources through one remote MCP server.
 
