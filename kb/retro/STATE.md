@@ -1,39 +1,39 @@
 # Retro state
 
-Last run: 2026-11-27, the fourth: delivery of #61 (PR #63). Rewrite this file every run; keep it under 40 lines.
+Last run: 2026-11-27, the fifth: delivery of #77 (PR #104, CI only, nothing deployed). Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PRs #151, #157, #164 and #171 wait for the owner; issue #165 is open.
+Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PRs #151, #157, #164, #171 and #178 wait for the owner; issues #165 and #179 are open.
 
 ## Watermark
 
-- Lead session `5d7a7958-4dff-41fe-a68e-5277c07c776b` (repository root's project dir), read up to `2026-11-27T18:32:30`.
-- #63 was built before the lead existed, in session `14f8e74a-598b-4b06-b08f-7499ac7fa124` (`--dir ~/.claude/projects/-home-data-repos-github-com-krmrn42`), read 2026-11-26T20:26 to 2026-11-27T10:55 for #61 only.
+- Lead session `5d7a7958-4dff-41fe-a68e-5277c07c776b` (repository root's project dir), read up to `2026-11-27T21:26:41`.
+- #104 was built outside the lead, in the owner's session `566e5407-e6f0-4be9-bef1-bbd0b604e1f6` (repository root's dir), read in full (16:33:53 to 16:46:21).
 
-## Covered: #61, PR #63
+## Covered: #77, PR #104
 
-- Owner's words 20:26, issue 20:28, PR 20:47, review and journey test in parallel 20:55 to 21:02, one combined list, fixes 21:18, re-review 21:20. Held 9 h 40 min on the Stripe key (R-007). Merge of main 07:32, review 07:37, journey test 07:50, gate 07:53 (owner only: one terms sentence). Owner merged 10:31 at the judged head (`9de96ca` parent `b374cd3`). First deploy 17:09 (`d5b16e9`, attempt 4), release record #140 18:03, `## Live` 18:05. Never `ready`: lead time from creation 21 h 37 min.
-- About 220k subagent output tokens: implementer 92k, reviews 15k, 9k, 16k, journey tests 24k, 43k, gate 21k. The round after the conflict with main cost about 80k of them.
-- Checked the brief's facts: the release's production row (`kb/infra.md:429`) and the merge at the judged head are true. #135 is owner-action and was filed by the triager, but it covers only the connection screens. No issue tracked the navigation's screen-reader pass, so I commented on #135 (comment 7225682900).
-- Went right, kept: the coordinator held the reviewer's Lows (20:58) until the journey test reported (21:02) and sent one list, so there was one fix round and a 9k re-review (R-001's practice, before #151 merged). Ten measurable criteria came from the owner's words in 2 minutes, each a journey check. The reviewer re-did the merge with `git merge-tree`, and the gate re-hashed all 90 screenshots.
+- Owner's words 16:33:53; the session found #77 at 16:34:52 and closed it instead of filing a new issue. PR at 16:37:55, demo runs, last message at 16:46:21. The owner merged at 16:47:00 (merge commit `d5b16e9`), with no review and no gate. Ruleset 28249288 was created at 16:47:38 UTC and last updated at 16:48:56: six checks, squash only. `main` has had no branch protection since then. `## Live` at 18:05, citing run 46043473962 on #111. Lead time from creation (never `ready`, no triage): 13 h 50 min. From the owner's ask to the merge: 13 min.
+- Cost: 28k output tokens, no subagents, 0 round trips, 1 owner touch plus the merge. The lead's verification reused the gate's #111 evidence and cost nothing extra.
+- Effect: CI on kb-only and `.claude`-only PRs fell from 7 to 10 min (`check` 7m07s on run 46035245523) to 13 to 20 s, over about 27 runs from 17:11 to 18:38. Memory PRs #159, #166 and #172 merged 24 to 38 s after they were opened. Two new checks exist: Terraform and Format.
+- Checked the facts in the brief: six checks, three Docker checks pass and three are skipped on kb-only PRs (#111's gate comment, `gh pr checks 172`); `merge-gate.md:20` says four. The ruleset was created at 16:47:38 and last updated at 16:48:56, so "changed at 16:48" is close enough.
+- What went right, and is kept: an existing issue was found before anything was built. Checks ran before CI (actionlint, prettier, the filters simulated on 18 paths, terraform validate). Draft PRs #105 and #106 showed the result, with a negative control: a planted trailing space, failed as intended in run 46035285758. The detector is fail-safe. The PR comment (7223645917) said "Not shown" for the one unproven claim, and the lead then closed it on `main`.
 
 ## Decided this run, and its pull requests
 
-- R-007 (where the Stripe test key is): changes PR #171, for the owner. Memory: this PR.
+- R-008 (ask the owner without holding the session), R-009 (measures for deliveries outside the lead): changes PR #178. Memory: this PR.
+- Issue #179 (`kb`): `kb/marketing/README.md:67` and the `ci.yml` header still say four checks and merge commits. This finishes R-002 in files retro may not change.
 
 ## Due next
 
-- R-001 to R-006: all still waiting for the owner (#151, #157, #164 unmerged); nothing measured. R-003, seen again: #151's digest tool, run from its branch, read both project dirs with no hand copy. R-002, seen again: the gate's verdict on #143 (18:27) ended with `--merge` after an earlier `--squash`. The lead squash-merged it by hand.
-- R-001 measure caveat: #63's first review is inside "## Examination record", so the regex counts 0 commits after it. By the session the count is 3. Agents now post `## Review at`, so later PRs count correctly.
-- R-007: 2026-12-18, or after 3 billing-path PRs merge after #171.
+- Nothing measured: R-001 to R-007 still wait for the owner. R-002 seen again: the gate re-derived the six checks on #111, #140, #142, #143, #162 and #168. R-003 seen again: #151's tool, run from its branch, listed both dirs with no hand copy; the parent dir still needs `--dir`.
+- R-007: 2026-12-18. R-008: 2026-12-04, or after 3 lead sessions. R-009: after 5 retro runs. Both count from #178's merge.
+- This run's own method (R-009 baseline): lead time from creation; cost from the session that pushed the branch.
 
 ## Watched, not changed (seen once)
 
-- Parallel subagents share the lead's scratchpad. #99's implementer overwrote #95's `pr-body.md` (18:09:29), and #95's implementer noticed and moved to its own folder. No wrong PR body was posted (#154, #155 checked). The risk is a shared `check.log` read as someone else's green.
-- Gate leftovers lost when they were tracked: of "D18 notice, real screen reader, widths 390 to 1280", only D18 reached #70 and #117.
-- One owner-only line (terms) makes a whole feature PR owner-only; under the lead's merges it would wait for the owner while `main` moves.
-- From earlier runs: the test harness skips Better Auth's origin check; #39 (`deploy.sh --plan`); who decided to merge #93.
+- No CODEOWNERS file exists (#147). Since #104, a `.claude/`-only PR passes all six checks in 15 s, so armed auto-merge would merge one without the owner.
+- Owner-merged PRs with no review or gate: #104 here (no defect), and #94 earlier (R-002's evidence).
+- From earlier runs: parallel subagents share the lead's scratchpad; gate leftovers are lost when they get tracked; one owner-only line makes a whole PR owner-only; the test harness skips the origin check; #39; who decided to merge #93.
 
 ## Could not examine
 
-- Why `~/.config/shoko/stripe-test-key` was never made, and whether the run is meant for other machines.
-- Whether `scripts/e2e-stripe-test.sh` deletes an organization that has a connection (#165 asks).
+- How the owner's message reached the session at 16:33 (the PR names a claude.ai session that has no local id); and why the ruleset replaced branch protection rather than being added to it.
