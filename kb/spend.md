@@ -14,6 +14,16 @@ Total spent so far: **about $15** (the domain; every Google Cloud, Voyage, turbo
 
 **Usage-priced since 2026-11-23, not in the idle figure:** the Voyage account has a payment method (owner action 11), so embedding past the free 200M tokens is charged to the card at $0.02 per million `voyage-4-lite` tokens (https://docs.voyageai.com/docs/pricing, read 2026-11-23: "$0.02" per million, "The first 200 million tokens" free), about $7.70 per GB of text indexed (kb/unit-economics.md, inputs 5 and 10); before, the account was held at 3 requests and 10,000 tokens a minute instead. Stripe is live: no monthly fee, 2.9% + $0.30 per card charge and 0.7% of billing volume (https://stripe.com/billing/pricing, not re-read today), taken from what customers pay.
 
+**Budget alerts (read 2026-11-27, `gcloud billing budgets list`, nothing changed):** three budgets on billing account `019291-2CC1C9-145786`, each monthly, on actual spend with credits, alerting at 50%, 90% and 100%. Only the first is Shoko's and in Terraform (`infra/budget.tf`):
+
+| Budget | Amount | Scope | Extra threshold | In Terraform |
+|---|---|---|---|---|
+| "Shoko monthly" | $5 | project `stillshoko` | — | yes |
+| "$10 Monthly Budget Alert" | $10 | every project on the account (3) | 150% | no |
+| "GenAI" | $100 | Gemini API and Vertex AI, every project | — | no |
+
+None sets a notification rule, so Google's default applies: email to the billing account's administrators and users (2 users hold `roles/billing.admin`). ❌ Who reads those mails, and whether any budget has sent an alert, is not verified. The $5 budget watches Google Cloud in `stillshoko` only; the $20 cap covers more (see above). Budgets cost nothing.
+
 ## Monthly run rate (expected at idle)
 
 | Item | $/month | Basis |
@@ -21,7 +31,7 @@ Total spent so far: **about $15** (the domain; every Google Cloud, Voyage, turbo
 | turbopuffer Launch plan minimum | 16.00 | Confirmed by the owner on 2026-11-22: Launch plan, $16 a month (owner action 2) |
 | Domain, spread over the year | 1.25 | |
 | Route 53 hosted zone | 0.50 | Created with the registration |
-| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.79 | Estimate with arithmetic in the 2026-11-22, 2026-11-23 and 2026-11-27 log entries (17 secret versions since the owner's two Google versions on 2026-11-27, counted 18:00 UTC, 11 above the free 6: 11 x $0.06 = $0.66, plus Scheduler at most $0.10 and the registry; a 16th, the second `stripe-secret-key` version, existed for 80 minutes on 2026-11-23); no billing data in the CLI yet, and the $5 budget has sent no alert |
+| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.79 | Estimate with arithmetic in the 2026-11-22, 2026-11-23 and 2026-11-27 log entries (17 secret versions since the owner's two Google versions on 2026-11-27, counted 18:00 UTC, 11 above the free 6: 11 x $0.06 = $0.66, plus Scheduler at most $0.10 and the registry; a 16th, the second `stripe-secret-key` version, existed for 80 minutes on 2026-11-23); no billing data in the CLI yet, and whether the $5 budget has sent an alert is not verified |
 | Neon, Cloudflare, Resend free tiers | 0.00 | |
 | **Total** | **about 18.54** | Against the $20 a month cap: about $1.46 of headroom |
 
