@@ -595,10 +595,10 @@ export function createAuth(options: CreateAuthOptions = {}) {
    * matters (N1, then L1 of the third review). Whatever happens here, the change it tells
    * of stands.
    *
-   * - `always`: a removal, and the first time in an hour that an identity is added. Sent
+   * - `always`: a removal, and every addition (a link). Sent
    *   every time, naming the account; never folded, because these are the changes an
    *   attacker would want to hide behind noise.
-   * - the rest (allowed again, added again within the hour, moved) are repeats: at most
+   * - the rest (allowed again, moved) are repeats: at most
    *   REPEAT_NOTICES_PER_HOUR an hour per address, the last one saying, with the change
    *   that triggered it, that further repeats this hour are not emailed one by one.
    *
@@ -1194,18 +1194,12 @@ export function createAuth(options: CreateAuthOptions = {}) {
                 .where(eq(schema.users.id, account.userId))
                 .limit(1);
               if (owner) {
-                // The first time in an hour that THIS identity is added to the account is
-                // always told; adding it again (after a removal and "Allow again") within
-                // the hour is a repeat.
-                const first = await consumeCounter(db, {
-                  key: `identity-announced:${account.userId}:${account.accountId}`,
-                  windowMs: HOUR_MS,
-                  max: 1,
-                });
+                // Every link is told, by name, and never folded (sixth review: an addition
+                // must always be emailed). The gate bounds links per account per hour.
                 await notifyGoogleIdentity(
                   "google-identity-added",
                   googleIdentityAddedEmail(owner.email, webUrl, state.googleIdentity?.name),
-                  first.allowed,
+                  true,
                 );
               }
               return;

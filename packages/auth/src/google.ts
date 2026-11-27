@@ -328,13 +328,12 @@ async function tooManyIdentities(
       errorDescription: "This Shoko account has as many Google accounts as it can hold.",
     };
   }
-  if (!count) return undefined;
-  const added = await consumeCounter(db, {
-    key: `identity-links:${userId}`,
-    windowMs: 60 * 60_000,
-    max: GOOGLE_IDENTITIES_ADDED_PER_HOUR,
-  });
-  return added.allowed
+  // The hour's additions: only looked at before anything is moved, taken by the gate.
+  const hour = { key: `identity-links:${userId}`, windowMs: 60 * 60_000 };
+  const room = count
+    ? (await consumeCounter(db, { ...hour, max: GOOGLE_IDENTITIES_ADDED_PER_HOUR })).allowed
+    : (await peekCounter(db, hour.key, hour.windowMs)).count < GOOGLE_IDENTITIES_ADDED_PER_HOUR;
+  return room
     ? undefined
     : {
         error: GOOGLE_SIGN_IN_ERRORS.tooManyAdded,
@@ -489,7 +488,8 @@ export async function claimForGoogle(
     ) {
       return refuse({ error: GOOGLE_SIGN_IN_ERRORS.identityRemoved, errorDescription: "" });
     }
-    // ...or an account that is full: nothing is moved for a link that will be refused.
+    // ...or an account that is full, or has taken its additions of the hour: nothing is
+    // moved, and nobody emailed, for a link that will be refused.
     const full = await tooManyIdentities(options, existing.id, profile.sub, false);
     if (full) return refuse(full);
     // Rule 5: this identity belongs with the account of the address it holds now.
@@ -585,7 +585,7 @@ export function googleIdentityAddedEmail(to: string, webUrl: string, name = ""):
     to,
     subject: "A Google account was added to your Shoko account",
     text: [
-      `${namedAccount(name)} just signed in to your Shoko account for the first time. Google says this email address is that Google account's, so it is now one of the ways to sign in.`,
+      `${namedAccount(name)} just signed in to your Shoko account. Google says this email address is that Google account's, so it is now one of the ways to sign in.`,
       "Nothing was removed or changed: the account's password, any Google account added earlier, the browsers that are signed in, API keys and connected AI clients are as they were.",
       ...whereToReview(webUrl),
       "If the account has a password that you did not choose (someone had this address before you), replace it too: Forgot password on the sign-in page sends a link to this address, and choosing a new password signs out every browser.",
@@ -633,7 +633,7 @@ export function googleIdentityManyChangesEmail(notice: EmailMessage, webUrl: str
     to: notice.to,
     subject: "Many changes to the ways to sign in to your Shoko account",
     text: [
-      "The ways to sign in to your Shoko account were changed many times in the last hour. The latest change is described below. For the rest of this hour, a Google account that is allowed again, added again after it was removed, or moved to another Shoko account is NOT emailed each time, so that these emails cannot be used to flood your inbox. A Google account that is removed, and one that signs in to your account for the first time, are still emailed, every time.",
+      "The ways to sign in to your Shoko account were changed many times in the last hour. The latest change is described below. For the rest of this hour, a Google account that is allowed again, or that moved to another Shoko account, is NOT emailed each time, so that these emails cannot be used to flood your inbox. A Google account that is removed, and one that is added, are still emailed, every time.",
       `What is there now is listed in Settings, under Account:\n\n${webUrl}${SIGN_IN_METHODS_PATH}`,
       "The latest change:",
       notice.text,

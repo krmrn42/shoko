@@ -1704,17 +1704,18 @@ describe("the emails about an account's Google identities are bounded", () => {
     const fold = h.outbox[0]!.text;
     expect(fold).toContain('The Google account "Earlier Holder", which had been removed');
     expect(fold).toMatch(
-      /allowed again, added again after it was removed, or moved.*is NOT emailed each time/,
+      /allowed again, or that moved to another Shoko account, is NOT emailed each time/,
     );
-    expect(fold).toMatch(
-      /removed, and one that signs in to your account for the first time, are still emailed, every time/,
-    );
+    expect(fold).toMatch(/removed, and one that is added, are still emailed, every time/);
     expect(fold).not.toMatch(/We emailed you about each change/);
     expect(fold).toContain(`${WEB}/app/settings/account#sign-in`);
-    // The identity signs in: its first addition this hour, so it is told...
+    // The identity signs in and is added again: an addition is always told, by name...
     h.outbox.length = 0;
     await new Browser().google(identity("Earlier Holder", owner.email, first));
     expect(h.outbox.map((m) => m.subject)).toEqual([ADDED]);
+    expect(h.outbox[0]!.text).toContain('The Google account "Earlier Holder" just signed in');
+    // The email says nothing that is untrue of an account that had been there before.
+    expect(h.outbox[0]!.text).not.toMatch(/for the first time/);
     h.outbox.length = 0;
     await attacker.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
       accountId: await linkId(owner.userId, first),
@@ -1726,9 +1727,10 @@ describe("the emails about an account's Google identities are bounded", () => {
       password: PASSWORD,
     });
     await new Browser().google(identity("Earlier Holder", owner.email, first));
-    // ...and once more round the loop: the removal is told; the "allowed again" and the
-    // second addition within the hour are repeats past the bound, and are not.
-    expect(h.outbox.map((m) => m.subject)).toEqual([REMOVED]);
+    // ...and once more round the loop, with the hour's repeats spent (sixth review: here
+    // the second addition went untold). The removal and the addition are told; only the
+    // "allowed again" is a repeat past the bound, and is not.
+    expect(h.outbox.map((m) => m.subject)).toEqual([REMOVED, ADDED]);
     // What was not sent is in the log, as a warning that names nobody.
     const skipped = lines
       .map((l) => JSON.parse(l) as { severity: string; message: string; kind?: string })
@@ -1931,6 +1933,136 @@ describe("the emails about an account's Google identities are bounded", () => {
     expect(mail!.text.split("\n\n")[0]).toContain("is now one of the ways to sign in.");
     // Settings shows the stored name, as plain text.
     expect((await methodsFor(browser)).google[0]!.name).toContain("https://evil.example/x");
+  });
+});
+
+// Sixth review of PR #97: the two bounds on an account's Google accounts, where they meet
+// concurrency, a moved identity, and a removal record that has lapsed.
+describe("the bounds on an account's Google accounts", () => {
+  it("fourteen Google accounts signing in at once to an account that has none: exactly ten are added, whatever the order", async () => {
+    const owner = await h.signUp("Rushed");
+    let waiting = Array.from({ length: 14 }, (_, n) =>
+      identity(`Rush ${n}`, owner.email, `sub-rush-${tag()}-${n}`),
+    );
+    const refused: (string | null)[] = [];
+    // Sent together; whoever is told another sign-in for the address is under way presses
+    // once more, as the message says.
+    for (let round = 0; round < 40 && waiting.length > 0; round++) {
+      const landed = await Promise.all(waiting.map((account) => new Browser().google(account)));
+      const again: FakeGoogleAccount[] = [];
+      landed.forEach((to, n) => {
+        const error = to.searchParams.get("error");
+        if (error === GOOGLE_SIGN_IN_ERRORS.inProgress) again.push(waiting[n]!);
+        else if (error) refused.push(error);
+        else expect(to.pathname).toBe("/app");
+      });
+      waiting = again;
+    }
+    expect(waiting).toEqual([]);
+    expect(await googleOf(owner.userId)).toHaveLength(MAX_GOOGLE_IDENTITIES);
+    expect(refused).toHaveLength(4);
+    expect(
+      refused.every(
+        (e) =>
+          e === GOOGLE_SIGN_IN_ERRORS.tooManyIdentities || e === GOOGLE_SIGN_IN_ERRORS.tooManyAdded,
+      ),
+    ).toBe(true);
+    // One email per account that was added, and none for the others.
+    expect(h.outbox.filter((m) => m.subject === ADDED)).toHaveLength(MAX_GOOGLE_IDENTITIES);
+  });
+
+  it.each([
+    ["is full", MAX_GOOGLE_IDENTITIES, 0, GOOGLE_SIGN_IN_ERRORS.tooManyIdentities],
+    [
+      "has taken its additions of the hour",
+      MAX_GOOGLE_IDENTITIES - 1,
+      GOOGLE_IDENTITIES_ADDED_PER_HOUR,
+      GOOGLE_SIGN_IN_ERRORS.tooManyAdded,
+    ],
+  ])(
+    "a Google account whose address changed, arriving at an account that %s, is refused with nothing moved: its old link stays and nobody is emailed",
+    async (_what, held, addedThisHour, error) => {
+      const old = await h.signUp("BoundOld");
+      const current = await h.signUp("BoundNew");
+      const mover = `sub-${tag()}-mover`;
+      await new Browser().google(identity("Mover", old.email, mover));
+      for (let n = 0; n < held; n++) {
+        await new Browser().google(identity(`Held ${n}`, current.email, `sub-${tag()}-${n}`));
+      }
+      await h.db.execute(sql`delete from counters`);
+      if (addedThisHour > 0) {
+        await consumeCounter(h.db, {
+          key: `identity-links:${current.userId}`,
+          windowMs: 60 * 60_000,
+          max: 1000,
+          amount: addedThisHour,
+        });
+      }
+      h.outbox.length = 0;
+      const oldBefore = await accountsOf(old.userId);
+      const newBefore = await accountsOf(current.userId);
+      const browser = new Browser();
+      const landed = await browser.google(identity("Mover", current.email, mover));
+      expect(landed.pathname).toBe("/sign-in");
+      expect(landed.searchParams.get("error")).toBe(error);
+      expect(await browser.session()).toBeNull();
+      // Nothing was changed, on either account, and neither address is written to.
+      expect(await accountsOf(old.userId)).toEqual(oldBefore);
+      expect(await accountsOf(current.userId)).toEqual(newBefore);
+      expect(h.outbox).toEqual([]);
+      // The look before the move took no place of the hour's additions.
+      const [spent] = (
+        await h.db.execute(
+          sql`select count from counters where key = ${`identity-links:${current.userId}`}`,
+        )
+      ).rows;
+      expect(Number(spent?.count ?? 0)).toBe(addedThisHour);
+      // At its old address the Google account still opens its old Shoko account.
+      const back = new Browser();
+      await back.google(identity("Mover", old.email, mover));
+      expect((await back.session())!.user.id).toBe(old.userId);
+    },
+  );
+
+  it("a Google account whose removal record lapsed is added again at its next sign-in, and that addition is emailed by name even with the hour's repeats spent", async () => {
+    const owner = await h.signUp("Lapsed");
+    const me = new Browser();
+    await me.password(owner.email);
+    const subs = Array.from(
+      { length: MAX_REMOVED_GOOGLE_IDENTITIES + 1 },
+      (_, n) => `sub-lapse-${tag()}-${n}`,
+    );
+    // Eleven Google accounts added and removed one after another: the first one's record
+    // is the oldest and lapses.
+    for (const [n, sub] of subs.entries()) {
+      await h.db.execute(sql`delete from counters where key like 'identity-links:%'`);
+      await new Browser().google(identity(`Lapse ${n}`, owner.email, sub));
+      const res = await me.post(REMOVE_GOOGLE_IDENTITY_ENDPOINT, {
+        accountId: await linkId(owner.userId, sub),
+        password: PASSWORD,
+      });
+      expect(res.status).toBe(200);
+    }
+    expect((await methodsFor(me)).removed.map((r) => r.name)).not.toContain("Lapse 0");
+    // The reviewer's sequence: the hour's repeats are spent, and the lapsed one signs in.
+    await h.db.execute(sql`delete from counters`);
+    await consumeCounter(h.db, {
+      key: `identity-repeat-notices:${owner.email}`,
+      windowMs: 60 * 60_000,
+      max: 1000,
+      amount: REPEAT_NOTICES_PER_HOUR,
+    });
+    h.outbox.length = 0;
+    const returning = new Browser();
+    expect((await returning.google(identity("Lapse 0", owner.email, subs[0]!))).pathname).toBe(
+      "/app",
+    );
+    expect((await returning.session())!.user.id).toBe(owner.userId);
+    expect(h.outbox.map((m) => [m.to, m.subject])).toEqual([[owner.email, ADDED]]);
+    expect(h.outbox[0]!.text).toContain('The Google account "Lapse 0" just signed in');
+    expect(h.outbox[0]!.text).not.toMatch(/for the first time/);
+    // No counter row is left about a single Google account.
+    expect(await count("counters where key like 'identity-announced:%'")).toBe(0);
   });
 });
 
