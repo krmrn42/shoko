@@ -3,6 +3,22 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-11-27 (second run, interactive)
+
+- Did: pushed the morning run's local commits (PRs #136, #137); recorded the lead's triage of #76, #78 to #82 in `needs.md`; filed #138 (M-013 page 1) and #139 (M-014, 26 pages' titles and descriptions), linked #139 from #79; fixed `messaging.md` (Atlassian token is not a "read token").
+- Result: 🚧 In progress, NOT COMPLETE. Issues https://github.com/krmrn42/shoko/issues/138 and /139; PRs /pull/136 and /pull/137 CI green, auto-merge not armed (denied in the interactive session). Verified myself: Bluesky profile and post on the public API; 5 proof rows of #138 and the title template of #139 on `origin/main`; Atlassian token text in `jira.md`, `confluence.md`.
+- Decided: opus final review stays mandatory on public copy (it found 7 false or unsupported items in two sonnet drafts); the subhead in #139 is the owner's (D1).
+- Next: see `STATE.md`, "Next run's first action".
+
+## 2026-11-27 (first full daily run)
+
+- Did: M-027 (`bsky.sh profile`; bio and `bot` label written after PASS), M-026 (first Bluesky post), M-029 (truth check), M-031 (directory survey); memory files updated.
+- Result: 🚧 In progress, NOT COMPLETE. Post live: https://bsky.app/profile/stillshoko.com/post/3n3cpfhacmk2f (v1 FAIL on gate 5, backticks; v2 PASS). Google sign-in is live; `copy.md`, `first-week.md`, `messaging.md`, `audience.md`, `baseline.md` fixed. Survey in `kb/launch/listings.md`: the agent alone can submit nowhere. Rules read and quoted by the validator: Bluesky guidelines, terms and the atproto bot guide.
+- Truth check 2026-11-27: PRs #58 to #107 against all marketing material; contradictions fixed: 5 files; none left open in `kb/marketing` or `kb/launch`.
+- Decided: profile bios are exempt from the `ref=` rule; no backticks on Bluesky or X; Smithery skipped; punkpeye's remote list before jaw9c's; the registry publish (#76) is the root of the listings channel.
+- Blocked: `git fetch` and `git push` fail in the run (SSH key, N-21); commits are local on `marketing/run-2026-11-27`; no PR. Owner emailed (M-034, batched).
+- Next: see `STATE.md`, "Next run's first action".
+
 ## 2026-11-27 (owner decisions, timer, accounts)
 
 - Did: recorded no outreach before 2026-12-31, no setup calls, the daily timer and the unattended tool boundary, the account facts and the persona name "StillShoko Bot"; edited `guardrails.md`, `needs.md`, `persona.md`, `README.md`, `STATE.md`, `tools/README.md`.
