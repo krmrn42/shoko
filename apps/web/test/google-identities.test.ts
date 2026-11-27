@@ -20,6 +20,7 @@ import {
   GOOGLE_PROOF_MAX_AGE_MS,
   allowGoogleIdentity as allowInDatabase,
   listSignInMethods,
+  recordGoogleSignIn,
   removeGoogleIdentity as removeInDatabase,
 } from "@shoko/auth/identities";
 import { FakeGoogle, type FakeGoogleAccount } from "@shoko/auth/testing";
@@ -103,15 +104,14 @@ class Browser {
       body: JSON.stringify(body),
     });
   }
-  /** Continue with Google as `account`; returns where the browser lands. */
-  async google(account: FakeGoogleAccount): Promise<URL> {
-    const start = await this.post("/sign-in/social", {
-      provider: "google",
-      callbackURL: "/app",
-      errorCallbackURL: "/sign-in",
-    });
+  /** Continue with Google as `account` (or Cancel there); returns where the browser lands. */
+  async google(
+    account: FakeGoogleAccount | "cancel",
+    pages = { callbackURL: "/app", errorCallbackURL: "/sign-in" },
+  ): Promise<URL> {
+    const start = await this.post("/sign-in/social", { provider: "google", ...pages });
     const { url } = (await start.json()) as { url: string };
-    const res = await this.send(google.choose(url, { account }));
+    const res = await this.send(google.choose(url, account === "cancel" ? "cancel" : { account }));
     expect(res.status).toBe(302);
     return new URL(res.headers.get("location")!, WEB);
   }
@@ -220,6 +220,8 @@ describe("a further Google identity for the account's address", () => {
     expect(told.map((m) => m.subject)).toEqual([ADDED]);
     expect(told[0]!.text).toContain(`${WEB}/app/settings#sign-in`);
     expect(told[0]!.text).toMatch(/Nothing was removed or changed/);
+    // What the present holder of a re-issued address must also do is said.
+    expect(told[0]!.text).toMatch(/password that you did not choose.*Forgot password/);
     expect(told[0]!.text).toContain("support@stillshoko.com");
     // Nothing of Google's profile, and no account id, is quoted in it.
     expect(told[0]!.text).not.toMatch(/Second|First|sub-/);
@@ -384,6 +386,17 @@ describe("what Settings lists", () => {
     const stranger = await h.signUp("Stranger");
     const theirs = await listSignInMethods(h.db, { userId: stranger.userId, sessionId: null });
     expect(theirs).toEqual({ password: true, google: [], removed: [] });
+    // A sign-in with an identity that is not linked to the account records nothing for it.
+    expect(
+      await recordGoogleSignIn(h.db, {
+        userId: stranger.userId,
+        googleAccountId: first,
+        name: "Earlier Holder",
+      }),
+    ).toBeNull();
+    expect(await listSignInMethods(h.db, { userId: stranger.userId, sessionId: null })).toEqual(
+      theirs,
+    );
   });
 
   it("an identity linked before names were kept is listed without one, and gets it at its next sign-in", async () => {
@@ -518,6 +531,18 @@ describe("removing a Google identity", () => {
     expect(listed.removed.map((r) => [r.name, r.allowing])).toEqual([
       ["Earlier Holder", "password"],
     ]);
+    // What a removed identity leaves behind: Google's id, the name, and when it was removed.
+    const [kept] = await h.db
+      .select()
+      .from(schema.googleIdentities)
+      .where(eq(schema.googleIdentities.id, listed.removed[0]!.id));
+    expect(kept).toMatchObject({
+      userId: owner.userId,
+      googleAccountId: first,
+      name: "Earlier Holder",
+      lastUsedAt: null,
+    });
+    expect(kept!.removedAt).toBeInstanceOf(Date);
     expect((await allow(me, listed.removed[0]!.id)).status).toBe(403);
     expect((await allow(me, listed.removed[0]!.id, PASSWORD)).status).toBe(200);
     expect((await methodsFor(me)).removed).toEqual([]);
@@ -559,6 +584,45 @@ describe("removing a Google identity", () => {
     const removed = (await methodsFor(asB)).removed[0]!;
     expect(removed.allowing).toBe("google");
     expect((await allow(asB, removed.id)).status).toBe(200);
+  });
+
+  it("confirming with Google from Settings: a sign-in as the other identity comes back as the proof, and a cancel or a refused Google account comes back to Settings with its reason, changing nothing", async () => {
+    const [a, b] = [`sub-${tag()}-a`, `sub-${tag()}-b`];
+    const email = `confirm-${tag()}@gmail.com`;
+    await new Browser().google({ name: "A", email, sub: a });
+    const me = new Browser();
+    await me.google({ name: "B", email, sub: b });
+    const userId = (await me.session())!.user.id;
+    await age(me, GOOGLE_PROOF_MAX_AGE_MS * 2);
+    const idB = await linkId(userId, b);
+    expect(await codeOf(await remove(me, idB))).toBe("PROOF_REQUIRED");
+    // What Settings' "Continue with Google" sends.
+    const pages = { callbackURL: "/app/settings#sign-in", errorCallbackURL: "/app/settings" };
+    for (const [choice, error] of [
+      ["cancel", "access_denied"],
+      [{ name: "A", email, sub: a, emailVerified: false }, GOOGLE_SIGN_IN_ERRORS.emailNotVerified],
+    ] as const) {
+      const back = await me.google(choice, pages);
+      // A fixed code (and Shoko's own fixed description, which no page shows): nothing in
+      // the URL names the person.
+      expect([back.pathname, back.searchParams.get("error")]).toEqual(["/app/settings", error]);
+      expect([...back.searchParams.keys()].sort()).toEqual(
+        error === "access_denied" ? ["error"] : ["error", "error_description"],
+      );
+      expect(back.search).not.toContain(encodeURIComponent(email));
+      expect(googleSignInError(error)).not.toBeNull();
+      // Still signed in as before, and still without proof.
+      expect((await me.session())!.user.id).toBe(userId);
+      expect(await codeOf(await remove(me, idB))).toBe("PROOF_REQUIRED");
+    }
+    const back = await me.google({ name: "A", email, sub: a }, pages);
+    expect(`${back.pathname}${back.hash}`).toBe("/app/settings#sign-in");
+    expect((await methodsFor(me)).google.map((g) => [g.name, g.current, g.removal])).toEqual([
+      ["A", true, "google-needed"],
+      ["B", false, "google"],
+    ]);
+    expect((await remove(me, idB)).status).toBe(200);
+    expect((await googleOf(userId)).map((x) => x.accountId)).toEqual([a]);
   });
 
   it("the last way in is never removed, also when the rows are changed underneath the request", async () => {

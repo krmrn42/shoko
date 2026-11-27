@@ -1,9 +1,11 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { authClient } from "@shoko/auth/client";
 import { Badge, Button, Notice } from "@shoko/ui";
 import type { FormAction } from "@/lib/dashboard/result";
+import { googleSignInError } from "@/lib/google-sign-in";
 import { ActionForm, SubmitButton, TextField } from "../_components/action";
 
 /** How the person proves themselves for this change (@shoko/auth, identities.ts). */
@@ -131,7 +133,9 @@ function ConfirmWithGoogle({ consequence, open }: { consequence: string; open: s
     const { error } = await authClient.signIn.social({
       provider: "google",
       callbackURL: "/app/settings#sign-in",
-      errorCallbackURL: "/sign-in",
+      // A cancel or a refusal comes back here with a code, which GoogleConfirmationRefused
+      // explains (the sign-in page would send a signed-in person on without a word).
+      errorCallbackURL: "/app/settings",
     });
     // On success the browser is already on its way to Google.
     if (error) {
@@ -150,6 +154,28 @@ function ConfirmWithGoogle({ consequence, open }: { consequence: string; open: s
       <Button type="button" variant="secondary" onClick={onClick} disabled={pending}>
         {pending ? "Going to Google" : "Continue with Google"}
       </Button>
+    </div>
+  );
+}
+
+/**
+ * Back from "Continue with Google" above without a sign-in (cancelled at Google, or a Google
+ * account Shoko refuses): says why, by the code in the URL, in the words the sign-in page
+ * uses. Only the code is read; the URL's own description is never shown.
+ */
+export function GoogleConfirmationRefused() {
+  const code = useSearchParams().get("error");
+  const place = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (code) place.current?.scrollIntoView({ block: "center" });
+  }, [code]);
+  const error = googleSignInError(code);
+  if (!error) return null;
+  return (
+    <div ref={place} className="max-w-2xl">
+      <Notice tone="error" title={error.title}>
+        {error.detail}
+      </Notice>
     </div>
   );
 }

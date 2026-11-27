@@ -1,9 +1,10 @@
+import { Suspense } from "react";
 import { Badge, List, ListItem, Section } from "@shoko/ui";
 import { listSignInMethods } from "@shoko/auth/identities";
 import type { DashboardContext } from "@/lib/dashboard/context";
 import { formatDate, formatRelative } from "@/lib/format";
 import { allowGoogleIdentityAction, removeGoogleIdentityAction } from "./sign-in-methods-actions";
-import { GoogleIdentityRow } from "./sign-in-methods-forms";
+import { GoogleConfirmationRefused, GoogleIdentityRow } from "./sign-in-methods-forms";
 
 /**
  * Settings, "Ways to sign in" (issue #87): every way into the account. The password (set
@@ -29,6 +30,9 @@ export async function SignInMethods({ ctx, email }: { ctx: DashboardContext; ema
           : undefined
       }
     >
+      <Suspense>
+        <GoogleConfirmationRefused />
+      </Suspense>
       <List className="max-w-2xl">
         <ListItem
           aside={

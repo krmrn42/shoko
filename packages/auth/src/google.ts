@@ -509,6 +509,7 @@ export function googleIdentityAddedEmail(to: string, webUrl: string): EmailMessa
       "A Google account with this email address just signed in to your Shoko account for the first time. Google says the address is that account's, so it is now one of the ways to sign in.",
       "Nothing was removed or changed: the account's password, any Google account added earlier, the browsers that are signed in, API keys and connected AI clients are as they were.",
       `Every way to sign in to your account is listed in Settings, under "Ways to sign in". A Google account you do not recognise can be removed there (for example, one that belonged to a person who had this address before you):\n\n${webUrl}${SIGN_IN_METHODS_PATH}`,
+      "If the account has a password that you did not choose (someone had this address before you), replace it too: Forgot password on the sign-in page sends a link to this address, and choosing a new password signs out every browser.",
       `If this was you, there is nothing to do. If it was not, remove it there and write to ${SUPPORT_ADDRESS}.`,
     ].join("\n\n"),
   };

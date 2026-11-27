@@ -608,12 +608,6 @@ export function createAuth(options: CreateAuthOptions = {}) {
           "Confirm with your password, or sign in with another Google account of this Shoko account and try again within 5 minutes.",
       });
     }
-    if (outcome === "last-way-in") {
-      throw new APIError("CONFLICT", {
-        code: "LAST_WAY_IN",
-        message: "This is the only way to sign in to the account, so it cannot be removed.",
-      });
-    }
     // Not this account's, or not there: one answer.
     throw new APIError("NOT_FOUND", {
       code: "GOOGLE_IDENTITY_NOT_FOUND",

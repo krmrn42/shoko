@@ -260,8 +260,7 @@ export interface OfferedProof {
   now?: Date;
 }
 
-export type IdentityChangeOutcome =
-  "done" | "proof-required" | "not-found" | "last-way-in" | "no-account";
+export type IdentityChangeOutcome = "done" | "proof-required" | "not-found" | "no-account";
 
 /**
  * Under the address lock, with the user row locked: whether the offered proof is a way in
@@ -318,9 +317,10 @@ async function withAccountLocked<T>(
 /**
  * Remove the Google identity linked as `accountId` from the account of `proof.userId`, in
  * one transaction: the link goes, the identity is remembered as removed, and every session
- * but the proving one ends. Nothing changes unless the proof holds and another way in
- * remains. An id that is not a Google identity of THIS account is "not-found", whoever's it
- * is.
+ * but the proving one ends. Nothing changes unless the proof holds. The proof is a way in
+ * other than the one being removed, read under the same lock, so the last way in cannot be
+ * removed: whoever asks for that gets "proof-required". An id that is not a Google identity
+ * of THIS account is "not-found", whoever's it is.
  */
 export async function removeGoogleIdentity(
   db: Database,
@@ -332,9 +332,6 @@ export async function removeGoogleIdentity(
     const linked = await linkedGoogle(tx, proof.userId);
     const target = linked.find((g) => g.id === accountId);
     if (!target) return "not-found";
-    // The proof is a way in that stays, so this cannot be the last one; checked all the same.
-    const others = linked.length - 1 + ((await passwordHashOf(tx, proof.userId)) ? 1 : 0);
-    if (others < 1) return "last-way-in";
     const now = proof.now ?? new Date();
     await tx.delete(schema.accounts).where(eq(schema.accounts.id, target.id));
     await tx
@@ -347,7 +344,9 @@ export async function removeGoogleIdentity(
       })
       .onConflictDoUpdate({
         target: [schema.googleIdentities.userId, schema.googleIdentities.googleAccountId],
-        set: { removedAt: now },
+        // What stays of a removed identity is what refusing it and recognising it take:
+        // Google's id and the name. When it was last used is not kept.
+        set: { removedAt: now, lastUsedAt: null },
       });
     await tx
       .delete(schema.sessions)
