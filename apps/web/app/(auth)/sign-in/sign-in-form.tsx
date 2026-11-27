@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { authClient } from "@shoko/auth/client";
+import { authClient, wordsFor } from "@shoko/auth/client";
 import { Button, Field, Input, Notice } from "@shoko/ui";
 import { CheckEmail } from "../check-email";
 import type { GoogleSignInError } from "@/lib/google-sign-in";
@@ -33,7 +33,7 @@ export function SignInForm({
   /** Re-send the verification link; answered alike whether or not the address has an account. */
   async function resend(email: string) {
     const { error } = await authClient.sendVerificationEmail({ email, callbackURL: next });
-    if (error) setError(error.message ?? "Could not send the link. Try again later.");
+    if (error) setError(wordsFor(error, "Could not send the link. Try again later."));
     else setUnverified(email);
   }
 
@@ -55,7 +55,7 @@ export function SignInForm({
       if (error.code === "INVALID_EMAIL_OR_PASSWORD") {
         setError("Wrong email or password.");
         setLastEmail(email);
-      } else setError(error.message ?? "Sign-in failed");
+      } else setError(wordsFor(error, "Could not sign in. Try again."));
       return;
     }
     continueAfterAuth(data, next);

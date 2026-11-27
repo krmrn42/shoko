@@ -3,7 +3,14 @@
  * that called it gets an error answer it already knows how to show (PR #94 review, L5).
  */
 import { describe, expect, it } from "vitest";
-import { SERVER_UNREACHABLE, SERVER_UNREACHABLE_MESSAGE, fetchOrUnreachable } from "../src/client";
+import {
+  SERVER_UNREACHABLE,
+  SERVER_UNREACHABLE_MESSAGE,
+  fetchOrUnreachable,
+  isServerAnswer,
+  reasonFor,
+  wordsFor,
+} from "../src/client";
 
 describe("fetchOrUnreachable", () => {
   it("hands an answer through untouched, whatever its status", async () => {
@@ -54,5 +61,50 @@ describe("fetchOrUnreachable", () => {
       throw bug;
     }) as typeof fetch;
     await expect(fetchOrUnreachable(send, "/api/auth/x")).rejects.toBe(bug);
+  });
+});
+
+describe("what a person is shown for a failed call", () => {
+  const unreachable = {
+    code: SERVER_UNREACHABLE,
+    status: 503,
+    message: SERVER_UNREACHABLE_MESSAGE,
+  };
+  const refused = { code: "INVITATION_NOT_FOUND", status: 400, message: "Invitation not found" };
+  const limited = { status: 429, message: "Too many attempts. Try again in a minute." };
+  const broken = { status: 500, message: "Internal server error" };
+  const gateway = { status: 502, message: "Bad Gateway" };
+  const silent = { status: 400 };
+  const shapeless = { message: "something" };
+
+  it("takes only a 4xx for the server's own answer", () => {
+    expect([refused, limited, silent].map(isServerAnswer)).toEqual([true, true, true]);
+    // Made here, not by the server; and a 5xx says nothing about what was done.
+    expect([unreachable, broken, gateway, shapeless].map(isServerAnswer)).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(isServerAnswer({ status: 399 })).toBe(false);
+    expect(isServerAnswer({ status: 499 })).toBe(true);
+  });
+
+  it("gives the reason as a sentence, or nothing when nothing useful is known", () => {
+    expect(reasonFor(unreachable)).toBe("The server could not be reached.");
+    expect(reasonFor(refused)).toBe("Invitation not found.");
+    expect(reasonFor(limited)).toBe("Too many attempts. Try again in a minute.");
+    expect(reasonFor({ status: 403, message: "  Not yours!  " })).toBe("Not yours!");
+    expect([broken, gateway, silent, shapeless].map(reasonFor)).toEqual(["", "", "", ""]);
+  });
+
+  it("gives a form one message, and never a server's text for a failure that is not its answer", () => {
+    const fallback = "Could not sign in. Try again.";
+    expect(wordsFor(refused, fallback)).toBe("Invitation not found");
+    expect(wordsFor(limited, fallback)).toBe("Too many attempts. Try again in a minute.");
+    expect(wordsFor(unreachable, fallback)).toBe("Could not reach the server. Try again.");
+    for (const error of [broken, gateway, silent, shapeless, { status: 400, message: "" }]) {
+      expect(wordsFor(error, fallback)).toBe(fallback);
+    }
   });
 });

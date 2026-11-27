@@ -346,10 +346,21 @@ export async function runOAuthFlow(opts: FlowOptions) {
   );
   log("authorize -> consent", consentUrl.pathname);
 
+  // Allow names the organization the consent page shows: the session's active one.
+  const shown = (
+    (await (
+      await http(`${webUrl}/api/auth/get-session`, { headers: { Cookie: jar.header() } })
+    ).json()) as { session: { activeOrganizationId: string } }
+  ).session.activeOrganizationId;
   // 7. The user clicks Allow on the consent page.
   const consent = await http(`${webUrl}/api/auth/oauth2/consent`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Origin: webUrl, Cookie: jar.header() },
+    headers: {
+      "Content-Type": "application/json",
+      Origin: webUrl,
+      Cookie: jar.header(),
+      "x-shoko-organization": shown,
+    },
     body: JSON.stringify({ accept: true, oauth_query: consentUrl.search.slice(1) }),
   });
   const consentBody = await json<{ url: string }>(consent, "consent");

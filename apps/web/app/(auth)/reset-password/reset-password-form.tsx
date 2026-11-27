@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
-import { authClient } from "@shoko/auth/client";
+import { authClient, wordsFor } from "@shoko/auth/client";
 import { Button, Field, Input, Notice, buttonClass, cn } from "@shoko/ui";
 import { disconnectAfterResetAction } from "./actions";
 
@@ -105,7 +105,7 @@ export function ResetPasswordForm({
       if (error.code === "INVALID_TOKEN") setOutcome("refused");
       else if (error.code === "PASSWORD_TOO_SHORT") setFieldError("Use at least 10 characters.");
       else if (error.code === "PASSWORD_TOO_LONG") setFieldError("Use 128 characters or fewer.");
-      else setError(error.message ?? "Could not change the password. Try again.");
+      else setError(wordsFor(error, "Could not change the password. Try again."));
       return;
     }
     const result = data as {

@@ -15,12 +15,21 @@
  *     to `error` does not start with an underscore (the linter lets such a name go unused)
  *     and is read at least once afterwards, a bare `void name;` not counting.
  *
- * What it cannot see, so do not do it: a call reached through a dynamic `import()`; the
- * client re-exported from another module of ours under a new name and imported from there;
- * a client made with `createAuthClient` somewhere else; another package's wrapper around the
- * client; and whether what the code does with `error` is right (that it is read is checked,
- * what is done about it is the reviewer's and the component tests' part). Outside apps/web
- * nothing is read.
+ *  4. A file that uses the client does not read `.message` of anything: what a person is
+ *     shown comes from `wordsFor` and `reasonFor` of the client module, so that a server's
+ *     text for a failure that is not its answer ("Internal server error") is never shown.
+ *
+ * Allowed besides: the client's hooks (`authClient.useSession()`, any `authClient.useX()`),
+ * which return state and not an answer to read, and types taken from it
+ * (`typeof authClient.$Infer...`).
+ *
+ * What it does not see, so do not do it. About where the client is: a call reached through
+ * a dynamic `import()`; the client re-exported from another module of ours under a new name
+ * and imported from there; a client made with `createAuthClient` somewhere else; another
+ * package's wrapper around it; anything outside apps/web, and inside it the top-level
+ * folders `test` and `content`. About `error`: a variable of the same name in a nested
+ * function that hides it (a read of that one counts); and whether what the code does with
+ * `error` is right, which is the reviewer's and the component tests' part.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -31,7 +40,15 @@ import { describe, expect, it } from "vitest";
 const WEB = fileURLToPath(new URL("..", import.meta.url));
 const CLIENT_MODULE = "@shoko/auth/client";
 /** What a file may take from the client module: the client itself, and its constants. */
-const ALLOWED_IMPORTS = ["authClient", "SERVER_UNREACHABLE", "SERVER_UNREACHABLE_MESSAGE"];
+const ALLOWED_IMPORTS = [
+  "authClient",
+  "SERVER_UNREACHABLE",
+  "SERVER_UNREACHABLE_MESSAGE",
+  "isServerAnswer",
+  "reasonFor",
+  "wordsFor",
+  "ClientError",
+];
 
 interface Finding {
   call: string;
@@ -51,7 +68,16 @@ function isRead(scope: ts.Node, name: string, from: number, file: ts.SourceFile)
         (ts.isBindingElement(parent) && (parent.name === node || parent.propertyName === node)) ||
         (ts.isVariableDeclaration(parent) && parent.name === node) ||
         (ts.isParameter(parent) && parent.name === node);
-      if (!isName && !ts.isVoidExpression(parent)) read = true;
+      // Mentions that decide nothing: `void error`, `typeof error`, a bare `error;`, and
+      // `error = ...` (writing to it).
+      const idle =
+        ts.isVoidExpression(parent) ||
+        ts.isTypeOfExpression(parent) ||
+        ts.isExpressionStatement(parent) ||
+        (ts.isBinaryExpression(parent) &&
+          parent.left === node &&
+          parent.operatorToken.kind === ts.SyntaxKind.EqualsToken);
+      if (!isName && !idle) read = true;
     }
     ts.forEachChild(node, visit);
   };
@@ -90,7 +116,37 @@ function clientCalls(source: string, fileName = "x.tsx"): Finding[] {
       }
       return;
     }
+    if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier) &&
+      node.moduleSpecifier.text === CLIENT_MODULE
+    ) {
+      found.push({ call: "export from", problem: "do not pass the client module on" });
+      return;
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "require" &&
+      node.arguments.some((a) => ts.isStringLiteral(a) && a.text === CLIENT_MODULE)
+    ) {
+      found.push({ call: "require", problem: "import the client by name: { authClient }" });
+      return;
+    }
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === "message" &&
+      /from\s+["']@shoko\/auth\/client["']/.test(source)
+    ) {
+      found.push({
+        call: node.getText(file),
+        problem: "do not show a raw message: use wordsFor or reasonFor of the client module",
+      });
+    }
     if (ts.isIdentifier(node) && node.text === "authClient") {
+      // A type taken from the client is not a call.
+      if (ts.isTypeQueryNode(node.parent) || ts.isQualifiedName(node.parent)) return;
       // The whole chain authClient.a.b, and what is done with it.
       let chain: ts.Expression = node;
       let plain = true;
@@ -103,6 +159,16 @@ function clientCalls(source: string, fileName = "x.tsx"): Finding[] {
           ? chain.parent
           : null;
       const text = chain.getText(file);
+      // A hook returns state to render, not an answer to read.
+      if (
+        plain &&
+        call &&
+        ts.isPropertyAccessExpression(chain) &&
+        /^use[A-Z]/.test(chain.name.text)
+      ) {
+        found.push({ call: text, problem: null });
+        return;
+      }
       if (!plain || chain === node || !call || call.questionDotToken) {
         found.push({
           call: chain === node ? `authClient in ${node.parent.getText(file).slice(0, 60)}` : text,
@@ -143,12 +209,14 @@ function clientCalls(source: string, fileName = "x.tsx"): Finding[] {
   return found;
 }
 
-function sourceFiles(dir: string): string[] {
+function sourceFiles(dir: string, top = true): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    if (["node_modules", ".next", "test", "content"].includes(entry.name)) return [];
+    if (["node_modules", ".next"].includes(entry.name)) return [];
+    // The tests and the written pages, at the top of the app only.
+    if (top && ["test", "content"].includes(entry.name)) return [];
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) return sourceFiles(path);
-    return /\.tsx?$/.test(entry.name) ? [path] : [];
+    if (entry.isDirectory()) return sourceFiles(path, false);
+    return /\.[cm]?[jt]sx?$/.test(entry.name) ? [path] : [];
   });
 }
 
@@ -189,6 +257,15 @@ describe("the check itself", () => {
     ["error is only voided", `const { error } = await authClient.signOut(); void error; go();`],
     ["error is bound and never read", `const { error } = await authClient.signOut(); go();`],
     [
+      "error is only named in a statement",
+      `const { error } = await authClient.signOut(); error; go();`,
+    ],
+    [
+      "error is only asked its type",
+      `const { error } = await authClient.signOut(); typeof error; go();`,
+    ],
+    ["error is only written to", `let { error } = await authClient.signOut(); error = null; go();`],
+    [
       "error is read only by another function's own variable of that name",
       `async function a() { const { error } = await authClient.signOut(); go(); }
        function b(error: string) { return error; }`,
@@ -220,6 +297,33 @@ describe("the check itself", () => {
     expect(findings.every((finding) => finding.problem !== null)).toBe(true);
   });
 
+  it("allows the client's hooks and types taken from it", () => {
+    expect(clientCalls(`const session = authClient.useSession();`)).toEqual([
+      { call: "authClient.useSession", problem: null },
+    ]);
+    expect(clientCalls(`const org = authClient.useActiveOrganization();`)[0]?.problem).toBeNull();
+    expect(clientCalls(`type Session = typeof authClient.$Infer.Session;`)).toEqual([]);
+    // Not everything that starts with "use" is a hook.
+    expect(clientCalls(`authClient.user.update({ name });`)[0]?.problem).not.toBeNull();
+  });
+
+  it("refuses a raw message in a file that uses the client", () => {
+    const head = `import { authClient } from "@shoko/auth/client";\n`;
+    const shown = `const { error } = await authClient.signOut(); if (error) show(error.message ?? "x");`;
+    expect(clientCalls(head + shown).map((finding) => finding.problem)).toEqual([
+      null,
+      expect.stringContaining("wordsFor"),
+    ]);
+    expect(
+      clientCalls(
+        `import { authClient, wordsFor } from "@shoko/auth/client";
+         const { error } = await authClient.signOut(); if (error) show(wordsFor(error, "x"));`,
+      ).every((finding) => finding.problem === null),
+    ).toBe(true);
+    // Elsewhere `.message` is none of this check's business.
+    expect(clientCalls(`show(problem.message);`)).toEqual([]);
+  });
+
   it("refuses imports the check could not follow", () => {
     const refused = (source: string) => clientCalls(source).map((finding) => finding.problem);
     expect(clientCalls(`import { signOut } from "@shoko/auth/client"; await signOut();`)).toEqual([
@@ -234,6 +338,15 @@ describe("the check itself", () => {
     expect(refused(`import client from "@shoko/auth/client";`)).toEqual([
       expect.stringContaining("by name"),
     ]);
+    expect(refused(`export * from "@shoko/auth/client";`)).toEqual([
+      expect.stringContaining("pass the client module on"),
+    ]);
+    expect(refused(`export { authClient as client } from "@shoko/auth/client";`)).toEqual([
+      expect.stringContaining("pass the client module on"),
+    ]);
+    expect(refused(`const { authClient } = require("@shoko/auth/client");`)).toContainEqual(
+      expect.stringContaining("by name"),
+    );
     expect(
       clientCalls(`import { authClient, SERVER_UNREACHABLE } from "@shoko/auth/client";`),
     ).toEqual([]);
@@ -260,7 +373,7 @@ describe("apps/web", () => {
         "app/(auth)/sign-out/sign-out-button.tsx: authClient.signOut",
         "app/(auth)/sign-out/sign-out-button.tsx: authClient.getSession",
         "app/(auth)/accept-invitation/[id]/invitation-actions.tsx: authClient.organization.rejectInvitation",
-        "app/(auth)/accept-invitation/[id]/invitation-actions.tsx: authClient.organization.getInvitation",
+        "app/(auth)/accept-invitation/[id]/invitation-actions.tsx: authClient.organization.acceptInvitation",
         "app/(auth)/accept-invitation/[id]/invitation-actions.tsx: authClient.organization.setActive",
         "app/(auth)/consent/organization-picker.tsx: authClient.organization.setActive",
         "app/(auth)/consent/consent-form.tsx: authClient.oauth2.consent",
@@ -268,6 +381,6 @@ describe("apps/web", () => {
         "app/(auth)/sign-in/sign-in-form.tsx: authClient.signIn.email",
       ]),
     );
-    expect(calls.length).toBeGreaterThanOrEqual(15);
+    expect(calls.length).toBeGreaterThanOrEqual(14);
   });
 });

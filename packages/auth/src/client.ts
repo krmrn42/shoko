@@ -38,6 +38,52 @@ export async function fetchOrUnreachable(
   }
 }
 
+/** An error as the client returns it. */
+export interface ClientError {
+  code?: string;
+  status?: number;
+  message?: string;
+}
+
+/**
+ * Whether an error is the server's own answer to the request ("not found", "not yours",
+ * "limit reached"): a 4xx. An unreachable server or a 5xx is no answer: the request may or
+ * may not have been carried out, and whatever text came with it ("Internal server error")
+ * is not for a person to read.
+ */
+export function isServerAnswer(error: ClientError): boolean {
+  return (
+    error.code !== SERVER_UNREACHABLE &&
+    typeof error.status === "number" &&
+    error.status >= 400 &&
+    error.status < 500
+  );
+}
+
+/**
+ * Why a call failed, as a sentence a person can read, or "" when nothing useful is known:
+ * the server's words when it answered (a 4xx), "The server could not be reached." when it
+ * could not, and nothing for anything else. A control puts this beside what it knows itself
+ * ("Could not decline the invitation. … It is still open.").
+ */
+export function reasonFor(error: ClientError): string {
+  if (error.code === SERVER_UNREACHABLE) return "The server could not be reached.";
+  const said = isServerAnswer(error) ? (error.message ?? "").trim() : "";
+  if (!said) return "";
+  return /[.!?]$/.test(said) ? said : `${said}.`;
+}
+
+/**
+ * The one message a form shows for a failed call: the server's words when it answered (a
+ * 4xx), "Could not reach the server. Try again." when it could not be reached, and the
+ * form's own `fallback` for anything else. No form reads `error.message` itself, so no raw
+ * server text reaches a person.
+ */
+export function wordsFor(error: ClientError, fallback: string): string {
+  if (error.code === SERVER_UNREACHABLE) return SERVER_UNREACHABLE_MESSAGE;
+  return (isServerAnswer(error) ? error.message : undefined) || fallback;
+}
+
 /**
  * Browser auth client for apps/web. Same-origin, so no baseURL: requests go to
  * /api/auth on whatever host served the page.

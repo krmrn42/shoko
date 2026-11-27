@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { isSafeUrlScheme } from "@better-auth/core/utils/url";
-import { SERVER_UNREACHABLE, authClient } from "@shoko/auth/client";
+import { SERVER_UNREACHABLE, authClient, wordsFor } from "@shoko/auth/client";
 import { GOOGLE_ERROR_PARAMS, singleFlight } from "../../lib/google-sign-in";
 import { rememberedSignupSource } from "../../lib/signup-source";
 import { GoogleButtonView } from "./google-button-view";
@@ -78,9 +78,10 @@ export function GoogleButton({
       ...((signupSource ? { signupSource } : {}) as object),
     });
     if (error) {
+      // The server's own words when it answered (a limit, a refusal); otherwise ours.
       return error.code === SERVER_UNREACHABLE
         ? GOOGLE_UNREACHED
-        : (error.message ?? GOOGLE_UNREACHED);
+        : wordsFor(error, GOOGLE_UNREACHED);
     }
     // The client sends the browser to `url` itself, on exactly this condition (better-auth's
     // `redirectPlugin`). An answer that does not meet it starts no trip, whatever its status.

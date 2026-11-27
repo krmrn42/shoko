@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { authClient } from "@shoko/auth/client";
+import { authClient, wordsFor } from "@shoko/auth/client";
 import { Button, Notice } from "@shoko/ui";
 
 /**
@@ -35,7 +35,7 @@ export function CheckEmail({
     const { error } = await authClient.sendVerificationEmail({ email, callbackURL: next });
     setPending(false);
     setMessage(
-      error ? (error.message ?? "Could not send the link. Try again later.") : "Sent again.",
+      error ? wordsFor(error, "Could not send the link. Try again later.") : "Sent again.",
     );
   }
 

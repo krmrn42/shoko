@@ -91,12 +91,12 @@ async function consentQuery(): Promise<{ clientId: string; query: string }> {
   return { clientId: client_id, query: consent.search.slice(1) };
 }
 
-/** Press Allow on a page showing `shown` (or, with null, a caller that names none). */
-const allow = (query: string, shown: string | null) =>
+/** Press Allow on a page showing `shown`. */
+const allow = (query: string, shown: string) =>
   post(
     "/oauth2/consent",
     { accept: true, oauth_query: query },
-    shown ? { [CONSENT_ORGANIZATION_HEADER]: shown } : {},
+    { [CONSENT_ORGANIZATION_HEADER]: shown },
   );
 
 /** The organizations the application was granted, from the stored consent. */
@@ -170,21 +170,29 @@ describe("Allow binds the organization the page showed, or nothing", () => {
     expect(await granted(clientId)).toEqual([]);
   });
 
-  it("binds the session's organization for a caller that names none, as before", async () => {
+  it.each([
+    ["none", {}],
+    ["an empty one", { [CONSENT_ORGANIZATION_HEADER]: "" }],
+    ["only spaces", { [CONSENT_ORGANIZATION_HEADER]: "   " }],
+  ])("refuses an Allow that names %s: nothing is bound by default", async (_, headers) => {
     await switchTo(second);
     const { clientId, query } = await consentQuery();
-    await expectCode(await allow(query, null));
+    await expectRefused(
+      await post("/oauth2/consent", { accept: true, oauth_query: query }, headers),
+    );
+    expect(await granted(clientId)).toEqual([]);
+    // The page, shown again, names what the server holds, and that is granted.
+    await expectCode(await allow(query, await activeNow()));
     expect(await granted(clientId)).toEqual([second]);
   });
 
-  it("lets Deny through whatever the page showed", async () => {
+  it.each([
+    ["another organization than the session's", () => ({ [CONSENT_ORGANIZATION_HEADER]: second })],
+    ["none", () => ({})],
+  ])("lets Deny through when it names %s", async (_, headers) => {
     await switchTo(first);
     const { clientId, query } = await consentQuery();
-    const res = await post(
-      "/oauth2/consent",
-      { accept: false, oauth_query: query },
-      { [CONSENT_ORGANIZATION_HEADER]: second },
-    );
+    const res = await post("/oauth2/consent", { accept: false, oauth_query: query }, headers());
     const url = res.headers.get("location") ?? ((await res.json()) as { url: string }).url;
     expect(new URL(url).searchParams.get("error")).toBe("access_denied");
     expect(await granted(clientId)).toEqual([]);

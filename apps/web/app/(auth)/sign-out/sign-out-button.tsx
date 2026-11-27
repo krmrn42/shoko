@@ -2,13 +2,19 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { authClient } from "@shoko/auth/client";
+import { authClient, reasonFor, SERVER_UNREACHABLE, type ClientError } from "@shoko/auth/client";
 import { Button, type ButtonProps } from "@shoko/ui";
 
+/** Only one reason is worth telling here; a server's own text for a failed sign-out is not. */
+const why = (error: ClientError) =>
+  error.code === SERVER_UNREACHABLE ? ` ${reasonFor(error)}` : "";
+
 /** The server says the session is still there. */
-export const SIGN_OUT_FAILED = "Could not sign out. You are still signed in. Try again.";
+export const signOutFailed = (error: ClientError) =>
+  `Could not sign out.${why(error)} You are still signed in. Try again.`;
 /** Neither the sign-out nor the look at the session got an answer. */
-export const SIGN_OUT_UNCONFIRMED = "Could not confirm that you are signed out. Try again.";
+export const signOutUnconfirmed = (error: ClientError) =>
+  `Could not confirm that you are signed out.${why(error)} Try again.`;
 
 /**
  * Ends the session, then shows the sign-in page. Only when it is known to be ended: leaving
@@ -25,13 +31,13 @@ export function SignOutButton(props: Omit<ButtonProps, "onClick">) {
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
 
-  /** Whether the session is gone: true, false, or null when the server could not say. */
-  async function signedOut(): Promise<boolean | null> {
+  /** Null when the session is gone; otherwise what to tell the person. */
+  async function signOut(): Promise<string | null> {
     const { error } = await authClient.signOut();
-    if (!error) return true;
+    if (!error) return null;
     const { data, error: unanswered } = await authClient.getSession();
-    if (unanswered) return null;
-    return data === null;
+    if (unanswered) return signOutUnconfirmed(unanswered);
+    return data === null ? null : signOutFailed(error);
   }
 
   return (
@@ -42,10 +48,10 @@ export function SignOutButton(props: Omit<ButtonProps, "onClick">) {
         onClick={async () => {
           setPending(true);
           setFailure(null);
-          const gone = await signedOut();
-          if (!gone) {
+          const problem = await signOut();
+          if (problem) {
             setPending(false);
-            setFailure(gone === null ? SIGN_OUT_UNCONFIRMED : SIGN_OUT_FAILED);
+            setFailure(problem);
             return;
           }
           router.replace("/sign-in");

@@ -1,9 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { authClient } from "@shoko/auth/client";
 import { Field, Select } from "@shoko/ui";
+import { setConsentBusy } from "./consent-busy";
 
 /** Said when a switch got no confirmation: it may or may not have happened. */
 export const SWITCH_UNCONFIRMED =
@@ -20,7 +21,8 @@ export const SWITCH_UNCONFIRMED =
  * reach the server and its answer be lost), so nothing here says which organization is
  * active on the strength of an answer alone. Allow carries the organization this page shows
  * and the server refuses another (consent-form.tsx), which covers a page that could not be
- * rendered again.
+ * rendered again. From the change until the page has been rendered again the select, Allow
+ * and Deny all wait (consent-busy.ts).
  */
 export function OrganizationPicker({
   organizations,
@@ -30,8 +32,14 @@ export function OrganizationPicker({
   activeId: string;
 }) {
   const router = useRouter();
-  const [pending, setPending] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [rendering, startRendering] = useTransition();
   const [unconfirmed, setUnconfirmed] = useState(false);
+  const busy = switching || rendering;
+  useEffect(() => {
+    setConsentBusy(busy);
+    return () => setConsentBusy(false);
+  }, [busy]);
   if (organizations.length < 2) {
     return (
       <p className="text-sm">
@@ -50,18 +58,20 @@ export function OrganizationPicker({
       <Select
         id="consent-org"
         value={activeId}
-        disabled={pending}
+        disabled={busy}
         aria-describedby={unconfirmed ? "consent-org-error" : "consent-org-hint"}
         onChange={async (e) => {
-          setPending(true);
+          setSwitching(true);
           setUnconfirmed(false);
           const { error } = await authClient.organization.setActive({
             organizationId: e.target.value,
           });
-          setPending(false);
           if (error) setUnconfirmed(true);
-          // Either way: show what the server holds now.
-          router.refresh();
+          // Either way: show what the server holds now, and wait until it is shown.
+          startRendering(() => {
+            setSwitching(false);
+            router.refresh();
+          });
         }}
       >
         {organizations.map((o) => (

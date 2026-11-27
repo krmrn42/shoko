@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { getAuth } from "@shoko/auth";
 import { AuthFrame, Notice } from "@shoko/ui";
 import { getSession } from "@/lib/auth";
+import { invitationStateAction } from "./actions";
 import { InvitationActions } from "./invitation-actions";
 
 export const metadata = { title: "Invitation" };
@@ -66,7 +67,11 @@ export default async function AcceptInvitationPage({
       <p className="text-sm">
         {invitation.inviterEmail} invited you as <strong>{invitation.role}</strong>.
       </p>
-      <InvitationActions invitationId={invitation.id} organizationId={invitation.organizationId} />
+      <InvitationActions
+        invitationId={invitation.id}
+        organizationId={invitation.organizationId}
+        readState={invitationStateAction}
+      />
     </AuthFrame>
   );
 }
