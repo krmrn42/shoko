@@ -13,20 +13,12 @@ Overall: **NOT COMPLETE.**
 
 ## In flight
 
-- `implementer`: #109 (P1, pool error listener), #99 (P1, consent per organization; then `reviewer` + `journey-tester`), #95 (P1, log exclusion; `infra/`, owner merges).
-- `researcher` done: #112 answered in PR #142 (strict rule: error page before consent, no redirect).
-- Merged 2026-11-27 by the lead (squash, pinned head): #111 (`d8b693f`), #142 (`2a95ab9`, #112 closed with `## Live`). No Deploy run (kb only).
-- Merged by the lead: #140 (`793f296`, `release` record). DB counts: #152 (owner-action).
-- PR #143 (`librarian`): gate DO NOT MERGE (gate 7: budgets read by the librarian, which its definition forbids; the lead's brief caused it). Being reduced to D26 only. `release` records the budgets and fixes #158 (wrong cause of run 46029061424) in a new PR. #160: three stale cost sentences.
-- Retro of the failed deploy done: PR #157 (owner-only, R-004 infra applied before merge, R-005), memory #159 merged. Run 46036902952 took 4 attempts (verified).
-- #99: PR #155 open; implementer not reported yet.
-- Retro of #86 done: changes PR #151 (owner-only: R-001 review rounds, R-002 `--squash`, R-003 digest), memory PR #153 merged (auto, squash). Checks due 2026-12-04.
-- `triager`: #138, #139 (marketing), #144, #147, re-triage #113.
-- Queue for `packages/auth/src/server.ts`, one at a time: #99 → #146 → #145 → #148; #113 after #145.
-- `retro`: #86 running.
-- `triager`: split the auth sweep's findings on #108 (1 Medium, 2 Low) into issues.
-- `librarian`: fix PR #111 (gate said DO NOT MERGE: stale header in `kb/reliability.md`); D26 accepted risk N5 (#74 owner decision); budgets in `kb/spend.md`.
-- Triage of all 41 issues ✅ done 2026-11-27 (children #112 to #135; #30, #46, #52, #59 closed with evidence).
+- PR #155 (#99, P1, head `c0e949e`, CI green): `reviewer` and `journey-tester` on that head; then `merge-gate`.
+- PR #154 (#95, P1, `infra/`, owner merges): `merge-gate` judging, incl. the manual `infra/deploy.sh` apply of the log exclusion (the workflow cannot apply it).
+- `implementer` #109 (P1), #146 (P1, `DISABLED_PATHS`; same file as #155).
+- `librarian`: #144 (`kb/spend.md` size) + `kb/reliability.md:3` of #160.
+- `retro`: #67 running.
+- Merged by the lead today (squash, pinned head, kb only, no deploy): #111, #142, #140, #143, #162. Memory PRs auto-merged: #153, #159.
 
 ## Ready, not merged
 
