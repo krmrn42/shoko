@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, isNotNull, ne, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, ne, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
 import { lockAddress } from "./sign-up-proof";
 
@@ -26,6 +26,15 @@ import { lockAddress } from "./sign-up-proof";
  * - **Sessions.** Removing an identity ends every session of the account except the one
  *   that proved itself: that includes every session the removed identity started, and any
  *   left over from before sessions recorded how they started.
+ * - **Other browsers.** With linking, an earlier holder's sessions keep working and nobody
+ *   sees them. Settings says how many other sessions the account has and ends them all on
+ *   request, with the same proof. No list, no device details.
+ * - **No session for an identity that is not a way in at that moment** (review of PR #97,
+ *   L1). A Google callback does not hold the address lock while Better Auth looks up, links
+ *   and inserts. So the two writes it makes are checked again under that lock once they
+ *   exist: a link made for an identity that was removed meanwhile is deleted
+ *   (`refuseRemovedGoogleLink`), and a session whose identity is no longer linked is deleted
+ *   before the response that would carry its cookie is sent (`confirmGoogleSession`).
  * - **A removed identity stays removed.** It is still verified and authoritative for the
  *   address as far as Google says, so without a record its next sign-in would link it
  *   again. The record goes when the owner allows the identity again (same proof), and with
@@ -71,6 +80,10 @@ export interface SignInMethods {
   password: boolean;
   google: LinkedGoogleIdentity[];
   removed: RemovedGoogleIdentity[];
+  /** Sessions of the account other than the one looking, not yet expired. */
+  otherSessions: number;
+  /** The proof "Sign out everywhere else" takes. */
+  signingOutOthers: IdentityProof;
 }
 
 interface SessionProof {
@@ -138,7 +151,7 @@ export async function listSignInMethods(
   input: { userId: string; sessionId: string | null; now?: Date },
 ): Promise<SignInMethods> {
   const now = input.now ?? new Date();
-  const [password, linked, removed, proof] = await Promise.all([
+  const [password, linked, removed, proof, sessions] = await Promise.all([
     passwordHashOf(db, input.userId).then(Boolean),
     linkedGoogle(db, input.userId),
     db
@@ -156,6 +169,10 @@ export async function listSignInMethods(
       )
       .orderBy(schema.googleIdentities.removedAt),
     sessionProof(db, { ...input, now }),
+    db
+      .select({ id: schema.sessions.id })
+      .from(schema.sessions)
+      .where(and(eq(schema.sessions.userId, input.userId), gt(schema.sessions.expiresAt, now))),
   ]);
   // A fresh sign-in counts only while its identity is still linked.
   const freshId = linked.some((g) => g.id === proof.freshGoogleAccountId)
@@ -166,6 +183,9 @@ export async function listSignInMethods(
     if (password) return "password";
     return linked.some((g) => g.id !== target) ? "google-needed" : null;
   };
+  // For a change that removes no way in. An account always has a way in, so there is
+  // always a proof to give.
+  const anyProof = proofFor(null) ?? "google-needed";
   return {
     password,
     google: linked.map((g) => ({
@@ -180,9 +200,10 @@ export async function listSignInMethods(
       id: r.id,
       name: r.name,
       removedAt: r.removedAt!,
-      // An account always has a way in, so there is always a proof to give.
-      allowing: proofFor(null) ?? "google-needed",
+      allowing: anyProof,
     })),
+    otherSessions: sessions.filter((s) => s.id !== input.sessionId).length,
+    signingOutOthers: anyProof,
   };
 }
 
@@ -260,7 +281,11 @@ export interface OfferedProof {
   now?: Date;
 }
 
-export type IdentityChangeOutcome = "done" | "proof-required" | "not-found" | "no-account";
+export type IdentityChangeRefusal = "proof-required" | "not-found" | "no-account";
+/** What became of a change; `name` is the Google account's, for the notice to the address. */
+export type IdentityChange =
+  { done: true; name: string } | { done: false; why: IdentityChangeRefusal };
+const refused = (why: IdentityChangeRefusal): IdentityChange => ({ done: false, why });
 
 /**
  * Under the address lock, with the user row locked: whether the offered proof is a way in
@@ -297,20 +322,19 @@ async function withAccountLocked<T>(
   db: Database,
   userId: string,
   change: (tx: Tx) => Promise<T>,
-): Promise<T | "no-account"> {
+): Promise<T | null> {
   const [first] = await db
     .select({ email: schema.users.email })
     .from(schema.users)
     .where(eq(schema.users.id, userId))
     .limit(1);
-  if (!first) return "no-account";
+  if (!first) return null;
   return db.transaction(async (tx) => {
     await lockAddress(tx, first.email);
     const { rows } = await tx.execute<{ id: string }>(
       sql`SELECT id FROM ${schema.users} WHERE id = ${userId} AND email = ${first.email} FOR UPDATE`,
     );
-    if (rows.length === 0) return "no-account";
-    return change(tx);
+    return rows.length === 0 ? null : change(tx);
   });
 }
 
@@ -326,12 +350,12 @@ export async function removeGoogleIdentity(
   db: Database,
   proof: OfferedProof,
   accountId: string,
-): Promise<IdentityChangeOutcome> {
-  return withAccountLocked(db, proof.userId, async (tx) => {
-    if (!(await proofHolds(tx, proof, accountId))) return "proof-required";
+): Promise<IdentityChange> {
+  const change = await withAccountLocked(db, proof.userId, async (tx) => {
+    if (!(await proofHolds(tx, proof, accountId))) return refused("proof-required");
     const linked = await linkedGoogle(tx, proof.userId);
     const target = linked.find((g) => g.id === accountId);
-    if (!target) return "not-found";
+    if (!target) return refused("not-found");
     const now = proof.now ?? new Date();
     await tx.delete(schema.accounts).where(eq(schema.accounts.id, target.id));
     await tx
@@ -341,20 +365,26 @@ export async function removeGoogleIdentity(
         userId: proof.userId,
         googleAccountId: target.googleAccountId,
         removedAt: now,
+        createdAt: now,
       })
       .onConflictDoUpdate({
         target: [schema.googleIdentities.userId, schema.googleIdentities.googleAccountId],
         // What stays of a removed identity is what refusing it and recognising it take:
-        // Google's id and the name. When it was last used is not kept.
-        set: { removedAt: now, lastUsedAt: null },
+        // Google's id, the name and when it was removed. When Shoko first recorded it and
+        // when it was last used are not kept.
+        set: { removedAt: now, createdAt: now, lastUsedAt: null },
       });
-    await tx
-      .delete(schema.sessions)
-      .where(
-        and(eq(schema.sessions.userId, proof.userId), ne(schema.sessions.id, proof.sessionId)),
-      );
-    return "done";
+    await endOtherSessions(tx, proof);
+    return { done: true as const, name: target.name ?? "" };
   });
+  return change ?? refused("no-account");
+}
+
+function endOtherSessions(tx: Tx, proof: OfferedProof) {
+  return tx
+    .delete(schema.sessions)
+    .where(and(eq(schema.sessions.userId, proof.userId), ne(schema.sessions.id, proof.sessionId)))
+    .returning({ id: schema.sessions.id });
 }
 
 /**
@@ -366,9 +396,9 @@ export async function allowGoogleIdentity(
   db: Database,
   proof: OfferedProof,
   identityId: string,
-): Promise<IdentityChangeOutcome> {
-  return withAccountLocked(db, proof.userId, async (tx) => {
-    if (!(await proofHolds(tx, proof, null))) return "proof-required";
+): Promise<IdentityChange> {
+  const change = await withAccountLocked(db, proof.userId, async (tx) => {
+    if (!(await proofHolds(tx, proof, null))) return refused("proof-required");
     const gone = await tx
       .delete(schema.googleIdentities)
       .where(
@@ -378,9 +408,73 @@ export async function allowGoogleIdentity(
           isNotNull(schema.googleIdentities.removedAt),
         ),
       )
-      .returning({ id: schema.googleIdentities.id });
-    return gone.length > 0 ? "done" : "not-found";
+      .returning({ name: schema.googleIdentities.name });
+    return gone[0] ? { done: true as const, name: gone[0].name } : refused("not-found");
   });
+  return change ?? refused("no-account");
+}
+
+/**
+ * End every session of the account except the proving one ("Sign out everywhere else").
+ * Same proof as removing an identity. Returns how many ended, or why none did.
+ */
+export async function signOutOtherSessions(
+  db: Database,
+  proof: OfferedProof,
+): Promise<SessionsEnded> {
+  const change = await withAccountLocked(db, proof.userId, async (tx): Promise<SessionsEnded> => {
+    if (!(await proofHolds(tx, proof, null))) return { done: false, why: "proof-required" };
+    return { done: true, ended: (await endOtherSessions(tx, proof)).length };
+  });
+  return change ?? { done: false, why: "no-account" };
+}
+export type SessionsEnded =
+  { done: true; ended: number } | { done: false; why: IdentityChangeRefusal };
+
+/**
+ * Better Auth has just linked a Google identity to an account (review of PR #97, L1). Under
+ * the address lock: if the account's owner removed that identity (the removal committed
+ * after the callback had looked), the link is deleted again and the answer is true.
+ */
+export async function refuseRemovedGoogleLink(
+  db: Database,
+  input: { userId: string; accountId: string; googleAccountId: string },
+): Promise<boolean> {
+  const undone = await withAccountLocked(db, input.userId, async (tx) => {
+    if (!(await googleIdentityRemoved(tx, input))) return false;
+    await tx.delete(schema.accounts).where(eq(schema.accounts.id, input.accountId));
+    return true;
+  });
+  return undone ?? true;
+}
+
+/**
+ * A Google sign-in has just inserted its session (L1). Under the address lock, which a
+ * removal holds from its check to its commit: the session stays only if its identity is
+ * linked to the account now; otherwise it is deleted, before the response that would carry
+ * its cookie exists, and the answer is false.
+ */
+export async function confirmGoogleSession(
+  db: Database,
+  input: { userId: string; sessionId: string; googleAccountId: string },
+): Promise<boolean> {
+  const kept = await withAccountLocked(db, input.userId, async (tx) => {
+    const [link] = await tx
+      .select({ id: schema.accounts.id })
+      .from(schema.accounts)
+      .where(
+        and(
+          eq(schema.accounts.userId, input.userId),
+          eq(schema.accounts.providerId, "google"),
+          eq(schema.accounts.accountId, input.googleAccountId),
+        ),
+      )
+      .limit(1);
+    if (link) return true;
+    await tx.delete(schema.sessions).where(eq(schema.sessions.id, input.sessionId));
+    return false;
+  });
+  return kept ?? false;
 }
 
 /** The account's current password hash, for checking an offered password against. */

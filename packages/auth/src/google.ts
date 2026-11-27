@@ -14,6 +14,7 @@ import {
   GoogleIdentityBusyError,
   isTransactionConflict,
 } from "./accounts";
+import { AGENTS_PATH, CONNECTED_CLIENTS_PATH, SIGN_IN_METHODS_PATH } from "./constants";
 import { googleIdentityRemoved } from "./identities";
 import type { EmailMessage } from "./email";
 import { addressKey } from "./address";
@@ -133,7 +134,10 @@ export type Refusal = { error: string; errorDescription: string };
 
 /** The emails about an account's Google identities. */
 export type GoogleIdentityNotice =
-  "google-identity-added" | "google-identity-removed" | "google-identity-moved";
+  | "google-identity-added"
+  | "google-identity-removed"
+  | "google-identity-allowed"
+  | "google-identity-moved";
 
 export interface GoogleSignInOptions {
   db: Database;
@@ -493,37 +497,61 @@ export async function claimForGoogle(
 /** Where a person writes when something is wrong with their account (the public pages' address). */
 export const SUPPORT_ADDRESS = "support@stillshoko.com";
 
-/** Where Settings lists the ways into an account (apps/web, the sign-in section). */
-export const SIGN_IN_METHODS_PATH = "/app/settings#sign-in";
+/** "The Google account "Ada"", or "A Google account" when Shoko has no name for it. */
+const namedAccount = (name: string) => (name ? `The Google account "${name}"` : "A Google account");
+
+/** Where the ways into an account are reviewed; each address on a line of its own. */
+function whereToReview(webUrl: string): string[] {
+  return [
+    `Settings lists every way to sign in under "Ways to sign in", and how many other browsers are signed in. There you can remove a Google account you do not recognise and sign out everywhere else:\n\n${webUrl}${SIGN_IN_METHODS_PATH}`,
+    `API keys and connected AI clients are separate from signing in: the ones set up earlier still work, whoever set them up, and nothing here revokes them. Review them, and remove any you do not recognise, here.\n\nAgents and their API keys: ${webUrl}${AGENTS_PATH}\nConnected clients: ${webUrl}${CONNECTED_CLIENTS_PATH}`,
+  ];
+}
 
 /**
  * What the address is told when a Google identity is linked to its existing Shoko account
- * (issue #87): the first one of an account that had a password only, or a further one. No
- * name from Google's profile is quoted: the text is Shoko's alone.
+ * (issue #87): the first one of an account that had a password only, or a further one.
+ * `name` is the one thing quoted from Google's profile, cleaned (text.ts): it says WHICH
+ * Google account, so two additions do not read alike.
  */
-export function googleIdentityAddedEmail(to: string, webUrl: string): EmailMessage {
+export function googleIdentityAddedEmail(to: string, webUrl: string, name = ""): EmailMessage {
   return {
     to,
     subject: "A Google account was added to your Shoko account",
     text: [
-      "A Google account with this email address just signed in to your Shoko account for the first time. Google says the address is that account's, so it is now one of the ways to sign in.",
+      `${namedAccount(name)} just signed in to your Shoko account for the first time. Google says this email address is that Google account's, so it is now one of the ways to sign in.`,
       "Nothing was removed or changed: the account's password, any Google account added earlier, the browsers that are signed in, API keys and connected AI clients are as they were.",
-      `Every way to sign in to your account is listed in Settings, under "Ways to sign in". A Google account you do not recognise can be removed there (for example, one that belonged to a person who had this address before you):\n\n${webUrl}${SIGN_IN_METHODS_PATH}`,
+      ...whereToReview(webUrl),
       "If the account has a password that you did not choose (someone had this address before you), replace it too: Forgot password on the sign-in page sends a link to this address, and choosing a new password signs out every browser.",
-      `If this was you, there is nothing to do. If it was not, remove it there and write to ${SUPPORT_ADDRESS}.`,
+      `If this was you, there is nothing to do. If it was not, remove the Google account in Settings and write to ${SUPPORT_ADDRESS}.`,
     ].join("\n\n"),
   };
 }
 
 /** What the address is told when a Google identity is removed from its account in Settings. */
-export function googleIdentityRemovedEmail(to: string, webUrl: string): EmailMessage {
+export function googleIdentityRemovedEmail(to: string, webUrl: string, name = ""): EmailMessage {
   return {
     to,
     subject: "A Google account was removed from your Shoko account",
     text: [
-      "A Google account was just removed from the ways to sign in to your Shoko account. It can no longer open the account, and every other browser was signed out.",
-      `Nothing else changed: the account's password and its other Google accounts work as before, and so do API keys and connected AI clients. The removed Google account stays listed in Settings, under "Ways to sign in", where it can be allowed again:\n\n${webUrl}${SIGN_IN_METHODS_PATH}`,
-      `If this was you, there is nothing to do. If it was not, change your password, review that list, and write to ${SUPPORT_ADDRESS}.`,
+      `${namedAccount(name)} was just removed from the ways to sign in to your Shoko account. It can no longer open the account, and every other browser was signed out. It stays listed in Settings as removed, where it can be allowed again.`,
+      "Nothing else changed: the account's password and its other Google accounts work as before.",
+      ...whereToReview(webUrl),
+      `If this was you, there is nothing to do. If it was not, choose a new password (Forgot password on the sign-in page), review the list in Settings, and write to ${SUPPORT_ADDRESS}.`,
+    ].join("\n\n"),
+  };
+}
+
+/** What the address is told when a removed Google identity is allowed again in Settings. */
+export function googleIdentityAllowedEmail(to: string, webUrl: string, name = ""): EmailMessage {
+  return {
+    to,
+    subject: "A removed Google account may sign in to your Shoko account again",
+    text: [
+      `${namedAccount(name)}, which had been removed from the ways to sign in to your Shoko account, was just allowed again. It is not signed in yet: the next time it signs in, and if Google still says this email address is that Google account's, it is added back, and we email you then.`,
+      "Nothing else changed.",
+      ...whereToReview(webUrl),
+      `If this was you, there is nothing to do. If it was not, choose a new password (Forgot password on the sign-in page, which signs out every browser), remove the Google account again in Settings when it appears, and write to ${SUPPORT_ADDRESS}.`,
     ].join("\n\n"),
   };
 }

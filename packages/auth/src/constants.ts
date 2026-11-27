@@ -17,3 +17,15 @@ export const API_KEY_PREFIX = "shk_";
 export const JWT_KEY_ROTATION_S = 90 * 24 * 60 * 60;
 /** I2: a rotated key stays published and verifiable this long (verify.ts uses the same). */
 export const JWT_KEY_GRACE_S = 30 * 24 * 60 * 60;
+
+/**
+ * Where Settings lists the ways into an account (issue #87): the one place this path is
+ * written. The identity emails, the refusal of a removed Google account and the return
+ * from Settings' "Continue with Google" all use it; the help pages name it in words.
+ */
+export const SIGN_IN_METHODS_PATH = "/app/settings#sign-in";
+/** The page of that section, without the anchor (a refusal comes back here with a code). */
+export const SIGN_IN_METHODS_PAGE = SIGN_IN_METHODS_PATH.split("#")[0]!;
+/** Where a person reviews agents with their API keys, and connected AI clients. */
+export const AGENTS_PATH = "/app/agents";
+export const CONNECTED_CLIENTS_PATH = "/app/connect";

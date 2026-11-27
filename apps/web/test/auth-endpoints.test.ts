@@ -38,6 +38,7 @@ const REACHABLE = [
   // password or a fresh Google sign-in; a session alone gets 403 (google-identities.test.ts).
   "POST /sign-in-methods/remove-google",
   "POST /sign-in-methods/allow-google",
+  "POST /sign-in-methods/sign-out-others", // every other session of the account; same proof
   // The account itself. change-email and delete-user are off in Better Auth unless
   // configured, and Shoko configures neither (asserted below).
   "POST /update-user",

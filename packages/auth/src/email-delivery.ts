@@ -86,6 +86,7 @@ export type EmailKind =
   | "password-reset"
   | "google-identity-added"
   | "google-identity-removed"
+  | "google-identity-allowed"
   | "google-identity-moved";
 
 /**
@@ -143,6 +144,11 @@ interface RequestState {
   googleIdentity?: { googleAccountId: string; name: string };
   /** The gate admitted this identity to be linked to an existing account (google.ts). */
   googleLinking?: boolean;
+  /**
+   * The link or the session this Google sign-in made was undone under the address lock: the
+   * identity had been removed meanwhile (identities.ts, review of PR #97, L1).
+   */
+  googleSignInUndone?: boolean;
   /** The address this Google callback holds while it creates or links (google.ts, rule 6). */
   addressInFlight?: { key: string; windowMs: number; resetAt: Date };
   /** For a reset: whether a password hash is the one this reset sets (R4). */
