@@ -44,7 +44,7 @@ flowchart TD
   j --> k
 ```
 
-1. `git fetch`. Check that the previous run's PR merged and CI was green; if not, fix that first. Create branch `marketing/run-YYYY-MM-DD` from `origin/main` in this worktree (`.claude/worktrees/marketing`).
+1. The run starts on whatever branch the last run left. `git fetch`, check that the previous run's PR merged and CI was green (if not, fix that first), then always create branch `marketing/run-YYYY-MM-DD` from `origin/main` in this worktree (`.claude/worktrees/marketing`), never from the current branch.
 2. Read `STATE.md`, the last entries of `log.md`, `needs.md`, `guardrails.md`. Check for owner replies: edits to `guardrails.md` or `needs.md` on `main`, PR comments, replies to your emails.
 3. Pick the 1 to 3 highest-value backlog items in `plan.md` that are not blocked.
 4. Brief subagents: goal, why, the files they may touch, what not to touch, what to report. Ask for verified facts apart from inferences.
@@ -97,9 +97,11 @@ Owner channel: rare; engineering or professional communities, and every Reddit p
 
 ## Scheduling
 
-The cron lives only in the owner's open Claude Code session and expires after 30 days. On the run that says it is the last, re-create it with this prompt:
+A systemd user timer, `shoko-marketer.timer` (installed and enabled 2026-11-26, linger on), runs `tools/daily-run.sh` every day at 09:07 local time with up to 10 minutes of random delay. It catches up after downtime (`Persistent=true`) and times out after 3 hours. Nothing in this repo re-creates or renews it; the session cron is gone. How to check, pause and run by hand: [tools/README.md](tools/README.md).
 
-> Daily marketing run. Read .claude/agents/marketer.md and kb/marketing/README.md in the worktree /home/data/repos/github.com/krmrn42/shoko/.claude/worktrees/marketing, then execute the daily run loop as the marketer. Delegate all real work to subagents (sonnet, opus or haiku).
+The run is unattended and has no one to answer a prompt. It has only these tools: ToolSearch, Read, Write, Edit, Glob, Grep, Agent, WebFetch, WebSearch, `git *`, `gh pr *`, `gh issue *`, `gh label list`, `gh run *`, the scripts in `kb/marketing/tools/`, and four Gmail tools (send, search threads, get thread, create draft). Gmail tools are deferred: load them with ToolSearch before use. Anything else is denied without a prompt: no other shell commands, no browser. Plan inside this. When a needed tool is missing, record it in `STATE.md` "Blockers" and email the owner per the email rules; do not work around it. `daily-run.sh` changes only by a merged PR. The Gmail connector rides on the owner's claude.ai login, which expires: see [needs.md](needs.md) N-20.
+
+Inbound only until at least 2026-12-31: no outreach of any kind ([guardrails.md](guardrails.md)). Re-check marketing material against merged product changes weekly.
 
 ## Experiments and metrics
 

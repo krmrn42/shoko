@@ -3,6 +3,13 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-11-27 (owner decisions, timer, accounts)
+
+- Did: recorded no outreach before 2026-12-31, no setup calls, the daily timer and the unattended tool boundary, the account facts and the persona name "StillShoko Bot"; edited `guardrails.md`, `needs.md`, `persona.md`, `README.md`, `STATE.md`, `tools/README.md`.
+- Result: 🚧 In progress. Memory updated; evidence: this PR. N-16 and N-18 ✅ Done; N-17 🚧 In progress (classic token wanted); a full unattended run ❌ Not started.
+- Decided: inbound only; N-12 and N-15 parked to January 2027; dated risks N-19 (token, 2026-12-27) and N-20 (claude.ai login).
+- Next: follow `plan.md` "Next up".
+
 ## 2026-11-26 (owner's evening answers)
 
 - Did: recorded X allowed, Reddit via the owner only, one-to-one over public, warm chats with engineers only, cold outreach off with an open topic, credentials received, the Claude account rule; edited `guardrails.md`, `persona.md`, `channels.md`, `needs.md`, `plan.md`, `README.md`.
