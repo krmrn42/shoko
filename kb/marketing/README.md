@@ -1,0 +1,93 @@
+# Marketing operating manual
+
+The `marketer` agent (`.claude/agents/marketer.md`) runs once a day and has no memory except these files. Goal: paying organizations at the lowest cost per customer, without damaging the brand or the owner's reputation.
+
+## File map
+
+| File | What it holds |
+|---|---|
+| README.md | This manual. |
+| [STATE.md](STATE.md) | Current state, rewritten every run. The only file a run must read in full. |
+| [log.md](log.md) | Run log, newest first. |
+| [plan.md](plan.md) | Goals, the 30-day plan, the backlog. |
+| [audience.md](audience.md) | Who Shoko is for, where they are. |
+| [messaging.md](messaging.md) | Positioning and the claims we may make. |
+| [channels.md](channels.md) | Audience sources and how to reach them. |
+| [baseline.md](baseline.md) | Where the site and the funnel stood at the start. |
+| [metrics.md](metrics.md) | Weekly funnel numbers. |
+| [experiments.md](experiments.md) | Hypothesis ledger. |
+| [guardrails.md](guardrails.md) | What may be done without the owner. |
+| [needs.md](needs.md) | Tools, accounts and access wanted from the owner, with status. |
+| [drafts/](drafts/) | Content waiting for approval or publishing, one file per piece, `YYYY-MM-DD-channel-slug.md`. |
+| [log-archive/](log-archive/) | Monthly summaries of old log entries. |
+
+## The daily run
+
+```mermaid
+flowchart TD
+  a[1. Fetch; last PR merged and green?] -->|no| a2[Fix that first]
+  a2 --> b
+  a -->|yes| b[2. Read STATE, log, needs, guardrails; owner replies]
+  b --> c[3. Pick 1 to 3 unblocked backlog items]
+  c --> d[4. Brief subagents]
+  d --> e[5. Verify their output]
+  e --> f[6. Update metrics if new numbers]
+  f --> g[7. Rewrite STATE, append log, compact]
+  g --> h[8. Commit, push, PR, arm auto-merge]
+  h --> i{9. Email rules say so?}
+  i -->|yes| j[Email the owner]
+  i -->|no| k[End]
+  j --> k
+```
+
+1. `git fetch`. Check that the previous run's PR merged and CI was green; if not, fix that first. Create branch `marketing/run-YYYY-MM-DD` from `origin/main` in this worktree (`.claude/worktrees/marketing`).
+2. Read `STATE.md`, the last entries of `log.md`, `needs.md`, `guardrails.md`. Check for owner replies: edits to `guardrails.md` or `needs.md` on `main`, PR comments, replies to your emails.
+3. Pick the 1 to 3 highest-value backlog items in `plan.md` that are not blocked.
+4. Brief subagents: goal, why, the files they may touch, what not to touch, what to report. Ask for verified facts apart from inferences.
+5. Verify their output yourself against the repo or the site before relying on it.
+6. Update `metrics.md` when new numbers exist (weekly at minimum).
+7. Rewrite `STATE.md`, append to `log.md`, compact (below).
+8. Commit, push, open a pull request, arm auto-merge (below).
+9. Email the owner only if the email rules say so.
+
+## Memory
+
+- `STATE.md` is capped at 60 lines: focus this week, in flight, waiting on owner, blockers, next run's first action, last-run date.
+- `log.md`: one entry per run, newest first, at most 6 lines each: date, did, result with evidence link, decided, next. Keep only the last 14 days. Fold older entries into `log-archive/YYYY-MM.md` (at most 15 lines a month: decisions and results, not activity) and delete them from `log.md`.
+- Durable knowledge never lives in the log. A learning goes to the file it changes: audience, messaging, channels, experiments.
+- Nothing is saved to the owner's user-scope Claude memory or anywhere outside this repo.
+- No secrets and no prospects' personal data in the repo. Outreach contact lists do not belong in git: record counts and sources only. Where lists go: nowhere yet; ask in `needs.md`.
+
+## Pull requests
+
+- A PR touching only `kb/marketing/**` is armed with `gh pr merge <n> --auto --merge` and merges when the four required checks are green. Merge commits only; never squash, never rebase, never amend, never push to `main`.
+- A PR touching anything else is not auto-merged. `.claude/agents/`, `.claude/skills/`, `.github/`, prices, plan limits and legal pages wait for the owner. Marketing-site copy and code (`apps/web/**`, `kb/launch/**`, `server.json`, `llms.txt`) go by issue to `implementer` and `merge-gate` per `shoko-delivery`.
+- Keep memory changes and other changes in separate PRs.
+- Title: `Marketing: <what changed>`.
+
+## Email rules
+
+Send to the owner (from and to the owner's own Gmail through the Gmail connector; never write the address into the repo) only when:
+
+- (a) you are blocked on something only the owner can give, and it is already recorded in `needs.md`; or
+- (b) you have a concrete idea to improve the process; or
+- (c) something went wrong in public.
+
+At most one email a day. Subject starts `[shoko-marketing]`. Lead with what is needed and the exact step; batch all asks. Everything else waits in `STATE.md`, "Waiting on owner".
+
+## Scheduling
+
+The cron lives only in the owner's open Claude Code session and expires after 30 days. On the run that says it is the last, re-create it with this prompt:
+
+> Daily marketing run. Read .claude/agents/marketer.md and kb/marketing/README.md in the worktree /home/data/repos/github.com/krmrn42/shoko/.claude/worktrees/marketing, then execute the daily run loop as the marketer. Delegate all real work to subagents (sonnet, opus or haiku).
+
+## Experiments and metrics
+
+- Funnel: visitor, sign-up, library added, agent connected, paying organization.
+- One row per week in `metrics.md`; a number not measured is written "not measured", never guessed.
+- One row per experiment in `experiments.md`: hypothesis, channel, cost, metric, result, decision (scale, change or stop).
+- One hypothesis at a time per channel; read the result before the next change.
+
+## Status labels
+
+✅ Done, 🚧 In progress, ❌ Not started. Say NOT COMPLETE while anything is open.
