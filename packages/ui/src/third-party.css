@@ -1,0 +1,101 @@
+/*
+ * Third-party marks (D21a): the one place where colour, a radius and a font that are not
+ * Shoko's appear, because the mark's owner specifies them. Nothing here is fetched from the
+ * third party: every asset is a file in ./third-party/.
+ *
+ * Google: the "Sign in with Google" button, built to the custom-button specification of
+ * Google's "Sign in with Google branding guidelines"
+ * (https://developers.google.com/identity/branding-guidelines, read 2026-11-26):
+ *   light    fill #FFFFFF, stroke #747775 1px inside, text #1F1F1F
+ *   dark     fill #131314, stroke #8E918F 1px inside, text #E3E3E3
+ *   neutral  fill #F2F2F2, no stroke,                 text #1F1F1F
+ *   text     Google Sans Medium 14/20
+ *   web      height 40, corner radius 4, 12px left of the logo, 10px between logo and text,
+ *            12px right of the text; the logo is 20 by 20, in full colour, never recoloured
+ * Assets, all local:
+ *   g-logo.png                      the "G" Google publishes on that page
+ *                                   (https://developers.google.com/static/identity/images/g-logo.png),
+ *                                   unmodified
+ *   google-sans-medium-latin.woff2  Google Sans v14.000 (github.com/google/fonts,
+ *                                   ofl/googlesans, SIL Open Font License 1.1, no reserved
+ *                                   font name; OFL.txt beside it), the Medium (500) instance
+ *                                   at the default optical size and grade, cut down to
+ *                                   U+0020-007E
+ * Do not restyle this with Shoko's tokens; change it only when Google's page changes.
+ */
+
+@font-face {
+  font-family: "Google Sans";
+  font-style: normal;
+  font-weight: 500;
+  /* The label is never shown in another typeface while the 12 kB file loads. */
+  font-display: block;
+  src: url("./third-party/google/google-sans-medium-latin.woff2") format("woff2");
+  unicode-range: U+0020-007E;
+}
+
+.google-button {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  /* 12px to the logo and after the text, measured from the outer edge: 1px of it is stroke. */
+  padding: 0 11px;
+  border: 1px solid #747775;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #1f1f1f;
+  font-family: "Google Sans", Roboto, Arial, sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  letter-spacing: 0;
+  /* Glyphs at their designed widths: without this, Chromium on Linux rounds each advance to
+     a whole pixel and the label comes out 3px narrower than in Google's own assets. */
+  text-rendering: geometricPrecision;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* With no theme asked for, the button follows the page: light on light, dark on dark. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .google-button:not([data-google-theme]) {
+    border-color: #8e918f;
+    background: #131314;
+    color: #e3e3e3;
+  }
+}
+
+:root[data-theme="dark"] .google-button:not([data-google-theme]),
+.google-button[data-google-theme="dark"] {
+  border-color: #8e918f;
+  background: #131314;
+  color: #e3e3e3;
+}
+
+.google-button[data-google-theme="neutral"] {
+  /* No stroke: the full 12px is padding. */
+  padding: 0 12px;
+  border: 0;
+  background: #f2f2f2;
+}
+
+/* Waiting for the redirect to Google: the mark stays as specified; only the pointer changes. */
+.google-button:disabled {
+  cursor: progress;
+}
+
+.google-button-g {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  background: url("./third-party/google/g-logo.png") center / contain no-repeat;
+}
+
+/* Google's assets set the label with its capitals centred on the logo: a baseline 1px lower
+   than a browser puts a 14/20 line of this font in a 40px box (measured against the @4x PNG). */
+.google-button-label {
+  position: relative;
+  top: 1px;
+}
