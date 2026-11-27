@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Unattended daily run of the marketer, for a systemd user timer or cron (see README).
-# Prompt text is the one in kb/marketing/README.md, "Scheduling".
+# The prompt lives here; kb/marketing/README.md, "Scheduling", describes the timer.
 set -euo pipefail
+
+# The whole run is one function, so bash has parsed it before the run switches git branches under this file.
+main() {
 
 WORKTREE="/home/data/repos/github.com/krmrn42/shoko/.claude/worktrees/marketing"
 export SHOKO_MARKETING_ENV="${SHOKO_MARKETING_ENV:-/home/data/repos/github.com/krmrn42/shoko/.env.marketing}"
 LOGDIR="${XDG_STATE_HOME:-$HOME/.local/state}/shoko-marketing"
 mkdir -p "$LOGDIR"; chmod 700 "$LOGDIR"
-LOG="$LOGDIR/run-$(date +%F).json"
+LOG="$LOGDIR/run-$(date +%F-%H%M).json"
 
 command -v claude >/dev/null || { echo "error: claude not found in PATH (set PATH in the unit)" >&2; exit 1; }
 [ -f "$SHOKO_MARKETING_ENV" ] || { echo "error: env file not found: $SHOKO_MARKETING_ENV" >&2; exit 1; }
@@ -21,7 +24,9 @@ done
 
 cd "$WORKTREE"
 
-PROMPT='Daily marketing run. Read .claude/agents/marketer.md and kb/marketing/README.md in the worktree /home/data/repos/github.com/krmrn42/shoko/.claude/worktrees/marketing, then execute the daily run loop as the marketer. Delegate all real work to subagents (sonnet, opus or haiku).'
+# MARKETER_PROMPT overrides the prompt (used for a smoke test of the flags).
+PROMPT="${MARKETER_PROMPT:-}"
+[ -n "$PROMPT" ] || PROMPT='Daily marketing run. Read .claude/agents/marketer.md and kb/marketing/README.md in the worktree /home/data/repos/github.com/krmrn42/shoko/.claude/worktrees/marketing, then execute the daily run loop as the marketer. Delegate all real work to subagents (sonnet, opus or haiku).'
 
 # --permission-mode dontAsk: "denies every call that would otherwise prompt" except what --allowedTools or
 # permissions.allow rules allow. --permission-prompts none: nobody can answer prompts (v2.1.259+).
@@ -30,15 +35,18 @@ PROMPT='Daily marketing run. Read .claude/agents/marketer.md and kb/marketing/RE
 #   --allowedTools entries for the exact tool names (mcp__claude_ai_Gmail__send_message, ...).
 opts=(-p "$PROMPT" --agent marketer --name "marketer-daily-$(date +%F)"
       --permission-mode dontAsk --permission-prompts none
-      --allowedTools "Read,Write,Edit,Glob,Grep,Agent,WebFetch,WebSearch,Bash(git *),Bash(gh *),Bash(./kb/marketing/tools/*),Bash(kb/marketing/tools/*),mcp__claude_ai_Gmail__send_message,mcp__claude_ai_Gmail__search_threads,mcp__claude_ai_Gmail__get_thread,mcp__claude_ai_Gmail__create_draft"
+      --allowedTools "ToolSearch,Read,Write,Edit,Glob,Grep,Agent,WebFetch,WebSearch,Bash(git *),Bash(gh pr *),Bash(gh issue *),Bash(gh label list*),Bash(gh run *),Bash(./kb/marketing/tools/*),Bash(kb/marketing/tools/*),mcp__claude_ai_Gmail__send_message,mcp__claude_ai_Gmail__search_threads,mcp__claude_ai_Gmail__get_thread,mcp__claude_ai_Gmail__create_draft"
       --output-format json)
 [ -z "${MARKETER_MCP_CONFIG:-}" ] || opts+=(--mcp-config "$MARKETER_MCP_CONFIG")
 [ -z "${MARKETER_MAX_BUDGET_USD:-}" ] || opts+=(--max-budget-usd "$MARKETER_MAX_BUDGET_USD")
 
 echo "daily run started $(date -Is), log $LOG" >&2
 set +e
-claude "${opts[@]}" > "$LOG" 2> "$LOG.err"
+claude "${opts[@]}" < /dev/null > "$LOG" 2> "$LOG.err"
 rc=$?
 set -e
 echo "daily run finished rc=$rc $(date -Is)" >&2
-exit "$rc"
+return "$rc"
+}
+
+main "$@"; exit

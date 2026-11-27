@@ -4,7 +4,8 @@
 - Audience: segment 1 in `audience.md` (lead of a small team on Claude Code with 4+ GitHub repositories)
 - Goal: first conversations that test A1 to A6, then first activated and paying organizations, without public posting by the owner
 - Required approval: owner decision
-- Status: ❌ Not started (proposal)
+- Status: Parked until January 2027 (owner decision 2026-11-27: "I won't do the outreach now"; inbound only until at least 2026-12-31). Not rejected; revisit in the January plan. The body below is kept unchanged as the record.
+- Owner correction 2026-11-27: there is no "setup call" (play 2 below). Shoko is self-serve; a talk someone asks for is a sales conversation, and requests go to `hello@stillshoko.com` as a plain contact line.
 
 ## The bar, in the owner's words
 
