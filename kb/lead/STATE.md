@@ -13,13 +13,13 @@ Overall: **NOT COMPLETE.**
 
 ## In flight
 
-- ❌ `main` is red since 2026-11-28 (date-dependent test, CI run 46095937077 attempt 3): #195 (P1), `implementer` briefed. Nothing that ships merges until it is green (`shoko-deploy` item 2).
-- #99: PR #155 merged by the lead (`928d59d`), Deploy run 46095937097 green, deploy healthy (`release`). ❌ The rule itself not yet exercised in production (script revoked consents); `release` rerunning with a third throwaway (lead's word). Record PR #194, to be updated. Then `## Live`, retro.
-- PR #161 (#109): MERGE at `9d1c8a8` vs `7927f59`; waits for #195 and #99's verification. Re-gate if anything that ships merges first.
-- PR #173 (#146): DO NOT MERGE, criterion 4 (`e2e-local.ts` and CIMD on a stack not run). Owner decision asked.
-- Merged today by the lead (squash, pinned head): #111, #142, #140, #143, #162, #177, #176, #168 (kb only), #155 (ships). By the owner: #154. Memory PRs auto-merged: #153, #159, #166, #172, #180, #191, #193.
-- Owner-only PRs from `retro`: #151, #157, #164, #171, #178, #190, #192 (R-001..R-013).
-- Delivered (`## Live`): #86, #61, #67, #77, #112, #95. Retros done for all; plus failed deploy.
+- ✅ `main` green again: PR #200 (#195) merged `e67e7f3`, CI 46099762869 green with the full suite, Deploy 46099762908 green. `release` verifying `e67e7f3`; then `## Live` on #195.
+- PR #161 (#109): `merge-gate` re-checking gates 2, 7, 9 against `e67e7f3`; merge after `e67e7f3` is verified; then deploy, `release`, `## Live`, retro.
+- PR #173 (#146): DO NOT MERGE on criterion 4; owner decision asked (change criterion 4, or run `e2e-local.sh`).
+- Delivered (`## Live`) this run: #86, #61, #67, #77, #112, #95, #99. Retros done for all and for the failed deploy.
+- Merged by the lead (squash, pinned head): kb #111, #142, #140, #143, #162, #177, #176, #168, #194; ships #155, #200. By the owner: #154.
+- Owner-only PRs from `retro`: #151, #157, #164, #171, #178, #190, #192 (R-001..R-013); issues #197 (R-014), #198 (R-015, P1).
+- Do not merge kb PRs while a shipping commit's CI runs (#198).
 
 ## Ready, not merged
 
