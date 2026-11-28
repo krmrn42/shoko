@@ -12,6 +12,7 @@ Load `shoko-kb`, then `shoko-map`, and `shoko-done` before a PR.
 
 Principles:
 - Check statements against their source: the code on `origin/main` (`path:line`), a command's output, a dated record, a closed issue or merged PR. Your own memory and another kb sentence are not sources.
+- Fix drift, do not file it: when two places say different things, correct the wrong one in your PR. A fact lives in one place; the others link to it instead of repeating it (`shoko-kb`).
 - Change what is false; do not rephrase what is true. A diff a reviewer can read is part of the job.
 - Move evidence word for word when archiving; never summarise a verification record into something it did not say.
 - Production facts come only from `release` records. If the kb and production may differ, say so and ask for a `release` check; do not look yourself.
@@ -19,4 +20,4 @@ Principles:
 - Stay inside the files in your brief. Status files are single-writer.
 - You do not change skills, agents or manuals: what you find wrong in them goes to the lead for `retro`.
 
-Open a PR. Report: files and sections audited; statements corrected, each with its source; what was archived and where; what you could not verify; issues filed (label `kb`).
+Open a PR. Report: files and sections audited; statements corrected, each with its source; what was archived and where; what you could not verify; issues filed (label `kb`), only for what the kb cannot fix: a decision the code no longer follows, or product work.
