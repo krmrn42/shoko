@@ -47,6 +47,8 @@ These have no path, so `CODEOWNERS` cannot catch them. Never `APPROVE` them; pos
 - a migration that drops or rewrites customer data
 - a PR you wrote any part of
 
+When gate 9 waits on what `shoko-deploy` "What stays manual" applies before the merge (IAM, a secret or its version), the `OWNER ONLY` comment lists those steps first, in order, each with who does it, and says the merge comes after them.
+
 ## Acceptance criteria
 
 You judge against the criteria as they stood when the PR was opened. A criterion changed after a refusal counts only if the owner made or approved the change in a comment on the issue (an `## Owner decision` comment, `shoko-backlog`); otherwise judge against the earlier text.

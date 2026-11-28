@@ -85,4 +85,4 @@ Items 4 to 6 are evidence, and `merge-gate` checks them (gate 9, with gate 12 fo
 
 ## What stays manual
 
-The workflow's identity cannot change IAM. First-time creation of a resource, IAM, new secrets, Scheduler and domain changes go through `infra/deploy.sh`, run by `release` on a brief that carries the owner's word, from a commit on `main`, with the plan read before it is applied. Those PRs are "Owner only" already.
+The workflow's identity cannot change IAM. First-time creation of a resource, IAM, new secrets, Scheduler and domain changes are applied by `release` on a brief that carries the owner's word, with the plan read first, **before the PR merges**: only those resources (`terraform apply -target`, with the image tags running now), from the head the gate judged, after any secret version the owner must add; the owner merges right after, and the Deploy run finds them in place. Applied after the merge, they failed four Deploy attempts on 2026-11-27 (#93, #103). A full `infra/deploy.sh` runs only on a commit of `main`. Those PRs are "Owner only" already.
