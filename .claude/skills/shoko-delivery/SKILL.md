@@ -20,7 +20,7 @@ flowchart LR
   impl --> rev[reviewer, if sensitive]
   jt --> gate[merge-gate: verdict]
   rev --> gate
-  gate -->|MERGE| lead[team-lead merges: deployed automatically]
+  gate -->|APPROVE| lead[auto-merge: deployed automatically]
   gate -->|owner only| own[Open for the owner]
   gate -->|failed| impl
   lead --> rel[release: verify in production]

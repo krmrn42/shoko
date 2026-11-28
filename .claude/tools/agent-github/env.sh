@@ -17,6 +17,8 @@ agent_github_env() {
   . "$src/lib.sh"
   ag_need git gh curl jq openssl flock
   ag_paths "${1:-}"
+  # The reviewer's app approves through review.sh only; no session ever runs as it (D28).
+  [ "$AG_ROLE" != reviewer ] || ag_die "the reviewer role is not a session environment; use review.sh"
   local login email bin
   login="$(ag_app_field bot_login)"; email="$(ag_app_field bot_email)"
   ag_private_dir "$AG_RUN"; bin="$AG_RUN/bin"; ag_private_dir "$bin"

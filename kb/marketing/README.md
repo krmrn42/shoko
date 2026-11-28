@@ -64,8 +64,8 @@ flowchart TD
 
 ## Pull requests
 
-- A PR touching only `kb/marketing/**` or `kb/launch/**` is armed with `gh pr merge <n> --auto --merge` and merges when the four required checks are green. Merge commits only; never squash, never rebase, never amend, never push to `main`.
-- A PR touching anything else is not auto-merged. `.claude/agents/`, `.claude/skills/`, `.github/`, prices, plan limits and legal pages wait for the owner. Product, site and infra changes (`apps/web/**`, `server.json`, `llms.txt`, `.github/`) are never made by the marketer: file an issue with the label `marketing` (`shoko-backlog`, "Tickets from marketing"). CI skips the code-focused jobs for `kb/**`-only PRs (#77): the four required checks report success within a minute.
+- Every PR is armed with `gh pr merge <n> --auto --squash` when opened. One touching only `kb/marketing/**` or `kb/launch/**` is approved by the Approvals workflow and merges when the required checks are green (D28). Squash is the only merge method; never rebase, never amend, never push to `main`.
+- A PR touching anything else needs an approval the marketer cannot get alone: `.claude/`, `.github/`, this manual, `tools/`, `guardrails.md`, prices, plan limits and legal pages need the owner (`.github/CODEOWNERS`). Product, site and infra changes (`apps/web/**`, `server.json`, `llms.txt`, `.github/`) are never made by the marketer: file an issue with the label `marketing` (`shoko-backlog`, "Tickets from marketing"). CI skips the code-focused jobs for `kb/**`-only PRs (#77): the required checks report success within a minute.
 - Keep memory changes and other changes in separate PRs.
 - Title: `Marketing: <what changed>`.
 

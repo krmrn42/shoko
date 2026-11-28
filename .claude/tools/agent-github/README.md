@@ -6,8 +6,11 @@ Each long-running agent acts on GitHub through its own GitHub App and nothing el
 |---|---|---|---|
 | `lead` | `shoko-team-lead` | `kb/lead/tools/start.sh` | Contents, Pull requests, Issues, Actions, Workflows: write. Checks, Commit statuses, Metadata: read |
 | `marketer` | `shoko-marketer` | `kb/marketing/tools/start.sh`, `daily-run.sh` | Contents, Pull requests, Issues: write. Actions, Checks, Commit statuses, Metadata: read |
+| `reviewer` | `shoko-reviewer` | none: `review.sh` (for `merge-gate`) and the Approvals workflow | Pull requests: write. Contents, Issues, Actions, Checks, Commit statuses, Metadata: read |
 
-Both are private apps owned by `krmrn42`, installed on `krmrn42/shoko` only, with no webhook. The `main` ruleset (pull request, required checks, no force-push or deletion, nobody exempt) applies to them as to anyone, so a token can create branches and pull requests but cannot change `main` without a merge. Actions write lets the lead start `Deploy` by hand for the head of `main` (the `release` agent's job). The marketer cannot do that, but **it can merge a pull request**, and a merge to `main` deploys. The ruleset requires no approval, so keeping the marketer to `kb/marketing/**` and `kb/launch/**` relies on its instructions, not on GitHub. The persona's `stillshoko-bot` (`kb/marketing/tools/gh-app-token.sh`) is a separate app in the `stillshoko` organization and is unaffected.
+The reviewer's app approves pull requests and nothing else: it cannot push, so the identity that approves never wrote the code (D28). No session runs as it; `env.sh` refuses the role.
+
+All three are private apps owned by `krmrn42`, installed on `krmrn42/shoko` only, with no webhook. The `main` ruleset (pull request, required checks, no force-push or deletion, nobody exempt) applies to them as to anyone, so a token can create branches and pull requests but cannot change `main` without a merge. Actions write lets the lead start `Deploy` by hand for the head of `main` (the `release` agent's job). Since D28 the ruleset requires an approval that only the owner or the reviewer's app can give (`.github/CODEOWNERS`, `.github/workflows/approvals.yml`), so neither agent's app can merge anything on its own; the marketer's records in `kb/marketing/**` and `kb/launch/**` are approved by the workflow. The persona's `stillshoko-bot` (`kb/marketing/tools/gh-app-token.sh`) is a separate app in the `stillshoko` organization and is unaffected.
 
 ## How the credential reaches git and gh
 
@@ -45,7 +48,7 @@ What `env.sh` sets, and why each one matters:
 
 The tools are copied into `$XDG_RUNTIME_DIR/shoko-agents/<role>/bin` at each launch, so switching the worktree to an older branch mid-session cannot take the credential helper away.
 
-**Limits, said plainly.** This keeps every ordinary `git` and `gh` call on the app's credential, and it fails loudly when that credential is broken. It is not a security boundary against a process that deliberately bypasses it (for example by unsetting `GH_CONFIG_DIR`): the session runs as the owner's Unix user. That user's `gh` keyring login and passphrase-protected SSH key are still on the machine, just not reachable through this environment. One agent's session could also read the other agent's `app.pem`. Enforcing on GitHub what the marketer may merge is issue #170.
+**Limits, said plainly.** This keeps every ordinary `git` and `gh` call on the app's credential, and it fails loudly when that credential is broken. It is not a security boundary against a process that deliberately bypasses it (for example by unsetting `GH_CONFIG_DIR`): the session runs as the owner's Unix user. That user's `gh` keyring login and passphrase-protected SSH key are still on the machine, just not reachable through this environment. One agent's session could also read another app's `app.pem`, the reviewer's included: an agent that deliberately ran `review.sh` could approve its own work. The Approvals workflow holds its own copy of the reviewer's key in the `approvals` environment, which only `main` can use.
 
 **Side effect of the D-Bus cut-off (not verified):** in an agent session, opening a browser from the desktop (`xdg-open`, an MCP sign-in, `/login`) probably fails and only shows the URL, and a Chrome started by a browser MCP server logs D-Bus errors. Copy the URL by hand. A hard boundary would need a separate Unix user or a sandbox that denies those paths. That is not built.
 
@@ -63,7 +66,8 @@ The tools are copied into `$XDG_RUNTIME_DIR/shoko-agents/<role>/bin` at each lau
 | `env.sh` | Sourced by launchers: `agent_github_env ROLE` |
 | `token.sh token ROLE` | The current token, for the credential helper. Agents never need to call it |
 | `git-credential.sh ROLE get` | git credential helper |
-| `check.sh ROLE` | Proves the isolation without printing a secret, and exits non-zero on any failure |
+| `check.sh ROLE` | Proves the isolation without printing a secret, and exits non-zero on any failure. `lead` and `marketer` only |
+| `review.sh PR EVENT BODY_FILE HEAD_SHA` | `merge-gate`'s review as the reviewer's app, pinned to the head it judged; refuses if the head moved |
 
 ## Owner: set up (once per role)
 
@@ -71,6 +75,12 @@ The tools are copied into `$XDG_RUNTIME_DIR/shoko-agents/<role>/bin` at each lau
 2. On the install page that opens: Only select repositories, then `shoko`, then Install.
 3. `.claude/tools/agent-github/check.sh lead`: every line ✅.
 4. Repeat for `marketer`.
+5. For `reviewer` (D28), in this order, so nothing is blocked half-way:
+   1. `python3 -I .claude/tools/agent-github/create-app.py reviewer`, install on `shoko` only. Check: `.claude/tools/agent-github/token.sh token reviewer | cut -c1-4` prints `ghs_`.
+   2. Repository variables (Settings, Secrets and variables, Actions, Variables): `LEAD_BOT_LOGIN`, `MARKETER_BOT_LOGIN`, `REVIEWER_BOT_LOGIN` (each the `bot_login` in that role's `app.json`, `<slug>[bot]`) and `REVIEWER_CLIENT_ID` (the reviewer's `client_id`).
+   3. Environment `approvals` (Settings, Environments): deployment branches `main` only, no reviewers; secret `REVIEWER_PRIVATE_KEY` = the content of `~/.config/shoko-agents/reviewer/app.pem` (paste it, then clear the clipboard).
+   4. Only now apply the ruleset: `gh api -X PUT repos/krmrn42/shoko/rulesets/28249288 --input .github/rulesets/main.json`. From here every pull request needs an approval.
+   5. Prove it with throwaway PRs, as #209 and #210 did (issue #212's last criterion).
 
 ## Rotate, revoke, change
 
