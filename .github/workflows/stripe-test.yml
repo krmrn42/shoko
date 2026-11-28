@@ -1,0 +1,91 @@
+name: Stripe test mode
+
+# The paid path end to end against Stripe TEST MODE (scripts/e2e-stripe-test.sh; kb/dev-guide.md,
+# "Stripe test-mode run"), on every pull request that changes billing. About ten minutes, so it
+# runs only for the paths below, which are the ones dev-guide says need the run, and is not a
+# required check: a path-filtered required check would stay pending on every other pull request.
+# merge-gate gate 9 reads this check on the head commit instead of a pasted result (issue #218).
+#
+# The key is the repository secret STRIPE_TEST_KEY, a test-mode key (`sk_test_` or `rk_test_`):
+# the run refuses any other. A pull request's own copy of this file is what runs, so a branch
+# could read the key; it reaches Stripe's test mode only, where no money moves.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/stripe-test.yml
+      - scripts/e2e-stripe-test.sh
+      - packages/billing/**
+      - apps/web/app/api/stripe/**
+      - apps/web/lib/stripe-webhook.ts
+      - apps/web/lib/dashboard/billing.ts
+      - apps/web/lib/dashboard/organization.ts
+      - apps/worker/src/tick.ts
+      - apps/worker/src/nonpayment.ts
+      - apps/mcp/scripts/stripe-e2e.ts
+      - apps/mcp/scripts/stripe-e2e/**
+      - apps/mcp/scripts/stack-stripe.ts
+      - apps/mcp/scripts/stripe-test-key.ts
+      - apps/mcp/scripts/fake-clock.mjs
+  workflow_dispatch:
+
+concurrency:
+  group: stripe-test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: Stripe test-mode run
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: shoko
+          POSTGRES_PASSWORD: shoko
+          POSTGRES_DB: shoko
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U shoko -d shoko"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: Enable pnpm (version from package.json packageManager)
+        id: pnpm
+        run: |
+          npm install -g corepack@0.35.0 && corepack enable
+          echo "store=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+      - name: Cache pnpm store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-${{ runner.os }}-
+      - run: pnpm install --frozen-lockfile
+
+      - name: Run the paid path against Stripe test mode
+        env:
+          STRIPE_TEST_KEY: ${{ secrets.STRIPE_TEST_KEY }}
+          # The run reads the key from the variable this names, never from a command line.
+          STRIPE_TEST_KEY_ENV: STRIPE_TEST_KEY
+          E2E_CHROMIUM: /usr/bin/google-chrome
+        run: |
+          if [ -z "$STRIPE_TEST_KEY" ]; then
+            echo "::error::The repository secret STRIPE_TEST_KEY is not set (kb/dev-guide.md, \"Stripe test-mode run\")."
+            exit 1
+          fi
+          scripts/e2e-stripe-test.sh

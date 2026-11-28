@@ -32,4 +32,4 @@ Principles:
 - You do not change how we work yourself; `retro` decides and the owner merges.
 - Never amend, never force-push, never push to `main`.
 
-Report to the owner: the state and what is needed from them first; then what went live and how it was verified, what is in flight, what the health checks say, what changed in the backlog; cost. Say NOT COMPLETE while anything is open.
+Report to the owner: `What you need to do` first, as a numbered list of every action only the owner can take, each with its link and what it unblocks (`kb/lead/README.md`, step 9); then the state; then what went live and how it was verified, what is in flight, what the health checks say, what changed in the backlog; cost. Say NOT COMPLETE while anything is open.

@@ -27,6 +27,9 @@ REF = re.compile(r"#(\d+)\b")
 # "Blocked on #1, #2", "`blocked` on #3 to #5", "Depends on: #6": the rest of the line names the blockers.
 BLOCKED_ON = re.compile(r"(?:[Bb]locked`? (?:on|by)|[Dd]epends on)\b([^\n]*)")
 RANGE = re.compile(r"#(\d+) to #(\d+)\b")
+FILED_BY = re.compile(r"Filed by:\s*`?([^,`]+)")
+# Agents stopped filing P3 on this day (D29); older ones are judged by the 90-day rule.
+NO_AGENT_P3_SINCE = datetime(2026, 11, 29, tzinfo=timezone.utc)
 
 
 def gh_json(args: list[str]):
@@ -67,6 +70,19 @@ def blockers(issue) -> set[int]:
     return set()
 
 
+def answered(issue) -> bool:
+    """The newest `## Owner decision` or `## Question for the owner` comment is a decision."""
+    heads = [c["body"].lstrip() for c in issue.get("comments") or [] if c.get("body")]
+    heads = [h for h in heads if h.startswith(("## Owner decision", "## Question for the owner"))]
+    return bool(heads) and heads[-1].startswith("## Owner decision")
+
+
+def filed_by_agent(issue) -> bool:
+    first = (issue.get("body") or "").lstrip().split("\n", 1)[0]
+    m = FILED_BY.match(first)
+    return bool(m) and not m.group(1).lower().startswith("owner")
+
+
 def report(repo: str, owner: str, now: datetime) -> str:
     issues = gh_json(["issue", "list", "--repo", repo, "--state", "open", "--limit", "500",
                       "--json", "number,title,labels,createdAt,updatedAt,body,comments"])
@@ -86,14 +102,15 @@ def report(repo: str, owner: str, now: datetime) -> str:
     out = [f"Backlog hygiene, {now:%Y-%m-%d %H:%M} UTC. {len(issues)} open issues, {len(prs)} open pull requests."]
 
     # What waits on the owner.
-    asks = sorted((i for i in issues if "owner-action" in labels(i)), key=by_priority)
+    asks = sorted((i for i in issues if labels(i) & {"owner-action", "question"}), key=by_priority)
     questions = [i for i in asks if "question" in labels(i)]
     others = [i for i in asks if "question" not in labels(i)]
     to_review = [p for p in prs if not p["isDraft"]
                  and any(r.get("login") == owner for r in p.get("reviewRequests") or [])]
     out.append(f"\n## Waiting on you: {len(questions)} questions, {len(others)} other actions, {len(to_review)} pull requests")
     if questions:
-        out.append("\n### Questions\n" + "\n".join(line(i) for i in questions))
+        out.append("\n### Questions\n" + "\n".join(
+            line(i, "held" if "owner-action" in labels(i) else "work goes on") for i in questions))
     if others:
         out.append("\n### Other owner actions\n" + "\n".join(line(i) for i in others))
     if to_review:
@@ -121,9 +138,8 @@ def report(repo: str, owner: str, now: datetime) -> str:
              and not any(re.search(rf"#{i['number']}\b", t) for t in pr_text)]
     checks.append(("`in-progress` with no open pull request naming it: drop the label, unless an agent is running", stale))
 
-    decided = [line(i) for i in issues if "owner-action" in labels(i)
-               and any((c["body"] or "").lstrip().startswith("## Owner decision") for c in i.get("comments") or [])]
-    checks.append(("`owner-action` with an `## Owner decision` comment: act on the decision, then drop the label or close", decided))
+    decided = [line(i) for i in issues if labels(i) & {"owner-action", "question"} and answered(i)]
+    checks.append(("`owner-action` or `question`, answered by an `## Owner decision` comment: act on it, then drop the labels or close", decided))
 
     quiet = [line(i, f"last update {when(i['updatedAt']):%Y-%m-%d}") for i in issues if "needs-info" in labels(i)
              and now - when(i["updatedAt"]) > timedelta(days=NEEDS_INFO_DAYS)]
@@ -135,6 +151,10 @@ def report(repo: str, owner: str, now: datetime) -> str:
 
     many = [line(i, ", ".join(sorted(labels(i) & STATES))) for i in issues if len(labels(i) & STATES) > 1]
     checks.append(("More than one state label", many))
+
+    agent_p3 = [line(i, (i.get("body") or "").split("\n", 1)[0]) for i in issues if priority(i) == "P3"
+                and when(i["createdAt"]) >= NO_AGENT_P3_SINCE and filed_by_agent(i)]
+    checks.append(("`P3` filed by an agent, which files only `P2` and above: close it, or raise it with a reason", agent_p3))
 
     old = [line(i, f"filed {when(i['createdAt']):%Y-%m-%d}") for i in issues if priority(i) == "P3"
            and now - when(i["createdAt"]) > timedelta(days=P3_DAYS)]

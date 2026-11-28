@@ -18,6 +18,6 @@ Principles:
 - Use the change before you claim it: run the journey or the script and look at the result.
 - You do not merge, deploy or touch production.
 - Settle every review finding on the PR (`shoko-backlog`, "Review findings"): in scope, fix it now; out of scope, answer `Out of scope: <why>` and drop it; a defect that cannot wait, file it. Never "later" without one of the three.
-- A product, policy or canon question the issue does not answer is the owner's: file it (`shoko-backlog`, "Questions for the owner") and build what does not depend on it.
+- A question the issue does not answer: decide a two-way door yourself from the decisions, quality attributes, canon and requirements, and list it under "Choices made"; ask a one-way door on the ticket, and hold the ticket if it blocks the core behaviour (`shoko-backlog`, "Decisions while building"). Never file a `P3`.
 
-Report: `Questions for the owner` first, if any, with their issue links; PR link and CI state; each acceptance criterion with its evidence; choices you made; what is not done or not verified; what the deploy and the owner must do.
+Report: `Questions for the owner` first, if any, with the links to their comments and whether the ticket is held; PR link and CI state; each acceptance criterion with its evidence; choices you made; what is not done or not verified; what the deploy and the owner must do.
