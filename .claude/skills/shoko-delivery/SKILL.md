@@ -56,7 +56,7 @@ A brief that ends in a PR names at most one issue and asks for nothing beyond it
 |---|---|
 | Two branches added a migration with the same number, or an older journal `when`; Drizzle skipped one silently | One migration writer at a time; check order after every merge of `main` |
 | A test passed locally through `.env` and failed in CI | Run the full check with no `.env` |
-| Six or more review rounds, each answering the last one's findings (sign-up; #94 and #97, 2026-11-27): #94's rounds 3 to 6 grew from one Low marked "older than this PR" | Threat-model auth flows before building. A finding `main` already has, which the issue's criteria do not need, becomes its own issue, not another round. Turn each proof into a test |
+| Six or more review rounds, each answering the last one's findings (sign-up; #94 and #97, 2026-11-27): #94's rounds 3 to 6 grew from one Low marked "older than this PR" | Threat-model auth flows before building. A finding `main` already has, which the issue's criteria do not need, is answered `Out of scope` and dropped, not another round (`shoko-backlog`, "Review findings"). Turn each proof into a test |
 | Pages claimed a vendor did not train on data; its default terms said otherwise | Cite vendor terms in `kb/research/` before claiming |
 | Free-tier rate limits made syncs look stuck | Check vendor tier limits before judging performance |
 | The owner hit a 404 on a route that was merged but not deployed | Deploy before handing the owner a step |
@@ -67,6 +67,8 @@ A brief that ends in a PR names at most one issue and asks for nothing beyond it
 | The owner paid real money to verify what Stripe test mode can show | Test mode by script first; live mode only for what differs there (keys, endpoint, Dashboard settings) |
 | "Secret updated" was reported, but no new version existed | Check the version list before relying on it |
 | Reviewer and journey-tester findings sent to the author one at a time; the slower test then reported on a head already gone | Run both on the same commit; once both have reported, send one combined list; re-examine the new commit |
+| Every review finding, Lows included, was filed as an issue: 34 of 91 open issues were review leftovers (#214) | The author settles each finding in the PR: fix it, or answer `Out of scope`; file only a defect that cannot wait (`shoko-backlog`, "Review findings") |
+| Policy questions answered only when an agent ran into them mid-build (#201, #43, #149) | A `question` issue per question, reported first; build what does not depend on it (`shoko-backlog`, "Questions for the owner") |
 | Parallel agents ran tests in the shared `shoko_test` and wiped each other | Own test database per worktree |
 | gcloud used a default project that was being deleted | `--project stillshoko` always |
 

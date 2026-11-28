@@ -1,0 +1,60 @@
+name: Backlog hygiene
+
+# Every weekday: what waits on the owner, and the open issues that break a backlog rule
+# (shoko-backlog, "Hygiene"; issue #214, H). Read-only on the backlog: the report is posted as a
+# comment on one issue, `Backlog hygiene`, mentioning the owner, so GitHub emails it to them.
+# The triager acts on the list when the lead briefs it; nothing here changes a label.
+
+on:
+  schedule:
+    # 05:30 UTC, Monday to Friday. GitHub may start scheduled runs late under load.
+    - cron: "30 5 * * 1-5"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: backlog-hygiene
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/backlog-hygiene.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Build the report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: python3 -I scripts/backlog-hygiene.py --repo "$REPO" --owner "$OWNER" > "$RUNNER_TEMP/report.md"
+
+      - name: Post it on the Backlog hygiene issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Backlog hygiene"
+          issue="$(gh issue list --repo "$REPO" --state open --search "in:title \"$title\"" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+          if [ -z "$issue" ]; then
+            body="Filed by: Backlog hygiene workflow, $RUN_URL"$'\n\n'"Each weekday the workflow posts here what waits on the owner and the open issues that break a rule in \`shoko-backlog\` (\`scripts/backlog-hygiene.py\`). Keep this issue open: closing it makes the next run open a new one."
+            url="$(gh issue create --repo "$REPO" --title "$title" --label kb --label P3 --body "$body")"
+            issue="${url##*/}"
+          fi
+          { printf '@%s\n\n' "$OWNER"; cat "$RUNNER_TEMP/report.md"; printf '\n[Run](%s)\n' "$RUN_URL"; } > "$RUNNER_TEMP/comment.md"
+          gh issue comment "$issue" --repo "$REPO" --body-file "$RUNNER_TEMP/comment.md"
