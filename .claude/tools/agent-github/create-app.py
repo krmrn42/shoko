@@ -55,7 +55,11 @@ ROLES = {
         "description": "The Shoko merge-gate: its definition-of-done review of a pull request, as a GitHub review.",
         "permissions": {
             "metadata": "read",
-            "contents": "read",
+            # GitHub counts an approval toward the ruleset only from someone who can push, so the
+            # app has Contents write (#220: approved with read-only access, did not count). No
+            # token ever carries it: token.sh and the Approvals workflow mint pull requests write
+            # and contents read only.
+            "contents": "write",
             "pull_requests": "write",
             "issues": "read",
             "checks": "read",

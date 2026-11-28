@@ -29,8 +29,16 @@ mint() {
   jwt="$(make_jwt)" || return 1
   inst="$(ag_curl GET "$AG_API/repos/$AG_REPO_OWNER/$AG_REPO_NAME/installation" "$jwt" | jq -er .id)" \
     || ag_die "could not look up the installation of $(ag_app_field slug) on $AG_REPO_OWNER/$AG_REPO_NAME (the HTTP error is above). HTTP 404: install it at https://github.com/apps/$(ag_app_field slug)/installations/new. HTTP 401: check the key, the client id and the clock"
-  resp="$(ag_curl POST "$AG_API/app/installations/$inst/access_tokens" "$jwt" "{\"repositories\":[\"$AG_REPO_NAME\"]}")" || return 1
-  jq -e 'select((.token|type)=="string" and (.expires_at|type)=="string") | {token, expires_at}' <<<"$resp" || return 1
+  # The reviewer's app holds Contents write only so that its approvals count (README.md); its
+  # tokens are cut down to what a review needs, so none of them can push.
+  local body
+  if [ "$AG_ROLE" = reviewer ]; then
+    body="$(jq -nc --arg r "$AG_REPO_NAME" '{repositories: [$r], permissions: {pull_requests: "write", contents: "read", metadata: "read"}}')"
+  else
+    body="$(jq -nc --arg r "$AG_REPO_NAME" '{repositories: [$r]}')"
+  fi
+  resp="$(ag_curl POST "$AG_API/app/installations/$inst/access_tokens" "$jwt" "$body")" || return 1
+  jq -e 'select((.token|type)=="string" and (.expires_at|type)=="string") | {token, expires_at, permissions}' <<<"$resp" || return 1
 }
 
 # Prints the token. Cached (mode 600) under a lock so parallel calls mint once. A token is reused only
