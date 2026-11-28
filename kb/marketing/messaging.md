@@ -1,7 +1,7 @@
 # Messaging
 
 Purpose: what Shoko says, to whom, and which claims are allowed. Every public sentence must trace to a row in "Proof" or to `kb/launch/copy.md`'s claims table.
-Last reviewed: 2026-11-26
+Last reviewed: 2026-11-27
 
 Builds on `kb/research/go-to-market.md` 1 and `kb/research/market-and-pricing.md` 2. Brand rules: D21 (very few words, no hype) and `.claude/skills/shoko-docs/SKILL.md`.
 
@@ -35,7 +35,7 @@ Price line (use beside the pillars, not as one): "100 MB and 3 libraries free. T
 | "You are one person. Why trust you with private code?" | Read-only GitHub App with two read permissions; tokens encrypted; delete a library and its index goes; Voyage and turbopuffer listed as subprocessors; no SOC 2, said plainly. Start with a repository that is not sensitive. |
 | "How fresh is it?" | An index, not a live query: daily on free, hourly or every 5 minutes on paid. `list_libraries` shows `last_synced_at`. Deletions can take up to a day (D14a). |
 | "Does it work with Cursor / ChatGPT / VS Code?" | Shoko is a standard remote MCP server with OAuth; Claude Code is tested in production. Others follow their docs and are not yet tested by us. |
-| "Linear/Notion/Jira/Confluence need an API token?" | Yes, for now: a pasted read token, encrypted. OAuth for them is planned (issues #32 to #35), no date. |
+| "Linear/Notion/Jira/Confluence need an API token?" | Yes, for now: a pasted API token, encrypted; Shoko only reads with it. Jira and Confluence need a plain Atlassian token (scoped tokens do not work), with the same access as the account that created it: use a dedicated account that can read only what you index (`apps/web/content/docs/sources/jira.md`, `confluence.md`). Never call it a "read token". OAuth for them is planned (issues #32 to #35), no date. |
 | "Prompt injection from indexed pages?" | Results come back fenced in a block with a random id and the agent is told to treat it as data. That does not stop a determined injection; index content you trust. |
 | "Why pay if 100 MB is free?" | Do not, if it fits. You pay when you need a 4th library, more than 100 MB, or hourly sync. |
 
@@ -82,7 +82,4 @@ Price line (use beside the pillars, not as one): "100 MB and 3 libraries free. T
 | `page.tsx` Access section | Read-only and groups | Add the bot hook: "Agents get their own API key, scoped like a person." |
 | `page.tsx` Pricing section | No $5 minimum, no "when you pay" | Add "$5 monthly minimum" and "You pay when you need a 4th library, more than 100 MB, or hourly sync." |
 | `page.tsx` | No client named | Add "Tested with Claude Code." near the paste-this prompt. |
-| `kb/launch/copy.md` "Before pasting" 1 and 2 | Billing variant A; indexing slow (Voyage cap) | Obsolete: Stripe live since 2026-11-23 (use variant B everywhere); Voyage cap removed 2026-11-23. Delete both caveats. |
-| `copy.md` Show HN draft | "pasting a token (a GitHub fine-grained token…)", "There are no OAuth apps for the sources yet", "Large first syncs are slow", GitHub app sync "in a local run" | Wrong since D24/D25 and 2026-11-23: GitHub uses the app (no token); app sync verified in production; slow-sync line gone. Add the multi-repo opener. |
-| `copy.md` 150-word and one-line | Lead with sources | Lead with "every repo"; keep the five sources in the second sentence. |
-| `copy.md` claims table | "Paid plans cannot be purchased yet" row | Remove; add "Stripe live" with `kb/launch-checklist.md` step 11 as source. |
+| `kb/launch/copy.md` (four rows removed 2026-11-27) | Billing caveat, slow-sync caveat, Show HN draft, 150-word and one-line lead, claims table | ✅ Done in `copy.md` (Stripe live, GitHub app, "every repo" lead, claims table updated); checked 2026-11-27 |

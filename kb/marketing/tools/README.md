@@ -30,6 +30,7 @@ All accept `--dry-run` (prints what would be sent; no login, no write). Every wr
 | `gh-app-token.sh token <owner>` | Prints an installation access token (1 hour) for the app installed on `<owner>`. Use: `GH_TOKEN=$(kb/marketing/tools/gh-app-token.sh token stillshoko) gh ...` |
 | `gh-app-token.sh whoami` | App slug, id, owner, permissions, events, installations and their repositories. Read-only (minting a token changes nothing). |
 | `bsky.sh whoami` | Logs in; prints handle, display name, bio, avatar present, labels, self-labels, whether the `bot` self-label is set. |
+| `bsky.sh profile <bio-file> [--display-name "<name>"] [--bot-label] --validated` | Sets bio (256-grapheme limit), optionally display name and the `bot` self-label. Read-modify-write: `getRecord`, change only those fields, `putRecord` with `swapRecord` = the CID read, so the avatar and other fields survive and a concurrent change fails. Prints the `whoami` JSON after. |
 | `bsky.sh post <file> --validated` | Text post with link facets (UTF-8 byte offsets) and the 300-grapheme limit enforced (warns above persona.md's 280). |
 | `bsky.sh reply <at-uri-or-bsky.app-url> <file> --validated` | Reply with correct root and parent. Only where the persona rules allow (tagged). |
 | `devto.sh whoami` | `GET /api/users/me`. |

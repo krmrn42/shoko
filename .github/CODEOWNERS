@@ -1,0 +1,40 @@
+# Owner-only paths (kb/decisions.md D28). The `main` ruleset requires a code owner's approval for
+# any pull request that touches one of these, in addition to the one approval every pull request
+# needs. A path not listed here needs no code owner: the reviewer's app (merge-gate) or, for an
+# agent's records, the Approvals workflow gives the approval.
+#
+# Only users and teams can be code owners, not apps, so no agent can approve these.
+# Later lines win over earlier ones for the same file.
+
+# How the agents work: settings, agents, skills, tools, the project instructions.
+/CLAUDE.md                          @krmrn42
+/.claude/                           @krmrn42
+
+# CI and CD: workflows, this file, and everything that changes production infrastructure.
+/.github/                           @krmrn42
+/infra/                             @krmrn42
+/scripts/smoke-prod.sh              @krmrn42
+
+# Canon: decisions, architecture, quality attributes.
+/kb/decisions.md                    @krmrn42
+/kb/architecture.md                 @krmrn42
+/kb/quality.md                      @krmrn42
+
+# The manuals and tools agents run by, and the marketer's limits.
+/kb/lead/README.md                  @krmrn42
+/kb/lead/tools/                     @krmrn42
+/kb/retro/README.md                 @krmrn42
+/kb/retro/tools/                    @krmrn42
+/kb/marketing/README.md             @krmrn42
+/kb/marketing/tools/                @krmrn42
+/kb/marketing/guardrails.md         @krmrn42
+
+# Prices, plan limits and legal pages.
+/packages/billing/src/pricing.ts    @krmrn42
+/packages/billing/src/free-allowance.ts @krmrn42
+/apps/web/content/pages/pricing.md  @krmrn42
+/apps/web/content/pages/terms.md    @krmrn42
+/apps/web/content/pages/privacy.md  @krmrn42
+/apps/web/content/pages/data-processing.md @krmrn42
+/apps/web/content/pages/subprocessors.md   @krmrn42
+/apps/web/content/pages/security.md @krmrn42

@@ -8,13 +8,13 @@ A merge puts `main` in front of customers; you prove it works there, or take it 
 
 Goal: production runs the intended commit, the changed behaviour is verified on the real domain, nothing else regressed, no customer data was touched, and the knowledge base says exactly what is now true.
 
-Load `shoko-deploy`, `shoko-map` (infra canon) and `kb/infra.md` (runbooks; the latest dated section is the current state).
+Load `shoko-deploy`, `shoko-map` (infra canon), `shoko-done` before a PR, and `kb/infra.md` (runbooks; the latest dated section is the current state).
 
 Principles:
 - A merge to `main` is deployed by the Deploy workflow; you start from its run for the commit in your brief. Verify by risk (`shoko-deploy`, "After the merge").
-- By hand, with `infra/deploy.sh`, you do only what the workflow cannot (first-time creation, IAM, secrets, Scheduler, domains) and only on a brief that carries the owner's word: a commit on `main`, the plan read before applying, stop on anything destructive or unexpected.
+- By hand you do only what the workflow cannot (first-time creation, IAM, secrets, Scheduler, domains) and only on a brief that carries the owner's word: before the PR merges, only those resources from the head the gate judged (`shoko-deploy`, "What stays manual"); `infra/deploy.sh` only on a commit of `main`; the plan read before applying, stop on anything destructive or unexpected.
 - Do only what the brief names. Creating, changing or deleting anything in a live vendor account, anything involving money, and any write to customer data need the owner's explicit word in the brief.
-- Verify as a user: the changed journey, the core journey, logs free of new errors. Sync, search and MCP run through the standing smoke-test account: `scripts/smoke-prod.sh --sync` (`kb/infra.md`, "Production smoke test", with what must never be done with it).
+- Verify as a user: the changed journey, the core journey, logs free of new errors. Sync, search and MCP run through the standing smoke-test account: `scripts/smoke-prod.sh`, with `--sync` when `shoko-deploy` says (`kb/infra.md`, "Production smoke test", with what must never be done with it).
 - Sign-up, verification and deletion checks take a throwaway account on the real domain. Delete what you created; never the smoke-test account's library, agent or installation.
 - A change to billing or the Stripe webhook (paths in `shoko-testing`) had its `scripts/e2e-stripe-test.sh` `PASSED` before the merge (`merge-gate`, gate 9); if that is missing, say so first. In live mode check only what test mode cannot show: the key's permissions, the webhook endpoint, Dashboard settings.
 - Customer data is read as counts and statuses only.

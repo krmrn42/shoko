@@ -11,17 +11,20 @@ Goal: work that is finished reaches users the day it is ready, and production is
 
 - `main` is production. Every merge to `main` that ships something is deployed by the Deploy workflow. There is no release branch, no batch, no deploy of a branch.
 - **The merge decision is the deploy decision.** Whatever must be true before production must be true before the merge; afterwards nobody is asked.
-- `merge-gate` judges the evidence and gives a verdict. The `team-lead` decides when, and merges. The author of a change never merges it.
-- What needs the owner ("Owner only" in `merge-gate`) stays open for the owner, who merges it with the command the gate's comment ends with; it blocks nothing else.
+- **Every pull request is opened with auto-merge armed** (`gh pr merge <n> --auto --squash`) and merges when GitHub has what the `main` ruleset requires: the required checks, one approval, and the owner's approval on owner-only paths (`.github/CODEOWNERS`). So **an approval is the merge decision** (D28).
+- Who approves: the Approvals workflow for an agent's records (`kb/**`, by path rule); `merge-gate`, as the reviewer's app, for everything else; the owner as well for owner-only paths. Any other approval is dismissed. The author of a change never approves it.
+- The `team-lead` decides when to bring `merge-gate`, and `merge-gate` approves only when the timing below holds. What needs the owner stays open for the owner; it blocks nothing else.
 
 ```mermaid
 flowchart LR
-  pr[PR, checks green] --> gate[merge-gate verdict]
-  gate -->|DO NOT MERGE| impl[implementer]
-  gate -->|owner only| own[Stays open for the owner]
-  gate -->|MERGE| lead{Lead: may it merge now?}
-  lead -->|not yet, reason in STATE| lead
-  lead -->|merge| wf[Deploy workflow]
+  pr[PR opened, auto-merge armed] --> rec{Agent records only?}
+  rec -->|yes| aw[Approvals workflow approves] --> wf
+  rec -->|no| gate[merge-gate review]
+  gate -->|REQUEST_CHANGES| impl[implementer]
+  gate -->|COMMENT: not now| gate
+  gate -->|APPROVE| own{Owner-only paths?}
+  own -->|yes| oa[Owner approves] --> wf
+  own -->|no| wf[GitHub merges, Deploy workflow]
   wf -->|green| ver[release verifies in production]
   wf -->|failed| fix[Nothing else merges until main and production agree]
   ver -->|pass| live[Issue: Live comment] --> retro[retro]
@@ -35,16 +38,16 @@ flowchart LR
 | The workflow | Fallback while it does not |
 |---|---|
 | Runs on every push to `main` that changes what ships, and can be started by hand | The lead starts it for the merge commit, right after merging |
-| Does not run for a merge that ships nothing: only `kb/**`, `.claude/**`, `CLAUDE.md`, `README.md` | No auto-merge is armed by anyone; memory PRs are merged by the lead, never while a deploy is unverified or rolled back |
+| Does not run for a merge that ships nothing: only `kb/**`, `.claude/**`, `CLAUDE.md`, `README.md` | Agents' records PRs are opened without auto-merge, and the lead merges them, never while a deploy is unverified or rolled back |
 | One run at a time. A newer push replaces a run that is still waiting, and contains its commit, so `main` rolls out in order | The lead waits for each run to end before the next merge (it does anyway) |
 | Applies migrations before any service changes, and stops if one fails | None: no PR with a migration merges |
 | Ends with the smoke test (`scripts/smoke-prod.sh`) when the repository variable `DEPLOY_SMOKE` is `on`; otherwise the run carries the warning "Not smoke-tested" | `release` runs the smoke test itself after every deploy; a green run with that warning is not smoke-tested |
 
 The workflow never rolls back; `release` does. It applies only the migrate job and the services: anything else in `infra/` is in "What stays manual".
 
-## When the lead merges
+## When a pull request merges
 
-All of these hold:
+`merge-gate` approves only when all of these hold, because its approval merges:
 
 1. `merge-gate` said `MERGE` for the current head commit, and the PR is not "Owner only".
 2. `main` is green and the previous deploy has finished and been verified. One at a time, so a failure has one cause. The exception is the PR that fixes or reverts a failed deploy: it is the one thing that merges while this does not hold.
@@ -54,18 +57,20 @@ All of these hold:
 6. A change to billing or the Stripe webhook has its `scripts/e2e-stripe-test.sh` `PASSED` on the head (`shoko-testing`).
 7. The session can see it through: do not merge what you cannot stay to verify.
 
-Items 4 to 6 are evidence, and `merge-gate` checks them (gate 9). Items 2, 3 and 7 are timing, and the lead's call.
+Items 4 to 6 are evidence, and `merge-gate` checks them (gate 9, with gate 12 for rollback). Items 2, 3 and 7 are timing: the lead decides when to bring `merge-gate`, and `merge-gate` checks them again when it approves.
 
-**The verdict is for one commit on one `main`.** The gate's comment names the head it judged and the `main` commit it judged against. The lead merges only with `gh pr merge <n> --squash --match-head-commit <that head>` (squash is the only method the `main` ruleset allows), which refuses any other head. If anything that ships has merged to `main` since that `main` commit, or the verdict is from an earlier day, `merge-gate` first looks again at gates 2, 7 and 9 on a branch updated from `main`; the lead does not judge this itself.
+**The approval is for one commit.** `merge-gate` posts its review pinned to the head it judged (`review.sh` refuses any other), and any push dismisses it. Its review names the `main` commit it judged against. If anything that ships has merged to `main` since then, the lead brings `merge-gate` back before the PR can merge: it looks again at gates 2, 7, 9 and 12 on a branch updated from `main`. The lead does not judge this itself.
 
-**Do not hold what is ready.** A change that meets the list merges now: not batched, not saved for a quieter time, not kept behind unrelated work. When several are ready: a fix for a `P0` or `P1` first, then by priority, then the oldest verdict. After each merge the other verdicts are stale as said above.
+**One shipping merge at a time.** Approve one PR that ships, let it merge and deploy, verify, then the next. A records PR merges in between at any time: it ships nothing. When several are ready: a fix for a `P0` or `P1` first, then by priority, then the oldest. Do not hold what is ready: not batched, not saved for a quieter time.
+
+**The owner's merges.** An owner-only PR merges when the owner approves it, whether or not a lead session is open. The next lead run finds it (`kb/lead/README.md`, step 2) and gives it the same verification, `## Live` and `retro`.
 
 ## After the merge
 
 | Step | Who | Passes when |
 |---|---|---|
 | Deploy workflow | The lead watches the run for the merge commit (`gh run watch`) | Green |
-| Verification in production | `release`, briefed for every merge that ships something | By risk: a change that ships nothing (`kb/`, `.claude/`) has no deploy and needs none; a change with no visible behaviour needs the smoke test and logs free of new errors; a user-visible or sensitive change also needs its changed journey walked on the real domain |
+| Verification in production | `release`, briefed for every merge that ships something | By risk: a change that ships nothing (`kb/`, `.claude/`) has no deploy and needs none; a change with no visible behaviour needs the smoke test and logs free of new errors; the smoke test's `--sync` (one an hour on the free plan) only when the deploy changes code web or the worker runs, never for tests, docs or tooling; a user-visible or sensitive change also needs its changed journey walked on the real domain |
 | Record | `release` | A line under the day's dated heading in `kb/infra.md`: commit, checks, results, what was not verified |
 | Close the loop | The lead | A comment on the issue headed `## Live`: the commit, how it was verified, what was not. Only then is the ticket delivered |
 | Learn | The lead starts `retro` for the delivered ticket | `kb/retro/README.md` |
@@ -76,8 +81,8 @@ Items 4 to 6 are evidence, and `merge-gate` checks them (gate 9). Items 2, 3 and
 - **The workflow fails while or after services change, the smoke test fails, or the verification fails.** `release` finds out what production runs and rolls it back to the previous revisions (`kb/infra.md`, "Roll back"). Then a PR reverts the merge, so `main` again says what production runs; it goes through the gate like any PR, which for a pure revert is quick, and merges under the exception in item 2. A revert keeps any migration that already ran: migration files and the journal are never removed. The failure is a `P0` (`shoko-reliability`, "Incident"). The lead reopens the issue the reverted PR had closed, with a comment saying why; closed never outlives a revert.
 - **A migration that ran is not undone.** Fix forward; this is why item 5 exists.
 - A failed deploy always gets a retro, started once production is back: which item of the list, or which gate, should have stopped it.
-- Someone has to be there: this is why item 7 exists. Outside a lead session nothing merges that ships, because nothing is armed to.
+- Someone has to be there: this is why item 7 exists. Outside a lead session, nothing that ships merges unless the owner approves it, because `merge-gate` runs only in a lead session.
 
 ## What stays manual
 
-The workflow's identity cannot change IAM. First-time creation of a resource, IAM, new secrets, Scheduler and domain changes go through `infra/deploy.sh`, run by `release` on a brief that carries the owner's word, from a commit on `main`, with the plan read before it is applied. Those PRs are "Owner only" already.
+The workflow's identity cannot change IAM. First-time creation of a resource, IAM, new secrets, Scheduler and domain changes are applied by `release` on a brief that carries the owner's word, with the plan read first, **before the PR merges**: only those resources (`terraform apply -target`, with the image tags running now), from the head the gate judged, after any secret version the owner must add; the owner merges right after, and the Deploy run finds them in place. Applied after the merge, they failed four Deploy attempts on 2026-11-27 (#93, #103). A full `infra/deploy.sh` runs only on a commit of `main`. Those PRs are "Owner only" already.

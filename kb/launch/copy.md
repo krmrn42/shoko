@@ -1,6 +1,6 @@
 # Launch copy
 
-Ready to paste, except the Show HN section, which is a facts sheet to write from. Voice: plain, no hype, no exclamation marks. Every claim below was re-checked against `kb/` and the code on 2026-11-26; the source is in the claims table at the end. Where a claim could not be checked it is left out. The promise and vocabulary follow `kb/marketing/messaging.md`.
+Ready to paste, except the Show HN section, which is a facts sheet to write from. Voice: plain, no hype, no exclamation marks. Every claim below was re-checked against `kb/` and the code on 2026-11-26, and the sign-up and sign-in claims again on 2026-11-27 (after Google sign-in went live); the source is in the claims table at the end. Where a claim could not be checked it is left out. The promise and vocabulary follow `kb/marketing/messaging.md`.
 
 Before pasting, two facts decide the wording. Check them on the day:
 
@@ -65,7 +65,7 @@ Limits to state plainly
 - It is an index, not a live query. Free plan: a library syncs daily, so results can be up to a day behind and a deletion at the source can take up to a day to leave search. Paid plans sync hourly or every five minutes. `list_libraries` shows `last_synced_at`.
 - One person: no SOC 2, no SSO, no uptime guarantee.
 - Only Claude Code has been run as a client against production. Claude, ChatGPT, Cursor and VS Code are in the docs, taken from their documentation, and have not been run.
-- No sign-up-free way to try it: an account with a verified email is needed, and a public repository cannot be indexed without installing the app on its account.
+- No sign-up-free way to try it: an account is needed (email and password with a verified address, or Continue with Google for Gmail and Google Workspace addresses, no password and no verification email), and a public repository cannot be indexed without installing the app on its account. Sign-in with Google is each person's choice; Shoko has no enforced single sign-on.
 
 Numbers
 - Free: 100 MB and 3 libraries, daily sync, no card. Paid: per GB of extracted text per month, $5 daily, $8 hourly, $12 every five minutes, $5 monthly minimum, no seats, searches not metered. Stripe live since 2026-11-23.
@@ -118,6 +118,7 @@ Shoko is an index, so it lags the source by up to the sync interval: a day on th
 | Other clients documented from their docs, not run | `docs/connect/claude.md:18` and `chatgpt.md:18` say the steps follow the vendor's documentation; no kb record of running them |
 | One full sync a day, deletions at the source can take up to a day | D14a, `pricing.md` |
 | Hourly and five-minute sync on paid plans | D5, `pricing.md` |
-| No SOC 2, no SSO, no uptime guarantee | `security.md`, "What we do not have" |
+| No SOC 2, no SSO, no uptime guarantee | `security.md`, "What we do not have" (no SAML or enforced single sign-on; sign-in with Google is each person's own choice) |
+| Sign-up by email and password or Continue with Google (Gmail and Workspace addresses; no password, no verification email); Google sees only name, email, picture | `apps/web/content/docs/quickstart.md:14-17`, `security.md:27-29`; live on stillshoko.com/sign-in since 2026-11-27 (PR #93 mounted the secrets; web revision `web-00022-gzp`, PR #107's record; page read 2026-11-27) |
 
 Left out because it could not be checked: any speed claim ("in minutes", "fast"), any user or customer count, any comparison number against a vendor server, uptime, and any claim about ChatGPT, Cursor or VS Code working in production.

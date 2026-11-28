@@ -59,7 +59,7 @@ Neon Postgres · turbopuffer (index) · Voyage `voyage-4-lite` (embeddings, trai
 ## Infra canon
 
 - Everything is Terraform in `infra/`; the console is for reading.
-- A merge to `main` is deployed automatically (`shoko-deploy`). Never deploy a branch. By hand, for what the workflow cannot do: `infra/deploy.sh <sha> --plan` on a commit of `main`, read the plan, then `--yes`. Migrations run before new code serves, so the code already running must work on the new schema.
+- A merge to `main` is deployed automatically (`shoko-deploy`). Never deploy a branch. By hand, for what the workflow cannot do: `release`, as `shoko-deploy` "What stays manual" says. Migrations run before new code serves, so the code already running must work on the new schema.
 - Scale to zero; no always-on resource; least privilege per service account; a secret is mounted only where it is read.
 - Always pass `--project stillshoko` to gcloud. AWS is the Route 53 zone for `stillshoko.com` only: read and upsert records, nothing else.
 - Every production check is recorded in `kb/infra.md` under a dated heading.

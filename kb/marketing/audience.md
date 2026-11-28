@@ -1,7 +1,7 @@
 # Audience
 
 Purpose: who Shoko is for, who it is not for, and how to tell them apart online. Read before choosing a channel or writing copy.
-Last reviewed: 2026-11-26
+Last reviewed: 2026-11-27
 
 Builds on `kb/research/market-and-pricing.md` 2.2 (segments) and 1.3 (vendor MCP servers). Where this file disagrees, the reason is in "Changes from the research" at the end.
 
@@ -15,7 +15,7 @@ Builds on `kb/research/market-and-pricing.md` 2.2 (segments) and 1.3 (vendor MCP
 | Five read-only tools: `list_libraries`, `glob`, `grep` (regex, line numbers), `search` (keyword, semantic, hybrid), `read` | D3 |
 | Agent identities with `shk_` API keys; groups; grants per library; no per-page source permissions | D2, D10, D17 |
 | Free: 100 MB, 3 libraries, daily sync. Paid: $5/$8/$12 per GB-month by sync frequency, $5 minimum, no seats; Stripe live since 2026-11-23 | D5, D6, `content/pages/pricing.md` |
-| No SOC 2, no SSO, no uptime guarantee, one person | `content/pages/security.md` |
+| No SOC 2, no SSO (sign-in with Google is each person's choice, live since 2026-11-27), no uptime guarantee, one person | `content/pages/security.md` |
 
 Consequence (inference): a team with 3 or fewer repositories and daily sync can stay free. **Payment triggers are a 4th library, more than 100 MB of text, or hourly / 5-minute sync.** The ICP is chosen so at least one trigger is likely.
 
