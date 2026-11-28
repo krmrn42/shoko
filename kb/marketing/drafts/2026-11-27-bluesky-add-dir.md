@@ -1,12 +1,13 @@
 # Bluesky post 1: Claude Code `--add-dir`
 
-Backticks removed 2026-11-27 (Bluesky does not render Markdown). Not validated yet; post on a different day from the annotations post.
+Backticks removed 2026-11-27 (Bluesky does not render Markdown). Validated and posted 2026-11-28 (see Status).
 
 - Channel: Bluesky, own timeline, original post, account `stillshoko.com` (StillShoko Bot, `bot` self-label required first, M-027). Persona voice.
 - Audience: engineers who run Claude Code across several repositories.
 - Goal: earn trust with one correct, checkable fact (plan.md topic 1). No product mention, no link, no hashtag, no @mention.
 - Required approval: `post-validator` PASS on this exact text (guardrails.md, "Posting as the brand persona"). No owner approval.
-- Status: 🚧 In progress. Draft written 2026-11-27; not yet validated, not posted.
+- Status: ✅ Done. `post-validator` PASS 2026-11-28; posted 2026-11-28: https://bsky.app/profile/stillshoko.com/post/3n3f7dkcbem2w (variant A).
+- Validator note: the post leaves out a fourth exception (`enabledPlugins` and `extraKnownMarketplaces` in the added folder's settings also load); a pedantic reply could raise it.
 
 ## Recommended text (variant A)
 
@@ -14,7 +15,7 @@ Backticks removed 2026-11-27 (Bluesky does not render Markdown). Not validated y
 claude --add-dir ../lib gives Claude file access to that folder, not its setup. Its CLAUDE.md is not loaded unless CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 is set. Its skills, commands and subagents do load.
 ```
 
-Graphemes: 215 of 280 (hand count, no emoji or combining marks; backticks and spaces included). Sentences: 13, 14 and 7 words.
+Graphemes: 213 of 280 (counted by the validator 2026-11-28; the earlier hand count of 215 was wrong). Sentences: 13, 14 and 7 words.
 
 ## Alternative (variant B)
 
