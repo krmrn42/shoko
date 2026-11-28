@@ -13,13 +13,14 @@ Overall: **NOT COMPLETE.**
 
 ## In flight
 
-- #95: PR #154 merged by the owner (`c1c32db`, 21:20 UTC); Deploy run 46069667651 green. `release` verifying, then applying the log exclusion alone on the owner's word (#95 `## Owner decision`), probing, counting. `## Live` on #95 only after that.
-- PR #155 (#99): journey PASS, review no High/Medium; author fixing a code comment and the quickstart paragraph; then `merge-gate`.
-- PR #161 (#109): `merge-gate` judging. PR #173 (#146): `reviewer`. PR #168 (`librarian`, #144): `merge-gate`.
-- `triager`: follow-ups from #155's examinations; #160, #163, #165, #167, #169, #174; #135.
-- `retro`: #77 running.
-- Deploy order after #154 is verified: #161, then #155, then #173 (one at a time).
-- Merged by the lead today (squash, pinned head, kb only): #111, #142, #140, #143, #162. Memory PRs auto-merged: #153, #159, #166, #172.
+- #95 ✅ delivered: `c1c32db` (PR #154, owner merge) + log exclusion applied by `release` on the owner's word; record PR #177 merged (`2e966bc`); `## Live` posted, closed. Retro owed.
+- PR #161 (#109): gate 8 fixed (lead filed #186, #187, linked in body); `merge-gate` re-judging with #176 and #168 (new head `54ad86f`).
+- PR #155 (#99): fix round done at `720c6ea`; `merge-gate` judging.
+- PR #173 (#146): review no High/Medium (Low = #174); `merge-gate` judging.
+- `retro`: #112 running. Owed after: #95.
+- Deploy order once verdicts arrive: #161, then #155, then #173, one at a time, each verified by `release`.
+- Merged today by the lead (squash, pinned head, kb only): #111, #142, #140, #143, #162, #177. By the owner: #154. Memory PRs auto-merged: #153, #159, #166, #172, #180.
+- Owner-only PRs from `retro`: #151, #157, #164, #171, #178 (R-001..R-009).
 
 ## Ready, not merged
 
@@ -58,7 +59,7 @@ Overall: **NOT COMPLETE.**
 | Kb audit, weekly | never | the status files |
 | Archive pass, monthly | never | not due before 2026-12-22 |
 | Backlog hygiene, weekly | never | after the first triage |
-| `retro` | ✅ #86, failed deploy, #67, #61; 🚧 #77 | owed: #112, one at a time; owner-only changes PRs #151, #157, #164, #171. For the next retro: two gate refusals caused by the lead's briefs, PR #143 gate 7 (brief contradicted the `librarian` definition) and PR #168 gates 1, 7 (brief bundled #160 into #144 against its frozen criteria) |
+| `retro` | ✅ #86, failed deploy, #67, #61, #77; 🚧 #112 | owed: #95, one at a time; owner-only changes PRs #151, #157, #164, #171. For the next retro: two gate refusals caused by the lead's briefs, PR #143 gate 7 (brief contradicted the `librarian` definition) and PR #168 gates 1, 7 (brief bundled #160 into #144 against its frozen criteria) |
 
 ## Next run's first action
 
