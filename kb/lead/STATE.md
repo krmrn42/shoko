@@ -13,14 +13,13 @@ Overall: **NOT COMPLETE.**
 
 ## In flight
 
-- #95 ✅ delivered: `c1c32db` (PR #154, owner merge) + log exclusion applied by `release` on the owner's word; record PR #177 merged (`2e966bc`); `## Live` posted, closed. Retro owed.
-- PR #161 (#109): gate 8 fixed (lead filed #186, #187, linked in body); `merge-gate` re-judging with #176 and #168 (new head `54ad86f`).
-- PR #155 (#99): fix round done at `720c6ea`; `merge-gate` judging.
-- PR #173 (#146): review no High/Medium (Low = #174); `merge-gate` judging.
-- `retro`: #112 running. Owed after: #95.
-- Deploy order once verdicts arrive: #161, then #155, then #173, one at a time, each verified by `release`.
-- Merged today by the lead (squash, pinned head, kb only): #111, #142, #140, #143, #162, #177. By the owner: #154. Memory PRs auto-merged: #153, #159, #166, #172, #180.
-- Owner-only PRs from `retro`: #151, #157, #164, #171, #178 (R-001..R-009).
+- ❌ `main` is red since 2026-11-28 (date-dependent test, CI run 46095937077 attempt 3): #195 (P1), `implementer` briefed. Nothing that ships merges until it is green (`shoko-deploy` item 2).
+- #99: PR #155 merged by the lead (`928d59d`), Deploy run 46095937097 green, deploy healthy (`release`). ❌ The rule itself not yet exercised in production (script revoked consents); `release` rerunning with a third throwaway (lead's word). Record PR #194, to be updated. Then `## Live`, retro.
+- PR #161 (#109): MERGE at `9d1c8a8` vs `7927f59`; waits for #195 and #99's verification. Re-gate if anything that ships merges first.
+- PR #173 (#146): DO NOT MERGE, criterion 4 (`e2e-local.ts` and CIMD on a stack not run). Owner decision asked.
+- Merged today by the lead (squash, pinned head): #111, #142, #140, #143, #162, #177, #176, #168 (kb only), #155 (ships). By the owner: #154. Memory PRs auto-merged: #153, #159, #166, #172, #180, #191, #193.
+- Owner-only PRs from `retro`: #151, #157, #164, #171, #178, #190, #192 (R-001..R-013).
+- Delivered (`## Live`): #86, #61, #67, #77, #112, #95. Retros done for all; plus failed deploy.
 
 ## Ready, not merged
 
@@ -59,7 +58,7 @@ Overall: **NOT COMPLETE.**
 | Kb audit, weekly | never | the status files |
 | Archive pass, monthly | never | not due before 2026-12-22 |
 | Backlog hygiene, weekly | never | after the first triage |
-| `retro` | ✅ #86, failed deploy, #67, #61, #77; 🚧 #112 | owed: #95, one at a time; owner-only changes PRs #151, #157, #164, #171. For the next retro: two gate refusals caused by the lead's briefs, PR #143 gate 7 (brief contradicted the `librarian` definition) and PR #168 gates 1, 7 (brief bundled #160 into #144 against its frozen criteria) |
+| `retro` | ✅ #86, failed deploy, #67, #61, #77, #112, #95 | owed: #99 once live; owner-only changes PRs #151, #157, #164, #171. For the next retro: two gate refusals caused by the lead's briefs, PR #143 gate 7 (brief contradicted the `librarian` definition) and PR #168 gates 1, 7 (brief bundled #160 into #144 against its frozen criteria) |
 
 ## Next run's first action
 
