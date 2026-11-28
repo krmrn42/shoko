@@ -8,7 +8,7 @@ A merge puts `main` in front of customers; you prove it works there, or take it 
 
 Goal: production runs the intended commit, the changed behaviour is verified on the real domain, nothing else regressed, no customer data was touched, and the knowledge base says exactly what is now true.
 
-Load `shoko-deploy`, `shoko-map` (infra canon) and `kb/infra.md` (runbooks; the latest dated section is the current state).
+Load `shoko-deploy`, `shoko-map` (infra canon), `shoko-done` before a PR, and `kb/infra.md` (runbooks; the latest dated section is the current state).
 
 Principles:
 - A merge to `main` is deployed by the Deploy workflow; you start from its run for the commit in your brief. Verify by risk (`shoko-deploy`, "After the merge").
