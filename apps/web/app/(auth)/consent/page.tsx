@@ -28,7 +28,9 @@ const RETURN_NOTE: Record<"this-computer" | "app", string> = {
  * publisher), the organization the connection is bound to, and the libraries it will be
  * able to search. The connection is bound to the session's active organization
  * (consentReferenceId in @shoko/auth); switching organization here changes that before
- * Allow. Narrowing to a subset of libraries is not supported by the token format yet.
+ * Allow. A client already allowed in several of the person's organizations is sent here on
+ * every authorization, so the person names one each time (consent-choice.ts in
+ * @shoko/auth, issue #99). Narrowing to a subset of libraries is not supported by the token format yet.
  */
 export default async function ConsentPage({
   searchParams,

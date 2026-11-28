@@ -103,6 +103,12 @@ interface RequestState {
    * "The organization the page showed"). Unset on every other request.
    */
   consentOrganizationShown?: string;
+  /**
+   * The client an authorization request is for, or null when the request names none or
+   * names two (server.ts, "Which organization a client connects to"). Unset until the
+   * authorization endpoint is reached.
+   */
+  authorizeClientId?: string | null;
   /** Set by a password reset that disconnected OAuth clients (see server.ts). */
   agentsDisconnected: boolean;
   /** Set by sendInvitationEmail. */
