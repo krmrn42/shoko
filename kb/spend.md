@@ -9,10 +9,11 @@ Caps: $30 to launch, $20 a month while there are no visitors.
 | Date | Item | Amount | Status |
 |---|---|---|---|
 | 2026-11-22 | Domain `stillshoko.com` (Route 53), bought by the owner | about $15 (exact figure to confirm) | ✅ Done |
+| 2026-11-23 | Stripe's fee on the owner's $5.00 live payment (Log) | $0.45 | ✅ Done |
 
-Total spent so far: **about $15** (the domain; every Google Cloud, Voyage, turbopuffer and Resend use so far is inside free tiers or the turbopuffer minimum, which has not been billed or confirmed yet). Against the $30 launch cap: about $15 left.
+Total spent so far: **about $15.45**; about $14.55 left of the $30 launch cap. ❌ Not verified: whether turbopuffer has billed its minimum; Google Cloud's cents above free tiers since 2026-11-22.
 
-**Usage-priced since 2026-11-23, not in the idle figure:** the Voyage account has a payment method (owner action 11), so embedding past the free 200M tokens is charged to the card at $0.02 per million `voyage-4-lite` tokens (https://docs.voyageai.com/docs/pricing, read 2026-11-23: "$0.02" per million, "The first 200 million tokens" free), about $7.70 per GB of text indexed (kb/unit-economics.md, inputs 5 and 10); before, the account was held at 3 requests and 10,000 tokens a minute instead. Stripe is live: no monthly fee, 2.9% + $0.30 per card charge and 0.7% of billing volume (https://stripe.com/billing/pricing, not re-read today), taken from what customers pay.
+**Budget alerts** (free; [infra.md](infra.md), "Budgets", read by `release` 2026-11-27): $5 on project `stillshoko` (in Terraform), $10 on every project, $100 on Gemini API and Vertex AI. ❌ Who reads their emails, and whether any was sent, is not verified. The $5 budget sees Google Cloud only; the $20 cap covers more.
 
 ## Monthly run rate (expected at idle)
 
@@ -21,11 +22,11 @@ Total spent so far: **about $15** (the domain; every Google Cloud, Voyage, turbo
 | turbopuffer Launch plan minimum | 16.00 | Confirmed by the owner on 2026-11-22: Launch plan, $16 a month (owner action 2) |
 | Domain, spread over the year | 1.25 | |
 | Route 53 hosted zone | 0.50 | Created with the registration |
-| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.79 | Estimate with arithmetic in the 2026-11-22, 2026-11-23 and 2026-11-27 log entries (17 secret versions since the owner's two Google versions on 2026-11-27, counted 18:00 UTC, 11 above the free 6: 11 x $0.06 = $0.66, plus Scheduler at most $0.10 and the registry; a 16th, the second `stripe-secret-key` version, existed for 80 minutes on 2026-11-23); no billing data in the CLI yet, and the $5 budget has sent no alert |
-| Neon, Cloudflare, Resend free tiers | 0.00 | |
+| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.79 | 17 enabled secret versions, 11 above the free 6: 11 x $0.06 = $0.66, plus Scheduler at most $0.10 and the registry (Log, 2026-11-22 to 2026-11-27). No billing data in the CLI |
+| Neon, Resend free tiers | 0.00 | |
 | **Total** | **about 18.54** | Against the $20 a month cap: about $1.46 of headroom |
 
-Not in the idle figure: embedding cost (Voyage, $0.02 per million tokens after the free 200M: about $5.50 to $8.80 per GB indexed, central $7.70, kb/unit-economics.md) and research usage on the existing turbopuffer account (a few test writes and queries on 2026-11-21, well under a cent).
+**Usage-priced, not in the idle figure** ([unit-economics.md](unit-economics.md), inputs 5, 6 and 10): Voyage embedding past the free 200M tokens, on the card since 2026-11-23 (owner action 11), about $7.70 per GB indexed; Stripe's fees, taken from what customers pay.
 
 ## AI agent usage (not counted)
 
@@ -95,3 +96,28 @@ Separate budget (owner's rule above): never added to a total or compared with th
 - 2026-11-23 (08:10 to 08:27 UTC) — Deploy of `51d5833` (PR #44) and its verification. Created: one empty secret container `smoke-test-github-pat` ($0 without a version). Destroyed: version 1 of `stripe-secret-key` and version 1 of `smoke-test-password` (the owner had added a version 2 of each), so 15 enabled versions again: **no change**, idle estimate about $18.42. No new service, queue, load balancer or min instance. Stripe: one $0 trial subscription created and cancelled, one meter event of 0, two throwaway customers created and deleted, three unpaid Checkout sessions expired: no charge, no fee. One throwaway Shoko account created and deleted; one verification email.
 - 2026-11-27 (07:03 to 07:17 UTC) — Deploy of `b6ae7b2` (connections, the redirect fix, sign-in with Google switched off) and its verification. Created: two empty secret containers `google-client-id` and `google-client-secret` ($0 without a version; **+$0.12 a month once the owner adds both versions**), still 15 enabled versions. Changed: the logging exclusion's filter ($0). No new service, queue, binding, load balancer or min instance: **no change**, idle estimate about $18.42. No Stripe action, no throwaway account, no email sent.
 - 2026-11-27 (17:09 to 18:13 UTC) — Deploys of `d5b16e9` and `08c2e95` by the Deploy workflow and their verification. The owner's version 1 of `google-client-id` and `google-client-secret` (added 17:05) are mounted on web: 17 enabled secret versions, **+$0.12 a month**, idle estimate about $18.54. No new service, queue, binding, load balancer or min instance. Two workflow builds pushed (the registry keeps the last 5 versions). Two throwaway Shoko accounts (one with a second organization and one OAuth client) created and deleted (the client's removal not verified, [#152](https://github.com/krmrn42/shoko/issues/152)); two verification emails to `@resend.dev` addresses; one manual sync of the 12-byte smoke library. No Stripe action.
+- 2026-11-27 (21:26 to 21:32 UTC) — Deploy of `c1c32db` (PR #154) by the Deploy workflow, the request-log exclusion changed by hand, and their verification. Changed: the exclusion's filter ($0; it stores slightly less). No new service, secret, binding or min instance: **no change**, idle estimate about $18.54. One manual sync of the 12-byte smoke library; no throwaway account, no email.
+- 2026-11-27 — Moved here from the current state by the `librarian` ([#144](https://github.com/krmrn42/shoko/issues/144), size rule), word for word; each passage was written on or before the date it names and is superseded by the current state above:
+  - The "Usage-priced" paragraph:
+
+    > **Usage-priced since 2026-11-23, not in the idle figure:** the Voyage account has a payment method (owner action 11), so embedding past the free 200M tokens is charged to the card at $0.02 per million `voyage-4-lite` tokens (https://docs.voyageai.com/docs/pricing, read 2026-11-23: "$0.02" per million, "The first 200 million tokens" free), about $7.70 per GB of text indexed (kb/unit-economics.md, inputs 5 and 10); before, the account was held at 3 requests and 10,000 tokens a minute instead. Stripe is live: no monthly fee, 2.9% + $0.30 per card charge and 0.7% of billing volume (https://stripe.com/billing/pricing, not re-read today), taken from what customers pay.
+  - `release`'s budget record (PR #162); the same budgets, with thresholds and recipients, are in infra.md, "Budgets":
+
+    > **Budget alerts (read 2026-11-27, `gcloud billing budgets list`, nothing changed):** three budgets on billing account `019291-2CC1C9-145786`, each monthly, on actual spend with credits, alerting at 50%, 90% and 100%. Only the first is Shoko's and in Terraform (`infra/budget.tf`):
+    >
+    > | Budget | Amount | Scope | Extra threshold | In Terraform |
+    > |---|---|---|---|---|
+    > | "Shoko monthly" | $5 | project `stillshoko` | — | yes |
+    > | "$10 Monthly Budget Alert" | $10 | every project on the account (3) | 150% | no |
+    > | "GenAI" | $100 | Gemini API and Vertex AI, every project | — | no |
+    >
+    > None sets a notification rule, so Google's default applies: email to the billing account's administrators and users (2 users hold `roles/billing.admin`). ❌ Who reads those mails, and whether any budget has sent an alert, is not verified. The $5 budget watches Google Cloud in `stillshoko` only; the $20 cap covers more (see above). Budgets cost nothing.
+  - The basis of the Google Cloud row in the run-rate table: "Estimate with arithmetic in the 2026-11-22, 2026-11-23 and 2026-11-27 log entries (17 secret versions since the owner's two Google versions on 2026-11-27, counted 18:00 UTC, 11 above the free 6: 11 x $0.06 = $0.66, plus Scheduler at most $0.10 and the registry; a 16th, the second `stripe-secret-key` version, existed for 80 minutes on 2026-11-23); no billing data in the CLI yet, and whether the $5 budget has sent an alert is not verified"
+  - The row "| Neon, Cloudflare, Resend free tiers | 0.00 | |" (Cloudflare is not used: owner-actions.md, action 7, "Not needed"; D19).
+  - The paragraph after the run-rate table:
+
+    > Not in the idle figure: embedding cost (Voyage, $0.02 per million tokens after the free 200M: about $5.50 to $8.80 per GB indexed, central $7.70, kb/unit-economics.md) and research usage on the existing turbopuffer account (a few test writes and queries on 2026-11-21, well under a cent).
+  - Replaced, not kept as current: "Total spent so far: **about $15** (the domain; every Google Cloud, Voyage, turbopuffer and Resend use so far is inside free tiers or the turbopuffer minimum, which has not been billed or confirmed yet). Against the $30 launch cap: about $15 left." (the Stripe fee of 2026-11-23 was missing, and the turbopuffer plan was confirmed by the owner on 2026-11-22, owner action 2).
+- 2026-11-28 (02:05 to 02:21 UTC) — Deploy of `928d59d` (PR #155) by the Deploy workflow and its verification. Nothing created that stays: three throwaway Shoko accounts, each with a second organization, and five OAuth clients, all deleted (one client by the cascade only, not confirmed); three verification emails to `@resend.dev` addresses; one manual sync of the 12-byte smoke library. **No change**, idle estimate about $18.54.
+- 2026-11-28 (02:58 to 03:07 UTC) — Deploy of `e67e7f3` (PR #200, test only) by the Deploy workflow and its verification. Nothing created; one manual sync of the 12-byte smoke library. **No change**, idle estimate about $18.54.
+- 2026-11-28 (03:19 to 04:08 UTC) — Deploys of `bc3ee34` (PR #161) and `9c9ea0f` (PR #156) by the Deploy workflow and their verification. Nothing created; one manual sync of the 12-byte smoke library. **No change**, idle estimate about $18.54.

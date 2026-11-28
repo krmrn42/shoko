@@ -76,15 +76,8 @@ const REACHABLE = [
   "POST /oauth2/register",
   "GET,POST /oauth2/end-session",
   "POST /oauth2/end-session/confirm",
-  "POST /oauth2/create-client",
-  "POST /oauth2/update-client",
-  "POST /oauth2/delete-client",
-  "GET /oauth2/get-client",
-  "GET /oauth2/get-clients",
   "GET /oauth2/public-client",
   "POST /oauth2/public-client-prelogin",
-  "POST /oauth2/client/rotate-secret",
-  "POST /oauth2/client/rotate-keys",
   "GET /oauth2/get-consent",
   "GET /oauth2/get-consents",
   "POST /oauth2/update-consent",
@@ -106,6 +99,16 @@ const SWITCHED_OFF = [
   "POST /refresh-token",
   "GET /account-info",
   "GET /list-accounts",
+  // Issue #146 (auth sweep #108, M1 path B): managing OAuth clients with a session. The
+  // registrant of a client could re-point it after someone else allowed it. Nothing of
+  // Shoko's calls them; MCP clients register through /oauth2/register or CIMD.
+  "POST /oauth2/create-client",
+  "POST /oauth2/update-client",
+  "POST /oauth2/delete-client",
+  "GET /oauth2/get-client",
+  "GET /oauth2/get-clients",
+  "POST /oauth2/client/rotate-secret",
+  "POST /oauth2/client/rotate-keys",
 ].sort();
 
 interface Endpoint {

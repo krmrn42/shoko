@@ -21,6 +21,7 @@ import { mcp } from "@better-auth/mcp";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { CIMD_ORIGIN_BOUND_FIELDS } from "./cimd";
+import { authorizationClientId, mustChooseOrganization } from "./consent-choice";
 import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
@@ -357,6 +358,19 @@ export const DISABLED_PATHS = [
   "/refresh-token",
   "/account-info",
   "/list-accounts",
+  // Issue #146 (auth sweep #108, M1 path B): managing OAuth clients with a session. Whoever
+  // registered a client while signed in could re-point it with `/oauth2/update-client` after
+  // someone else allowed it, and that person's next code went to the new address. Nothing of
+  // Shoko's calls them: MCP clients register through `/oauth2/register` (with no owner, see
+  // hooks.before) or a Client ID Metadata Document, and a connection is ended by deleting
+  // its consent.
+  "/oauth2/create-client",
+  "/oauth2/update-client",
+  "/oauth2/delete-client",
+  "/oauth2/get-client",
+  "/oauth2/get-clients",
+  "/oauth2/client/rotate-secret",
+  "/oauth2/client/rotate-keys",
 ] as const;
 
 /** The token columns of an account row; Shoko never fills them (issue #62). */
@@ -1324,6 +1338,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
             },
           });
         }
+        // Issue #146: a registration is anonymous, whoever sends it. With a session Better
+        // Auth makes the registrant the client's owner (who may manage it) and allows the
+        // client_credentials grant. Shoko has no use for either, so the session's cookie is
+        // not passed on and the client is created exactly as one without a session.
+        if (ctx.path === "/oauth2/register") {
+          return { context: { headers: new Headers({ cookie: "" }) } };
+        }
         // The organization the page showed. A connection is bound to the session's active
         // organization at the moment Allow is pressed, and that can differ from what the
         // person is looking at: they switched in another tab, or a switch reached the server
@@ -1360,6 +1381,11 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // Research 1.4 / risk 4: without `resource`, the provider issues an opaque token
         // that the MCP server cannot verify. Refuse up front with RFC 8707 invalid_target.
         if (ctx.path === "/oauth2/authorize") {
+          // Issue #99: kept for `postLogin.shouldRedirect` below, which decides whether the
+          // person must name the organization. Better Auth's own continuations (after
+          // sign-in, after Allow) reach the endpoint through this hook too.
+          const state = currentRequestState();
+          if (state) state.authorizeClientId = authorizationClientId(ctx);
           const resource = ctx.query?.resource;
           if (!resource) {
             throw new APIError("BAD_REQUEST", {
@@ -1776,7 +1802,19 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // One connection maps to one organization: the user's active org at consent.
         postLogin: {
           page: "/consent",
-          shouldRedirect: () => false,
+          // Issue #99 (consent-choice.ts): a client allowed in more than one of the
+          // person's organizations goes to the consent page every time, before Better
+          // Auth looks for a consent already given, so it is never connected to whichever
+          // organization the session happens to hold. With `prompt=none` the client gets
+          // `interaction_required` instead. The Allow on that page names the organization
+          // and is let through; a request whose client is not known shows the page.
+          shouldRedirect: async ({ user }) => {
+            const state = currentRequestState();
+            if (state?.consentOrganizationShown) return false;
+            const clientId = state?.authorizeClientId;
+            if (!clientId) return true;
+            return mustChooseOrganization(db, clientId, user.id);
+          },
           consentReferenceId: ({ session }) => {
             const orgId = session.activeOrganizationId as string | null | undefined;
             if (!orgId) throw new APIError("FORBIDDEN", { message: "No active organization" });

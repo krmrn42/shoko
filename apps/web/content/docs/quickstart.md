@@ -57,6 +57,13 @@ Or follow the page for your client:
 
 Interactive clients sign in with OAuth in a browser. Headless agents use an API key.
 
+A client connects to one organization. When it asks to connect, Shoko shows a page with the organization it would read. If you are in more than one organization, check **Organization** on that page and change it if needed, then press **Allow**.
+
+When a client connects again:
+
+- If you allowed it in two or more of your organizations, the page comes back every time and you choose the organization again.
+- If you allowed it in one organization, and that organization is marked **Current** under **Settings**, **Your organizations**, it reconnects without asking. Otherwise the page comes back.
+
 ## 4. Check that it works
 
 Ask your agent to call `list_libraries`. You should see the library you added. If the list is empty, you have not been granted a library yet. Owners and admins can read every library in their organization; other members need a group with a grant. See [Teams and access](/docs/teams-and-access).

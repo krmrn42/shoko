@@ -1,39 +1,38 @@
 # Retro state
 
-Last run: 2026-11-27, the second: the failed Deploy run 46029061424. Rewrite this file every run; keep it under 40 lines.
+Last run: 2026-11-28, the tenth: delivery of #109 (PR #161, `bc3ee34`; record PR #211, merged as `e50dd75`). Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Its changes (#157) and the first run's (#151) wait for the owner; the kb correction #158 is open.
+Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PRs #151, #157, #164, #171, #178, #190, #192, #206 and now #215 wait for the owner; issues #165, #179, #197, #198 are open; #205 closed as not true.
 
 ## Watermark
 
-- Lead session `5d7a7958-4dff-41fe-a68e-5277c07c776b` (repository root's project dir), read up to `2026-11-27T18:20:28`.
-- The incident ran before the lead existed, in session `a1ca8f03-993f-4692-b824-8ce51e327f30` in `~/.claude/projects/-home-data-repos-github-com-krmrn42` (read whole, 16:28 to 17:14; `--dir`). `05002ebc` there (#102's author, 15:42 to 17:14) read for the incident only.
+- Lead session `5d7a7958-4dff-41fe-a68e-5277c07c776b` (repository root's project dir), read up to `2026-11-28T04:14:22`. Digest and `subagent-stats.py` taken from #151's and #192's branches with `git show` (R-003, R-013: yes, though not merged). I read the owner's session 63804c9a from 03:00 for #156.
 
-## Covered: failed Deploy run 46029061424
+## Covered: #109, PR #161
 
-- Four failed attempts, none changed a service; production stayed on `b6ae7b2`. 15:54 run 46029061424 and 16:50, 16:54 attempts 1 and 2 of 46036902952: WIF subject binding (`getAccessToken` denied). 16:56 attempt 3: #93's accessor bindings (`getIamPolicy` denied). 17:06 attempt 4 green. 75 min failure to green; 4 owner messages.
-- Corrected my first run's claim "fixed by #103": #103 needed a hand apply (16:53), and a second cause followed. `release` (#140, item 4) and `kb/infra.md` "Secrets" give the bindings as the cause of 46029061424: wrong, issue #158. `watch`'s account is right but omits attempts 1 to 3.
-- Went right: the deployer's lack of IAM rights stopped #93's versionless secrets before any service mounted them; diagnosis in 100 s from the log; live services checked after green, recorded (#107); about 29k output tokens in all.
+- Issue 11-27 17:38:23; triage and `ready` 17:43:09 (local reproduction); brief 18:00:40; commits 18:08:32, 18:16:49; PR 18:24:46; report 18:34:27; gate brief 21:26:04; `DO NOT MERGE` (gate 8) 21:34:17; #186, #187 filed 01:52:21; `MERGE` 02:01:58, re-checks 02:09:05 (found the red `main`, #195) and 03:04:22; merge 03:08:30; Deploy 46101413980 1 attempt, green 03:12:18; CI green 03:17:57; `release` 03:18:22; cooldown wait 03:20 to 04:07; owner 04:09:08; stop 04:09:43 (PR #211 open since 04:09:37); fresh `release` 04:10:03 to 04:13:55; `## Live` 04:14:15. Lead time 10 h 31 min, of it 7 h 09 min behind two asks (R-008). 1 `DO NOT MERGE`, no reviewer, 0 commits after the first gate comment.
+- Cost (output tokens): implementer 53,517; gate 18,078; re-check gate 39,200 (shared with #168, #176); `release` window 24,238 (`subagent-stats.py tokens`); fresh `release` 16,533; gate on #211 `MERGE` 04:16:28 (tokens not read: after the watermark); total 151,566 without it. Lead session total 162,328.
+- Brief's facts checked. These hold: the triager's reproduction; gate 8 and the filing of #186 and #187; the stop at 04:09:43; the fresh agent's 4 min; #156 at 03:56:09, whose Deploy 46105180878 went green. These do not hold: "about 3 h 40 min" for a red `main` and #99's verification (the first `MERGE` to the merge took 1 h 07 min); "seven deploys" (there were 5 verifications plus 4 other messages); "looping on a placeholder check" (it tripped once and was fixed in 15 s; the 47 min was the cooldown its brief named); "500k tokens" (24,238 output; 447k is the size of its context).
+- What went right, kept on purpose: the triager reproduced the crash before raising P1, and the lead checked the claim itself (17:43:51). Gate 8 was fixed on the same head, by filing issues. The gate's re-check on each new `main` found the red `main`. kb merges were held until CI on `bc3ee34` finished, with 0 cancelled. `release` matched `9c9ea0f` to `bc3ee34` in about 1 min when #156 redeployed during its check. The fresh agent's brief, "check its record, then publish it", took 3 min 52 s.
 
-## Decided this run, and its pull requests
+## Decided this run
 
-- R-004 (apply out-of-workflow infra before the merge), R-005 (count Deploy attempts): changes PR #157, for the owner. Memory: this PR.
+- R-018 (#215: one job per agent) and R-019 (#215: `--sync` only on deploys that change code web or the worker runs). Memory: this PR.
+- R-016 declined, because #205 was not true. R-008 gained #109's evidence.
 
 ## Due next
 
-- R-001, R-002 (#151): once #151 merges, take the merge date; measure on 2026-12-04, or after 5 ticket PRs merged after #151, whichever is later.
-- R-003 (#151): at the next run after #151 merges. Seen this run, not the measure: `main`'s tool still fails ("no such project dir"); #151's version, run from its branch, listed and digested the repo root's sessions with no hand copy, and the parent dir's with `--dir`.
-- R-004: 2026-12-18, or after 3 qualifying infra PRs merged after #157. R-005: the next run after #157 that reports failed deploys.
-- Owed, possibly a delivery retro for #112 (PR #142, `## Live` about 18:11): the lead decides whether research counts as a delivered ticket.
+- Nothing measured yet: no changes PR has merged. From each PR's merge or issue's close: R-008, R-012, R-018 2026-12-04 or 3 lead sessions; R-010, R-015, R-019 2026-12-11; R-007, R-014, R-017 2026-12-18; R-011 2026-12-18 or 3 researcher PRs; R-009 after 5 retro runs; R-013 after 3 runs with a continued subagent (this run reported its window with the tool); R-016 watched to 2027-01-04.
 
-## Watched, not changed (seen once)
+## Watched, not changed
 
-- The incident session's 16:30 report put "apply by hand" last and offered to do it only after the owner merged #103, re-ran and asked "So, is this fixed or not?" (16:52). R-004 removes the occasion; `team-lead.md` already says ask once with the exact step.
-- Attempt 2 started about a minute after the IAM apply and failed on propagation (about 4 min lost).
-- The Deploy workflow existed from 2026-11-22 and first ran during a delivery; `shoko-deploy` now has the lead check it before the first merge. Kept.
-- The gate's 18:18 report on #140 still gave `--merge`; the lead used `--squash` (R-002 waits on #151).
-- From the first run: the owner learning to start the lead (6 messages); 6.5 h merge to production for #94.
+- 64 of the session's 108 tool errors were the worktree-isolation refusal, in 14 agents. It is a check in the harness, its message says how to fix the command, and some refused commands ran no git at all (`gh`, `ls`). There is no precise rule to write, so it is only watched.
+- The lead took the owner's "drifting" as fact without reading the agent's last calls. It compared context sizes (500k against 100k) as if they were work, and its feedback report names a cause the transcript does not show. `shoko-delivery` already says to verify what the owner reports. Seen once.
+- The lead's status lines at 03:24, 03:30 and 03:46 did not name the cooldown its own brief had set. Seen once; R-019 removes this case.
+- The owner merged #156 with no gate verdict. Its `.gitignore` change redeployed production during a verification. This is the third such merge (#94, #104, #156); this time it cost about 1 min.
+- Self-check: R-016 was filed on grep counts. Before filing a claim that something "may fail", run one case first.
+- Nine changes PRs are open, the oldest about 11 h, and no measure can start until the owner merges.
 
 ## Could not examine
 
-- When the repository's immutable OIDC subject was switched on; who decided to merge #93 before its precondition, and why (no gate comment, no session found).
+- A real dropped connection in production (none seen yet; `watch` checks for 7 days); the owner's time outside the session.

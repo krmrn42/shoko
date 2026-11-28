@@ -49,11 +49,16 @@ export function proxy(request: NextRequest) {
     response = NextResponse.next({ request: { headers: requestHeaders } });
   }
   for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
-  // A URL carrying a credential (verification and reset tokens, invitation ids) is never
-  // sent on as a referrer, whatever the page does (review 4, R5).
+  // A URL carrying a credential (verification and reset tokens, invitation ids, a provider's
+  // authorization code) is never sent on as a referrer, whatever the page does (review 4,
+  // R5). infra/logging.tf drops the request-log entries of the same URLs, and
+  // test/proxy.test.ts holds the two to one list.
   if (
     /[?&]token=/.test(request.nextUrl.search) ||
     request.nextUrl.pathname.startsWith("/accept-invitation/") ||
+    // Issue #95: sign-in with Google's code, state and Workspace domain (`hd`), at Better
+    // Auth's callback for any social provider.
+    request.nextUrl.pathname.startsWith("/api/auth/callback/") ||
     // D24: GitHub's authorization code and state.
     request.nextUrl.pathname === "/api/github/callback" ||
     // D25: a connection provider's authorization code and state.
