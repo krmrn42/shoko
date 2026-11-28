@@ -4,7 +4,9 @@ Google Cloud project **`stillshoko`** (display name "Shoko"), project number **6
 
 ## What is live (since 2026-11-22)
 
-**Since 2026-11-27 21:24 UTC production runs `main` at `c1c32db`** (PR #154 for [#95](https://github.com/krmrn42/shoko/issues/95): Google sign-in callbacks answer `Referrer-Policy: no-referrer`), rolled out by Deploy run 46069667651 (push, green, not smoke-tested by itself): revisions `web-00024-x8r`, `mcp-00025-rzf`, `worker-00024-hcl`, no new migration. The request-log exclusion from the same PR, which the workflow cannot apply, was applied alone by hand at 21:27:41 UTC on the owner's word: Google callbacks are no longer stored. One real Google callback stayed in the request log from before (17:13 UTC; kept, the owner's decision on #95). Verified 21:26 to 21:32 UTC. See "Verified on 2026-11-27 UTC", "Deploy `c1c32db`".
+**Since 2026-11-28 02:04 UTC production runs `main` at `928d59d`** (PR #155 for [#99](https://github.com/krmrn42/shoko/issues/99): a client allowed in two or more of the person's organizations gets the consent page every time), rolled out by Deploy run 46095937097 (push, green, not smoke-tested by itself): revisions `web-00025-5j6`, `mcp-00026-jkf`, `worker-00025-n5d`, no new migration. **NOT COMPLETE**: ❌ the rule itself (the page every time for a client allowed in two organizations, no page for one allowed in one, `prompt=none` answering `interaction_required`) was not exercised: the release check revoked each refresh token, which deletes the consent, so no client was ever allowed anywhere when it reconnected. Verified 02:05 to 02:13 UTC: the images, the smoke test, 0 ERROR lines, and with two throwaways that the token's organization is the one Allow named and MCP answers. See "Verified on 2026-11-28 UTC".
+
+**Before that, from 2026-11-27 21:24 UTC, production ran `main` at `c1c32db`** (PR #154 for [#95](https://github.com/krmrn42/shoko/issues/95): Google sign-in callbacks answer `Referrer-Policy: no-referrer`), rolled out by Deploy run 46069667651 (push, green, not smoke-tested by itself): revisions `web-00024-x8r`, `mcp-00025-rzf`, `worker-00024-hcl`, no new migration. The request-log exclusion from the same PR, which the workflow cannot apply, was applied alone by hand at 21:27:41 UTC on the owner's word: Google callbacks are no longer stored. One real Google callback stayed in the request log from before (17:13 UTC; kept, the owner's decision on #95). Verified 21:26 to 21:32 UTC. See "Verified on 2026-11-27 UTC", "Deploy `c1c32db`".
 
 **Before that, from 2026-11-27 17:20 UTC, production ran `main` at `08c2e95`**, rolled out by the Deploy workflow (run 46040536221, the first started by a push; before it run 46036902952 on `d5b16e9` at 17:09, started by hand, green on its fourth attempt). It adds PR #94 (Google's standard button, third-party marks), PR #63 (dashboard navigation), PR #100 (consent page, invitation states, auth form words), PR #97 (several Google identities, "Ways to sign in" in Settings), PR #93 (**sign-in with Google switched on**: both secrets mounted on web), PR #90 (privacy text), PR #103 (WIF bound to GitHub's immutable subject), PR #104 (CI path scoping) and PR #102 (deploy on push): images `web:08c2e95a8ac2-60f3be`, `mcp:08c2e95a8ac2`, `worker:08c2e95a8ac2`, revisions `web-00023-wv8`, `mcp-00024-gqx`, `worker-00023-nvp`, migrations `0000` to `0020` (`0019_google_identities`, `0020_counters_key_prefix`, applied 17:09 by the `d5b16e9` run). Verified 17:30 to 18:13 UTC: smoke test with sync, the changed pages, a throwaway's sign-up to deletion, 0 ERROR lines since 07:11. **NOT COMPLETE**: ❌ nothing past Google's own page was exercised (needs a person's Google account); ❌ the database was not read (refused by this session's permissions), so migration row counts and what `0019` changed are inferred only ([#152](https://github.com/krmrn42/shoko/issues/152)); ❌ `deployer_reads_smoke_key` is not applied and `DEPLOY_SMOKE` is unset. See "Verified on 2026-11-27 UTC", "Deploys `d5b16e9` and `08c2e95`".
 
@@ -34,7 +36,7 @@ Cloud Run still routes the run.app hostnames (deterministic `*-671821410117.us-c
 
 ```mermaid
 C4Container
-  title Shoko production on 2026-11-27 (main at c1c32db, stillshoko.com)
+  title Shoko production on 2026-11-28 (main at 928d59d, stillshoko.com)
   Person(user, "User", "Browser")
   System_Ext(client, "MCP client", "Claude, Cursor, headless agent")
   System_Ext(neon, "Neon Postgres", "free plan, aws-us-east-2, pooled endpoint, TLS")
@@ -412,6 +414,30 @@ shred -u ~/.config/shoko/smoke-test-password
 ```
 
 The file must not end with a newline (the version is used as typed). If the password is lost, "Forgot password" mails the owner's mailbox.
+
+## Verified on 2026-11-28 UTC
+
+### Deploy `928d59d` (PR #155, [#99](https://github.com/krmrn42/shoko/issues/99): a client allowed in several organizations always gets the consent page)
+
+2026-11-28 02:05 to 02:13 UTC, by `release`. The lead merged PR #155 as `928d59d` (squash); Deploy run 46095937097 (push, 02:00 to 02:04, green, "Not smoke-tested"). What to verify: `merge-gate` on [PR #155](https://github.com/krmrn42/shoko/pull/155#issuecomment-7232061201). **NOT COMPLETE**: ❌ the rule of #99 was not exercised. The check script revoked each connection's refresh token after reading its token, and revoking the last live refresh token of a connection deletes its consent (`packages/auth/src/revocation.ts`, by design), so at every reconnect the client was allowed nowhere. The results it produced instead (the page at every reconnect, `prompt=none` answering `consent_required`, a client "allowed in one" getting the page) are what Better Auth does without a consent, and say nothing about #99. Repeating it needs a third throwaway (the brief allowed two) and a script that keeps the refresh tokens until the end; ❌ a Google sign-in started from an authorization request (needs a person's Google account); ❌ a real client such as Claude Code (needs a person at the client). No sign of a broken deploy, so no rollback.
+
+| Check | How | Result | Status |
+|---|---|---|---|
+| What runs | `gcloud run services describe`, `revisions list`; the registry's OCI index per tag | `web-00025-5j6` (`web:928d59d50d72-60f3be`), `mcp-00026-jkf`, `worker-00025-n5d` (`:928d59d50d72`), created 02:04:28, 100% traffic; each digest is the amd64 image in its tag's index; migrate job `migrate-r5jk2` ran (02:03) with no new migration in the PR. Previous: `web-00024-x8r`, `mcp-00025-rzf`, `worker-00024-hcl` (`c1c32db`) | ✅ |
+| Smoke test with sync | `scripts/smoke-prod.sh --sync`, 02:05:57 | exit 0, every line `ok`; "sync succeeded" on **`worker-00025-n5d`** | ✅ |
+| Logs | `severity>=ERROR` since 2026-11-27 21:20; web warnings since 02:04; the request log of `/api/auth/oauth2/authorize` and `/consent` | 0 ERROR. Warnings: this check's own sign-ins after deletion (401, "User not found") and two `get-client` 404s. 22 authorize requests, all 302; 23 consent pages, all 200; 15 Allow or Deny posts, all 200 | ✅ |
+| Throwaways | two, `delivered+rel1128-dfd0cc@resend.dev` (02:08 to 02:10) and `delivered+rel1128b-ba7b2c@resend.dev` (02:11 to 02:13), each verified in its own browser, each with a second organization; one or two clients registered from the session (DCR, PKCE, loopback redirect, as `apps/mcp/test/flow.ts`) | signed up, verified, `/app`; `/api/auth/organization/list` shows both organizations | ✅ |
+| The page and the picker | authorize with the dashboard on either organization (switched with Settings, Switch) | the consent page with **Organization** listing both, each time (see NOT COMPLETE: no consent was stored at those moments) | ✅ seen; ❌ not the #99 case |
+| The organization Allow names | Allow with the picker left as the dashboard set it, and with the picker changed to the other organization; code to token with PKCE and `resource` | the token's `org` was the organization shown when Allow was pressed in all 14 connections, also when that differed from the dashboard's | ✅ |
+| MCP answers | `list_libraries` with each access token | 200, `{"libraries": []}` from either organization (neither has a library, so the answer cannot tell them apart; the `org` claim does) | ✅ |
+| Deny | the page for the one-organization client with the dashboard on the other organization, Deny | `error=access_denied` to the client, state echoed, no code | ✅ |
+| `prompt=none` | the first client after its grants were revoked | `error=consent_required`, no code. Better Auth answers `interaction_required` only when the #99 rule asks for the page, `consent_required` when no consent is stored | ✅ no code; ❌ not the #99 case |
+| Clients removed | second run: `POST /api/auth/oauth2/delete-client` from the session, then `get-client`; signed out, `GET /oauth2/authorize` with each client id before and after, and with an id that never existed | DCR answers carried `user_id`; before: 302 to `/sign-in`; delete 200, `get-client` 404; after the account deletion: 302 to `/auth-error?error=invalid_client`, the same as the unknown id. First run: its one client was not deleted by request (the script's page had lost the site); its `user_id` was set and `oauth_clients.user_id` cascades on the user's deletion, so it should be gone; ❌ not confirmed (no client id kept) | ✅ second run; ❌ first run's client |
+| Accounts removed | Settings, "Delete account"; then signing in | both: "Your account is deleted" with both organizations; sign-in afterwards "Wrong email or password." | ✅ |
+
+What differs from the brief: (1) the core check could not be run as asked (above). (2) The first run's script stopped at `prompt=none`: Playwright's route does not intercept a navigation's redirect, so the browser followed it to the loopback address and the rest of that run failed before client 2; the second run caught the redirect from the request event.
+
+Cost: no change. Two verification emails; no Stripe action.
 
 ## Verified on 2026-11-27 UTC
 
