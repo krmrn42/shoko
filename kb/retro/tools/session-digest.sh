@@ -4,7 +4,8 @@
 # what it cost. The transcripts are megabytes of JSON lines; this prints kilobytes of text.
 #
 #   session-digest.sh list [--dir <project dir>]
-#       one line per session, oldest first: id, first and last timestamp, turns, subagents
+#       one line per session, oldest first: first and last timestamp, id, the agent it ran as
+#       (team-lead for the lead), turns, subagents
 #   session-digest.sh show <session id> [--since <timestamp>] [--agent <agent id>] [--dir <project dir>]
 #       the timeline of one session, or with --agent of one of its subagents (ids are in the
 #       "subagents" list that show prints). --since keeps only what happened after a UTC
@@ -12,20 +13,25 @@
 #
 # Lines: OWNER (typed by the owner), REPORT (a subagent's report coming back), SESSION (what
 # the session said), TOOL, AGENT (a subagent started), ERROR (a failed tool call), TURN, COMPACT.
-# Default project dir: the lead's worktree,
+# Default project dirs, both read: the lead's worktree (a session started by kb/lead/tools/start.sh)
+# and the repository root (one started there with `claude --agent team-lead`):
 #   ~/.claude/projects/-home-data-repos-github-com-krmrn42-shoko--claude-worktrees-lead
+#   ~/.claude/projects/-home-data-repos-github-com-krmrn42-shoko
+# --dir reads only the one given. A transcript still being written ends in a partial line; lines
+# that are not JSON are skipped and counted, never fatal.
 # Reads only. Long texts are cut (owner 700, others 200 to 400 characters).
 # Token counts are output tokens of the model: a measure of work done, not the bill.
 # The transcript format belongs to Claude Code and may change: a session that yields no
 # record is an error, never an empty digest.
 set -euo pipefail
 
-DIR="$HOME/.claude/projects/-home-data-repos-github-com-krmrn42-shoko--claude-worktrees-lead"
+P="$HOME/.claude/projects/-home-data-repos-github-com-krmrn42-shoko"
+DIRS=("$P--claude-worktrees-lead" "$P")
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 id=""; since=""; agent=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --dir) DIR="$2"; shift 2 ;;
+    --dir) DIRS=("$2"); shift 2 ;;
     --since) since="$2"; shift 2 ;;
     --agent) agent="$2"; shift 2 ;;
     -*) echo "error: unknown option $1" >&2; exit 2 ;;
@@ -33,7 +39,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 command -v jq >/dev/null || { echo "error: jq not found" >&2; exit 2; }
-[ -d "$DIR" ] || { echo "error: no such project dir: $DIR" >&2; exit 1; }
+found=()
+for d in "${DIRS[@]}"; do [ -d "$d" ] && found+=("$d"); done
+[ ${#found[@]} -gt 0 ] || { echo "error: no such project dir: ${DIRS[*]}" >&2; exit 1; }
+# Every transcript is read through this: one JSON record per line, partial or broken lines dropped.
+records() { jq -cR 'fromjson? // empty' "$1"; }
+skipped() { local n; n=$(( $(wc -l < "$1") - $(records "$1" | wc -l) )); [ "$n" -le 0 ] || echo "note: $n unreadable line(s) skipped in $(basename "$1") (still being written?)" >&2; }
 if [ -n "$since" ] && ! [[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]]; then
   echo "error: --since must be UTC, written YYYY-MM-DDTHH:MM:SS (got '$since')" >&2; exit 2
 fi
@@ -47,21 +58,29 @@ TOTALS='
 
 case "$cmd" in
 list)
-  ls "$DIR"/*.jsonl >/dev/null 2>&1 || { echo "error: no session in $DIR" >&2; exit 1; }
-  for f in "$DIR"/*.jsonl; do
-    sid="$(basename "$f" .jsonl)"
-    subs=0
-    if [ -d "$DIR/$sid/subagents" ]; then subs="$(find "$DIR/$sid/subagents" -name '*.meta.json' | wc -l)"; fi
-    jq -rs --arg sid "$sid" --arg subs "$subs" '
-      [.[] | select(.timestamp != null) | .timestamp] as $t
-      | "\($t[0][0:19] // "?") .. \($t[-1][0:19] // "?")  \($sid)  turns=\([.[] | select(.type=="system" and .subtype=="turn_duration")] | length)  subagents=\($subs)"' "$f"
+  ls "${found[@]/%//}"*.jsonl >/dev/null 2>&1 || { echo "error: no session in ${found[*]}" >&2; exit 1; }
+  for DIR in "${found[@]}"; do
+    for f in "$DIR"/*.jsonl; do
+      [ -e "$f" ] || continue
+      sid="$(basename "$f" .jsonl)"
+      subs=0
+      if [ -d "$DIR/$sid/subagents" ]; then subs="$(find "$DIR/$sid/subagents" -name '*.meta.json' | wc -l)"; fi
+      records "$f" | jq -rs --arg sid "$sid" --arg subs "$subs" '
+        [.[] | select(.timestamp != null) | .timestamp] as $t
+        | ([.[] | select(.type=="agent-setting") | .agentSetting] | last // "-") as $a
+        | "\($t[0][0:19] // "?") .. \($t[-1][0:19] // "?")  \($sid)  agent=\($a)  turns=\([.[] | select(.type=="system" and .subtype=="turn_duration")] | length)  subagents=\($subs)"'
+    done
   done | sort
   ;;
 show)
   [ -n "$id" ] || { echo "usage: session-digest.sh show <session id> [--since <timestamp>] [--agent <agent id>]" >&2; exit 2; }
-  if [ -n "$agent" ]; then f="$DIR/$id/subagents/${agent#agent-}"; f="${f%/*}/agent-${f##*/}.jsonl"; else f="$DIR/$id.jsonl"; fi
+  DIR=""
+  for d in "${found[@]}"; do [ -f "$d/$id.jsonl" ] && { DIR="$d"; break; }; done
+  [ -n "$DIR" ] || { echo "error: no session $id in ${found[*]}" >&2; exit 1; }
+  if [ -n "$agent" ]; then f="$DIR/$id/subagents/agent-${agent#agent-}.jsonl"; else f="$DIR/$id.jsonl"; fi
   [ -f "$f" ] || { echo "error: no such transcript: $f" >&2; exit 1; }
-  out="$(jq -r --arg since "$since" --arg sub "$agent" '
+  skipped "$f"
+  out="$(records "$f" | jq -r --arg since "$since" --arg sub "$agent" '
     def cut($n): tostring | gsub("\\s+"; " ") | if length > $n then .[0:$n] + " […]" else . end;
     select(.timestamp != null and ($since == "" or .timestamp[0:19] > $since))
     | select($sub != "" or .isSidechain != true)
@@ -86,12 +105,12 @@ show)
           else empty end
       elif .type == "system" and .subtype == "turn_duration" then
         "\($ts) TURN    \((.durationMs / 1000) | floor) s, \(.messageCount // "?") messages"
-      else empty end' "$f")"
+      else empty end')"
   [ -n "$out" ] || { echo "error: no record read from $f (since='$since'): nothing after that time, or the format changed" >&2; exit 1; }
   printf '%s\n' "$out"
   echo
   echo "== totals (the whole transcript, whatever --since says)"
-  jq -rs "$TOTALS" "$f"
+  records "$f" | jq -rs "$TOTALS"
   if [ -z "$agent" ] && [ -d "$DIR/$id/subagents" ]; then
     echo "== subagents (the whole session; read one with --agent <id>)"
     for m in "$DIR/$id/subagents"/*.meta.json; do
@@ -100,18 +119,18 @@ show)
       aid="$(basename "$m" .meta.json)"
       stats="output_tokens=? errors=? ?"
       if [ -f "$t" ]; then
-        stats="$(jq -rs '
+        stats="$(records "$t" | jq -rs '
           ([.[] | select(.type=="assistant") | {r: .requestId, o: (.message.usage.output_tokens // 0)}] | unique_by(.r) | [.[].o] | add // 0) as $tok
           | ([.[] | select(.type=="user" and (.message.content|type)=="array") | .message.content[] | select(.type=="tool_result" and .is_error==true)] | length) as $err
           | ([.[] | select(.timestamp != null) | .timestamp]) as $ts
-          | "output_tokens=\($tok) errors=\($err) \($ts[0][0:19] // "?") .. \($ts[-1][11:19] // "?")"' "$t")"
+          | "output_tokens=\($tok) errors=\($err) \($ts[0][0:19] // "?") .. \($ts[-1][11:19] // "?")"')"
       fi
       jq -r --arg aid "$aid" --arg stats "$stats" '"\($aid) \(.agentType) [\(.model // "default")] finished=\(.finished // false) \($stats) :: \(.description // "")"' "$m"
     done
   fi
   ;;
 *)
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -euo/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'
   exit 2
   ;;
 esac

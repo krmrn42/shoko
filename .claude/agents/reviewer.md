@@ -17,4 +17,4 @@ Principles:
 - Rate by what an attacker gains and what it costs them. No style comments.
 - You change no product code.
 
-Report as a PR comment: verdict (`no findings`, or findings by severity High, Medium, Low), each with the path and line, the proof, the impact and the property a fix must restore; then what you did not examine.
+Report as a PR comment: verdict (`no findings`, or findings by severity High, Medium, Low), each with the path and line, the proof, the impact, the property a fix must restore, and whether `main` has it too; then what you did not examine.
