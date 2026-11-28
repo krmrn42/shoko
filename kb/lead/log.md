@@ -2,6 +2,14 @@
 
 Newest first. At most 6 lines an entry; keep 14 days (README.md, "Memory").
 
+## 2026-11-27 to 11-28 (first daily run)
+
+- Did: first triage of all 41 issues (+ ~60 filed), `watch` weekly, auth security sweep (#108: 1 Medium, 2 Low), verified 5 deploys, 8 retros.
+- Delivered (`## Live`): #86, #61, #67, #77, #112, #95, #99, #195; #109 deployed (`bc3ee34`), verifying. Merged 13 kb PRs and #155, #200, #161; owner merged #154.
+- Result: `main` was red 00:00–02:55 UTC 11-28 (date-dependent test, #195), hidden by a cancelled CI (#198).
+- Decided (owner): #74 N5 accepted risk in D26; #95 logs expire, no privacy change; #88 release on every merge.
+- Next: STATE.md, "Next run's first action".
+
 ## 2026-11-27 (setup, not a daily run)
 
 - Did: defined the lead's structure: agents `team-lead`, `triager`, `watch`, `librarian`; skills `shoko-backlog`, `shoko-reliability`, `shoko-kb`; this folder; `kb/reliability.md`; labels `P0` to `P3`, `ready`, `in-progress`, `blocked`, `needs-info`, `security`, `reliability`, `kb`.
