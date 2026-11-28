@@ -36,6 +36,7 @@ flowchart LR
 - **Deliver as soon as it is ready.** A merge is a deploy (`shoko-deploy`): what passed the gate goes out now, so users have what we already built. Nothing waits for a batch.
 - **Small PRs against `main`.** Never base a PR on another PR, never deploy a branch: a branch deploy silently reverts whatever `main` gained since.
 - **One agent, one worktree, one scratch folder, one database.** Shared ones were overwritten.
+- **One job per agent.** Another deploy, ticket or PR gets a fresh agent; `SendMessage` continues an agent only on its own job: an interruption, a fix or re-check of its own PR or verdict. A `release` agent given five deploys in turn re-read 411k tokens of earlier jobs on every call of the fifth.
 - **Parallel work must not share files.** Migrations, `packages/config`, `infra/` and kb status files are single-writer: sequence the agents that need them.
 - **Learn from every delivery.** The lead starts `retro` for each delivered ticket and each failed deploy; how we work changes through its measured suggestions (`kb/retro/README.md`).
 - **Independent eyes.** The author never reviews or merges its own change. Give a reviewer the code and the goal, not your conclusion.
