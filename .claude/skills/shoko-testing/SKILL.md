@@ -12,7 +12,7 @@ Goal: a reviewer who reads only the tests learns what the change promises, and a
 | Change | Required |
 |---|---|
 | Any logic | Vitest tests of behaviour through the public function or HTTP route, against real Postgres (`setupTestDatabase`, `fixtures`) |
-| A rule (limit, plan state, permission) | One test per row of the rule, including the boundary |
+| A rule (limit, plan state, permission) | One test per row of the rule, including the boundary. A rule that depends on the date (a billing period, a month, a grace period, an expiry) fixes the clock (`vi.useFakeTimers({ toFake: ["Date"] })`, `vi.setSystemTime`) and has a row on a period's last day and its first |
 | Anything that reads libraries or organization data | A test that a member without a grant and a member of another organization get nothing |
 | A bug fix | A regression test that fails on the base commit |
 | A security finding | The proof of concept turned into a test |
@@ -29,7 +29,7 @@ Goal: a reviewer who reads only the tests learns what the change promises, and a
 - Tests never read `.env`; CI has none.
 - Use your own test database: the default `shoko_test` is shared by every worktree and each test file truncates it, so parallel agents destroy each other's runs. Create one in the local Postgres (`shoko_test_<worktree>`) and export `TEST_DATABASE_URL`; drop it when done.
 - A proof of concept lives in `<app or package>/test/*.poc.test.ts` while you work; it becomes a regression test or is deleted before the PR.
-- Live tests against real vendors stay behind their flags and are not part of CI; for Stripe that is `scripts/e2e-stripe-test.sh` (test mode only, about 10 minutes, refuses a live key, deletes what it creates). Production is verified by the `release` agent; between deploys `watch` checks its health (`shoko-reliability`).
+- Live tests against real vendors stay behind their flags and are not part of CI; for Stripe that is `scripts/e2e-stripe-test.sh` (test mode only, about 10 minutes, refuses a live key, deletes what it creates). On the owner's machine its key is `STRIPE_SK` in the main checkout's `.env`, a test key (the owner, 2026-11-27): run `STRIPE_TEST_KEY_FILE="$(git worktree list --porcelain | head -1 | cut -d' ' -f2)/.env" scripts/e2e-stripe-test.sh`, let the script read it (never open or print `.env`), and do not ask the owner for a key. Production is verified by the `release` agent; between deploys `watch` checks its health (`shoko-reliability`).
 - Logic in `packages/ui` that is a pure function (focus order, formatting) gets a Vitest test like any logic; rendering and interaction are proven by journeys.
 - A full check outlasts a foreground command: run it in the background and wait for it to finish.
 - A test that needs sleeping or retrying to pass is a defect to fix.

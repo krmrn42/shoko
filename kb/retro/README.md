@@ -57,14 +57,14 @@ Use numbers that can be taken again from GitHub or the digest, the same way each
 
 | Measure | How it is taken |
 |---|---|
-| Lead time | From the `ready` label to the `## Live` comment, both from the issue's timeline (`gh api repos/{owner}/{repo}/issues/<n>/timeline`) |
+| Lead time | From the `ready` label to the `## Live` comment, both from the issue's timeline (`gh api repos/{owner}/{repo}/issues/<n>/timeline`). An issue never labelled `ready` is measured from its creation, and the figure says so |
 | Round trips | `DO NOT MERGE` verdicts plus review rounds, per PR, from its comments |
 | Owner touches | `OWNER` lines per lead session in the digest, after the first |
 | Cost of a ticket | Output tokens of the subagents whose description starts with `#<issue>` (the lead starts every brief's description that way), from the digest's subagent list, plus the share of any subagent the lead continued for the ticket (a `SendMessage` to it naming `#<issue>` or the ticket's PR or commit): `tools/subagent-stats.py tokens <session> <agent id> <that SendMessage> <its next REPORT>`, and that share taken out of the ticket its description names. The lead's own tokens are per session, not per ticket: report them per session |
-| Failed deploys | Failed runs of the Deploy workflow per ten runs (`gh run list --workflow Deploy`); rollbacks from "Incidents" in `kb/reliability.md` |
+| Failed deploys | Failed attempts of the Deploy workflow per ten attempts. A re-run shows only its last attempt in `gh run list`, so take each run's `attempt` from `gh run list --workflow Deploy --json databaseId,attempt` and each attempt's conclusion from `gh api repos/krmrn42/shoko/actions/runs/<id>/attempts/<n> --jq .conclusion`; rollbacks from "Incidents" in `kb/reliability.md` |
 | Escaped defects | Rows added to `kb/reliability.md` |
 
-Token counts are output tokens: a measure of work done, comparable from run to run, not the bill.
+Token counts are output tokens: a measure of work done, comparable from run to run, not the bill. A delivery built outside the lead's session has no `#<issue>` subagent: its cost is the total of the session that built it, the one that pushed its branch, found with `grep -lE 'git push[^"]*<PR branch>' ~/.claude/projects/-home-data-repos-github-com-krmrn42{,-shoko*}/*.jsonl`, named with the figure.
 
 A measure over fewer than three deliveries is written with its count ("2 deliveries: cannot tell").
 
@@ -76,8 +76,8 @@ A measure over fewer than three deliveries is written with its count ("2 deliver
 
 ## Pull requests
 
-- Memory (`kb/retro/STATE.md`, `kb/retro/ledger.md` only): title `Retro: memory, <date>`. Armed with `gh pr merge <n> --auto --merge` once the lead's brief says the Deploy workflow skips merges that ship nothing (`shoko-deploy`); until then the lead merges it.
-- Changes to how we work: one PR a run, one commit a suggestion, each naming its ledger id. Title `Retro: <what changes>`. Left open for the owner. Never amend, never push to `main`.
+- Memory (`kb/retro/STATE.md`, `kb/retro/ledger.md` only): title `Retro: memory, <date>`. Armed with `gh pr merge <n> --auto --squash` when opened; the Approvals workflow approves it (D28).
+- Changes to how we work: one PR a run, one commit a suggestion, each naming its ledger id. Title `Retro: <what changes>`. Armed with auto-merge too; `merge-gate` reviews it and the owner's approval merges it (`.github/CODEOWNERS`). Never amend, never push to `main`.
 
 ## Status labels
 

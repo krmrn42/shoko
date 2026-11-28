@@ -6,6 +6,7 @@ Shoko (stillshoko.com) gives AI agents read-only search over a team's data sourc
 |---|---|
 | [decisions.md](decisions.md) | Every decision made so far, with the reason. Read this first. |
 | [architecture.md](architecture.md) | System diagrams, repo layout, data model, request flows. |
+| [quality.md](quality.md) | The quality attributes every change keeps, and how `merge-gate` checks each one. |
 | [plan.md](plan.md) | Build phases and their status. |
 | [security-review.md](security-review.md) | The three 2026-11-22 security reviews: findings, fixes, what was verified in production, what was not covered. |
 | [infra.md](infra.md) | Production: what runs where, deploy, roll back, logs, and every production verification with its results. |
