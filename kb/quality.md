@@ -17,3 +17,5 @@ Order matters: when two pull against each other, the higher one wins.
 | 9 | **Tested** | The tests `shoko-testing` requires for the kind of change exist and assert outcomes. Coverage floors and the 90% changed-lines gate hold | `shoko-testing` | A bug fix without a regression test; a lowered threshold; tests that only assert that something was called |
 
 A change may knowingly trade one of these away only through a decision in `kb/decisions.md` (an accepted risk, as D26 records for #74's N5). That makes it owner-only.
+
+<!-- approvals test of #212, never merged -->
