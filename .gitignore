@@ -10,8 +10,10 @@ coverage/
 .claude/*
 !.claude/agents/
 !.claude/skills/
+!.claude/tools/
 .turbo/
 next-env.d.ts
 .legal
 .stack.json
 .stack/
+__pycache__/

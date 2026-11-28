@@ -1,0 +1,134 @@
+name: Approvals
+
+# How a pull request gets the approval the `main` ruleset requires (kb/decisions.md D28).
+# Both jobs are rules, not judgement: no model runs here.
+#
+# - `records`: a pull request opened by an agent's app that only touches records that agent
+#   keeps is approved by the reviewer's app. The lead's app (and every agent it runs) keeps
+#   `kb/**`; the marketer's app keeps `kb/marketing/**` and `kb/launch/**`. CODEOWNERS still
+#   asks the owner for any owner-only file among them (the manuals, decisions, quality), so
+#   this approval alone never merges one. Every other pull request waits for `merge-gate`.
+# - `guard`: an approval counts only from the owner or the reviewer's app. The agents' own
+#   apps can submit reviews (Pull requests write), so any other approval is dismissed.
+#
+# Safety: `pull_request_target` runs this file as it is on `main`, never the pull request's
+# copy, and nothing here checks out or runs the pull request's code; the file list comes from
+# the API. The reviewer's key is a secret of the `approvals` environment, which only `main`
+# may use, so a workflow added on a branch cannot read it.
+#
+# Repository settings this needs (owner, once): variables LEAD_BOT_LOGIN, MARKETER_BOT_LOGIN,
+# REVIEWER_BOT_LOGIN (each `<slug>[bot]`) and REVIEWER_CLIENT_ID; environment `approvals`
+# limited to `main`, with secret REVIEWER_PRIVATE_KEY. See .claude/tools/agent-github/README.md.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+concurrency:
+  group: approvals-${{ github.event_name }}-${{ github.event.pull_request.number }}-${{ github.event.review.id || 'pr' }}
+  cancel-in-progress: true
+
+jobs:
+  records:
+    name: Agent records only?
+    if: github.event_name == 'pull_request_target' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      approve: ${{ steps.decide.outputs.approve }}
+    steps:
+      - name: Decide by author and paths
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          LEAD: ${{ vars.LEAD_BOT_LOGIN }}
+          MARKETER: ${{ vars.MARKETER_BOT_LOGIN }}
+        run: |
+          set -euo pipefail
+          # Fail closed: without the logins nobody is an agent, so nothing is approved here.
+          if [ -n "$LEAD" ] && [ "$AUTHOR" = "$LEAD" ]; then
+            allow='^kb/'
+          elif [ -n "$MARKETER" ] && [ "$AUTHOR" = "$MARKETER" ]; then
+            allow='^kb/(marketing|launch)/'
+          else
+            echo "Author $AUTHOR is not an agent's app: merge-gate or the owner reviews this one."
+            echo "approve=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # Both sides of a rename count: moving a file out of the records is not a records change.
+          files="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')"
+          [ -n "$files" ] || { echo "No files listed"; echo "approve=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          outside="$(printf '%s\n' "$files" | grep -Ev "$allow" || true)"
+          if [ -n "$outside" ]; then
+            echo "Not only records ($allow); merge-gate reviews it. Outside:"
+            printf '%s\n' "$outside" | sed 's/^/  /'
+            echo "approve=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Only records ($allow): approving as the reviewer's app."
+            echo "approve=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  approve-records:
+    name: Approve agent records
+    needs: records
+    if: needs.records.outputs.approve == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The only job that holds the reviewer's key; the environment admits `main` only.
+    environment: approvals
+    permissions: {}
+    steps:
+      - name: Reviewer app token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.REVIEWER_CLIENT_ID }}
+          private-key: ${{ secrets.REVIEWER_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+
+      - name: Approve the head commit
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api -X POST "repos/$REPO/pulls/$PR/reviews" -f event=APPROVE -f commit_id="$SHA" \
+            -f body="Records only, opened by an agent's app: approved by path rule (D28, \`.github/workflows/approvals.yml\`). Owner-only files among them still need the owner (CODEOWNERS)." \
+            --jq .html_url
+
+  guard:
+    name: Dismiss approvals that do not count
+    if: github.event_name == 'pull_request_review' && github.event.review.state == 'approved'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Keep only the owner's and the reviewer app's approvals
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          REVIEW: ${{ github.event.review.id }}
+          BY: ${{ github.event.review.user.login }}
+          OWNER: ${{ github.repository_owner }}
+          REVIEWER_BOT: ${{ vars.REVIEWER_BOT_LOGIN }}
+        run: |
+          set -euo pipefail
+          if [ "$BY" = "$OWNER" ] || { [ -n "$REVIEWER_BOT" ] && [ "$BY" = "$REVIEWER_BOT" ]; }; then
+            echo "Approval by $BY counts."; exit 0
+          fi
+          echo "Approval by $BY does not count (D28): dismissing."
+          gh api -X PUT "repos/$REPO/pulls/$PR/reviews/$REVIEW/dismissals" \
+            -f event=DISMISS -f message="Only the owner and the reviewer's app approve pull requests here (D28). Run merge-gate." \
+            --jq .state

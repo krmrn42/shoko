@@ -22,6 +22,13 @@ for v in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; do
   [ -z "${!v:-}" ] || { echo "error: $v is set; it would disable the claude.ai Gmail connector. Unset it." >&2; exit 1; }
 done
 
+# git and gh in the run act as the marketer's GitHub App only (kb/decisions.md D27): no SSH
+# agent or keyring is needed under systemd, and the run stops here, before any work, if the
+# credential does not work (N-21). Sourced before any branch switch can change this tree.
+# shellcheck source=../../../.claude/tools/agent-github/env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../../.claude/tools/agent-github/env.sh"
+agent_github_env marketer
+
 cd "$WORKTREE"
 
 # MARKETER_PROMPT overrides the prompt (used for a smoke test of the flags).
@@ -36,6 +43,7 @@ PROMPT="${MARKETER_PROMPT:-}"
 opts=(-p "$PROMPT" --agent marketer --name "marketer-daily-$(date +%F)"
       --permission-mode dontAsk --permission-prompts none
       --allowedTools "ToolSearch,Read,Write,Edit,Glob,Grep,Agent,WebFetch,WebSearch,Bash(git *),Bash(gh pr *),Bash(gh issue *),Bash(gh label list*),Bash(gh run *),Bash(./kb/marketing/tools/*),Bash(kb/marketing/tools/*),mcp__claude_ai_Gmail__send_message,mcp__claude_ai_Gmail__search_threads,mcp__claude_ai_Gmail__get_thread,mcp__claude_ai_Gmail__create_draft"
+      --disallowedTools mcp__github
       --output-format json)
 [ -z "${MARKETER_MCP_CONFIG:-}" ] || opts+=(--mcp-config "$MARKETER_MCP_CONFIG")
 [ -z "${MARKETER_MAX_BUDGET_USD:-}" ] || opts+=(--max-budget-usd "$MARKETER_MAX_BUDGET_USD")

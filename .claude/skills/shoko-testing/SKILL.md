@@ -29,7 +29,7 @@ Goal: a reviewer who reads only the tests learns what the change promises, and a
 - Tests never read `.env`; CI has none.
 - Use your own test database: the default `shoko_test` is shared by every worktree and each test file truncates it, so parallel agents destroy each other's runs. Create one in the local Postgres (`shoko_test_<worktree>`) and export `TEST_DATABASE_URL`; drop it when done.
 - A proof of concept lives in `<app or package>/test/*.poc.test.ts` while you work; it becomes a regression test or is deleted before the PR.
-- Live tests against real vendors stay behind their flags and are not part of CI; for Stripe that is `scripts/e2e-stripe-test.sh` (test mode only, about 10 minutes, refuses a live key, deletes what it creates). Production is verified by the `release` agent.
+- Live tests against real vendors stay behind their flags and are not part of CI; for Stripe that is `scripts/e2e-stripe-test.sh` (test mode only, about 10 minutes, refuses a live key, deletes what it creates). Production is verified by the `release` agent; between deploys `watch` checks its health (`shoko-reliability`).
 - Logic in `packages/ui` that is a pure function (focus order, formatting) gets a Vitest test like any logic; rendering and interaction are proven by journeys.
 - A full check outlasts a foreground command: run it in the background and wait for it to finish.
 - A test that needs sleeping or retrying to pass is a defect to fix.

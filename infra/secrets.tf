@@ -26,8 +26,9 @@ locals {
     "stripe-webhook-secret",
     "worker-shared-secret", # local dev / CI only; not mounted in production (Cloud Run IAM fronts the worker)
     # The standing production smoke-test account (kb/infra.md, "Production smoke test"): its
-    # password and its agent's shk_ key. Read by the release agent through gcloud only: never
-    # in local.mounted_secret_env, so no service account can read them.
+    # password and its agent's shk_ key. Read by the release agent through gcloud; never in
+    # local.mounted_secret_env, so no runtime account can read them. The deployer reads the
+    # agent key, and only that, for the Deploy workflow's smoke test (iam.tf).
     "smoke-test-password",
     "smoke-test-agent-key",
     # Optional, for `scripts/smoke-prod.sh --webhook`: a person's GitHub token that may add and

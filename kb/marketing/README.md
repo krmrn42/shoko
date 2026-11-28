@@ -45,7 +45,7 @@ flowchart TD
 ```
 
 1. The run starts on whatever branch the last run left. `git fetch`, check that the previous run's PR merged and CI was green (if not, fix that first), then always create branch `marketing/run-YYYY-MM-DD` from `origin/main` in this worktree (`.claude/worktrees/marketing`), never from the current branch.
-2. Read `STATE.md`, the last entries of `log.md`, `needs.md`, `guardrails.md`. Check for owner replies: edits to `guardrails.md` or `needs.md` on `main`, PR comments, replies to your emails.
+2. Read `STATE.md`, the last entries of `log.md`, `needs.md`, `guardrails.md`. Check for owner replies: edits to `guardrails.md` or `needs.md` on `main`, PR comments, replies to your emails. Check every issue you filed with the label `marketing` (`gh issue list --label marketing --state all --limit 500`): the team lead answers each in a `## Triage` comment that opens `Answer for marketing:` `accepted` (it will be built: plan on the priority and next step it names), `declined` (the issue is closed with the reason: it will not happen, so replan without it), or `question` (answer it in a comment this run). A `## Live` comment on a closed issue means it is in production and you may rely on it; a reopened issue means it was taken back. Record each answer in `needs.md`. An issue with no `## Triage` comment has not been looked at yet: do not plan on it.
 3. Pick the 1 to 3 highest-value backlog items in `plan.md` that are not blocked.
 4. Brief subagents: goal, why, the files they may touch, what not to touch, what to report. Ask for verified facts apart from inferences.
 5. Verify their output yourself against the repo or the site before relying on it.
@@ -64,8 +64,8 @@ flowchart TD
 
 ## Pull requests
 
-- A PR touching only `kb/marketing/**` or `kb/launch/**` is armed with `gh pr merge <n> --auto --merge` and merges when the four required checks are green. Merge commits only; never squash, never rebase, never amend, never push to `main`.
-- A PR touching anything else is not auto-merged. `.claude/agents/`, `.claude/skills/`, `.github/`, prices, plan limits and legal pages wait for the owner. Product, site and infra changes (`apps/web/**`, `server.json`, `llms.txt`, `.github/`) are never made by the marketer: file an issue with the label `marketing` (`shoko-delivery`). CI skips the code-focused jobs for `kb/**`-only PRs (#77): the four required checks report success within a minute.
+- Every PR is armed with `gh pr merge <n> --auto --squash` when opened. One touching only `kb/marketing/**` or `kb/launch/**` is approved by the Approvals workflow and merges when the required checks are green (D28). Squash is the only merge method; never rebase, never amend, never push to `main`.
+- A PR touching anything else needs an approval the marketer cannot get alone: `.claude/`, `.github/`, this manual, `tools/`, `guardrails.md`, prices, plan limits and legal pages need the owner (`.github/CODEOWNERS`). Product, site and infra changes (`apps/web/**`, `server.json`, `llms.txt`, `.github/`) are never made by the marketer: file an issue with the label `marketing` (`shoko-backlog`, "Tickets from marketing"). CI skips the code-focused jobs for `kb/**`-only PRs (#77): the required checks report success within a minute.
 - Keep memory changes and other changes in separate PRs.
 - Title: `Marketing: <what changed>`.
 

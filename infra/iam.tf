@@ -95,3 +95,13 @@ moved {
   from = google_cloud_tasks_queue_iam_member.enqueuer["worker"]
   to   = google_cloud_tasks_queue_iam_member.enqueuer["sync-jobs/worker"]
 }
+
+# The Deploy workflow ends with the MCP half of the production smoke test
+# (scripts/smoke-prod.sh), which reads the standing smoke-test agent's key. That key opens
+# one free-plan organization holding a public README, nothing of a customer. The deployer
+# reads no other secret: not the smoke account's password, not any service's.
+resource "google_secret_manager_secret_iam_member" "deployer_reads_smoke_key" {
+  secret_id = google_secret_manager_secret.s["smoke-test-agent-key"].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${local.sa_email["deployer"]}"
+}
