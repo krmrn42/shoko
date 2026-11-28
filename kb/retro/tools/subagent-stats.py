@@ -3,6 +3,10 @@
   python3 -I kb/retro/tools/subagent-stats.py scratch <session id> [--dir <project dir>]
       which subagents wrote a file at the top level of the session's scratchpad, and which
       top-level names more than one subagent wrote (R-012)
+  python3 -I kb/retro/tools/subagent-stats.py tokens <session id> <agent id> <from> [<to>]
+      output tokens, requests and tool errors of one subagent between two UTC timestamps
+      (YYYY-MM-DDTHH:MM:SS, as the digest prints them): the share of a subagent the lead
+      continued with SendMessage for another ticket (R-013)
 
 Reads ~/.claude/projects/<project dir>/<session id>/subagents/agent-*.jsonl. Prints counts,
 agent ids and file names only, never file contents.
@@ -98,6 +102,29 @@ def scratch(sid, pdir):
         print(f"  {n}: " + "; ".join(a))
 
 
+def tokens(sid, aid, start, end, pdir):
+    f = os.path.join(session_dir(sid, pdir), "subagents", aid + ".jsonl")
+    if not os.path.isfile(f):
+        sys.exit(f"no transcript {f}")
+    seen, out, errors = set(), 0, 0
+    for rec in records(f):
+        ts = rec.get("timestamp", "")[:19]
+        if not ts or ts < start or (end and ts > end):
+            continue
+        msg = rec.get("message", {})
+        if rec.get("type") == "assistant":
+            rid = rec.get("requestId") or msg.get("id")
+            if rid not in seen:
+                seen.add(rid)
+                out += msg.get("usage", {}).get("output_tokens", 0)
+        c = msg.get("content")
+        if isinstance(c, list):
+            errors += sum(
+                1 for x in c if isinstance(x, dict) and x.get("type") == "tool_result" and x.get("is_error")
+            )
+    print(f"{aid} {start} .. {end or 'end'}: output_tokens={out} requests={len(seen)} errors={errors}")
+
+
 def main(argv):
     if len(argv) < 2:
         usage()
@@ -109,6 +136,8 @@ def main(argv):
     cmd, args = argv[0], argv[1:]
     if cmd == "scratch" and len(args) == 1:
         scratch(args[0], pdir)
+    elif cmd == "tokens" and len(args) in (3, 4):
+        tokens(args[0], args[1], args[2], args[3] if len(args) == 4 else None, pdir)
     else:
         usage()
 

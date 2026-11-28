@@ -60,7 +60,7 @@ Use numbers that can be taken again from GitHub or the digest, the same way each
 | Lead time | From the `ready` label to the `## Live` comment, both from the issue's timeline (`gh api repos/{owner}/{repo}/issues/<n>/timeline`) |
 | Round trips | `DO NOT MERGE` verdicts plus review rounds, per PR, from its comments |
 | Owner touches | `OWNER` lines per lead session in the digest, after the first |
-| Cost of a ticket | Output tokens of the subagents whose description starts with `#<issue>` (the lead starts every brief's description that way), from the digest's subagent list. The lead's own tokens are per session, not per ticket: report them per session |
+| Cost of a ticket | Output tokens of the subagents whose description starts with `#<issue>` (the lead starts every brief's description that way), from the digest's subagent list, plus the share of any subagent the lead continued for the ticket (a `SendMessage` to it naming `#<issue>` or the ticket's PR or commit): `tools/subagent-stats.py tokens <session> <agent id> <that SendMessage> <its next REPORT>`, and that share taken out of the ticket its description names. The lead's own tokens are per session, not per ticket: report them per session |
 | Failed deploys | Failed runs of the Deploy workflow per ten runs (`gh run list --workflow Deploy`); rollbacks from "Incidents" in `kb/reliability.md` |
 | Escaped defects | Rows added to `kb/reliability.md` |
 
