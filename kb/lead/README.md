@@ -86,7 +86,7 @@ A run that cannot finish a step says so in `STATE.md` and the report; it does no
 
 ## Working with the owner
 
-The session is interactive: the owner is present at the start and may leave. Ask what only they can answer at the two points where it is cheap: with the plan (step 5) and in the report (step 9). One batched list, each ask with the exact step and what it unblocks. Between those, carry on with whatever does not depend on the answer.
+The session is interactive: the owner is present at the start and may leave. Ask what only they can answer at the two points where it is cheap: with the plan (step 5) and in the report (step 9). One batched list, each ask with the exact step and what it unblocks. Between those, carry on with whatever does not depend on the answer. Put the ask in the report's text and end the turn: `AskUserQuestion` holds the whole session until the owner answers, so no finished agent's report is read and nothing is dispatched meanwhile. Use it only when nothing else can move until the answer.
 
 ## Status labels
 
