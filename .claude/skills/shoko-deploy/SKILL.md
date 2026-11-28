@@ -70,7 +70,7 @@ Items 4 to 6 are evidence, and `merge-gate` checks them (gate 9, with gate 12 fo
 | Step | Who | Passes when |
 |---|---|---|
 | Deploy workflow | The lead watches the run for the merge commit (`gh run watch`) | Green |
-| Verification in production | `release`, briefed for every merge that ships something | By risk: a change that ships nothing (`kb/`, `.claude/`) has no deploy and needs none; a change with no visible behaviour needs the smoke test and logs free of new errors; a user-visible or sensitive change also needs its changed journey walked on the real domain |
+| Verification in production | `release`, briefed for every merge that ships something | By risk: a change that ships nothing (`kb/`, `.claude/`) has no deploy and needs none; a change with no visible behaviour needs the smoke test and logs free of new errors; the smoke test's `--sync` (one an hour on the free plan) only when the deploy changes code web or the worker runs, never for tests, docs or tooling; a user-visible or sensitive change also needs its changed journey walked on the real domain |
 | Record | `release` | A line under the day's dated heading in `kb/infra.md`: commit, checks, results, what was not verified |
 | Close the loop | The lead | A comment on the issue headed `## Live`: the commit, how it was verified, what was not. Only then is the ticket delivered |
 | Learn | The lead starts `retro` for the delivered ticket | `kb/retro/README.md` |
