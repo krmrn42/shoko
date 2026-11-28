@@ -4,7 +4,9 @@ Google Cloud project **`stillshoko`** (display name "Shoko"), project number **6
 
 ## What is live (since 2026-11-22)
 
-**Since 2026-11-28 02:50 UTC production runs `main` at `e67e7f3`** (PR #200 for [#195](https://github.com/krmrn42/shoko/issues/195): a test-only change in `apps/worker/test/plan-rules.test.ts`, so nothing a user sees changed), rolled out by Deploy run 46099762908 (push, green, not smoke-tested by itself): revisions `web-00026-vzj`, `mcp-00027-c4q`, `worker-00026-wf9`, no new migration. Verified 02:58 to 03:07 UTC: the images, the smoke test with sync, 0 ERROR lines. See "Verified on 2026-11-28 UTC", "Deploy `e67e7f3`".
+**Since 2026-11-28 04:00 UTC production runs `main` at `9c9ea0f`** (PR #156: agents' own GitHub Apps; it ships only two lines of `.gitignore`, so the services run the same code as `bc3ee34`), rolled out by Deploy run 46105180878 (push) while `bc3ee34` was still being verified: revisions `web-00028-rn4`, `mcp-00029-829`, `worker-00028-9cw`; the smoke test with sync passed on them at 04:07. **Before that, from 03:12 UTC, `main` at `bc3ee34`** (PR #161 for [#109](https://github.com/krmrn42/shoko/issues/109): a database connection the server drops while idle no longer crashes web, mcp or the worker; the pool logs one `db` WARN line and opens a new one), rolled out by Deploy run 46101413980 (push, green, not smoke-tested by itself): revisions `web-00027-xd9`, `mcp-00028-29q`, `worker-00027-wvw`, no new migration. Verified 03:19 to 04:08 UTC. No drop has happened since, so the new path is proven by its tests only ([#186](https://github.com/krmrn42/shoko/issues/186) asks why the drops happen; `watch` checks for 7 days). See "Verified on 2026-11-28 UTC", "Deploy `bc3ee34`".
+
+**Before that, from 2026-11-28 02:50 UTC, production ran `main` at `e67e7f3`** (PR #200 for [#195](https://github.com/krmrn42/shoko/issues/195): a test-only change in `apps/worker/test/plan-rules.test.ts`, so nothing a user sees changed), rolled out by Deploy run 46099762908 (push, green, not smoke-tested by itself): revisions `web-00026-vzj`, `mcp-00027-c4q`, `worker-00026-wf9`, no new migration. Verified 02:58 to 03:07 UTC: the images, the smoke test with sync, 0 ERROR lines. See "Verified on 2026-11-28 UTC", "Deploy `e67e7f3`".
 
 **Before that, from 2026-11-28 02:04 UTC, production ran `main` at `928d59d`** (PR #155 for [#99](https://github.com/krmrn42/shoko/issues/99): a client allowed in two or more of the person's organizations gets the consent page every time), rolled out by Deploy run 46095937097 (push, green, not smoke-tested by itself): revisions `web-00025-5j6`, `mcp-00026-jkf`, `worker-00025-n5d`, no new migration. Verified 02:05 to 02:21 UTC: the images, the smoke test, 0 ERROR lines, and with a third throwaway the rule itself: a client allowed in both organizations gets the page with the picker on every reconnect and `interaction_required` for `prompt=none`; a client allowed in one reconnects with no page on its organization and gets the page on the other; the token's organization is the one Allow named. **NOT COMPLETE**: ❌ a Google sign-in started from an authorization request (needs a person's Google account, [#196](https://github.com/krmrn42/shoko/issues/196)); ❌ a real client such as Claude Code in a two-organization account (an agent can do it with one more throwaway, [#196](https://github.com/krmrn42/shoko/issues/196)); ❌ one client of the first throwaway is gone only by the cascade, not confirmed ([#152](https://github.com/krmrn42/shoko/issues/152)). See "Verified on 2026-11-28 UTC".
 
@@ -38,7 +40,7 @@ Cloud Run still routes the run.app hostnames (deterministic `*-671821410117.us-c
 
 ```mermaid
 C4Container
-  title Shoko production on 2026-11-28 (main at e67e7f3, stillshoko.com)
+  title Shoko production on 2026-11-28 (main at 9c9ea0f, stillshoko.com)
   Person(user, "User", "Browser")
   System_Ext(client, "MCP client", "Claude, Cursor, headless agent")
   System_Ext(neon, "Neon Postgres", "free plan, aws-us-east-2, pooled endpoint, TLS")
@@ -418,6 +420,23 @@ shred -u ~/.config/shoko/smoke-test-password
 The file must not end with a newline (the version is used as typed). If the password is lost, "Forgot password" mails the owner's mailbox.
 
 ## Verified on 2026-11-28 UTC
+
+### Deploy `bc3ee34` (PR #161, [#109](https://github.com/krmrn42/shoko/issues/109): a dropped idle database connection no longer crashes a service)
+
+2026-11-28 03:19 to 04:08 UTC, by `release`. The lead merged PR #161 as `bc3ee34`; Deploy run 46101413980 (push, 03:08 to 03:12, green, "Not smoke-tested"); CI run 46101413957 green on the same commit. Changed outside `kb/`: `packages/db/src/client.ts` and its test. What to verify: `merge-gate` on [PR #161](https://github.com/krmrn42/shoko/pull/161#issuecomment-7232775724). No throwaway account. Nothing was done to cause a drop. ❌ The new path (a drop answered by the WARN line instead of a crash) has not run in production: no drop happened between the rollout and the end of this check; it is covered by `packages/db/test/client.test.ts`, and `watch` looks for 7 days (#109).
+
+| Check | How | Result | Status |
+|---|---|---|---|
+| What runs | `gcloud run services describe`, `revisions describe`; the registry's OCI index per tag | `web-00027-xd9` (`web:bc3ee3456642-60f3be`), `mcp-00028-29q`, `worker-00027-wvw` (`:bc3ee3456642`), created 03:11:57, 100% traffic; each digest is the amd64 image in its tag's index; migrate job on `worker:bc3ee3456642`, `migrate-l7ts5` ran at 03:10 with no new migration. Previous: `web-00026-vzj`, `mcp-00027-c4q`, `worker-00026-wf9` (`e67e7f3`) | ✅ |
+| Smoke test with sync | `scripts/smoke-prod.sh --sync` once the hourly manual sync allowed it, 04:07:27 | exit 0, every line `ok`; "sync succeeded" on **`worker-00028-9cw`**: by then the Deploy run for `9c9ea0f` (PR #156, 03:56 to 04:00) had replaced the `bc3ee34` revisions. `9c9ea0f` contains `bc3ee34` and changes nothing outside `kb/` and `.claude/` but `.gitignore`; its revisions run the amd64 images of its tags; `migrate-wsdcl` (03:58) had nothing to apply | ✅ on `9c9ea0f` |
+| No crash since the rollout | request and system logs of the three services from 03:11:57: `Unhandled 'error' event`, `BoundPool`, `Connection terminated unexpectedly`; instance starts and exits | none of the three signatures; instance starts only for the rollout and autoscaling, each with a passing startup probe; no container exit | ✅ |
+| The `db` WARN line | `jsonPayload.message:"idle database connection lost"` from 03:11:57; each entry checked for a URL, user or password | 0 entries from 03:11:57 to 04:08 on either revision set (no drop happened) | ✅ none yet |
+| Drops before this deploy, for [#186](https://github.com/krmrn42/shoko/issues/186) | the same signatures from 2026-11-21, counts and times only | **3**, all on `worker-00020-qwx` (`51d5833`), 2026-11-24 at 11:30, 13:00 and 14:30 UTC (90 minutes apart): each a `Connection terminated unexpectedly` with an `Unhandled 'error' event`, and Cloud Run's "malformed or connection to the instance had an error" at the same minute. None on web or mcp, none from 2026-11-24 14:30 to this deploy | ✅ counted |
+| Logs and the tick | `severity>=ERROR` from 03:11:57 to 04:08 on the services and the job; `POST /internal/tick` | 0 ERROR; the tick answered 200 throughout: 18 entries on `worker-00027-wvw`, 4 on `worker-00028-9cw` | ✅ |
+
+What differs from the brief: (1) PR #156 merged and deployed (`9c9ea0f`, 03:56 to 04:00) while this deploy was unverified (`shoko-deploy`, "When the lead merges", item 2); it ships no code, but the Deploy workflow ran because `.gitignore` is not in its `paths-ignore`. (2) The crash checks cover `bc3ee34`'s revisions from 03:11:57 and `9c9ea0f`'s from 04:00, which run the same code.
+
+Cost: no change.
 
 ### Deploy `e67e7f3` (PR #200, [#195](https://github.com/krmrn42/shoko/issues/195): the plan-rules test controls its clock; test only)
 
