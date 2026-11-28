@@ -12,7 +12,7 @@ Goal: a reviewer who reads only the tests learns what the change promises, and a
 | Change | Required |
 |---|---|
 | Any logic | Vitest tests of behaviour through the public function or HTTP route, against real Postgres (`setupTestDatabase`, `fixtures`) |
-| A rule (limit, plan state, permission) | One test per row of the rule, including the boundary |
+| A rule (limit, plan state, permission) | One test per row of the rule, including the boundary. A rule that depends on the date (a billing period, a month, a grace period, an expiry) fixes the clock (`vi.useFakeTimers({ toFake: ["Date"] })`, `vi.setSystemTime`) and has a row on a period's last day and its first |
 | Anything that reads libraries or organization data | A test that a member without a grant and a member of another organization get nothing |
 | A bug fix | A regression test that fails on the base commit |
 | A security finding | The proof of concept turned into a test |
