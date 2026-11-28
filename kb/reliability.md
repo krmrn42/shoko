@@ -1,6 +1,6 @@
 # Reliability
 
-What we promise ourselves about the service, what was measured, and what went wrong. `watch` writes the weekly numbers; the `librarian` writes targets, incidents and escaped defects (`shoko-reliability`). There is no paid monitoring and no alerting beyond Google's budget email at $5 (D23): these numbers come from scheduled checks, so a fault can go unseen for up to a day.
+What we promise ourselves about the service, what was measured, and what went wrong. `watch` writes the weekly numbers; the `librarian` writes targets, incidents and escaped defects (`shoko-reliability`). There is no paid monitoring. The only alerting is Google's default budget email to the billing account's administrators and users, from three budgets: Shoko's own at $5 a month on `stillshoko` (D23), $10 on every project on the account, and $100 on Gemini API and Vertex AI; ❌ who reads those emails is not verified ([infra.md](infra.md), "Budgets", and [spend.md](spend.md), "Budget alerts", read by `release` 2026-11-27). These numbers come from scheduled checks, so a fault can go unseen for up to a day.
 
 Overall: **NOT COMPLETE.** 🚧 The first measurement was taken 2026-11-27 (Weekly numbers; cost not measured); every target below is a proposal until the owner confirms it.
 
