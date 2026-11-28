@@ -47,6 +47,8 @@ flowchart LR
 
 State the goal and why it matters, the issue, what is already known or ruled out, the files that only it may touch, what it must not touch, and what to report. Do not prescribe steps; the skills carry the standards. Ask for verified facts apart from inferences.
 
+A brief that ends in a PR names at most one issue and asks for nothing beyond its criteria or against the agent's own definition: other work gets its own issue and PR, and a step another agent owns goes to that agent. Write no closing keyword in a brief, not even negated: the author quotes the brief in its PR, and GitHub reads "do not close #160" as closing #160.
+
 ## Pitfalls already paid for
 
 | Pitfall | Do instead |
@@ -58,7 +60,6 @@ State the goal and why it matters, the issue, what is already known or ruled out
 | Free-tier rate limits made syncs look stuck | Check vendor tier limits before judging performance |
 | The owner hit a 404 on a route that was merged but not deployed | Deploy before handing the owner a step |
 | "Stripe is live" meant the account was active, not that setup had run | Check each item through the API |
-| An agent created live Stripe objects to trigger webhooks | List allowed external objects in the brief |
 | A commit swept in someone else's staged change | Stage explicit paths; check `git status` first |
 | Every agent rebuilt sign-up and link scraping to test the UI | `shoko-dev-stack` |
 | Status files conflicted in every parallel PR | Only `release` and the `librarian` edit them, one PR at a time (`shoko-kb`) |
