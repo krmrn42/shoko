@@ -1,39 +1,39 @@
 # Retro state
 
-Last run: 2026-11-27, the second: the failed Deploy run 46029061424. Rewrite this file every run; keep it under 40 lines.
+Last run: 2026-11-27, the fifth: delivery of #77 (PR #104, CI only, nothing deployed). Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Its changes (#157) and the first run's (#151) wait for the owner; the kb correction #158 is open.
+Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PRs #151, #157, #164, #171 and #178 wait for the owner; issues #165 and #179 are open.
 
 ## Watermark
 
-- Lead session `5d7a7958-4dff-41fe-a68e-5277c07c776b` (repository root's project dir), read up to `2026-11-27T18:20:28`.
-- The incident ran before the lead existed, in session `a1ca8f03-993f-4692-b824-8ce51e327f30` in `~/.claude/projects/-home-data-repos-github-com-krmrn42` (read whole, 16:28 to 17:14; `--dir`). `05002ebc` there (#102's author, 15:42 to 17:14) read for the incident only.
+- Lead session `5d7a7958-4dff-41fe-a68e-5277c07c776b` (repository root's project dir), read up to `2026-11-27T21:26:41`.
+- #104 was built outside the lead, in the owner's session `566e5407-e6f0-4be9-bef1-bbd0b604e1f6` (repository root's dir), read in full (16:33:53 to 16:46:21).
 
-## Covered: failed Deploy run 46029061424
+## Covered: #77, PR #104
 
-- Four failed attempts, none changed a service; production stayed on `b6ae7b2`. 15:54 run 46029061424 and 16:50, 16:54 attempts 1 and 2 of 46036902952: WIF subject binding (`getAccessToken` denied). 16:56 attempt 3: #93's accessor bindings (`getIamPolicy` denied). 17:06 attempt 4 green. 75 min failure to green; 4 owner messages.
-- Corrected my first run's claim "fixed by #103": #103 needed a hand apply (16:53), and a second cause followed. `release` (#140, item 4) and `kb/infra.md` "Secrets" give the bindings as the cause of 46029061424: wrong, issue #158. `watch`'s account is right but omits attempts 1 to 3.
-- Went right: the deployer's lack of IAM rights stopped #93's versionless secrets before any service mounted them; diagnosis in 100 s from the log; live services checked after green, recorded (#107); about 29k output tokens in all.
+- Owner's words 16:33:53; the session found #77 at 16:34:52 and closed it instead of filing a new issue. PR at 16:37:55, demo runs, last message at 16:46:21. The owner merged at 16:47:00 (merge commit `d5b16e9`), with no review and no gate. Ruleset 28249288 was created at 16:47:38 UTC and last updated at 16:48:56: six checks, squash only. `main` has had no branch protection since then. `## Live` at 18:05, citing run 46043473962 on #111. Lead time from creation (never `ready`, no triage): 13 h 50 min. From the owner's ask to the merge: 13 min.
+- Cost: 28k output tokens, no subagents, 0 round trips, 1 owner touch plus the merge. The lead's verification reused the gate's #111 evidence and cost nothing extra.
+- Effect: CI on kb-only and `.claude`-only PRs fell from 7 to 10 min (`check` 7m07s on run 46035245523) to 13 to 20 s, over about 27 runs from 17:11 to 18:38. Memory PRs #159, #166 and #172 merged 24 to 38 s after they were opened. Two new checks exist: Terraform and Format.
+- Checked the facts in the brief: six checks, three Docker checks pass and three are skipped on kb-only PRs (#111's gate comment, `gh pr checks 172`); `merge-gate.md:20` says four. The ruleset was created at 16:47:38 and last updated at 16:48:56, so "changed at 16:48" is close enough.
+- What went right, and is kept: an existing issue was found before anything was built. Checks ran before CI (actionlint, prettier, the filters simulated on 18 paths, terraform validate). Draft PRs #105 and #106 showed the result, with a negative control: a planted trailing space, failed as intended in run 46035285758. The detector is fail-safe. The PR comment (7223645917) said "Not shown" for the one unproven claim, and the lead then closed it on `main`.
 
 ## Decided this run, and its pull requests
 
-- R-004 (apply out-of-workflow infra before the merge), R-005 (count Deploy attempts): changes PR #157, for the owner. Memory: this PR.
+- R-008 (ask the owner without holding the session), R-009 (measures for deliveries outside the lead): changes PR #178. Memory: this PR.
+- Issue #179 (`kb`): `kb/marketing/README.md:67` and the `ci.yml` header still say four checks and merge commits. This finishes R-002 in files retro may not change.
 
 ## Due next
 
-- R-001, R-002 (#151): once #151 merges, take the merge date; measure on 2026-12-04, or after 5 ticket PRs merged after #151, whichever is later.
-- R-003 (#151): at the next run after #151 merges. Seen this run, not the measure: `main`'s tool still fails ("no such project dir"); #151's version, run from its branch, listed and digested the repo root's sessions with no hand copy, and the parent dir's with `--dir`.
-- R-004: 2026-12-18, or after 3 qualifying infra PRs merged after #157. R-005: the next run after #157 that reports failed deploys.
-- Owed, possibly a delivery retro for #112 (PR #142, `## Live` about 18:11): the lead decides whether research counts as a delivered ticket.
+- Nothing measured: R-001 to R-007 still wait for the owner. R-002 seen again: the gate re-derived the six checks on #111, #140, #142, #143, #162 and #168. R-003 seen again: #151's tool, run from its branch, listed both dirs with no hand copy; the parent dir still needs `--dir`.
+- R-007: 2026-12-18. R-008: 2026-12-04, or after 3 lead sessions. R-009: after 5 retro runs. Both count from #178's merge.
+- This run's own method (R-009 baseline): lead time from creation; cost from the session that pushed the branch.
 
 ## Watched, not changed (seen once)
 
-- The incident session's 16:30 report put "apply by hand" last and offered to do it only after the owner merged #103, re-ran and asked "So, is this fixed or not?" (16:52). R-004 removes the occasion; `team-lead.md` already says ask once with the exact step.
-- Attempt 2 started about a minute after the IAM apply and failed on propagation (about 4 min lost).
-- The Deploy workflow existed from 2026-11-22 and first ran during a delivery; `shoko-deploy` now has the lead check it before the first merge. Kept.
-- The gate's 18:18 report on #140 still gave `--merge`; the lead used `--squash` (R-002 waits on #151).
-- From the first run: the owner learning to start the lead (6 messages); 6.5 h merge to production for #94.
+- No CODEOWNERS file exists (#147). Since #104, a `.claude/`-only PR passes all six checks in 15 s, so armed auto-merge would merge one without the owner.
+- Owner-merged PRs with no review or gate: #104 here (no defect), and #94 earlier (R-002's evidence).
+- From earlier runs: parallel subagents share the lead's scratchpad; gate leftovers are lost when they get tracked; one owner-only line makes a whole PR owner-only; the test harness skips the origin check; #39; who decided to merge #93.
 
 ## Could not examine
 
-- When the repository's immutable OIDC subject was switched on; who decided to merge #93 before its precondition, and why (no gate comment, no session found).
+- How the owner's message reached the session at 16:33 (the PR names a claude.ai session that has no local id); and why the ruleset replaced branch protection rather than being added to it.
