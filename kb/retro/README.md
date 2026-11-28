@@ -12,6 +12,7 @@ Why then and not at the merge: the deploy, the verification and the time it all 
 | [STATE.md](STATE.md) | Snapshot of the last run: what it looked at and up to when, what it decided, what is due next. Rewritten every run. |
 | [ledger.md](ledger.md) | Every suggestion ever made, with its measure and its result. Rows are updated, never deleted. |
 | [tools/session-digest.sh](tools/session-digest.sh) | Turns a session transcript, or one subagent's, into a short timeline with totals. Changed only by `retro`, in its changes PR. |
+| [tools/subagent-stats.py](tools/subagent-stats.py) | Numbers about a session's subagents the digest does not give, for the ledger's measures. Changed only by `retro`, in its changes PR. |
 
 ## A run
 
