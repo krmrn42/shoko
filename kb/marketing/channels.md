@@ -27,7 +27,7 @@ Why this order: 1 and 2 are permanent and put Shoko where Claude Code users look
 
 | Platform | State | Limit |
 |---|---|---|
-| Bluesky | Works: handle `stillshoko.com`, display name "StillShoko Bot" | Bio and `bot` self-label not set yet; set them before the first post (M-027) |
+| Bluesky | Works: handle `stillshoko.com`, display name "StillShoko Bot" | Bio and `bot` self-label set 2026-11-27 (M-027); 0 posts |
 | dev.to | Works: `stillshokobot`, name "StillShoko Bot", empty profile | Disclosed AI articles only; no promotion; no comments |
 | GitHub App `stillshoko-bot` | Installed on the `stillshoko` org: issues and discussions write | Only the org's own repos; the org has one repo, `.github` |
 | GitHub user `stillshokobot` | Fine-grained token | Documented as unable to write to public repos the user does not own or belong to: commenting in other projects' repos and the awesome-list PR are blocked until a classic `public_repo` token arrives. The run may use `gh issue` and `gh pr` but not `gh api`, so discussion answers need a tool script |
@@ -63,9 +63,10 @@ Why this order: 1 and 2 are permanent and put Shoko where Claude Code users look
 |---|---|---|
 | Claude Connectors Directory | Any paid Claude plan can submit; OAuth 2.0; `title` and `readOnlyHint` on every tool; tested as a custom connector or in MCP Inspector; automatic scan, listed as Community by default | https://claude.com/docs/connectors/building/submission, read 2026-11-26 |
 | PulseMCP | "We are not accepting new MCP server or client submissions right now", last updated 2026-09-03; picks up the official registry when it reopens | https://pulsemcp.com/submit, read 2026-11-26 |
-| Smithery | Proxy reported shut down 2026-10-31, continuing as a directory run by Arcade.dev; **not verified on Smithery's own pages** | https://www.apideck.com/blog/mcp-server-directories (via search, 2026-11-26) |
-| awesome-remote-mcp-servers | 1.2k stars, 1.8k pull requests; criteria contradict each other on OAuth-only vs OAuth or API key; Shoko has both | https://github.com/jaw9c/awesome-remote-mcp-servers, read 2026-11-26 |
-| Glama | Reported to import from the official registry; not verified | search result, 2026-11-26 |
+| Smithery | "The Smithery CLI and SDKs" and "Smithery accounts and API keys" stop working on October 31, 2026; "Smithery will remain as a public (non-proxied) MCP registry". No way to submit is stated: skip | https://smithery.ai/future, read 2026-11-27 |
+| awesome-remote-mcp-servers (jaw9c) | 1.2k stars, 1.8k pull requests; criteria contradict each other on OAuth-only vs OAuth or API key; Shoko has both. Smaller and slower than punkpeye's list | https://github.com/jaw9c/awesome-remote-mcp-servers, read 2026-11-26; survey 2026-11-27 |
+| awesome-remote-mcp-servers (punkpeye) | The active remote-server list. Needs a Glama connector badge and the classic token (N-17); the account opening the PR must star the repo | `kb/launch/listings.md` "Survey 2026-11-27" |
+| Glama | "No separate Glama submission is needed if you publish to the official MCP Registry. Glama syncs published Streamable HTTP endpoints on an hourly schedule, without manual review." and "A hosted server needs no repository" | https://glama.ai/mcp/faq, read 2026-11-27 |
 
 ## SEO and GEO
 
@@ -83,7 +84,7 @@ Why this order: 1 and 2 are permanent and put Shoko where Claude Code users look
 | Paid ads (Google, Reddit, LinkedIn, X) | Budget $0; ~$1.58 headroom. Even with a budget, no conversion data to bid against. Reconsider after 5 paying orgs. |
 | Product Hunt | Research 2.4: day 45 at the earliest, modest B2B dev-tool yield. After the product is stable and listings are live. |
 | Paid newsletter placements, mcp.so's $39 fee, Glama boosts | Cost money. |
-| Smithery | Low value if the proxy shutdown is true; revisit after rank 1 to 4 (M-008). |
+| Smithery | Closed to submissions: its CLI, SDKs, accounts and API keys stop on 2026-10-31 and no way to submit is stated (https://smithery.ai/future, read 2026-11-27). Skip. |
 | PulseMCP, VS Code gallery | Nothing to submit; they read the official registry. |
 | r/LocalLLaMA, r/SaaS, r/ExperiencedDevs | Wrong audience or strict anti-promotion culture (not verified). |
 | Outreach of any kind (warm, cold, feedback chats) | Parked until January 2027 (owner decision 2026-11-27); see "Parked" above. |

@@ -75,31 +75,57 @@ describe("proxy", () => {
     expect(forwarded(res, CLIENT_IP_HEADER)).toBe("203.0.113.7");
   });
 
-  it("never passes a URL that carries a credential on as a referrer (R5, D24, D25)", () => {
-    const policy = (path: string) =>
-      proxy(
-        new NextRequest(`https://stillshoko.com${path}`, { headers: { host: "stillshoko.com" } }),
-      ).headers.get("referrer-policy");
-    // An authorization code and state arrive in the query of a provider's redirect.
-    expect(policy("/api/connections/fake/callback?code=fkc_x&state=y")).toBe("no-referrer");
-    expect(policy("/api/connections/linear/callback?error=access_denied")).toBe("no-referrer");
-    expect(policy("/api/github/callback?code=x&state=y")).toBe("no-referrer");
-    expect(policy("/reset-password?token=abc")).toBe("no-referrer");
-    expect(policy("/accept-invitation/inv_1")).toBe("no-referrer");
-    // Everything else keeps the default, the start route and look-alike paths included.
-    for (const path of [
-      "/api/connections/fake/start",
-      "/api/connections/fake/callback/extra",
-      "/api/connections/callback",
-      "/app/libraries/new",
-    ]) {
-      expect(policy(path), path).toBe("strict-origin-when-cross-origin");
+  // Every kind of URL that carries a credential in its path or query: a provider's
+  // authorization code and state, a verification or reset token, an invitation id. The proxy
+  // never passes one on as a referrer (R5, D24, D25) and infra/logging.tf drops its Cloud Run
+  // request-log entries (reviewer L3 of PR #45). Both tests below read this one list, so the
+  // two cannot drift apart again (issue #95: the Google callback was in neither).
+  const withCredential = [
+    // Sign-in with Google: Better Auth's callback. A successful one carries `code`, a
+    // Workspace account the domain (`hd`), a refused one still `state`.
+    "/api/auth/callback/google?state=s&iss=https%3A%2F%2Faccounts.google.com&code=c&scope=email&authuser=0&hd=example.com&prompt=none",
+    "/api/auth/callback/google?error=access_denied&state=s",
+    "/api/connections/fake/callback?code=fkc_x&state=y",
+    "/api/connections/linear/callback?error=access_denied",
+    "/api/connections/atlassian/callback?error=access_denied&state=def",
+    "/api/connections/fake/callback",
+    "/api/github/callback?code=x&state=y",
+    "/api/auth/verify-email?token=abc&callbackURL=%2Fapp",
+    "/reset-password?token=abc",
+    "/choose-password?token=abc",
+    "/accept-invitation/inv_1",
+  ];
+  // Ordinary requests keep the default referrer policy and their request-log entry: the
+  // routes that start a flow and the pages around them included.
+  const ordinary = [
+    "/api/auth/sign-in/social",
+    "/api/auth/get-session",
+    "/api/auth/callback",
+    "/api/connections/linear/start?connection=c-1",
+    "/api/connections/callback",
+    "/app/libraries/new/connection?flow=f-1",
+    "/app/libraries",
+    "/sign-in?next=%2Fapp",
+  ];
+
+  const referrerPolicy = (path: string) =>
+    proxy(
+      new NextRequest(`https://stillshoko.com${path}`, { headers: { host: "stillshoko.com" } }),
+    ).headers.get("referrer-policy");
+
+  it("never passes a URL that carries a credential on as a referrer (R5, D24, D25, #95)", () => {
+    for (const path of withCredential) expect(referrerPolicy(path), path).toBe("no-referrer");
+    for (const path of ordinary) {
+      expect(referrerPolicy(path), path).toBe("strict-origin-when-cross-origin");
+    }
+    // Look-alike paths keep the default too. infra/logging.tf may drop their entries: it
+    // matches substrings, and dropping more than needed costs nothing.
+    for (const path of ["/api/connections/fake/callback/extra", "/api/auth/callbacks"]) {
+      expect(referrerPolicy(path), path).toBe("strict-origin-when-cross-origin");
     }
   });
 
-  // Reviewer L3 (PR #45): Cloud Run's request log keeps URLs; infra/logging.tf drops the
-  // entries of the same URLs this proxy never passes on as a referrer.
-  it("infra/logging.tf drops the request-log entries of every URL that carries a credential", () => {
+  it("infra/logging.tf drops the request-log entries of every URL the proxy keeps from referrers", () => {
     const tf = readFileSync(new URL("../../../infra/logging.tf", import.meta.url), "utf8");
     const filter = tf.slice(
       tf.indexOf('for field in ["httpRequest.requestUrl", "httpRequest.referer"]'),
@@ -108,27 +134,24 @@ describe("proxy", () => {
     const patterns = [...filter.matchAll(/\$\{field\}=~\\"([^"\\]+)\\"/g)].map(
       (m) => new RegExp(m[1]!),
     );
-    expect(substrings).toEqual(["token=", "/accept-invitation/", "/api/github/callback"]);
+    expect(substrings).toEqual([
+      "token=",
+      "/accept-invitation/",
+      "/api/github/callback",
+      "/api/auth/callback/",
+    ]);
     expect(patterns).toHaveLength(1);
+    // One filter for both fields, so an entry is dropped when its URL or its referer is one
+    // of these.
     const dropped = (url: string) =>
       substrings.some((s) => url.includes(s)) || patterns.some((p) => p.test(url));
-    for (const url of [
-      "https://stillshoko.com/api/connections/linear/callback?code=abc&state=def",
-      "https://stillshoko.com/api/connections/atlassian/callback?error=access_denied&state=def",
-      "https://stillshoko.com/api/connections/fake/callback",
-      "https://stillshoko.com/api/github/callback?code=abc&state=def",
-      "https://stillshoko.com/reset-password?token=abc",
-      "https://stillshoko.com/accept-invitation/inv_1",
-    ]) {
-      expect(dropped(url), url).toBe(true);
+    for (const path of withCredential) {
+      expect(referrerPolicy(path), path).toBe("no-referrer");
+      expect(dropped(`https://stillshoko.com${path}`), path).toBe(true);
     }
-    // Ordinary requests, the start route among them, are still logged.
-    for (const url of [
-      "https://stillshoko.com/api/connections/linear/start?connection=c-1",
-      "https://stillshoko.com/app/libraries/new/connection?flow=f-1",
-      "https://stillshoko.com/app/libraries",
-    ]) {
-      expect(dropped(url), url).toBe(false);
+    for (const path of ordinary) {
+      expect(referrerPolicy(path), path).toBe("strict-origin-when-cross-origin");
+      expect(dropped(`https://stillshoko.com${path}`), path).toBe(false);
     }
   });
 
