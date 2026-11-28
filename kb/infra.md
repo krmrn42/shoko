@@ -4,7 +4,9 @@ Google Cloud project **`stillshoko`** (display name "Shoko"), project number **6
 
 ## What is live (since 2026-11-22)
 
-**Since 2026-11-28 02:04 UTC production runs `main` at `928d59d`** (PR #155 for [#99](https://github.com/krmrn42/shoko/issues/99): a client allowed in two or more of the person's organizations gets the consent page every time), rolled out by Deploy run 46095937097 (push, green, not smoke-tested by itself): revisions `web-00025-5j6`, `mcp-00026-jkf`, `worker-00025-n5d`, no new migration. Verified 02:05 to 02:21 UTC: the images, the smoke test, 0 ERROR lines, and with a third throwaway the rule itself: a client allowed in both organizations gets the page with the picker on every reconnect and `interaction_required` for `prompt=none`; a client allowed in one reconnects with no page on its organization and gets the page on the other; the token's organization is the one Allow named. **NOT COMPLETE**: ❌ a Google sign-in started from an authorization request (needs a person's Google account, [#196](https://github.com/krmrn42/shoko/issues/196)); ❌ a real client such as Claude Code in a two-organization account (an agent can do it with one more throwaway, [#196](https://github.com/krmrn42/shoko/issues/196)); ❌ one client of the first throwaway is gone only by the cascade, not confirmed ([#152](https://github.com/krmrn42/shoko/issues/152)). See "Verified on 2026-11-28 UTC".
+**Since 2026-11-28 02:50 UTC production runs `main` at `e67e7f3`** (PR #200 for [#195](https://github.com/krmrn42/shoko/issues/195): a test-only change in `apps/worker/test/plan-rules.test.ts`, so nothing a user sees changed), rolled out by Deploy run 46099762908 (push, green, not smoke-tested by itself): revisions `web-00026-vzj`, `mcp-00027-c4q`, `worker-00026-wf9`, no new migration. Verified 02:58 to 03:07 UTC: the images, the smoke test with sync, 0 ERROR lines. See "Verified on 2026-11-28 UTC", "Deploy `e67e7f3`".
+
+**Before that, from 2026-11-28 02:04 UTC, production ran `main` at `928d59d`** (PR #155 for [#99](https://github.com/krmrn42/shoko/issues/99): a client allowed in two or more of the person's organizations gets the consent page every time), rolled out by Deploy run 46095937097 (push, green, not smoke-tested by itself): revisions `web-00025-5j6`, `mcp-00026-jkf`, `worker-00025-n5d`, no new migration. Verified 02:05 to 02:21 UTC: the images, the smoke test, 0 ERROR lines, and with a third throwaway the rule itself: a client allowed in both organizations gets the page with the picker on every reconnect and `interaction_required` for `prompt=none`; a client allowed in one reconnects with no page on its organization and gets the page on the other; the token's organization is the one Allow named. **NOT COMPLETE**: ❌ a Google sign-in started from an authorization request (needs a person's Google account, [#196](https://github.com/krmrn42/shoko/issues/196)); ❌ a real client such as Claude Code in a two-organization account (an agent can do it with one more throwaway, [#196](https://github.com/krmrn42/shoko/issues/196)); ❌ one client of the first throwaway is gone only by the cascade, not confirmed ([#152](https://github.com/krmrn42/shoko/issues/152)). See "Verified on 2026-11-28 UTC".
 
 **Before that, from 2026-11-27 21:24 UTC, production ran `main` at `c1c32db`** (PR #154 for [#95](https://github.com/krmrn42/shoko/issues/95): Google sign-in callbacks answer `Referrer-Policy: no-referrer`), rolled out by Deploy run 46069667651 (push, green, not smoke-tested by itself): revisions `web-00024-x8r`, `mcp-00025-rzf`, `worker-00024-hcl`, no new migration. The request-log exclusion from the same PR, which the workflow cannot apply, was applied alone by hand at 21:27:41 UTC on the owner's word: Google callbacks are no longer stored. One real Google callback stayed in the request log from before (17:13 UTC; kept, the owner's decision on #95). Verified 21:26 to 21:32 UTC. See "Verified on 2026-11-27 UTC", "Deploy `c1c32db`".
 
@@ -36,7 +38,7 @@ Cloud Run still routes the run.app hostnames (deterministic `*-671821410117.us-c
 
 ```mermaid
 C4Container
-  title Shoko production on 2026-11-28 (main at 928d59d, stillshoko.com)
+  title Shoko production on 2026-11-28 (main at e67e7f3, stillshoko.com)
   Person(user, "User", "Browser")
   System_Ext(client, "MCP client", "Claude, Cursor, headless agent")
   System_Ext(neon, "Neon Postgres", "free plan, aws-us-east-2, pooled endpoint, TLS")
@@ -416,6 +418,18 @@ shred -u ~/.config/shoko/smoke-test-password
 The file must not end with a newline (the version is used as typed). If the password is lost, "Forgot password" mails the owner's mailbox.
 
 ## Verified on 2026-11-28 UTC
+
+### Deploy `e67e7f3` (PR #200, [#195](https://github.com/krmrn42/shoko/issues/195): the plan-rules test controls its clock; test only)
+
+2026-11-28 02:58 to 03:07 UTC, by `release`. The lead merged PR #200 as `e67e7f3` (squash); Deploy run 46099762908 (push, 02:47 to 02:51, green, "Not smoke-tested"); CI run 46099762869 green on the same commit. The only file that changed outside `kb/` since `928d59d` is `apps/worker/test/plan-rules.test.ts`, so by risk (`shoko-deploy`): what runs, the smoke test, the logs. No throwaway account. Everything below passed.
+
+| Check | How | Result | Status |
+|---|---|---|---|
+| What runs | `gcloud run services describe`, `revisions list`; the registry's OCI index per tag | `web-00026-vzj` (`web:e67e7f3d705c-60f3be`), `mcp-00027-c4q`, `worker-00026-wf9` (`:e67e7f3d705c`), created 02:50:52, 100% traffic; each digest is the amd64 image in its tag's index; migrate job on `worker:e67e7f3d705c`, `migrate-fxq9m` ran at 02:49 with no new migration. Previous: `web-00025-5j6`, `mcp-00026-jkf`, `worker-00025-n5d` (`928d59d`) | ✅ |
+| Smoke test with sync | `scripts/smoke-prod.sh --sync`: at 02:58:58 the free plan's hourly manual sync was still cooling down (exit 3, the MCP checks `ok`); again at 03:06:48 | exit 0, every line `ok`; "sync succeeded" on **`worker-00026-wf9`** | ✅ |
+| Logs | `severity>=ERROR` since 02:50 on the services and the job; warnings; worker ticks | 0 ERROR; warnings: two scanner 404s and the smoke test's own 401; `POST /internal/tick` 200 on `worker-00026-wf9` from 02:55 | ✅ |
+
+Cost: no change.
 
 ### Deploy `928d59d` (PR #155, [#99](https://github.com/krmrn42/shoko/issues/99): a client allowed in several organizations always gets the consent page)
 
