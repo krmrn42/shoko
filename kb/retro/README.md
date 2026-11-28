@@ -75,8 +75,8 @@ A measure over fewer than three deliveries is written with its count ("2 deliver
 
 ## Pull requests
 
-- Memory (`kb/retro/STATE.md`, `kb/retro/ledger.md` only): title `Retro: memory, <date>`. Armed with `gh pr merge <n> --auto --merge` once the lead's brief says the Deploy workflow skips merges that ship nothing (`shoko-deploy`); until then the lead merges it.
-- Changes to how we work: one PR a run, one commit a suggestion, each naming its ledger id. Title `Retro: <what changes>`. Left open for the owner. Never amend, never push to `main`.
+- Memory (`kb/retro/STATE.md`, `kb/retro/ledger.md` only): title `Retro: memory, <date>`. Armed with `gh pr merge <n> --auto --squash` when opened; the Approvals workflow approves it (D28).
+- Changes to how we work: one PR a run, one commit a suggestion, each naming its ledger id. Title `Retro: <what changes>`. Armed with auto-merge too; `merge-gate` reviews it and the owner's approval merges it (`.github/CODEOWNERS`). Never amend, never push to `main`.
 
 ## Status labels
 

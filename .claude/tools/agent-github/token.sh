@@ -4,7 +4,7 @@
 #   token.sh token ROLE              the token on stdout (cached; a new one when < 45 min are left)
 #   token.sh write-gh ROLE           write the token into the agent's private gh hosts.yml
 #   token.sh refresh-gh ROLE PID     every minute while PID lives: write-gh (run in the background)
-# ROLE is lead or marketer. The token is limited to krmrn42/shoko and to the app's permissions.
+# ROLE is lead, marketer or reviewer. The token is limited to krmrn42/shoko and to the app's permissions.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

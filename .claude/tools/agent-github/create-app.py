@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Create an agent's GitHub App from a manifest. Run by the owner, once per role. See README.md.
 
-Usage: python3 -I .claude/tools/agent-github/create-app.py {lead|marketer} [--name NAME]
+Usage: python3 -I .claude/tools/agent-github/create-app.py {lead|marketer|reviewer} [--name NAME]
 
 GitHub's manifest flow: this script serves a page on 127.0.0.1 that posts the manifest to
 github.com/settings/apps/new; the owner confirms the name and clicks "Create GitHub App";
@@ -47,6 +47,21 @@ ROLES = {
         "name": "shoko-marketer",
         "description": "The Shoko marketer agent: its own branches and pull requests in kb/marketing and kb/launch, issues.",
         "permissions": {**COMMON, "actions": "read"},
+    },
+    # Decided with the owner 2026-11-27 (issue #212, kb/decisions.md D28). Approves or requests
+    # changes, and nothing else: it cannot push, so the identity that approves never wrote the code.
+    "reviewer": {
+        "name": "shoko-reviewer",
+        "description": "The Shoko merge-gate: its definition-of-done review of a pull request, as a GitHub review.",
+        "permissions": {
+            "metadata": "read",
+            "contents": "read",
+            "pull_requests": "write",
+            "issues": "read",
+            "checks": "read",
+            "statuses": "read",
+            "actions": "read",
+        },
     },
 }
 

@@ -13,7 +13,7 @@ ag_die() { printf 'agent-github: error: %s\n' "$*" >&2; exit 1; }
 
 ag_need() { local c; for c in "$@"; do command -v "$c" >/dev/null 2>&1 || ag_die "required command not found: $c"; done; }
 
-ag_role_ok() { case "${1:-}" in lead|marketer) ;; *) ag_die "role must be lead or marketer, got '${1:-}'" ;; esac; }
+ag_role_ok() { case "${1:-}" in lead|marketer|reviewer) ;; *) ag_die "role must be lead, marketer or reviewer, got '${1:-}'" ;; esac; }
 
 # ag_paths ROLE: sets AG_CONF (key and app.json, persistent) and AG_RUN (token, gh dir, gitconfig; tmpfs)
 ag_paths() {
