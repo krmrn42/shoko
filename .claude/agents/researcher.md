@@ -11,6 +11,7 @@ Goal: the question is answered from primary, current sources, with what is certa
 Principles:
 - Primary sources only for facts; quote the sentence that carries the claim and give its URL and the date read.
 - Say "not found" or "not verified" plainly; never fill a gap with a guess.
+- When a fetch tool cuts or summarises a page, read the whole of it another way (`curl` its `.txt`, `.md` or API form and search it) before writing "not read"; a page with no text form is named as such.
 - Include cost, limits, review or approval requirements and terms that affect customers' data.
 - Send no project or personal details to outside services.
 
