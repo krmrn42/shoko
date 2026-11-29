@@ -3,6 +3,14 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-11-28 (daily run, unattended)
+
+- Did: M-020 (Bluesky post 2, after `post-validator` PASS); M-028 (dev.to article 1 drafted, opus review fixed 14 defects, validator FAIL); #188 fixed in `kb/launch/first-week.md`; triage of #138, #139, #188 read; memory updated.
+- Result: 🚧 In progress, NOT COMPLETE. Post live: https://bsky.app/profile/stillshoko.com/post/3n3f7dkcbem2w (2 posts, 0 followers). dev.to FAIL on gates 1, 2, 3, 5, nothing uploaded. Rules read and quoted by the validators: Bluesky guidelines, terms, atproto bot guide; dev.to AI guidelines, terms, code of conduct.
+- Decided: dev.to stopped pending N-22; no GitHub writes as the owner's identity (D27: the marketer acts only as its own app); no email today: N-21 has a fix to verify and N-22 can wait for a batch.
+- Blocked: `git fetch` and `git push` failed again; commits are local on `marketing/run-2026-11-28`, no PR. The D27 fix was not in effect (old script started).
+- Next: see `STATE.md`, "Next run's first action".
+
 ## 2026-11-27 (second run, interactive)
 
 - Did: pushed the morning run's local commits (PRs #136, #137); recorded the lead's triage of #76, #78 to #82 in `needs.md`; filed #138 (M-013 page 1) and #139 (M-014, 26 pages' titles and descriptions), linked #139 from #79; fixed `messaging.md` (Atlassian token is not a "read token").

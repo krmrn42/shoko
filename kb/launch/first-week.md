@@ -1,6 +1,6 @@
 # First week
 
-Seven days after the first listing goes in, with a $0 budget (the monthly cap stays `kb/spend.md`: about $18 idle against $20). Nothing here costs money. Day 1 is the day the first submission is made, which is after the checklist's steps 1 to 11 (steps 5, 9 and 11 are still 🚧 in `kb/launch-checklist.md`: finish or consciously accept each first). Listings and prerequisites are in [listings.md](listings.md); text to paste is in [copy.md](copy.md).
+Seven days after the first listing goes in, with a $0 budget (the monthly cap stays `kb/spend.md`: about $18.54 idle against $20). Nothing here costs money. Day 1 is the day the first submission is made, which is after the checklist's steps 1 to 11 (steps 5, 9 and 11 are still 🚧 in `kb/launch-checklist.md`: finish or consciously accept each first). Listings and prerequisites are in [listings.md](listings.md); text to paste is in [copy.md](copy.md).
 
 One person runs this. Keep the time boxes: about two hours a day, plus two short triage passes.
 
@@ -152,7 +152,7 @@ select key, count as bytes, window_start from counters where key like 'free-embe
 
 ### 8. Everything else, once a day
 
-- Google Cloud spend: Cloud console, Billing, Reports, project `stillshoko`. The $5 monthly budget alert should stay quiet (expected about $0.67, `kb/spend.md`).
+- Google Cloud spend: Cloud console, Billing, Reports, project `stillshoko`. Expected about $0.79 a month (`kb/spend.md`). Three budget alerts exist: "Shoko monthly" $5 on project `stillshoko`, "$10 Monthly Budget Alert" on every project, and "GenAI" $100 (`kb/infra.md`, "Budgets"). None should fire.
 - Neon storage: the free plan caps a branch at 1 GiB of logical size (`kb/infra.md`). Console, project `damp-shape-40885855`, Monitoring. The manifest stores paths and hashes, not text, but sign-ups and tokens grow too.
 - Errors: `gcloud logging read 'resource.type="cloud_run_revision" AND severity>=WARNING' --project stillshoko --freshness 1d`. 4xx are expected; look for 5xx and `sync failed`.
 - Support: count of open mails and the oldest age.
