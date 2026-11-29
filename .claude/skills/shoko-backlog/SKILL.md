@@ -50,6 +50,8 @@ Nobody foresees every product, policy or canon question; some appear only while 
 
 **Answering.** The owner works through `is:open label:question` and `is:open label:owner-action` in their own sessions (the hygiene report lists both). An answer is an `## Owner decision` comment on the same ticket. Whoever acts on it removes `question`, and `owner-action` if nothing else waits on the owner. A lasting answer also goes into `kb/decisions.md` or the canon, in the PR that relies on it.
 
+**Documentation gaps.** A question asked, or a two-way door decided with no written rule to rest on, often means a page is missing: had `<topic>` been written in the architecture, the quality attributes, the decisions or the canon, it would not have been a question. Every agent's report then has a `Documentation gaps` section after its questions: the topic, the page it belongs in, and the question or choice it would have settled (link). Gaps are reported whether or not they blocked anything, and are never filed as issues: the owner decides which to write.
+
 **Not questions for the owner:**
 
 | What the agent meets | Who answers |
