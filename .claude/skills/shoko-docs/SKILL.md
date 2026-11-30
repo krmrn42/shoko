@@ -22,5 +22,6 @@ Goal: text earns its place by moving a reader to act. Marketing raises sign-ups,
 - **Help is one task per page**, in the order the user does it, using the exact labels on screen, with each error message quoted and its fix.
 - **Agent text is exact and short**: literal URLs, parameter names, limits, and what to do on each error. No persuasion.
 - **Claims are facts.** A statement about security, privacy, a vendor or a limit must match the code or a cited term in `kb/research/`. Changing a legal page needs the owner.
+- **Product names only where the text is about that product** (owner, 2026-11-30, #91). Say "AI agent" wherever the text is not specific to one tool. Say "Claude", "Claude Code", "Cursor" or another name only where the context is that tool's own, such as its setup steps, its error messages, or a list of clients that work.
 - **Plain words.** No jargon the reader did not bring, no filler, no promise the product does not keep today.
 - **Check against the running product**, then run the web tests (`marketing-links`, `pricing`).

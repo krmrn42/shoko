@@ -53,6 +53,7 @@ Recorded 2026-11-26.
 - Warm chats (M-009, N-12): parked, see 2026-11-27 below. Later: only with software engineers the owner knows: a casual chat, show the tool, ask for feedback. Not a broadcast to contacts; nobody who is not a software engineer.
 - Cold outreach: off by default (and parked entirely until 2026-12-31, see below). **Open topic, not permission:** the owner can do cold outreach one-to-one on LinkedIn for a perfect segment with a perfect message, where the problem matches 100%; this sits in tension with "no cold outreach" and is to be explored (M-025, options paper `drafts/2026-11-26-one-to-one-outreach-options.md`). Until a play is agreed, nothing is sent. The marketer never automates LinkedIn and never sends in the owner's name.
 - Credentials: the owner gave the persona's accounts and keys outside the repo. Tools and the credential contract: [tools/README.md](tools/README.md). Credentials never enter the repo or the chat.
+- Third-party product names (owner, 2026-11-30, #91): "AI agent" wherever the text is not about one tool; "Claude", "Claude Code" or another name only where it is about that tool, such as its setup. Posts and directory listings follow the same rule (`shoko-docs`, Principles).
 - Claude account: the owner offers their personal Claude account for testing Shoko as a connector in claude.ai (M-002, N-09). The marketer's own rule is in the action table above.
 
 Recorded 2026-11-27.
