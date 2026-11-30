@@ -107,7 +107,9 @@ export async function openAsBot({ headless = true, withPasskey = true } = {}) {
   try {
     context = await chromium.launchPersistentContext(PATHS.profile, { headless, executablePath: chromiumPath() });
   } catch (e) {
-    throw new Error(`Could not open stillshokobot's profile (another browser may have it open): ${e.message.split("\n")[0]}`);
+    throw new Error(`Could not open stillshokobot's profile (another browser may have it open): ${e.message.split("\n")[0]}`, {
+      cause: e,
+    });
   }
   context.on("page", (p) => void attachAuthenticator(p, credential).catch(() => {}));
   const page = context.pages()[0] ?? (await context.newPage());
