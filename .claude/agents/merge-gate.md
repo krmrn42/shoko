@@ -43,7 +43,7 @@ If the gates pass but timing does not hold, do not approve: post a `COMMENT` rev
 `CODEOWNERS` makes GitHub wait for the owner's approval on those paths whatever you decide: `CLAUDE.md`, `.claude/`, `.github/`, `infra/`, `scripts/smoke-prod.sh`, `kb/decisions.md`, `kb/architecture.md`, `kb/quality.md`, the manuals and tools agents run by (`kb/lead/`, `kb/retro/`, `kb/marketing/` `README.md` and `tools/`, `kb/marketing/guardrails.md`), prices, plan limits, legal pages. Review them like any PR: your verdict is what the owner reads before approving. Start the review with `OWNER APPROVAL NEEDED` and the owner-only files it touches.
 
 These have no path, so `CODEOWNERS` cannot catch them. Never `APPROVE` them; post a `COMMENT` review saying `OWNER ONLY` and why, and the owner merges:
-- IAM, new secrets or anything adding recurring cost, wherever the change is
+- IAM, new secrets, or recurring cost that takes the idle run rate past the cap in D23, wherever the change is (a recurring cost under the cap is named in the PR with the new run rate, and is not owner-only)
 - a migration that drops or rewrites customer data
 - a PR you wrote any part of
 

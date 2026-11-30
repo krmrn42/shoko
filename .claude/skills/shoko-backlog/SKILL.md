@@ -39,12 +39,23 @@ Nobody foresees every product, policy or canon question; some appear only while 
 
 **A two-way door** (cheap to change later: an internal name, a layout, a default, a code structure, how to slice the work) is the agent's to decide. It decides from what is written, in this order: the decisions (`kb/decisions.md`), the quality attributes in their order (`kb/quality.md`), the canon (`shoko-map`), the issue's criteria and the known requirements (`kb/plan.md`), the goal in `CLAUDE.md`. The PR lists each such choice under "Choices made", with the rule it rests on. It is not asked.
 
-**A one-way door** (hard or costly to undo: a migration that rewrites or drops data, a name or format customers or their agents rely on, what customers are told (prices, terms, a public claim, an email sent), money, deleting data, a vendor account or contract, recurring cost, permissions) is the owner's:
+**A one-way door** (hard or costly to undo: a migration that rewrites or drops data, a name or format customers or their agents rely on, what customers are told (prices, terms, a public claim, an email sent), money, deleting data, a new vendor, account or contract, recurring cost past the cap in D23, data reaching anyone not already allowed to have it) is the owner's, unless a written rule already settles it (below):
 
 | The question | Do |
 |---|---|
 | Blocks the core behaviour the issue asks for | Hold the ticket: stop work on it and do not bring its PR to the gate. Ask on the ticket (below); the ticket's state becomes `owner-action` |
 | Does not block it | Build the rest. Hold back only what cannot be undone: it ships switched off, unmigrated or unpublished, and the PR says so. Ask on the ticket; its state stays as it is |
+
+**Before asking**, the agent takes the question apart and asks only what is left:
+
+1. **Split it.** A topic with one irreversible part is not irreversible as a whole. Each part is judged on its own; most are two-way doors.
+2. **Look for the rule.** A one-way door that a written rule already settles is followed and cited, not asked: `CLAUDE.md`, the decisions, the quality attributes, the canon, the privacy and subprocessors pages, the agent's own rules. (Example, #152: personal data must not reach the model's API. That is settled by `CLAUDE.md`, "No personal data in requests to outside services", and by `release`, "counts and statuses only"; so the agent picks the means that enforces it and asks nothing.)
+3. **Cost inside the cap is a two-way door.** A recurring cost that keeps the idle run rate under the cap in D23 is decided by the agent and flagged in its report: the item, the amount, the new run rate. Only a cost past the cap, or a new vendor or contract, is asked.
+4. **"Who does it" is not a question.** A step only the owner can take (a vendor console, a payment, a grant) goes to the lead's `What you need to do` as exact steps, after the agent has decided what the step is.
+5. **A refusal is not a policy question.** When a permission check, IAM or a vendor API refuses an agent, it says what was refused and proposes the narrowest access that would do the job; if that is reversible it decides it, and granting it is an owner step (4).
+6. **Order and timing are the lead's**: whether something is done now or after other work is planning, not a question.
+
+What is left is asked with the options the agent would accept and one recommendation; an option it would not take is not offered to look balanced.
 
 **Asking.** A comment on the ticket headed `## Question for the owner`: the question, where it came up, the options with what each costs or risks, the agent's recommendation. The ticket gets the label `question`. A question that belongs to no ticket (seen while doing something else, and not needed by it) is its own issue, labelled `question` and `owner-action`. The agent reports it first, apart from everything else, under `Questions for the owner`, with the comment's link; the lead puts it in the batched ask.
 
