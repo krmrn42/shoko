@@ -68,7 +68,7 @@ A brief that ends in a PR names at most one issue and asks for nothing beyond it
 | "Secret updated" was reported, but no new version existed | Check the version list before relying on it |
 | Reviewer and journey-tester findings sent to the author one at a time; the slower test then reported on a head already gone | Run both on the same commit; once both have reported, send one combined list; re-examine the new commit |
 | Every review finding, Lows included, was filed as an issue: 34 of 91 open issues were review leftovers (#214) | The author settles each finding in the PR: fix it, or answer `Out of scope`; file only a defect that cannot wait (`shoko-backlog`, "Review findings") |
-| Policy questions answered only when an agent ran into them mid-build (#201, #43, #149) | A `question` issue per question, reported first; build what does not depend on it (`shoko-backlog`, "Questions for the owner") |
+| Policy questions answered only when an agent ran into them mid-build (#201, #43, #149) | Two-way doors are decided by the agent from what is written; a one-way door is asked on the ticket, which is held only if it blocks the core behaviour; reported first (`shoko-backlog`, "Decisions while building") |
 | Parallel agents ran tests in the shared `shoko_test` and wiped each other | Own test database per worktree |
 | gcloud used a default project that was being deleted | `--project stillshoko` always |
 
