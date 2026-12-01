@@ -22,9 +22,9 @@ Total spent so far: **about $15.45**; about $14.55 left of the $30 launch cap. �
 | turbopuffer Launch plan minimum | 16.00 | Confirmed by the owner on 2026-11-22: Launch plan, $16 a month (owner action 2) |
 | Domain, spread over the year | 1.25 | |
 | Route 53 hosted zone | 0.50 | Created with the registration |
-| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.79 | 17 enabled secret versions, 11 above the free 6: 11 x $0.06 = $0.66, plus Scheduler at most $0.10 and the registry (Log, 2026-11-22 to 2026-11-27). No billing data in the CLI |
+| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.85 | 18 enabled secret versions (counted 2026-12-01 23:14 UTC), 12 above the free 6: 12 x $0.06 = $0.72, plus Scheduler at most $0.10 and the registry (Log, 2026-11-22 to 2026-12-01). No billing data in the CLI |
 | Neon, Resend free tiers | 0.00 | |
-| **Total** | **about 18.54** | Against the $20 a month cap: about $1.46 of headroom |
+| **Total** | **about 18.60** | Against the $20 a month cap: about $1.40 of headroom |
 
 **Usage-priced, not in the idle figure** ([unit-economics.md](unit-economics.md), inputs 5, 6 and 10): Voyage embedding past the free 200M tokens, on the card since 2026-11-23 (owner action 11), about $7.70 per GB indexed; Stripe's fees, taken from what customers pay.
 
@@ -123,3 +123,4 @@ Separate budget (owner's rule above): never added to a total or compared with th
 - 2026-11-28 (03:19 to 04:08 UTC) — Deploys of `bc3ee34` (PR #161) and `9c9ea0f` (PR #156) by the Deploy workflow and their verification. Nothing created; one manual sync of the 12-byte smoke library. **No change**, idle estimate about $18.54.
 - 2026-11-30 (18:44 to 18:51 UTC) — The Deploy workflow's smoke test switched on ([#88](https://github.com/krmrn42/shoko/issues/88)), no deploy: one IAM binding (`deployer_reads_smoke_key`, $0) and the repository variable `DEPLOY_SMOKE` ($0). From now each Deploy run reads `smoke-test-agent-key` once ($0.03 per 10,000 accesses) and makes about ten MCP calls on the free-plan smoke account; no sync. One run of `scripts/smoke-prod.sh` without `--sync`. **No change**, idle estimate about $18.54.
 - 2026-12-01 (22:30 to 22:33 UTC) — Deploy of `a1a90fd` (PR #231, no image content) by the Deploy workflow, smoke-tested by its own step, and its read-only verification. Nothing created but the run's three images; no sync. **No change**, idle estimate about $18.54.
+- 2026-12-01 (22:52 to 23:13 UTC) — #51 and #123 as `stillshokobot`, no deploy. Created and kept: version 1 of `smoke-test-github-pat` (the owner's word), 18 enabled versions, **+$0.06 a month**, idle about $18.60. Created and removed: three public GitHub repositories, four libraries, one app installation on the bot's account, one throwaway Shoko account (one verification email); four first syncs and one manual sync of a few bytes each.
