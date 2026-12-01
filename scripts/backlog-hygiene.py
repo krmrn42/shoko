@@ -29,6 +29,8 @@ BLOCKED_ON = re.compile(r"(?:[Bb]locked`? (?:on|by)|[Dd]epends on)\b([^\n]*)")
 RANGE = re.compile(r"#(\d+) to #(\d+)\b")
 FILED_BY = re.compile(r"Filed by:\s*`?([^,`]+)")
 # Agents stopped filing P3 on this day (D29); older ones are judged by the 90-day rule.
+# The issue this report is posted on (backlog-hygiene.yml): filed by the workflow as P3 on purpose.
+REPORT_ISSUE_TITLE = "Backlog hygiene"
 NO_AGENT_P3_SINCE = datetime(2026, 11, 29, tzinfo=timezone.utc)
 
 
@@ -138,8 +140,10 @@ def report(repo: str, owner: str, now: datetime) -> str:
              and not any(re.search(rf"#{i['number']}\b", t) for t in pr_text)]
     checks.append(("`in-progress` with no open pull request naming it: drop the label, unless an agent is running", stale))
 
-    decided = [line(i) for i in issues if labels(i) & {"owner-action", "question"} and answered(i)]
-    checks.append(("`owner-action` or `question`, answered by an `## Owner decision` comment: act on it, then drop the labels or close", decided))
+    # Only a question is settled by a decision. An `owner-action` with no question may still wait on
+    # a step the owner takes after deciding (a console, a payment), so a decision alone is no break.
+    decided = [line(i) for i in issues if "question" in labels(i) and answered(i)]
+    checks.append(("`question` answered by an `## Owner decision` comment: act on it, then drop `question` (and `owner-action` if nothing else waits on the owner) or close", decided))
 
     quiet = [line(i, f"last update {when(i['updatedAt']):%Y-%m-%d}") for i in issues if "needs-info" in labels(i)
              and now - when(i["updatedAt"]) > timedelta(days=NEEDS_INFO_DAYS)]
@@ -153,7 +157,8 @@ def report(repo: str, owner: str, now: datetime) -> str:
     checks.append(("More than one state label", many))
 
     agent_p3 = [line(i, (i.get("body") or "").split("\n", 1)[0]) for i in issues if priority(i) == "P3"
-                and when(i["createdAt"]) >= NO_AGENT_P3_SINCE and filed_by_agent(i)]
+                and when(i["createdAt"]) >= NO_AGENT_P3_SINCE and filed_by_agent(i)
+                and i["title"] != REPORT_ISSUE_TITLE]
     checks.append(("`P3` filed by an agent, which files only `P2` and above: close it, or raise it with a reason", agent_p3))
 
     old = [line(i, f"filed {when(i['createdAt']):%Y-%m-%d}") for i in issues if priority(i) == "P3"

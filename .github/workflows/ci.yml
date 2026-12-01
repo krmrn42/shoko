@@ -63,6 +63,8 @@ jobs:
               - *workspace
               - apps/**
               - scripts/**
+              # eslint lints the agents' tools too (#227 merged a lint error unchecked).
+              - ".claude/**/*.{js,mjs,cjs,ts}"
               - eslint.config.mjs
               - vitest.config.ts
               - .prettierrc.json

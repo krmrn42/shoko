@@ -129,9 +129,9 @@ jobs:
       # reads and searches its library on the real domain, and another library and a bad
       # key are refused (kb/infra.md, "Production smoke test"). It reads the secret
       # smoke-test-agent-key as the deployer, which needs the binding
-      # deployer_reads_smoke_key (infra/iam.tf), applied by the owner; the owner then sets
-      # the repository variable DEPLOY_SMOKE to `on`. Until then the run says so, and the
-      # release agent runs the smoke test itself after each deploy.
+      # deployer_reads_smoke_key (infra/iam.tf), and runs only while the repository variable
+      # DEPLOY_SMOKE is `on`. Both since 2026-11-30 (#88); with the variable unset the run says
+      # so, and the release agent runs the smoke test itself after each deploy.
       - name: Smoke test
         if: vars.DEPLOY_SMOKE == 'on'
         env:
