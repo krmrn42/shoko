@@ -61,8 +61,9 @@ Nothing goes out without a PASS. Every post is recorded in `kb/marketing/posts.m
 
 | Script | Does |
 |---|---|
-| `start.sh` | Interactive: `cd` into the worktree, then `claude --agent marketer`. |
-| `daily-run.sh` | Unattended: `claude -p "<prompt>" --agent marketer ...` with `--permission-mode dontAsk` and a narrow `--allowedTools` list (README.md, "Scheduling"); stdin closed; one log per run, `~/.local/state/shoko-marketing/run-YYYY-MM-DD-HHMM.json` and `.err`; the body is one function so branch switches do not disturb the running script; `MARKETER_PROMPT` overrides the prompt for smoke tests. Changes only by a merged PR. |
+| `start.sh` | Interactive: a new worktree from the latest `origin/main` (`worktree.sh`), then `claude --agent marketer` in it. |
+| `daily-run.sh` | Unattended. Stage 1, from whichever copy systemd starts: the GitHub credential, the lock, a new worktree from the latest `origin/main`, then `exec` of that worktree's copy of the script. Stage 2: `claude -p "<prompt>" --agent marketer ...` with `--permission-mode dontAsk` and a narrow `--allowedTools` list (README.md, "Scheduling"); stdin closed; one log per run, `~/.local/state/shoko-marketing/run-YYYY-MM-DD-HHMM.json` and `.err`; the body is one function so branch switches do not disturb the running script; `MARKETER_PROMPT` overrides the prompt for smoke tests. Changes only by a merged PR. |
+| `worktree.sh` | Sourced by both. `marketing_lock`: one marketer session at a time (`flock` on `~/.local/state/shoko-marketing/session.lock`, held by the session). `marketing_fresh_worktree`: `git fetch`, then replaces `.claude/worktrees/marketing` with a new worktree on a new branch `marketing/run-YYYY-MM-DD` from `origin/main`. The old worktree is removed only when it is clean and its commits are on GitHub (a remote branch, or the head of a merged PR); otherwise it is moved aside, unchanged, to `.claude/worktrees/marketing-<time>`, and the session is told. |
 | `mcp.example.json` | Optional extra MCP servers, used with `--mcp-config`. |
 
 What the Claude Code docs (https://code.claude.com/docs, read 2026-11-26) say, and what they do not:
