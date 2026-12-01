@@ -2,7 +2,7 @@
 
 Last run: 2026-12-01, the twelfth: delivery of #51 (record PRs #239 `eefb9bb`, #244 `f438750`; tools PR #242 `189b109`). Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PR #247 (R-020, R-021, R-009 changed) waits for the owner. Memory: this run's `Retro: memory` PR. #88's memory PR #250 merged 23:49:57. Issues #165, #197, #198 still open.
+Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PR #247 (R-020, R-021, R-009 changed) waits for the owner. Memory: #255. #88's memory PR #250 merged 23:49:57. Issues #165, #197, #198 still open.
 
 ## Watermark
 
