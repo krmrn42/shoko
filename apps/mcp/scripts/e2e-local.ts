@@ -19,8 +19,8 @@
  * cannot do: the installation is linked to the test organization directly, then the
  * library goes through the same insert, plan checks and queueing as the checklist
  * (apps/web/test/github-link.test.ts covers the authorization against recorded HTTP).
- * E2E_GREP, E2E_QUERY, E2E_REF / E2E_REF2 (tags, for the re-sync step) and
- * E2E_PARAPHRASES must suit that repository.
+ * E2E_GREP, E2E_QUERY (default: the repository's name), E2E_REF / E2E_REF2 (tags, for
+ * the re-sync step) and E2E_PARAPHRASES must suit that repository.
  *
  * Every library id this script creates is appended to E2E_LEDGER before anything is
  * indexed, and every namespace in the ledger is deleted at the end, also on failure.
@@ -55,7 +55,11 @@ const INSTALLATION_ID = Number(process.env.E2E_GITHUB_INSTALLATION_ID ?? "");
 const REF = process.env.E2E_REF ?? "";
 const REF2 = process.env.E2E_REF2 ?? "";
 const GREP = process.env.E2E_GREP ?? "[A-Za-z]{3}";
-const QUERY = process.env.E2E_QUERY ?? "readme";
+/**
+ * Keyword search ranks content, not paths, so the default is a word the repository's text
+ * holds: its name, which a README usually says (as scripts/smoke-prod.sh does).
+ */
+const QUERY = process.env.E2E_QUERY || REPO.split("/").pop() || "readme";
 if (!REPO || !Number.isSafeInteger(INSTALLATION_ID) || INSTALLATION_ID <= 0) {
   throw new Error(
     "E2E_REPO (owner/name) and E2E_GITHUB_INSTALLATION_ID are required: GitHub is read only through an installation of the Shoko GitHub App (D25)",
