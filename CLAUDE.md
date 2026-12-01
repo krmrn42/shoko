@@ -31,4 +31,4 @@ Shoko (stillshoko.com) gives AI agents read-only search over a team's data sourc
 
 ## Agents
 
-In `.claude/agents/`. Lead: `team-lead` (orchestrates; `kb/lead/README.md`). Backlog: `triager`. Delivery: `implementer`, `reviewer`, `journey-tester`, `merge-gate`, `release`, `researcher`. Reliability: `watch`. Knowledge: `librarian`. How we work: `retro` (`kb/retro/README.md`). Marketing: `marketer`, `post-validator`.
+In `.claude/agents/`. Lead: `team-lead` (orchestrates; `kb/lead/README.md`). A session no launcher started has the owner's GitHub login (`SHOKO_AGENT_GITHUB` is unset) and not the lead's rules: asked for lead work (briefs, issue comments, PRs), it first reads `.claude/agents/team-lead.md` and loads the skills it names. Any agent with `SHOKO_AGENT_GITHUB` unset runs each `git push` or `gh` write as `bash -c '. .claude/tools/agent-github/env.sh && agent_github_env lead && <command>'`, never piped. Backlog: `triager`. Delivery: `implementer`, `reviewer`, `journey-tester`, `merge-gate`, `release`, `researcher`. Reliability: `watch`. Knowledge: `librarian`. How we work: `retro` (`kb/retro/README.md`). Marketing: `marketer`, `post-validator`.

@@ -7,8 +7,12 @@
       output tokens, requests and tool errors of one subagent between two UTC timestamps
       (YYYY-MM-DDTHH:MM:SS, as the digest prints them): the share of a subagent the lead
       continued with SendMessage for another ticket (R-013)
+  python3 -I kb/retro/tools/subagent-stats.py lead-work <session id> [--dir <project dir>]
+      a session that briefs agents: skills it loaded before its first brief, briefs whose agent
+      opened a PR that hold a closing keyword (even negated), and its subagents' git or gh
+      writes refused by the permission check or made as the owner (R-021)
 
-Reads ~/.claude/projects/<project dir>/<session id>/subagents/agent-*.jsonl. Prints counts,
+Reads ~/.claude/projects/<project dir>/<session id>.jsonl and <session id>/subagents/agent-*.jsonl. Prints counts,
 agent ids and file names only, never file contents.
 """
 import glob
@@ -125,6 +129,68 @@ def tokens(sid, aid, start, end, pdir):
     print(f"{aid} {start} .. {end or 'end'}: output_tokens={out} requests={len(seen)} errors={errors}")
 
 
+CLOSING = re.compile(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#\d+", re.I)
+
+
+def tool_results(rec):
+    c = rec.get("message", {}).get("content")
+    if isinstance(c, list):
+        for x in c:
+            if isinstance(x, dict) and x.get("type") == "tool_result":
+                r = x.get("content")
+                if isinstance(r, list):
+                    r = " ".join(y.get("text", "") for y in r if isinstance(y, dict))
+                yield x.get("tool_use_id"), str(r)
+
+
+def lead_work(sid, pdir):
+    base = session_dir(sid, pdir)
+    skills, first_brief, briefs, closing, seen, agent_of = [], None, 0, [], set(), {}
+    for rec in records(base + ".jsonl"):
+        for x in tool_uses(rec):
+            if x.get("id") in seen:
+                continue
+            seen.add(x.get("id"))
+            inp = x.get("input", {})
+            if x.get("name") == "Skill" and first_brief is None:
+                skills.append(inp.get("skill", ""))
+            elif x.get("name") in ("Agent", "Task"):
+                briefs += 1
+                first_brief = first_brief or rec.get("timestamp", "")[:19]
+                if CLOSING.search(inp.get("prompt", "")):
+                    closing.append((x.get("id"), f"{rec.get('timestamp', '')[:19]} {inp.get('description', '')[:50]}"))
+        for uid, r in tool_results(rec):
+            m = re.search(r"agentId: (\w+)", r)
+            if m:
+                agent_of[uid] = "agent-" + m.group(1)
+    print(f"skills loaded before the first brief ({first_brief}): {', '.join(skills) or 'none'}")
+    # Only a brief whose agent opened a PR counts: the author quotes the brief in its PR body.
+    def opened_pr(uid):
+        f = os.path.join(base, "subagents", agent_of.get(uid, "-") + ".jsonl")
+        return os.path.isfile(f) and any("gh pr create" in str(rec) for rec in records(f))
+    closing = [c for uid, c in closing if opened_pr(uid)]
+    print(f"briefs: {briefs}; whose agent opened a PR and that hold a closing keyword, even negated: {len(closing)}")
+    for c in closing:
+        print(f"  {c}")
+    # A git or gh write that went out under the owner's login, or was refused for want of the app.
+    write = re.compile(r"\bgit (push|commit)\b|\bgh (pr|issue) (create|comment|merge|close|edit)\b")
+    for f in sorted(glob.glob(os.path.join(base, "subagents", "agent-*.jsonl"))):
+        aid, uses = os.path.basename(f)[: -len(".jsonl")], {}
+        for rec in records(f):
+            ts = rec.get("timestamp", "")[:19]
+            for x in tool_uses(rec):
+                uses[x.get("id")] = x.get("input", {}).get("command", "")
+            for uid, r in tool_results(rec):
+                cmd = uses.get(uid, "")
+                if not write.search(cmd):
+                    continue
+                if "auto mode classifier" in r:
+                    why = re.search(r"Reason: \[([^\]]+)\]", r)
+                    print(f"  refused write {aid} {ts} ({why.group(1) if why else '?'})")
+                elif "Author identity unknown" in r or re.search(r'"a(uthor)?":\s*"krmrn42"', r):
+                    print(f"  write as the owner {aid} {ts}")
+
+
 def main(argv):
     if len(argv) < 2:
         usage()
@@ -138,6 +204,8 @@ def main(argv):
         scratch(args[0], pdir)
     elif cmd == "tokens" and len(args) in (3, 4):
         tokens(args[0], args[1], args[2], args[3] if len(args) == 4 else None, pdir)
+    elif cmd == "lead-work" and len(args) == 1:
+        lead_work(args[0], pdir)
     else:
         usage()
 
