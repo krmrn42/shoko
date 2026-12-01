@@ -9,7 +9,7 @@ The `team-lead` agent (`.claude/agents/team-lead.md`) runs as an interactive ses
 | README.md | This manual. |
 | [STATE.md](STATE.md) | Current state, rewritten every run. The only file a run must read in full. |
 | [log.md](log.md) | Run log, newest first. |
-| [tools/start.sh](tools/start.sh) | Starts the daily session. |
+| [tools/start.sh](tools/start.sh) | Starts the daily session: a new worktree from the remote tip of `main`, then `claude --agent team-lead` in it (`.claude/tools/agent-run/lib.sh`, D30). Any copy can be started; it runs `main`'s copy of itself. |
 
 The backlog is not here: it is the open GitHub issues (`shoko-backlog`). Reliability numbers are in [../reliability.md](../reliability.md).
 
@@ -59,7 +59,7 @@ flowchart TD
   h --> i[9. Report to the owner]
 ```
 
-1. **Sync.** `start.sh` has fetched and put this worktree on a new branch `lead/run-YYYY-MM-DD` (UTC) from `origin/main`, or left it on the earlier run's branch when that run's work is not merged yet, and said so in the first prompt: then finish that first (push, PR, merge) and only afterwards branch from `origin/main`. Read `STATE.md` and the last entries of `log.md`.
+1. **Sync.** `start.sh` has fetched and put this worktree on a new branch `lead/run-YYYY-MM-DD` (UTC) from the remote tip of `main` (D30), and the first prompt names it. If the prompt says the previous session's worktree was moved aside, settle that first: commit, push and open its PR, or record why not, then `git worktree remove` it. If the previous run's PR is still open, bring it to merge before you write `STATE.md` or `log.md`, so that two runs never rewrite the memory from different starting points. Read `STATE.md` and the last entries of `log.md`.
 2. **Sense.** CI on `main`; every open PR and where it stands in the flow; the Deploy run of the newest commit on `main` that ships something, and its record in `kb/infra.md`; what the owner merged since the last run; before the first merge, and whenever `.github/workflows/deploy.yml` changed, the table "What the Deploy workflow does" in `shoko-deploy`; issues and comments since the last run; agents the previous run left working.
 3. **Triage.** Brief `triager` with the untriaged issues and the ones updated since the last run. Verify its outcomes on a sample and on every `P0`, `P1` and closure before relying on them.
 4. **Health.** Brief `watch`: the short check every run, the full one on the first run of the week; on the first run of the month also a `reviewer` sweep of the next area in rotation. Steps 3 and 4 run in parallel; the issues `watch` files are then triaged too, so every finding has a priority before step 5. Which check is due is read from the dates in `STATE.md`, "Cadence", not from the calendar: a missed one is caught up.

@@ -61,9 +61,8 @@ Nothing goes out without a PASS. Every post is recorded in `kb/marketing/posts.m
 
 | Script | Does |
 |---|---|
-| `start.sh` | Interactive: a new worktree from the latest `origin/main` (`worktree.sh`), then `claude --agent marketer` in it. |
-| `daily-run.sh` | Unattended. Stage 1, from whichever copy systemd starts: the GitHub credential, the lock, a new worktree from the latest `origin/main`, then `exec` of that worktree's copy of the script. Stage 2: `claude -p "<prompt>" --agent marketer ...` with `--permission-mode dontAsk` and a narrow `--allowedTools` list (README.md, "Scheduling"); stdin closed; one log per run, `~/.local/state/shoko-marketing/run-YYYY-MM-DD-HHMM.json` and `.err`; the body is one function so branch switches do not disturb the running script; `MARKETER_PROMPT` overrides the prompt for smoke tests. Changes only by a merged PR. |
-| `worktree.sh` | Sourced by both. `marketing_lock`: one marketer session at a time (`flock` on `~/.local/state/shoko-marketing/session.lock`, held by the session). `marketing_fresh_worktree`: `git fetch`, then replaces `.claude/worktrees/marketing` with a new worktree on a new branch `marketing/run-YYYY-MM-DD` from `origin/main`. The old worktree is removed only when it is clean and its commits are on GitHub (a remote branch, or the head of a merged PR); otherwise it is moved aside, unchanged, to `.claude/worktrees/marketing-<time>`, and the session is told. |
+| `start.sh` | Interactive: `claude --agent marketer` in a new worktree from the remote tip of `main` (`.claude/tools/agent-run/lib.sh`, D30). |
+| `daily-run.sh` | Unattended. The shared launcher (`.claude/tools/agent-run/lib.sh`, D30) gives it the credential, the lock and a new worktree from the remote tip of `main`, then runs that worktree's copy of the script. Then: `claude -p "<prompt>" --agent marketer ...` with `--permission-mode dontAsk` and a narrow `--allowedTools` list (README.md, "Scheduling"); stdin closed; one log per run, `~/.local/state/shoko-marketing/run-YYYY-MM-DD-HHMM.json` and `.err`; the body is one function so branch switches do not disturb the running script; `MARKETER_PROMPT` overrides the prompt for smoke tests. Changes only by a merged PR. |
 | `mcp.example.json` | Optional extra MCP servers, used with `--mcp-config`. |
 
 What the Claude Code docs (https://code.claude.com/docs, read 2026-11-26) say, and what they do not:
@@ -103,5 +102,5 @@ Keep it minimal; the config file is optional.
 
 - Check: `systemctl --user list-timers shoko-marketer.timer`; `journalctl --user -u shoko-marketer.service`; logs in `~/.local/state/shoko-marketing/`.
 - Pause: `systemctl --user disable --now shoko-marketer.timer`. Resume: `systemctl --user enable --now shoko-marketer.timer`.
-- Run once by hand: `systemctl --user start shoko-marketer.service`, or `kb/marketing/tools/daily-run.sh` from the worktree (smoke test: set `MARKETER_PROMPT`).
+- Run once by hand: `systemctl --user start shoko-marketer.service`, or `kb/marketing/tools/daily-run.sh` from any checkout: it replaces the worktree and runs `main`'s copy (smoke test: set `MARKETER_PROMPT`; `AGENT_RUN_DRY_RUN=1` only says what would happen).
 - The Gmail connector needs the stored claude.ai login, which expires: the owner signs in again before it lapses (`claude auth status --text`).

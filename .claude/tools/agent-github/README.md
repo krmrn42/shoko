@@ -16,7 +16,7 @@ All three are private apps owned by `krmrn42`, installed on `krmrn42/shoko` only
 
 ```mermaid
 sequenceDiagram
-  participant L as Launcher (start.sh / daily-run.sh)
+  participant L as Launcher (.claude/tools/agent-run/lib.sh, from start.sh / daily-run.sh)
   participant E as env.sh
   participant T as token.sh
   participant G as GitHub API
