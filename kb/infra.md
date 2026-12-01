@@ -398,12 +398,12 @@ A manual sync of an unchanged repository is a delta run with 0 documents: it pro
 
 **The webhook loop (`--webhook`, since 2026-11-23).** As the GitHub App (a JWT signed with `github-app-private-key`, piped from Secret Manager to `openssl`), the script finds the installation whose account is `testshoko`, reads it back by id and refuses anything else; the account name is a constant in the script, not an option. Then: the library must be ready; `PUT /app/installations/<id>/suspended`; GitHub's `installation` `suspend` delivery (`GET /app/hook/deliveries`) must show that Shoko answered 200; `list_libraries` must show the library as `error` and a keyword search must still find the README ("what was indexed stays searchable"); `DELETE …/suspended`; the `unsuspend` delivery must show 200; within 8 minutes the library must be `ready` again (the handler makes it due, the next 5-minute tick enqueues a scheduled sync). An exit trap unsuspends whatever happened, also after a failure or Ctrl-C, and says so loudly if GitHub still reports the installation suspended. A run takes 1 to 7 minutes, mostly the wait for the tick. While suspended (about 10 seconds) agents see the library as `error` but still searchable; nothing else in production is touched.
 
-With a version in `smoke-test-github-pat` (a person's classic GitHub token, owner-actions.md, "Smoke-test account"; the container is in Terraform, ❌ no version yet) the same run also adds the repository `testshoko/testwebhook` (public, a README, made for this; it is not a library) to the installation and removes it, and requires the `installation_repositories` `added` and `removed` deliveries to show 200 and the smoke library to stay the only library and ready. Without the secret that part prints `skip` and the run still passes. ❌ Never run with a token.
+With a version in `smoke-test-github-pat` (a person's classic GitHub token, owner-actions.md, "Smoke-test account"; the container is in Terraform, ❌ no version yet) the same run also adds the repository `testshoko/testwebhook` (public, a README, made for this; it is not a library) to the installation and removes it, and requires the `installation_repositories` `added` and `removed` deliveries to show 200 and the smoke library to stay the only library and ready. Without the secret that part prints `skip` and the run still passes. ❌ Never run with a token. On 2026-12-01 the same `PUT` with `stillshokobot`'s token (`.claude/tools/test-accounts/`) answered 404, because that account is not a member of `testshoko` ("Verified on 2026-12-01 UTC").
 
 | Who can test it in production | What |
 |---|---|
 | An agent alone | `--sync`: sign-in, a manual sync on the live worker. Default: the five tools, the refusals. `--webhook`: installation suspended and unsuspended, the deliveries, the library flagged and recovering |
-| An agent with the owner's token (`smoke-test-github-pat`) | a repository added to and removed from the installation (`installation_repositories`). GitHub offers this to no app and not to `gh`'s own login (403); only to a person's classic token |
+| An agent with the classic token of an owner of `testshoko` (`smoke-test-github-pat`, no version yet; or `stillshokobot`'s, once it is an owner) | a repository added to and removed from the installation (`installation_repositories`). GitHub offers this to no app and not to `gh`'s own login (403); only to a person's classic token, and only a person who can administer the installation: `stillshokobot`'s token got 404 on 2026-12-01 because it is not a member of `testshoko` |
 | Only a person signed in on GitHub | installing the app on an account, the authorization redirect back to Shoko, the repository checklist, adding a library (owner-actions.md, "Walk the GitHub flow once") |
 | Nobody, in production | uninstalling the app (`installation` `deleted`): reinstalling needs a person and the library would have to be made again. Never uninstall the app from any account. These paths are covered locally with a fake GitHub once [#40](https://github.com/krmrn42/shoko/issues/40) is done; until then by the handler's tests |
 
@@ -420,6 +420,26 @@ shred -u ~/.config/shoko/smoke-test-password
 ```
 
 The file must not end with a newline (the version is used as typed). If the password is lost, "Forgot password" mails the owner's mailbox.
+
+## Verified on 2026-12-01 UTC
+
+### #51 and #123 as `stillshokobot`: refused, the bot is not a member of `testshoko` (no deploy)
+
+2026-12-01 22:33 to 22:38 UTC, by `release`, on the lead's brief carrying the owner's word ("brief release to take #123 and #51 as stillshokobot") in the owner's session. No Deploy run, no production change, nothing created: GitHub refused the first write, so the run stopped there as the brief says. Production ran `a1a90fd` (`web-00034-4wr`, `mcp-00035-jb2`, `worker-00034-xbx`, 100%), read with `gcloud run services describe`; that deploy is recorded separately.
+
+| Check | How | Result | Status |
+|---|---|---|---|
+| The bot's means | `node .claude/tools/test-accounts/stillshokobot.mjs check` | "browser: signed in as stillshokobot by session", "token: stillshokobot (scopes: repo)" | ✅ |
+| The bot in `testshoko` | the token (curl config on stdin) on `GET /orgs/testshoko/members/stillshokobot`, `/orgs/testshoko/memberships/stillshokobot`, `/user/memberships/orgs/testshoko`, `/repos/testshoko/{testpublic,testwebhook}` | 404 "User does not exist or is not a member of the organization", 404, 404; on both repositories `permissions` is `pull` only (`admin`, `push` false). `check` tests the login and the scope, not this | ❌ not a member |
+| The installation, as the app | `GET /app/installations` and `/app/installations/184900422` with an App JWT, as `smoke-prod.sh` does | `testshoko` 184900422, selected repositories, not suspended, `updated_at` 2026-11-23T08:23:14Z, before and after | ✅ read |
+| #51: repository added | `PUT /user/installations/184900422/repositories/1468436836` (`testshoko/testwebhook`) with the bot's token, 22:36:36 | **HTTP 404** `{"message":"Not Found","documentation_url":"https://docs.github.com/rest/apps/installations#add-a-repository-to-an-app-installation","status":"404"}`. No DELETE was needed: nothing was added. `GET /app/hook/deliveries` 20 s later: empty; the installation's `updated_at` unchanged | ❌ refused |
+| #123: GitHub tile's target | as the bot in its browser profile, read only: `https://github.com/apps/stillshoko/installations/new` (what `/api/github/install` redirects to, `installUrl`) | GitHub skips the account choice and opens "Install StillShoko", "Install on your personal account stillshokobot"; `testshoko` is not offered. Nothing pressed | ❌ the path is not reachable as the bot |
+| Smoke test | `scripts/smoke-prod.sh` (no `--sync`) from `origin/main` `a1a90fd`, 22:37:27 | exit 0, 9 of 9 `ok`: `testshoko/testpublic` the only library, ready | ✅ |
+| Logs | `severity>=ERROR` on the services, and web's `github webhook` lines, since 22:30 | none of either | ✅ |
+
+Not done, all for the same reason (`stillshokobot` is not an owner of `testshoko`): ❌ #51 criterion 1 (it also names `smoke-test-github-pat`, which has no version; the brief did not allow adding one); ❌ #51 criterion 2 (a second library needs the bot to see the installation in Shoko's picker, and removing its repository needs the same right); ❌ #123 criterion 2 (the unchanged-installation path) and the two-repository submission. #123's uninstall and second account wait on the owner's answer on #123. Nothing was created, so nothing was cleaned up; no Shoko session was opened.
+
+Cost: none.
 
 ## Verified on 2026-11-30 UTC
 
