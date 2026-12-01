@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Interactive launch of the marketer agent in the marketing worktree.
+# Interactive launch of the marketer agent in a new marketing worktree from the latest origin/main.
 # Usage: kb/marketing/tools/start.sh [extra claude args]
 #
 # Secrets are deliberately NOT exported into the Claude session: the tools in this folder
@@ -7,8 +7,11 @@
 # Bash never inherits, BSKY_APP_PASSWORD / DEV_TO_API_KEY. Only the file's path is exported.
 set -euo pipefail
 
-WORKTREE="/home/data/repos/github.com/krmrn42/shoko/.claude/worktrees/marketing"
-export SHOKO_MARKETING_ENV="${SHOKO_MARKETING_ENV:-/home/data/repos/github.com/krmrn42/shoko/.env.marketing}"
+REPO="/home/data/repos/github.com/krmrn42/shoko"
+WORKTREE="$REPO/.claude/worktrees/marketing"
+export SHOKO_MARKETING_ENV="${SHOKO_MARKETING_ENV:-$REPO/.env.marketing}"
+LOGDIR="${XDG_STATE_HOME:-$HOME/.local/state}/shoko-marketing"
+mkdir -p "$LOGDIR"; chmod 700 "$LOGDIR"
 
 [ -f "$SHOKO_MARKETING_ENV" ] || { echo "error: env file not found: $SHOKO_MARKETING_ENV" >&2; exit 1; }
 command -v claude >/dev/null || { echo "error: claude not found in PATH" >&2; exit 1; }
@@ -18,6 +21,14 @@ command -v claude >/dev/null || { echo "error: claude not found in PATH" >&2; ex
 # shellcheck source=../../../.claude/tools/agent-github/env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../.claude/tools/agent-github/env.sh"
 agent_github_env marketer
+
+# Like the daily run: one marketer session at a time (the lock is held by claude, exec'd below),
+# in a new worktree on a new branch from the latest origin/main (#236). Earlier work that is not
+# on GitHub is moved aside, never deleted; the session's first prompt says where.
+# shellcheck source=worktree.sh
+. "$(dirname "${BASH_SOURCE[0]}")/worktree.sh"
+marketing_lock "$LOGDIR/session.lock"
+marketing_fresh_worktree "$REPO" "$WORKTREE"
 
 cd "$WORKTREE"
 
@@ -29,4 +40,7 @@ mcp=()
 
 # --disallowedTools mcp__github: the owner's user-level GitHub MCP server would act as the owner
 # (D27). It takes several values, so --agent must follow it.
-exec claude --disallowedTools mcp__github --agent marketer "${mcp[@]}" "$@"
+# A first prompt only when earlier work was moved aside; otherwise the session opens empty, as before.
+first=()
+[ -z "$MW_NOTE" ] || first=("You are on a new branch, $MW_BRANCH, from the latest origin/main.$MW_NOTE")
+exec claude "${first[@]}" --disallowedTools mcp__github --agent marketer "${mcp[@]}" "$@"
