@@ -4,11 +4,11 @@ What agents use to check their own work against real vendors, where it is kept, 
 
 | Means | Where | Who may use it | For |
 |---|---|---|---|
-| GitHub organization `testshoko` | github.com/testshoko | `release`, `journey-tester` | The only organization an agent may install an app in, create or delete repositories in, or change settings of |
-| GitHub account `stillshokobot` | the three items below | `release`, `journey-tester` | The only GitHub account an agent may act as. Never the owner's account, never another organization |
+| GitHub organization `testshoko` | github.com/testshoko | `release`, `journey-tester` | The only organization an agent may install an app in, create or delete repositories in, or change settings of. `stillshokobot` is an owner of it (since 2026-12-01) |
+| GitHub account `stillshokobot` | the three items below | `release`, `journey-tester` | The only GitHub account an agent may act as. Never the owner's account, never another organization; its own personal account only as the Rules below allow |
 | its browser session | `~/.config/shoko/browser/stillshokobot/` (mode 700), a Chromium profile | through `stillshokobot.mjs` only | GitHub's web pages: installing an app, approving an authorization, "Confirm access" |
 | its passkey | `~/.config/shoko/github/stillshokobot-passkey.json` (mode 600) | through `stillshokobot.mjs` only | Signs the profile in again when the session lapses, and answers "Confirm access", from a virtual security key in Chromium. No password or 2FA code is stored |
-| its token | `~/.config/shoko/github/stillshokobot-token` (mode 600), classic, scope `repo` | `release`, by `Authorization` header, never on a command line | The REST API: repositories in `testshoko`, adding and removing repositories on an installation (`/user/installations/...`) |
+| its token | `~/.config/shoko/github/stillshokobot-token` (mode 600), classic, scope `repo` | `release`, by `Authorization` header, never on a command line | The REST API: repositories in `testshoko`, adding and removing repositories on an installation (`/user/installations/...`). A copy is the Secret Manager secret `smoke-test-github-pat`, for `scripts/smoke-prod.sh --webhook` (owner, 2026-12-01, #51): a new token goes to both |
 | Stripe test-mode key | `~/.config/shoko/stripe-test-key` (mode 600); in CI the repository secret `STRIPE_TEST_KEY` | the Stripe test-mode run only | `kb/dev-guide.md`, "Stripe test-mode run" |
 | Google | no account | | Below |
 
@@ -18,7 +18,7 @@ What agents use to check their own work against real vendors, where it is kept, 
 
 ```sh
 node .claude/tools/test-accounts/stillshokobot.mjs setup   # the owner, once, and again when check fails
-node .claude/tools/test-accounts/stillshokobot.mjs check   # signed in (by session or passkey), and the token's login and scopes
+node .claude/tools/test-accounts/stillshokobot.mjs check   # signed in (by session or passkey), and the token's login and scopes (not its rights in testshoko)
 ```
 
 **Setup** opens a Chromium window on the profile and walks the owner through three steps in it: sign in as `stillshokobot` (password and 2FA as usual; neither is kept), add a passkey under "Passkeys" (the window's own virtual security key answers it, and the script saves that key), and create the classic token with the `repo` scope, which the owner pastes into the terminal without it being shown. It ends with `check`.
@@ -35,7 +35,7 @@ await context.close();
 
 One browser at a time: Chromium locks a profile while it is open. Use `playwright-core` from the repository (`pnpm install`) and the system Chromium (`E2E_CHROMIUM` names another).
 
-**Rules.** Act only in `testshoko`. Never change `stillshokobot`'s own settings (password, 2FA, passkeys, emails, tokens): that is the owner's `setup`. Delete what a check created there unless the brief says to keep it. When `check` fails, the agent reports it as an owner action ("run stillshokobot setup") and does not work around it.
+**Rules.** Act only in `testshoko`. One exception (owner, 2026-12-01, #123): a check that needs an app installed on, and uninstalled from, an account other than `testshoko` uses `stillshokobot`'s personal account, and reverses everything in the same check: the app uninstalled, what it created there and in Shoko deleted, the account as it started. Never change `stillshokobot`'s own settings (password, 2FA, passkeys, emails, tokens): that is the owner's `setup`. Delete what a check created there unless the brief says to keep it. When `check` fails, the agent reports it as an owner action ("run stillshokobot setup") and does not work around it.
 
 **The passkey's signature counter** is set to the current time in seconds each time the key is loaded, so it grows from one use to the next without writing back to the file; a site that sees a counter go down may take the key for a clone.
 
