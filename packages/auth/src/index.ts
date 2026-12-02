@@ -34,6 +34,7 @@ export {
   type InvitationEmailOutcome,
 } from "./email-delivery";
 export { disconnectEverythingAfterReset } from "./reset-disconnect";
+export { registrationRedirectAllowed, VENDOR_CALLBACKS } from "./registration-redirects";
 export * from "./constants";
 export * from "./api-keys";
 export { authServerMetadata, openIdConfigMetadata } from "./metadata";

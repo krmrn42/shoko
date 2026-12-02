@@ -18,6 +18,7 @@ import { and, eq } from "drizzle-orm";
 import { parseConfig } from "@shoko/config";
 import { schema } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
+import { registrationRedirectAllowed } from "../src/registration-redirects";
 import { AUTH_ERROR_PATH, createAuth } from "../src/server";
 
 // The metadata fetch serves one publisher's document: a web address on its own origin and
@@ -142,15 +143,21 @@ interface Client {
 
 const clients: Client[] = [];
 
-/** `POST /oauth2/register` with no session: anyone can. */
+/**
+ * A dynamically registered client holding `redirectUris`. `POST /oauth2/register` with no
+ * session (anyone can) registers the addresses open registration accepts; since #295 it
+ * refuses an address such as `https://mallory.example/cb`, so the rest are written to the
+ * stored row, as a client registered before that rule still holds them.
+ */
 async function register(redirectUris: string[]): Promise<string> {
+  const accepted = redirectUris.filter(registrationRedirectAllowed);
   const res = await h.auth.handler(
     new Request(`${WEB}/api/auth/oauth2/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         client_name: "Local docs helper",
-        redirect_uris: redirectUris,
+        redirect_uris: accepted,
         token_endpoint_auth_method: "none",
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
@@ -158,7 +165,14 @@ async function register(redirectUris: string[]): Promise<string> {
     }),
   );
   expect(res.status).toBe(201);
-  return ((await res.json()) as { client_id: string }).client_id;
+  const clientId = ((await res.json()) as { client_id: string }).client_id;
+  if (accepted.length !== redirectUris.length) {
+    await h.db
+      .update(schema.oauthClients)
+      .set({ redirectUris })
+      .where(eq(schema.oauthClients.clientId, clientId));
+  }
+  return clientId;
 }
 
 beforeAll(async () => {

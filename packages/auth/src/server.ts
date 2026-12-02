@@ -26,6 +26,10 @@ import { authorizeAnswer, errorCodeOf, leavesSite } from "./authorize-answer";
 import { clientApproved } from "./client-approval";
 import { authorizationClientId } from "./consent-choice";
 import { authorizationRedirectUri, recordAllowedReturnAddress } from "./consent-return-address";
+import {
+  refusedRegistrationDescription,
+  refusedRegistrationRedirect,
+} from "./registration-redirects";
 import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
@@ -1375,6 +1379,15 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // client_credentials grant. Shoko has no use for either, so the session's cookie is
         // not passed on and the client is created exactly as one without a session.
         if (ctx.path === "/oauth2/register") {
+          // Issue #295 (D10): only return addresses a real MCP client needs. Refused before
+          // anything is stored, and alike with or without a session.
+          const refused = refusedRegistrationRedirect(ctx.body);
+          if (refused !== null) {
+            throw new APIError("BAD_REQUEST", {
+              error: "invalid_redirect_uri",
+              error_description: refusedRegistrationDescription(refused, webUrl),
+            });
+          }
           return { context: { headers: new Headers({ cookie: "" }) } };
         }
         // The organization the page showed. A connection is bound to the session's active
@@ -1888,7 +1901,8 @@ export function createAuth(options: CreateAuthOptions = {}) {
         scopes: [...OAUTH_SCOPES],
         accessTokenExpiresIn: 60 * 60,
         refreshTokenExpiresIn: 30 * 24 * 60 * 60,
-        // DCR is the fallback for clients without CIMD (Cursor). CIMD is primary.
+        // DCR is the fallback for clients without CIMD (Cursor). CIMD is primary. Which
+        // return addresses DCR accepts: registration-redirects.ts, checked in hooks.before.
         allowDynamicClientRegistration: true,
         allowUnauthenticatedClientRegistration: true,
         clientRegistrationDefaultApplicationType: "infer",
