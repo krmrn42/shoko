@@ -13,7 +13,7 @@ Overall: **NOT COMPLETE.**
 ## In flight (one shipping merge at a time: #308, then #306)
 
 - PR #308 (#113, P1): gate APPROVE at `3b60631`; waits on the owner (D17). After merge: watch Deploy, `release` with the gate's list (pullrequestreview-6147036268; use the smoke-test account, no throwaway), `## Live` on #113 **and** #69, then `retro`.
-- PR #306 (#277, P1), ships the spending-limit email switched off, migration 0022. Reviewer rounds: M1, L1-L3 fixed at `ddf090d`; NEW-1 and NEW-2 being fixed (the implementer may change `packages/auth/src/email.ts` only). Then: reviewer re-check, update from `main` after #308, `merge-gate`, owner approval.
+- PR #306 (#277, P1), ships the spending-limit email switched off, migration 0022. Head `3527ee4`, CI green; 6 reviewer rounds, all 8 findings fixed, reviewer verdict "no findings open" on `3527ee4` (10:10 UTC). Gate REQUEST_CHANGES at `3527ee4` (pullrequestreview-6148712088) only for gate 5 (then unreviewed head, now reviewed) and timing. After #308 is live: update #306 from `main` (merge commit), gate again (it lists `release`'s checks), owner approval (D32 is new).
 - Draft PR #307 (switch-on, closes #277): stacked on #306's branch. After #306 is live: rebase onto `main`; the owner's word for `release`'s targeted IAM apply (`resend-api-key/worker`, one binding); no full `infra/deploy.sh` between that apply and #307's merge; re-read its help text against the new email wording.
 - PR #302 (#269): waits on the owner's read of the live bypass list (`gh api repos/krmrn42/shoko/rulesets/28249288 --jq '.bypass_actors'`), pasted on #269; then `merge-gate`, owner approval. After merge: `librarian` fixes `kb/security-review.md:171,296`, `kb/launch-checklist.md:31`, `kb/owner-actions.md:15`; the lead comments on #147 (criterion 4).
 
@@ -35,13 +35,13 @@ Overall: **NOT COMPLETE.**
 
 ## Waiting on owner
 
-- Approve #308, #303. The bypass read for #269 (#302). Later: the IAM word for #307. Owner PRs still open: #251, #253, #256.
-- #201 blocked on #277; #82, #76, #50, #35 and other `owner-action` items in the hygiene report.
+- Approve #308, #303. The bypass read for #269 (#302). Later: the IAM word for #307. Owner PRs still open: #251, #253, #256. #201 blocked on #277; #82, #76, #50, #35 and other `owner-action` items in the hygiene report.
 
 ## Process notes (for `retro`)
 
 - The `main` ruleset does not require up-to-date branches (`strict_required_status_checks_policy: false`); only the gate's rule caught #267's untested combination with #261. The lead brought the gate back once before the branch was updated (retro #145, watched).
 - `## Live` must carry every ❌ from `release`'s report: #196's first `## Live` dropped one (corrected).
+- #306: 6 reviewer rounds on the send/retry logic, each finding a new sequence until the lead asked for the invariant and an exhaustive sequence test (round 4). The lead skipped the reviewer on round 6's head; the gate refused on gate 5.
 
 ## Cadence
 
