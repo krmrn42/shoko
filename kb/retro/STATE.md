@@ -2,7 +2,7 @@
 
 Last run: 2026-12-02 (UTC), the fourteenth: delivery of #240 by PR #243 (`6b1c56b`, D30), built in the owner's session 97be498c. Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 R-022 is on branch `retro/r022-harness-refusals` (`01813d8`), not in a PR: #247 got `REQUEST_CHANGES` on R-021 and another retro run is fixing it on its branch; the lead adds R-022 to #247 after that fix. This run's memory PR: see the report (`retro/memory-2026-12-02-240`). #123's memory PR #260 merged 12-02 00:07:15.
+Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 R-022 is on branch `retro/r022-harness-refusals` (`01813d8`), not in a PR: #247 got `REQUEST_CHANGES` on R-021 and another retro run is fixing it on its branch; the lead adds R-022 to #247 after that fix. This run's memory PR: #265. #123's memory PR #260 merged 12-02 00:07:15.
 
 ## Watermark
 
