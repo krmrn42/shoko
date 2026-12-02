@@ -2,7 +2,13 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { ForbiddenError } from "@shoko/access";
 import { neutralizeUntrustedName } from "@shoko/auth/invitation-email";
-import type { MeterEventInput, WebhookDeps } from "@shoko/billing";
+import {
+  budgetStatus,
+  ceilingMessage,
+  loadOrgLimits,
+  type MeterEventInput,
+  type WebhookDeps,
+} from "@shoko/billing";
 import {
   Stripe,
   createBillingGateway,
@@ -339,6 +345,58 @@ describe("spending limit", () => {
     // Another 1.5 GB: about 56 GB-days, past what the minimum includes.
     await library("wiki", 1_500_000_000);
     expect(await titles()).toContain("The monthly spending limit is reached.");
+  });
+
+  it("an organization the sync stopped just under a $50 limit is told it is reached, as its email says (review of #307)", async () => {
+    const t = await team();
+    const now = new Date();
+    await db.insert(schema.subscriptions).values({
+      organizationId: t.orgId,
+      plan: "paid",
+      stripeCustomerId: `cus_${t.orgId.slice(0, 6)}`,
+      stripeSubscriptionId: `sub_${t.orgId.slice(0, 6)}`,
+      spendCeilingCents: 5_000,
+      paidSince: new Date(now.getTime() - 3 * DAY),
+      currentPeriodStart: new Date(now.getTime() - 3 * DAY),
+      currentPeriodEnd: new Date(now.getTime() + 27 * DAY),
+    });
+    const [lib] = await db
+      .insert(schema.libraries)
+      .values({
+        organizationId: t.orgId,
+        name: "docs",
+        sourceType: "github",
+        sourceConfig: { repo: "a/b" },
+        embeddingProvider: "fake",
+        embeddingModel: "fake",
+        storedBytes: 0,
+        syncFrequency: "daily",
+      })
+      .returning({ id: schema.libraries.id });
+    // Filled to the sync's own allowance but for one 10 KB document that did not fit: the
+    // projection is a hair under the limit in units, and $50.00 in cents.
+    const limits = await loadOrgLimits(db, t.orgId, lib!.id, now);
+    await db
+      .update(schema.libraries)
+      .set({ storedBytes: limits.maxOrgBytes - 10_000 })
+      .where(eq(schema.libraries.id, lib!.id));
+    const titles = async () => (await billingSummary(t.asOwner, now)).notices.map((n) => n.title);
+    // Nothing held back yet: neither the page nor the email calls it reached.
+    expect(await titles()).toEqual(["Close to the monthly spending limit."]);
+    expect(await budgetStatus(db, t.orgId, now)).toMatchObject({ reached: false });
+    // The sync left the document out and said so: both say reached.
+    await db
+      .update(schema.libraries)
+      .set({ status: "limit_reached", lastError: ceilingMessage(5_000, 1), lastSyncedAt: now })
+      .where(eq(schema.libraries.id, lib!.id));
+    const summary = await billingSummary(t.asOwner, now);
+    expect(summary.projection.cents).toBe(5_000);
+    expect(summary.notices.map((n) => n.title)).toEqual(["The monthly spending limit is reached."]);
+    expect(await budgetStatus(db, t.orgId, now)).toMatchObject({
+      reached: true,
+      projectionReached: false,
+      cappedLibraries: 1,
+    });
   });
 
   it("shows the projection, costs by library and the limit notice", async () => {

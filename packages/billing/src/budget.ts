@@ -20,7 +20,7 @@ import {
 import { BILLING_DAYS_PER_MONTH, MAX_SPEND_CEILING_CENTS, effectiveFrequency } from "./units";
 
 /** Where a paid organization's bill for its current Stripe period stands against its limit. */
-export interface BudgetStatus {
+export interface BudgetStatus extends Omit<LimitStanding, "share"> {
   /** The Stripe period the projection is for. */
   period: BillingWindow;
   /** The limit in force: the owner's, capped by the payment history's tier (N7). */
@@ -31,21 +31,58 @@ export interface BudgetStatus {
   projectedCents: number;
   /** A 30-day period at today's sizes. */
   nextPeriodCents: number;
+}
+
+/** How the projection stands against the limit in force: the one rule for Billing and the email. */
+export interface LimitStanding {
+  /** How much of the limit the projection takes, by the sync's arithmetic (`ceilingShareUsed`). */
+  share: number;
+  /** The projection alone leaves no room under the limit: at the $5 floor the minimum alone does not count. */
+  projectionReached: boolean;
   /**
    * Libraries whose last sync, this period, left content out at the limit in force now. One
    * held back under a lower limit that the owner has since raised does not count.
    */
   cappedLibraries: number;
   /**
-   * The projection alone leaves no room under the limit, by the sync's own arithmetic
-   * (`ceilingShareUsed`): at the $5 floor the minimum alone does not count.
-   */
-  projectionReached: boolean;
-  /**
-   * The limit is reached: the projection is at or over it, or, while the limit stops growth
-   * (D5) and so keeps the projection just under it, a library was held back by it.
+   * The limit is reached: the projection leaves no room, or a library was held back by it.
+   * The sync stops growth just under the limit (whole bytes, whole documents), so a stopped
+   * organization's projection stays a hair under it and only the held-back library says so.
    */
   reached: boolean;
+}
+
+/**
+ * Issue #277: where a projection of `projectedUnits` for the period starting at `periodStart`
+ * stands against `ceilingCents`. Billing's notices and the spending-limit email both use it,
+ * so the page the email links to always agrees with the email.
+ */
+export async function limitStanding(
+  db: DbOrTx,
+  organizationId: string,
+  input: { ceilingCents: number; periodStart: Date; projectedUnits: number },
+): Promise<LimitStanding> {
+  const L = schema.libraries;
+  const capped = await db
+    .select({ id: L.id })
+    .from(L)
+    .where(
+      and(
+        eq(L.organizationId, organizationId),
+        isNull(L.deletionRequestedAt),
+        eq(L.status, "limit_reached"),
+        like(L.lastError, `%${spendingLimitPhrase(input.ceilingCents)}%`),
+        gte(L.lastSyncedAt, input.periodStart),
+      ),
+    );
+  const share = ceilingShareUsed(input.projectedUnits, input.ceilingCents);
+  const projectionReached = share >= 1;
+  return {
+    share,
+    projectionReached,
+    cappedLibraries: capped.length,
+    reached: projectionReached || capped.length > 0,
+  };
 }
 
 /**
@@ -86,28 +123,19 @@ export async function budgetStatus(
     dailyUnits: today,
     remainingDays: remainingDays(period, now),
   });
-  const capped = await db
-    .select({ id: L.id })
-    .from(L)
-    .where(
-      and(
-        eq(L.organizationId, organizationId),
-        isNull(L.deletionRequestedAt),
-        eq(L.status, "limit_reached"),
-        like(L.lastError, `%${spendingLimitPhrase(ceilingCents)}%`),
-        gte(L.lastSyncedAt, start),
-      ),
-    );
-
-  const projectionReached = ceilingShareUsed(projection.units, ceilingCents) >= 1;
+  const standing = await limitStanding(db, organizationId, {
+    ceilingCents,
+    periodStart: start,
+    projectedUnits: projection.units,
+  });
   return {
     period,
     ceilingCents,
     tierLimited,
     projectedCents: projection.cents,
     nextPeriodCents: invoiceCents(today * BILLING_DAYS_PER_MONTH),
-    cappedLibraries: capped.length,
-    projectionReached,
-    reached: projectionReached || capped.length > 0,
+    cappedLibraries: standing.cappedLibraries,
+    projectionReached: standing.projectionReached,
+    reached: standing.reached,
   };
 }
