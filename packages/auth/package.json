@@ -16,6 +16,7 @@
     "./accounts": "./src/accounts.ts",
     "./address": "./src/address.ts",
     "./email-delivery": "./src/email-delivery.ts",
+    "./invitation-email": "./src/invitation-email.ts",
     "./google": "./src/google.ts",
     "./identities": "./src/identities.ts",
     "./site-path": "./src/site-path.ts",

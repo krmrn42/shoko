@@ -824,9 +824,15 @@ export const billingPaidInvoices = pgTable(
 
 /**
  * Issue #277: the spending-limit email, at most one per owner of a paid organization per
- * billing period. The row is written before the email is sent (the claim) and deleted
- * again if the send fails for a reason that may pass, so a later tick tries again and an
- * email that went out is never sent twice. `period_start` is the Stripe period's start.
+ * billing period; `period_start` is the Stripe period's start. One row per owner who was
+ * due it (D32):
+ * - `sent_at` set: done. Resend took the email, or may have and must not be asked again.
+ * - `sent_at` empty: still to send. A tick takes it only when `next_attempt_at` has come,
+ *   and moves `next_attempt_at` on (the lease) before it sends, so two ticks never send at
+ *   once and a worker that stopped mid-send is replaced later.
+ * - `attempt` numbers the Resend idempotency key. It goes up only after Resend answered
+ *   that it did not take the email; a send with no answer is repeated with the same key,
+ *   which Resend keeps for 24 hours from `key_used_at`.
  */
 export const budgetAlerts = pgTable(
   "budget_alerts",
@@ -836,7 +842,10 @@ export const budgetAlerts = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
-    sentAt: timestamp("sent_at", { withTimezone: true }).defaultNow().notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    attempt: integer("attempt").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+    keyUsedAt: timestamp("key_used_at", { withTimezone: true }),
   },
   (t) => [
     primaryKey({ name: "budget_alerts_pk", columns: [t.organizationId, t.periodStart, t.userId] }),

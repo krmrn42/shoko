@@ -2,7 +2,8 @@
  * Issue #277: each owner of a paid organization gets one email when the projected bill for
  * the period first reaches the spending limit, sent by the tick. At most one per owner per
  * period, never to a free organization, a send Resend did not take tried again, never sent
- * twice, and no address, name or amount in the logs.
+ * twice (Resend's idempotency key), an owner Resend refuses held back without holding back
+ * others, and no address, name or amount in the logs.
  */
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,8 +15,10 @@ import { schema, type Database } from "@shoko/db";
 import { fixtures, setupTestDatabase } from "@shoko/db/testing";
 import {
   BUDGET_ALERT_SUBJECT,
+  CLAIM_LEASE_MS,
   MAX_BUDGET_ALERTS_PER_TICK,
   budgetAlertEmail,
+  budgetAlertKey,
 } from "../src/budget-alert";
 import { runTick } from "../src/tick";
 
@@ -73,6 +76,8 @@ async function setup(input: Setup = {}) {
   });
 
   const sent: EmailMessage[] = [];
+  /** Every message the tick tried to send, failed ones included. */
+  const tried: EmailMessage[] = [];
   const logs: string[] = [];
   const logger = createLogger("test", "debug", {}, (line) => logs.push(line));
   let fail: (m: EmailMessage) => Error | null = () => null;
@@ -92,6 +97,7 @@ async function setup(input: Setup = {}) {
               send:
                 send ??
                 (async (m: EmailMessage) => {
+                  tried.push(m);
                   const error = fail(m);
                   if (error) throw error;
                   sent.push(m);
@@ -133,6 +139,7 @@ async function setup(input: Setup = {}) {
     owners,
     lib,
     sent,
+    tried,
     logs,
     logText,
     tick,
@@ -252,7 +259,7 @@ describe("the spending-limit email (issue #277)", () => {
     expect(await db.select().from(schema.budgetAlerts)).toEqual([]);
   });
 
-  it("tries again on a later tick when Resend did not take the message, without sending twice to an owner who got it", async () => {
+  it("tries again on a later tick, with a new key, when Resend answered that it did not take the message", async () => {
     const s = await setup();
     const [first, second] = s.owners;
     s.failWith((m) => (m.to === first!.email ? refused(503) : null));
@@ -266,11 +273,17 @@ describe("the spending-limit email (issue #277)", () => {
     expect(s.sent.map((m) => m.to)).toEqual([second!.email, first!.email]);
     await s.tick(at("2026-12-01T10:10:00Z"));
     expect(s.sent).toHaveLength(2);
+    // Resend did not take the first, so the second is a new message to it: a new key.
+    expect(s.tried.filter((m) => m.to === first!.email).map((m) => m.idempotencyKey)).toEqual([
+      budgetAlertKey(s.org.id, dec1, first!.id, 0),
+      budgetAlertKey(s.org.id, dec1, first!.id, 1),
+    ]);
   });
 
-  // Review L3: a refusal can be the request's own fault (a wrong EMAIL_FROM refuses every
-  // message), so it gives the claim back, and it is logged as an error for `watch`.
-  it("tries a refused message (400, 422) again on the next tick, and logs the refusal as an error", async () => {
+  // Review L3 and NEW-2: a refusal can be the request's own fault (a wrong EMAIL_FROM
+  // refuses every message), so it is tried again, and logged as an error for `watch`; but
+  // only after a wait, so owners Resend keeps refusing do not take every tick's sends.
+  it("tries a refused message (400, 422) again after 15 minutes, and logs the refusal as an error", async () => {
     for (const status of [400, 422]) {
       await truncateAll();
       const s = await setup({ owners: 1 });
@@ -285,40 +298,158 @@ describe("the spending-limit email (issue #277)", () => {
         ),
       );
       s.failWith(() => null);
-      expect((await s.tick(at("2026-12-01T10:05:00Z"))).budgetAlertsSent).toBe(1);
+      expect((await s.tick(at("2026-12-01T10:05:00Z"))).budgetAlertsSent).toBe(0);
+      expect((await s.tick(at("2026-12-01T10:15:00Z"))).budgetAlertsSent).toBe(1);
+      expect(s.tried.map((m) => m.idempotencyKey!.slice(-2))).toEqual(["/0", "/1"]);
     }
   });
 
-  // Review M1 (POC-1): Resend took the message but its answer never arrived (timeout or a
-  // dropped connection). The outcome is unknown, so it is never sent again this period.
-  it("never sends again a message whose outcome is unknown, and logs it as an error", async () => {
-    const s = await setup({ owners: 1 });
-    const received: string[] = [];
-    let answer = false;
+  // Review NEW-2 (proof at ddf090d): ten owners Resend refuses, ahead of another organization.
+  it("owners Resend keeps refusing do not hold back other organizations' owners", async () => {
+    const a = await setup({ orgName: "Refused Co", owners: MAX_BUDGET_ALERTS_PER_TICK });
+    const b = await setup({ orgName: "Other Co", owners: 1 });
+    const refusedTo = new Set(a.owners.map((o) => o.email));
+    a.failWith((m) => (refusedTo.has(m.to) ? refused(422) : null));
+    const other = b.owners[0]!.email;
+    const tickAt = (minute: number) => a.tick(new Date(Date.UTC(2026, 11, 1, 10, minute)));
+    await tickAt(0);
+    await tickAt(5);
+    expect(a.sent.map((m) => m.to)).toContain(other);
+    // An hour of ticks: each refused owner was tried at 0, 15 and 45 minutes, no more.
+    for (let minute = 10; minute < 60; minute += 5) await tickAt(minute);
+    for (const to of refusedTo) expect(a.tried.filter((m) => m.to === to)).toHaveLength(3);
+    expect(a.sent.filter((m) => m.to === other)).toHaveLength(1);
+  });
+
+  /**
+   * Resend as `sendEmail` meets it, with its idempotency keys (24 h): a repeat of a key with
+   * the same message is answered as the first was and sends nothing; with another message it
+   * is refused with 409. `next` says what the next request meets.
+   */
+  function fakeResend() {
+    const keys = new Map<string, string>();
+    const delivered: { to: string; key: string | null }[] = [];
+    const requests: { to: string; key: string | null }[] = [];
+    const state = { next: "deliver" as "deliver" | "unreachable" | "lost-answer" };
     vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
-      received.push((JSON.parse(String(init.body)) as { to: string[] }).to[0]!);
-      return answer
-        ? Promise.resolve(new Response('{"id":"x"}', { status: 200 }))
-        : Promise.reject(
+      const body = String(init.body);
+      const to = (JSON.parse(body) as { to: string[] }).to[0]!;
+      const key = new Headers(init.headers).get("idempotency-key");
+      requests.push({ to, key });
+      if (state.next === "unreachable") return Promise.reject(new TypeError("fetch failed"));
+      if (key && keys.has(key)) {
+        return Promise.resolve(
+          keys.get(key) === body
+            ? new Response('{"id":"e1"}', { status: 200 })
+            : new Response('{"statusCode":409,"name":"invalid_idempotent_request"}', {
+                status: 409,
+              }),
+        );
+      }
+      if (key) keys.set(key, body);
+      delivered.push({ to, key });
+      return state.next === "lost-answer"
+        ? Promise.reject(
             new DOMException("The operation was aborted due to timeout", "TimeoutError"),
-          );
+          )
+        : Promise.resolve(new Response('{"id":"e1"}', { status: 200 }));
     });
     const config = {
       email: { resendApiKey: "re_fake", from: "Shoko <hello@stillshoko.com>" },
       emailConsoleFallback: false,
     } as unknown as Config;
-    s.sendWith((m) => sendEmail(config, m));
+    return { state, delivered, requests, send: (m: EmailMessage) => sendEmail(config, m) };
+  }
+
+  // Review M1 (POC-1): Resend took the message but its answer never arrived. The next tick
+  // sends it again with the same key, and Resend answers without sending a second email.
+  it("sends a message whose answer was lost again with the same key: one email", async () => {
+    const s = await setup({ owners: 1 });
+    const resend = fakeResend();
+    s.sendWith(resend.send);
+    resend.state.next = "lost-answer";
     expect(await s.tick(at("2026-12-01T10:00:00Z"))).toMatchObject({
       budgetAlertsSent: 0,
       budgetAlertsFailed: 1,
     });
-    answer = true;
-    await s.tick(at("2026-12-01T10:05:00Z"));
+    resend.state.next = "deliver";
+    expect((await s.tick(at("2026-12-01T10:05:00Z"))).budgetAlertsSent).toBe(1);
     await s.tick(at("2026-12-01T10:10:00Z"));
-    expect(received).toEqual([s.owners[0]!.email]);
+    expect(resend.delivered.map((d) => d.to)).toEqual([s.owners[0]!.email]);
+    const key = budgetAlertKey(s.org.id, dec1, s.owners[0]!.id, 0);
+    expect(resend.requests.map((r) => r.key)).toEqual([key, key]);
+    expect(s.logText()).toMatch(/"severity":"WARN".*"message":"budget alert: no answer/);
+  });
+
+  // Review NEW-1 (proof at ddf090d): the request never left the worker.
+  it("sends a message that never reached Resend on the next tick", async () => {
+    const s = await setup({ owners: 1 });
+    const resend = fakeResend();
+    s.sendWith(resend.send);
+    resend.state.next = "unreachable";
+    await s.tick(at("2026-12-01T10:00:00Z"));
+    resend.state.next = "deliver";
+    await s.tick(at("2026-12-01T10:05:00Z"));
+    for (const t of ["2026-12-02T10:00:00Z", "2026-12-31T23:55:00Z"]) await s.tick(at(t));
+    expect(resend.delivered.map((d) => d.to)).toEqual([s.owners[0]!.email]);
+    expect(resend.requests).toHaveLength(2);
+  });
+
+  it("does not send again when Resend already has the key with other numbers; logs it as an error", async () => {
+    const s = await setup({ owners: 1 });
+    const resend = fakeResend();
+    s.sendWith(resend.send);
+    resend.state.next = "lost-answer";
+    await s.tick(at("2026-12-01T10:00:00Z"));
+    // The numbers change before the repeat: the same key, another message.
+    await s.setBytes(20 * GB);
+    resend.state.next = "deliver";
+    expect(await s.tick(at("2026-12-01T10:05:00Z"))).toMatchObject({
+      budgetAlertsSent: 0,
+      budgetAlertsFailed: 1,
+    });
+    await s.tick(at("2026-12-01T10:10:00Z"));
+    expect(resend.delivered).toHaveLength(1);
+    expect(resend.requests).toHaveLength(2);
     expect(s.logText()).toMatch(
-      /"severity":"ERROR".*"message":"budget alert may not have been delivered; not sent again this period"/,
+      /"severity":"ERROR".*"message":"budget alert may have been delivered; not sent again this period".*"status":409/,
     );
+  });
+
+  it("does not use a key again once Resend may have forgotten it (23 hours): logs it as an error", async () => {
+    const s = await setup({ owners: 1 });
+    const resend = fakeResend();
+    s.sendWith(resend.send);
+    resend.state.next = "lost-answer";
+    await s.tick(at("2026-12-01T10:00:00Z"));
+    resend.state.next = "deliver";
+    // No tick ran for 23 hours (the worker or Resend was away all that time).
+    expect(await s.tick(at("2026-12-02T09:00:00Z"))).toMatchObject({
+      budgetAlertsSent: 0,
+      budgetAlertsFailed: 1,
+    });
+    await s.tick(at("2026-12-02T09:05:00Z"));
+    expect(resend.requests).toHaveLength(1);
+    expect(s.logText()).toMatch(/"severity":"ERROR".*too old to use again/);
+  });
+
+  it("a send whose tick stopped is taken over once its 15 minutes are up, with the same key", async () => {
+    const s = await setup({ owners: 1 });
+    const owner = s.owners[0]!;
+    const t0 = at("2026-12-01T10:00:00Z");
+    // What a tick leaves when it stops between taking the send and Resend's answer.
+    await db.insert(schema.budgetAlerts).values({
+      organizationId: s.org.id,
+      userId: owner.id,
+      periodStart: dec1,
+      keyUsedAt: t0,
+      nextAttemptAt: new Date(t0.getTime() + CLAIM_LEASE_MS),
+    });
+    expect((await s.tick(at("2026-12-01T10:05:00Z"))).budgetAlertsSent).toBe(0);
+    expect((await s.tick(at("2026-12-01T10:15:00Z"))).budgetAlertsSent).toBe(1);
+    expect(s.sent.map((m) => m.idempotencyKey)).toEqual([
+      budgetAlertKey(s.org.id, dec1, owner.id, 0),
+    ]);
   });
 
   it("two ticks at once send each owner's email once", async () => {

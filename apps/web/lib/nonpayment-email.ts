@@ -1,9 +1,9 @@
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { parseRoles } from "@shoko/access";
 import type { EmailMessage } from "@shoko/auth/email";
+import { neutralizeUntrustedName } from "@shoko/auth/invitation-email";
 import {
   FREE_TIER,
-  emailSafeName,
   formatBytes,
   librariesOverFreeAllowance,
   nonPaymentSchedule,
@@ -106,7 +106,7 @@ async function noticeFor(
     ...(over.length
       ? [
           "These libraries are over the free plan (names as typed in the organization):",
-          ...over.map((l) => `- "${emailSafeName(l.name)}"`),
+          ...over.map((l) => `- "${neutralizeUntrustedName(l.name)}"`),
           "",
           `They stop being searchable on ${date(schedule.hideAt)} and are deleted on ${date(schedule.deleteAt)}.`,
           `To keep them, upgrade again in Settings, Billing before then: ${billing}`,

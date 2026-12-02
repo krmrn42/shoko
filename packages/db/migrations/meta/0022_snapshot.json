@@ -1,5 +1,5 @@
 {
-  "id": "7d129eaf-a104-4631-b70a-367ea5ae15f6",
+  "id": "8295ee48-0442-4c99-9f18-c0c79541d233",
   "prevId": "9a67b71c-6ec3-4367-922c-02a76d22c66f",
   "version": "7",
   "dialect": "postgresql",
@@ -2418,8 +2418,27 @@
           "name": "sent_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
+          "notNull": false
+        },
+        "attempt": {
+          "name": "attempt",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "key_used_at": {
+          "name": "key_used_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},

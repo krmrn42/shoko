@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { ForbiddenError } from "@shoko/access";
-import { emailSafeName, type MeterEventInput, type WebhookDeps } from "@shoko/billing";
+import { neutralizeUntrustedName } from "@shoko/auth/invitation-email";
+import type { MeterEventInput, WebhookDeps } from "@shoko/billing";
 import {
   Stripe,
   createBillingGateway,
@@ -564,7 +565,7 @@ describe("a paid plan that ends for non-payment (N7)", () => {
       .select({ name: schema.organizations.name })
       .from(schema.organizations)
       .where(eq(schema.organizations.id, t.orgId));
-    const nameLine = `Organization name: "${emailSafeName(org!.name)}"`;
+    const nameLine = `Organization name: "${neutralizeUntrustedName(org!.name)}"`;
     expect(sent.filter((m) => m.text.includes(nameLine)).map((m) => m.to)).toEqual([t.owner.email]);
     // N5 (issue #277 review, L1): the subject is fixed; names are quoted and labelled.
     expect(mine[0]!.subject).toBe(NONPAYMENT_SUBJECT);
