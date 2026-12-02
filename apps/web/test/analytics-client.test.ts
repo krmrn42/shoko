@@ -7,6 +7,7 @@
 import { gunzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AnalyticsClient, startAnalytics as Start } from "../lib/analytics/client";
+import { ERROR_MESSAGE_NOT_SENT } from "../lib/analytics/pages";
 
 const KEY = "phc_TestProjectKey0123456789";
 const LIBRARY = "lib_01JDX4M8Q2W3E4R5T6Y7U8I9O0";
@@ -92,9 +93,9 @@ async function visit(path: string, title: string): Promise<AnalyticsClient> {
 let markers = 0;
 const events = () => sent.flatMap((r) => r.events);
 
-/** A marker this test captured, as an event or as an exception's message. */
+/** A marker this test captured, as an event or as a property of an exception. */
 const isMarker = (e: Sent["events"][number], marker = "test marker") =>
-  e.event.startsWith(marker) || JSON.stringify(e.properties.$exception_list ?? "").includes(marker);
+  e.event.startsWith(marker) || String(e.properties.test_marker ?? "").startsWith(marker);
 
 /**
  * Everything PostHog sent since the test began, once it has sent all it holds. PostHog keeps
@@ -107,7 +108,7 @@ async function sentEvents(): Promise<Sent["events"]> {
   history.replaceState({}, "", "/");
   document.title = "Shoko";
   posthog!.capture(marker);
-  posthog!.captureException(new Error(marker));
+  posthog!.captureException(new Error(marker), { test_marker: marker });
   history.replaceState({}, "", here);
   document.title = title;
   // PostHog batches on a timer: advance the clock until both markers have been sent.
@@ -177,22 +178,26 @@ describe("analytics in the browser", () => {
     });
   }
 
-  it("reports an error with our URLs rewritten in it", async () => {
+  it("reports an error by its name and page, without its message", async () => {
     const posthog = await visit(`/app/agents/ag_secret?tab=keys`, "Agent · Shoko");
-    posthog.captureException(new Error(`could not load ${location.href}`));
+    posthog.captureException(new RangeError(`could not load ${location.href}`));
     const exception = (await sentEvents()).find((e) => e.event === "$exception")!;
     expect(exception).toBeDefined();
     const text = JSON.stringify(exception);
     expect(text).not.toContain("ag_secret");
     expect(text).not.toContain("tab=keys");
-    expect(text).toContain(`could not load ${location.origin}/app/agents/[id]`);
-    expect(exception.properties.$title).toBe("Agent");
+    expect(text).not.toContain("could not load");
+    expect(exception.properties).toMatchObject({
+      $current_url: `${location.origin}/app/agents/[id]`,
+      $title: "Agent",
+      $exception_list: [{ type: "RangeError", value: ERROR_MESSAGE_NOT_SENT }],
+    });
   });
 
   // Review of PR #274, Low 2: nothing hooked the page's uncaught errors and rejections, so
   // none was ever reported. These go through window.onerror and onunhandledrejection, the
   // hooks the browser calls, not through captureException.
-  it("reports uncaught errors and unhandled rejections by itself, scrubbed", async () => {
+  it("reports uncaught errors and unhandled rejections by itself, with no text of theirs", async () => {
     await visit(`/app/libraries/${LIBRARY}`, "Acme contracts · Shoko");
     // The page handles it after PostHog has seen it, so the test runner does not count it.
     const handled = (e: Event) => e.preventDefault();
@@ -213,12 +218,15 @@ describe("analytics in the browser", () => {
     window.dispatchEvent(rejection);
     window.removeEventListener("error", handled);
     const exceptions = (await sentEvents()).filter((e) => e.event === "$exception");
-    const messages = exceptions.map(
-      (e) => (e.properties.$exception_list as { value: string }[])[0]!.value,
-    );
-    expect(messages).toEqual([
-      "Cannot load /app/libraries/[id] for [email]",
-      "Unexpected token '\u2026', \"\u2026\"... is not valid JSON",
+    expect(exceptions.map((e) => e.properties.$exception_list)).toMatchObject([
+      [{ type: "Error", value: ERROR_MESSAGE_NOT_SENT, mechanism: { handled: false } }],
+      [
+        {
+          type: "TypeError",
+          value: ERROR_MESSAGE_NOT_SENT,
+          mechanism: { handled: false },
+        },
+      ],
     ]);
     const text = JSON.stringify(exceptions);
     for (const secret of [LIBRARY, "acme", "Acme", "handbook", "q=x"]) {

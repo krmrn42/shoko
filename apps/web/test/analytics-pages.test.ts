@@ -11,8 +11,9 @@ import {
   analyticsPath,
   pageSends,
   rewriteUrl,
+  ERROR_MESSAGE_NOT_SENT,
+  MAX_EXCEPTION_FRAMES,
   scrubEvent,
-  scrubMessage,
 } from "../lib/analytics/pages";
 
 const ORIGIN = "https://stillshoko.com";
@@ -115,44 +116,6 @@ describe("rewriteUrl", () => {
   });
 });
 
-describe("scrubMessage", () => {
-  it.each([
-    ["Cannot load /app/libraries/lib_SECRETID?q=x", "Cannot load /app/libraries/[id]"],
-    [`see ${ORIGIN}/app/agents/abc?k=1#x(y)).`, `see ${ORIGIN}/app/agents/[id])).`],
-    [
-      "visit https://react.dev/errors/418?args[]=Acme%20secret for the full message",
-      "visit https://react.dev/ for the full message",
-    ],
-    [
-      `bad redirect ${encodeURIComponent(`${ORIGIN}/app/libraries/lib_SECRETID`)}`,
-      "bad redirect [url]",
-    ],
-    [
-      "Cannot read properties of undefined (reading 'name')",
-      "Cannot read properties of undefined (reading '\u2026')",
-    ],
-    ["typed \u201cAcme handbook\u201d and `heron`", "typed \u201c\u2026\u201d and `\u2026`"],
-    [
-      "sync of /api/libraries/9b3471e6-4585-43df-8072-7f8e56f2c74b/sync failed",
-      "sync of /api/libraries/[id]/sync failed",
-    ],
-    [
-      "user zV3kq9TtR2mN8pL1xY4wB6cD0eF7gH5j, key shk_abcdef, order 12345678",
-      "user [id], key [id], order [id]",
-    ],
-    ["NEXT_REDIRECT;replace;/app/members/m1;307;", "NEXT_REDIRECT;replace;/app/members/[id];"],
-    ["Minified React error #418", "Minified React error #418"],
-    [
-      `failed at ${ORIGIN}/pricing?utm_source=hn&q=contracts(ACME)`,
-      `failed at ${ORIGIN}/pricing?utm_source=hn)`,
-    ],
-    ["TypeError: x.map is not a function", "TypeError: x.map is not a function"],
-    ["Failed to fetch", "Failed to fetch"],
-  ])("%s", (message, scrubbed) => {
-    expect(scrubMessage(message, ORIGIN)).toBe(scrubbed);
-  });
-});
-
 describe("pageSends", () => {
   it("sends nothing from a page whose URL carries a credential, the same list as the request log", () => {
     for (const path of [
@@ -214,21 +177,16 @@ describe("scrubEvent", () => {
     expect(JSON.stringify(scrubbed)).not.toContain(LIBRARY);
   });
 
-  it("rewrites our URLs wherever they appear, at any depth (exceptions, initial properties)", () => {
+  it("rewrites our URLs wherever they appear, at any depth", () => {
     const event = {
-      event: "$exception",
+      event: "$pageview",
       properties: {
         $current_url: `${ORIGIN}/app/agents/ag_secret`,
         $initial_current_url: `${ORIGIN}/app/agents/ag_secret?tab=keys`,
         $session_entry_pathname: "/app/agents/ag_secret",
         $prev_pageview_pathname: "/app/members/m_secret",
-        $exception_list: [
-          {
-            value: `Failed to load ${ORIGIN}/app/agents/ag_secret?x=1 (see ${ORIGIN}/app/members/m_secret)`,
-            stacktrace: {
-              frames: [{ filename: `${ORIGIN}/app/agents/ag_secret`, lineno: 1 }],
-            },
-          },
+        nested: [
+          { note: `from ${ORIGIN}/app/agents/ag_secret?x=1 (see ${ORIGIN}/app/members/m_secret)` },
         ],
         count: 2,
         nothing: null,
@@ -236,10 +194,7 @@ describe("scrubEvent", () => {
     };
     const text = JSON.stringify(scrubEvent(event, at("/app/agents/ag_secret"), ""));
     expect(text).not.toContain("secret");
-    expect(text).toContain(
-      `Failed to load ${ORIGIN}/app/agents/[id] (see ${ORIGIN}/app/members/[id])`,
-    );
-    expect(text).toContain(`"filename":"${ORIGIN}/app/agents/[id]"`);
+    expect(text).toContain(`from ${ORIGIN}/app/agents/[id] (see ${ORIGIN}/app/members/[id])`);
     expect(text).toContain('"$prev_pageview_pathname":"/app/members/[id]"');
     expect(text).toContain('"count":2');
   });
@@ -283,40 +238,156 @@ describe("scrubEvent", () => {
     });
   });
 
-  it("scrubs an error's message, and drops breadcrumbs we never add", () => {
-    const event = {
+  describe("an error", () => {
+    const CHUNK = `${ORIGIN}/_next/static/chunks/0kok75l8htu5p.js`;
+    const exception = (entry: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
       event: "$exception",
       properties: {
-        $current_url: `${ORIGIN}/app/libraries/${LIBRARY}`,
+        $current_url: `${ORIGIN}/app/libraries/${LIBRARY}?q=salary`,
+        $exception_list: [entry],
+        $exception_level: "error",
+        ...extra,
+      },
+    });
+    const sent = (entry: Record<string, unknown>, extra?: Record<string, unknown>) =>
+      scrubEvent(exception(entry, extra), at(`/app/libraries/${LIBRARY}`), "")!;
+    const entryOf = (e: ReturnType<typeof sent>) =>
+      (e.properties.$exception_list as Record<string, unknown>[])[0]!;
+
+    // Review of PR #274, round 2, Low: what real browsers put in an error, after cleaning,
+    // still carried the page's text. Nothing of the message goes now, whatever it says.
+    it.each([
+      [
+        "V8 puts a value unquoted",
+        "TypeError",
+        `Cannot use 'in' operator to search for 'x' in Acme Payroll Q3 review`,
+      ],
+      [
+        "a regular expression from data",
+        "SyntaxError",
+        "Invalid regular expression: /Acme Payroll (/: Unterminated group",
+      ],
+      [
+        "a rejected string",
+        "UnhandledRejection",
+        "Non-Error promise rejection captured with value: Acme Payroll Q3 review not found",
+      ],
+      [
+        "our URL without a scheme",
+        "Error",
+        "load stillshoko.com/app/libraries/x?q=salary+review failed",
+      ],
+      ["an encoded address", "Error", "owner%40acme.test owner@acme.\u0440\u0444"],
+      [
+        "V8 iterator and BigInt messages",
+        "TypeError",
+        "Iterator value Acme Payroll is not an entry object; Cannot convert Acme Payroll to a BigInt",
+      ],
+      ["Firefox's URL message", "TypeError", "URL constructor: Acme Payroll is not a valid URL."],
+      ["a quote inside a quoted value", "Error", "'O'Brien Payroll' not found"],
+    ])("sends no text of its message: %s", (_name, type, value) => {
+      const scrubbed = sent({ type, value, mechanism: { type: "onerror", handled: false } });
+      expect(entryOf(scrubbed)).toMatchObject({ type, value: ERROR_MESSAGE_NOT_SENT });
+      expect(JSON.stringify(scrubbed)).not.toMatch(/Acme|Payroll|Brien|salary|owner/);
+    });
+
+    it("names it only by a built-in error name, otherwise Error", () => {
+      expect(entryOf(sent({ type: "Acme Payroll Library", value: "x" })).type).toBe("Error");
+      expect(entryOf(sent({ type: "ChunkLoadError", value: "x" })).type).toBe("ChunkLoadError");
+      expect(entryOf(sent({ value: "x" })).type).toBe("Error");
+    });
+
+    it("keeps only our own bundle's frames: file, line, column and an identifier", () => {
+      const frames = [
+        { filename: "https://cdn.example/x.js", function: "f", lineno: 1, colno: 1 },
+        { filename: `${ORIGIN}/app/libraries/${LIBRARY}`, function: "inline", lineno: 2 },
+        { filename: "chrome-extension://abc/content.js", function: "g", lineno: 3 },
+        {
+          filename: `${CHUNK}?dpl=1`,
+          function: "Acme Payroll()",
+          lineno: 4,
+          colno: 5,
+          in_app: true,
+          abs_path: "x",
+          context_line: "const a = 'Acme'",
+        },
+        { filename: CHUNK, function: "LibraryPage.render", lineno: 6, colno: 7 },
+        "not a frame",
+        { filename: 42 },
+      ];
+      const scrubbed = sent({ type: "TypeError", value: "x", stacktrace: { type: "raw", frames } });
+      expect(entryOf(scrubbed).stacktrace).toEqual({
+        type: "raw",
+        frames: [
+          { platform: "web:javascript", filename: CHUNK, lineno: 4, colno: 5, in_app: true },
+          {
+            platform: "web:javascript",
+            filename: CHUNK,
+            lineno: 6,
+            colno: 7,
+            function: "LibraryPage.render",
+            in_app: false,
+          },
+        ],
+      });
+    });
+
+    it(`keeps the ${MAX_EXCEPTION_FRAMES} frames nearest the throw`, () => {
+      const frames = Array.from({ length: 50 }, (_, i) => ({ filename: CHUNK, lineno: i }));
+      const kept = (
+        entryOf(sent({ value: "x", stacktrace: { frames } })).stacktrace as {
+          frames: { lineno: number }[];
+        }
+      ).frames;
+      expect(kept).toHaveLength(MAX_EXCEPTION_FRAMES);
+      expect(kept.at(-1)!.lineno).toBe(49);
+    });
+
+    it("keeps how it was caught and its level, and drops every other $exception property", () => {
+      const scrubbed = sent(
+        {
+          type: "Error",
+          value: "x",
+          mechanism: {
+            type: "onunhandledrejection",
+            handled: true,
+            synthetic: true,
+            exception_id: 0,
+            data: "Acme",
+          },
+        },
+        {
+          $exception_message: "Acme Payroll",
+          $exception_values: ["Acme Payroll"],
+          $exception_types: ["Acme"],
+          $exception_steps: [{ $message: "opened Acme handbook" }],
+          $exception_personURL: "https://eu.posthog.com/person/x",
+        },
+      );
+      expect(scrubbed.properties).toEqual({
+        $current_url: `${ORIGIN}/app/libraries/[id]`,
+        $exception_level: "error",
         $exception_list: [
           {
             type: "Error",
-            value: "Cannot load /app/libraries/lib_SECRETID?q=x for owner@acme.test",
-            stacktrace: {
-              frames: [{ filename: `${ORIGIN}/_next/static/chunks/0kok75l8htu5p.js` }],
+            value: ERROR_MESSAGE_NOT_SENT,
+            mechanism: {
+              type: "onunhandledrejection",
+              handled: true,
+              synthetic: true,
+              exception_id: 0,
             },
+            stacktrace: { type: "raw", frames: [] },
           },
-          "not an entry",
         ],
-        $exception_message: `Unexpected token 'h', "handbook c"... is not valid JSON`,
-        $exception_values: ["Library 9b3471e6-4585-43df-8072-7f8e56f2c74b not found", 3],
-        $exception_steps: [{ $message: "opened Acme handbook" }],
-      },
-    };
-    const scrubbed = scrubEvent(event, at(`/app/libraries/${LIBRARY}`), "")!;
-    expect(scrubbed.properties).toEqual({
-      $current_url: `${ORIGIN}/app/libraries/[id]`,
-      $exception_list: [
-        {
-          type: "Error",
-          value: "Cannot load /app/libraries/[id] for [email]",
-          stacktrace: { frames: [{ filename: `${ORIGIN}/_next/static/chunks/0kok75l8htu5p.js` }] },
-        },
-        "not an entry",
-      ],
-      $exception_message: "Unexpected token '\u2026', \"\u2026\"... is not valid JSON",
-      $exception_values: ["Library [id] not found", 3],
-      $title: "Library",
+        $title: "Library",
+      });
+      expect(
+        sent({ value: "x", mechanism: { type: "Acme" } }, { $exception_level: "Acme" }).properties,
+      ).toMatchObject({ $exception_list: [{ mechanism: { type: "generic" } }] });
+      expect(sent({ value: "x" }, { $exception_level: "Acme" }).properties).not.toHaveProperty(
+        "$exception_level",
+      );
     });
   });
 

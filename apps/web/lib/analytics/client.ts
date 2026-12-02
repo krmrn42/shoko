@@ -70,8 +70,8 @@ export function analyticsConfig(win: Window): Partial<PostHogConfig> & SdkPathOp
     advanced_disable_flags: true,
     disable_external_dependency_loading: true,
     respect_dnt: true,
-    // Uncaught errors and rejections, scrubbed like everything else (`scrubEvent`, whose
-    // message rules are stricter); not console.error.
+    // Uncaught errors and rejections, not console.error. `scrubEvent` sends each with no
+    // message, a built-in name and only our bundle's frames.
     capture_exceptions: {
       capture_unhandled_errors: true,
       capture_unhandled_rejections: true,

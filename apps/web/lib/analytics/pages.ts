@@ -10,6 +10,8 @@ import { urlCarriesCredential } from "../credential-urls";
  * - The query is dropped except `utm_*` and `ref`; the fragment always.
  * - A page whose URL carries a credential sends nothing at all.
  * - Public pages (the marketing site, docs) keep their path and title.
+ * - An error carries no text of the page's: a built-in name, no message, and only our own
+ *   bundle's stack frames (`allowException`).
  */
 
 /**
@@ -140,43 +142,6 @@ function rewriteText(text: string, origin: string): string {
     );
 }
 
-/** A path inside an error message, after a space, a bracket, a quote or `=`. */
-const PATH_IN_TEXT = /(^|[\s([{'"`=:;,])(\/(?!\/)[^\s]*)/g;
-const EMAIL = /[^\s@"'`<>()[\]{},;:]+@[^\s@"'`<>()[\]{},;:]+\.[a-z]{2,}/gi;
-const QUOTED = /'[^']*'|"[^"]*"|`[^`]*`|\u2018[^\u2019]*\u2019|\u201c[^\u201d]*\u201d/g;
-/**
- * What looks like an id or a secret: a UUID, a prefixed id (`lib_...`, `shk_...`), a run of
- * letters and digits with both in it, a long run of either, a long number.
- */
-const ID_LIKE =
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b(?!utm_)[a-z]{2,10}_[A-Za-z0-9_-]{4,}\b|\b(?=[A-Za-z_-]*\d)(?=[\d_-]*[A-Za-z])[A-Za-z0-9_-]{8,}\b|\b[A-Za-z0-9]{20,}\b|\b\d{6,}\b/g;
-
-/**
- * An error message as an event may carry it. URLs as everywhere (`rewriteText`); then a
- * percent-encoded URL goes, a path is cut to its pattern without query or fragment, and
- * addresses, quoted text (where V8 and our code put a value: `reading 'name'`,
- * `"handbook c"... is not valid JSON`) and anything shaped like an id are replaced. Plain words
- * stay, which is why client code never builds a message from customer data (kb/dev-guide.md,
- * "Analytics").
- */
-export function scrubMessage(text: string, origin: string): string {
-  return scrubMessageText(rewriteText(text, origin));
-}
-
-/** `scrubMessage` for a message whose URLs `rewriteText` has already rewritten. */
-function scrubMessageText(text: string): string {
-  return text
-    .replace(ENCODED_URL_IN_TEXT, "[url]")
-    .replace(EMAIL, "[email]")
-    .replace(QUOTED, (q) => `${q[0]}\u2026${q[q.length - 1]}`)
-    .replace(PATH_IN_TEXT, (_m, before: string, path: string) => {
-      const trailing = TRAILING.exec(path)?.[0] ?? "";
-      const bare = path.slice(0, path.length - trailing.length).split(/[?#]/)[0]!;
-      return `${before}${analyticsPath(bare)}${trailing}`;
-    })
-    .replace(ID_LIKE, "[id]");
-}
-
 /** Whether the page at `href` may send anything at all. */
 export function pageSends(href: string): boolean {
   const url = new URL(href);
@@ -204,32 +169,128 @@ function rewriteValue(value: unknown, key: string, rewrite: (s: string) => strin
 }
 
 interface EventLike {
+  event?: string;
   properties: Record<string, unknown>;
   $set?: unknown;
   $set_once?: unknown;
 }
 
 /**
- * The message fields of an `$exception` event, each scrubbed like `scrubMessage` (their URLs
- * are already rewritten: rewriting twice would read a pattern's `]` as trailing punctuation).
+ * The error names an `$exception` may carry: the language's and the DOM's built-in ones,
+ * Next.js's chunk loading failure, and PostHog's own name for a rejection that is not an Error.
+ * Any other name (a library's class, an object's `name` property) is sent as `Error`.
  */
-function scrubException(properties: Record<string, unknown>): void {
-  const message = (v: unknown) => (typeof v === "string" ? scrubMessageText(v) : v);
-  if ("$exception_message" in properties) {
-    properties.$exception_message = message(properties.$exception_message);
+const ERROR_TYPES = new Set([
+  "Error",
+  "AggregateError",
+  "EvalError",
+  "InternalError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+  "DOMException",
+  "DOMError",
+  "AbortError",
+  "DataCloneError",
+  "EncodingError",
+  "HierarchyRequestError",
+  "InvalidCharacterError",
+  "InvalidStateError",
+  "NetworkError",
+  "NotAllowedError",
+  "NotFoundError",
+  "NotReadableError",
+  "NotSupportedError",
+  "OperationError",
+  "QuotaExceededError",
+  "SecurityError",
+  "TimeoutError",
+  "ChunkLoadError",
+  "UnhandledRejection",
+]);
+const MECHANISMS = new Set(["generic", "onerror", "onunhandledrejection"]);
+const LEVELS = new Set(["fatal", "error", "warning", "info", "debug", "log"]);
+/** The frames nearest the throw that are kept; a deep stack is cut, not refused. */
+export const MAX_EXCEPTION_FRAMES = 30;
+/** What an error's message says when it reaches PostHog: never the page's text. */
+export const ERROR_MESSAGE_NOT_SENT = "(message not sent)";
+const IDENTIFIER = /^[A-Za-z_$][\w$]{0,63}(?:\.[A-Za-z_$][\w$]{0,63}){0,3}$/;
+
+const isInteger = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
+
+/** A stack frame from our own bundle (`/_next/`), with only its place in the code. */
+function bundleFrame(frame: unknown, origin: string): Record<string, unknown> | null {
+  if (!frame || typeof frame !== "object") return null;
+  const {
+    filename,
+    lineno,
+    colno,
+    function: name,
+    in_app: inApp,
+  } = frame as Record<string, unknown>;
+  let url: URL;
+  try {
+    url = new URL(String(filename));
+  } catch {
+    return null;
   }
-  if (Array.isArray(properties.$exception_values)) {
-    properties.$exception_values = properties.$exception_values.map(message);
+  if (url.origin !== origin || !url.pathname.startsWith("/_next/")) return null;
+  return {
+    platform: "web:javascript",
+    filename: `${origin}${url.pathname}`,
+    ...(isInteger(lineno) ? { lineno } : {}),
+    ...(isInteger(colno) ? { colno } : {}),
+    ...(typeof name === "string" && IDENTIFIER.test(name) ? { function: name } : {}),
+    in_app: inApp === true,
+  };
+}
+
+/** One entry of `$exception_list`, rebuilt from what may be sent. */
+function exceptionEntry(entry: unknown, origin: string): Record<string, unknown> {
+  const { type, mechanism, stacktrace } = (entry ?? {}) as Record<string, unknown>;
+  const m = (mechanism ?? {}) as Record<string, unknown>;
+  const frames = Array.isArray((stacktrace as { frames?: unknown } | undefined)?.frames)
+    ? (stacktrace as { frames: unknown[] }).frames
+    : [];
+  return {
+    type: typeof type === "string" && ERROR_TYPES.has(type) ? type : "Error",
+    value: ERROR_MESSAGE_NOT_SENT,
+    mechanism: {
+      type: typeof m.type === "string" && MECHANISMS.has(m.type) ? m.type : "generic",
+      handled: m.handled === true,
+      synthetic: m.synthetic === true,
+      ...(isInteger(m.exception_id) ? { exception_id: m.exception_id } : {}),
+      ...(isInteger(m.parent_id) ? { parent_id: m.parent_id } : {}),
+    },
+    stacktrace: {
+      type: "raw",
+      frames: frames
+        .map((f) => bundleFrame(f, origin))
+        .filter((f) => f !== null)
+        .slice(-MAX_EXCEPTION_FRAMES),
+    },
+  };
+}
+
+/**
+ * An error as it may leave the browser: allowed, not cleaned (review of PR #274, round 2). No
+ * text of the page's can reach PostHog through it: the message is replaced, the name is a
+ * built-in one or `Error`, and the stack keeps only frames from our own bundle, with file,
+ * line, column and an identifier-shaped function name. Every other `$exception*` property is
+ * dropped. What PostHog learns is where the site breaks, not what was on the page.
+ */
+function allowException(properties: Record<string, unknown>, origin: string): void {
+  const list = properties.$exception_list;
+  const level = properties.$exception_level;
+  for (const key of Object.keys(properties)) {
+    if (key.startsWith("$exception")) delete properties[key];
   }
-  if (Array.isArray(properties.$exception_list)) {
-    properties.$exception_list = properties.$exception_list.map((entry: unknown) =>
-      entry && typeof entry === "object" && "value" in entry
-        ? { ...entry, value: message(entry.value) }
-        : entry,
-    );
+  if (Array.isArray(list)) {
+    properties.$exception_list = list.map((entry) => exceptionEntry(entry, origin));
   }
-  // Breadcrumbs the SDK can attach to an error; we add none, so nothing there is ours to send.
-  delete properties.$exception_steps;
+  if (typeof level === "string" && LEVELS.has(level)) properties.$exception_level = level;
 }
 
 /**
@@ -253,7 +314,9 @@ export function scrubEvent<E extends EventLike>(
   const properties = rewriteValue(event.properties, "", (s) =>
     rewriteText(s, location.origin),
   ) as Record<string, unknown>;
-  scrubException(properties);
+  if (event.event === "$exception" || "$exception_list" in properties) {
+    allowException(properties, location.origin);
+  }
   // The page's title: PostHog sends it as `$title`, and a page view also as `title`.
   const title = analyticsTitle(new URL(location.href).pathname, documentTitle);
   properties.$title = title;
