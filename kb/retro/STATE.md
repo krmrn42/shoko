@@ -2,7 +2,7 @@
 
 Last run: 2026-12-02 (UTC), the nineteenth: #279 (P1 security), PR #281 (`5c37208`), Deploy 46792424131, record #282, `## Live` 02:17:28. Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 R-023 (`fce9462`), R-024 (`c08226a`) and now R-026 (`f55115e`) wait on their own branches for #247 (gate-approved at `7709675`, owner review pending; a push would dismiss it). #158's memory PR #275 merged 00:48:00. This run's memory PR: see the lead's report.
+Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 #247 merged 04:14:19 at `31b1411` (R-009, R-020, R-021, R-022: write their merge date next run). R-023, R-024, R-026 are in the next changes PR #288 (head `b206085`), waiting for the owner. #158's memory PR #275 merged 00:48:00. This run's memory PR: see the lead's report.
 
 ## Watermark
 
