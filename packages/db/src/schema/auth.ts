@@ -330,6 +330,18 @@ export const oauthConsents = pgTable(
     scopes: text("scopes").array().notNull(),
     createdAt: timestamp("created_at").notNull(),
     updatedAt: timestamp("updated_at").notNull(),
+    /**
+     * Issue #145: the return addresses (redirect URIs) the person allowed this client at,
+     * a loopback one without its port (`returnAddressKey` in @shoko/auth). Shoko's column,
+     * written after an Allow; Better Auth neither reads nor writes it. Null for a consent
+     * given before it existed, which then covers no address.
+     */
+    approvedRedirectUris: text("approved_redirect_uris").array(),
+    /**
+     * Issue #145: the client's registered redirect URIs, sorted, when an address was last
+     * allowed. When the client's registration differs, nothing allowed before counts.
+     */
+    registeredRedirectUris: text("registered_redirect_uris").array(),
   },
   (table) => [
     index("oauthConsents_clientId_idx").on(table.clientId),

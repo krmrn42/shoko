@@ -169,6 +169,7 @@ describe("migration chain", () => {
       "0018_accounts_provider_account_unique",
       "0019_google_identities",
       "0020_counters_key_prefix",
+      "0021_consent_return_addresses",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -671,6 +672,55 @@ describe("migration chain", () => {
           `INSERT INTO google_identities (id, user_id, google_account_id) VALUES ('i-x', 'u-a', 'google-sub-1')`,
         ),
       ).rejects.toThrow(/google_identities_user_identity_unique/);
+    } finally {
+      await c.end();
+      await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
+    }
+  });
+
+  it("0021 keeps every consent, with no return address recorded, so each is asked once more", async () => {
+    const name = dbName("mig_step20");
+    await recreate(name);
+    await migrateTo(urlFor(fresh), migrationsFolder);
+    const through0020 = folderThrough("0020_counters_key_prefix");
+    tmpDirs.push(through0020);
+    await migrateTo(urlFor(name), through0020);
+    const c = new pg.Client({ connectionString: urlFor(name) });
+    await c.connect();
+    try {
+      await c.query(
+        `INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+         VALUES ('u-a', 'A', 'a@example.test', true, now(), now())`,
+      );
+      await c.query(
+        `INSERT INTO organizations (id, name, slug, created_at) VALUES ('o-a', 'A', 'a', now())`,
+      );
+      await c.query(
+        `INSERT INTO oauth_clients (id, client_id, redirect_uris, created_at, updated_at)
+         VALUES ('k-a', 'client-a', ARRAY['http://127.0.0.1:53682/callback', 'https://x.example/cb'], now(), now())`,
+      );
+      // A connection made before #145: client, person, organization, scopes; no address.
+      await c.query(
+        `INSERT INTO oauth_consents (id, client_id, user_id, reference_id, scopes, created_at, updated_at)
+         VALUES ('c-a', 'client-a', 'u-a', 'o-a', ARRAY['openid', 'libraries:read'], now(), now())`,
+      );
+      await migrateTo(urlFor(name), migrationsFolder);
+      expect(await schemaOf(urlFor(name))).toEqual(await schemaOf(urlFor(fresh)));
+      const { rows } = await c.query(
+        `SELECT id, client_id, user_id, reference_id, scopes, approved_redirect_uris, registered_redirect_uris
+           FROM oauth_consents`,
+      );
+      expect(rows).toEqual([
+        {
+          id: "c-a",
+          client_id: "client-a",
+          user_id: "u-a",
+          reference_id: "o-a",
+          scopes: ["openid", "libraries:read"],
+          approved_redirect_uris: null,
+          registered_redirect_uris: null,
+        },
+      ]);
     } finally {
       await c.end();
       await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));

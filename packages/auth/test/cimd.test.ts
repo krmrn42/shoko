@@ -230,7 +230,11 @@ async function signedInCookie(): Promise<string> {
 const cookie = await signedInCookie();
 
 /** Where an authorization request from a browser goes: the consent page, or an error. */
-async function authorize(clientId: string, redirectUri: string) {
+async function authorize(
+  clientId: string,
+  redirectUri: string,
+  extra: Record<string, string> = {},
+) {
   const url = new URL(`${WEB}/api/auth/oauth2/authorize`);
   url.search = new URLSearchParams({
     response_type: "code",
@@ -241,6 +245,7 @@ async function authorize(clientId: string, redirectUri: string) {
     code_challenge: createHash("sha256").update(randomBytes(32)).digest("base64url"),
     code_challenge_method: "S256",
     resource: config.mcp.resource,
+    ...extra,
   }).toString();
   const res = await auth.handler(
     new Request(url, {
@@ -284,5 +289,79 @@ describe("authorization requests from CIMD clients (N11)", () => {
     expect(location?.origin).not.toBe("https://attacker.example");
     const text = location ? location.search : await res.text();
     expect(`${status} ${text}`).toMatch(/invalid_client|same origin/);
+  });
+});
+
+/** Press Allow on the consent page at `page`, naming the session's organization. */
+async function allow(page: URL): Promise<URL> {
+  const session = await auth.api.getSession({ headers: new Headers({ cookie }) });
+  const res = await auth.handler(
+    new Request(`${WEB}/api/auth/oauth2/consent`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: WEB,
+        cookie,
+        "x-shoko-organization": String(session?.session.activeOrganizationId),
+      },
+      body: JSON.stringify({ accept: true, oauth_query: page.search.slice(1) }),
+    }),
+  );
+  return new URL(((await res.json()) as { url: string }).url);
+}
+
+const addressOf = (url: URL | null) => (url ? `${url.origin}${url.pathname}` : null);
+
+describe("a CIMD client's Allow covers the return address shown (issue #145)", () => {
+  it("connects Claude Code without the page on its next run, on another port", async () => {
+    const first = await authorize(REAL.claudeCode.client_id, "http://localhost:51234/callback");
+    expect(first.location?.pathname).toBe("/consent");
+    const back = await allow(first.location!);
+    expect(addressOf(back)).toBe("http://localhost:51234/callback");
+    expect(back.searchParams.get("code")).toBeTruthy();
+
+    // The next run listens on another port: a code at once, no page.
+    const second = await authorize(REAL.claudeCode.client_id, "http://localhost:40999/callback");
+    expect(addressOf(second.location)).toBe("http://localhost:40999/callback");
+    expect(second.location?.searchParams.get("code")).toBeTruthy();
+    // Its other registered address, 127.0.0.1, was never shown: the page.
+    const other = await authorize(REAL.claudeCode.client_id, "http://127.0.0.1:40999/callback");
+    expect(other.location?.pathname).toBe("/consent");
+  });
+
+  // `claude mcp login` (Claude Code 2.1.334, seen on the local stack for #145) sends
+  // prompt=consent on every run, and Better Auth then shows the page whatever was allowed,
+  // as on main. So a login always shows it; the rule above holds for requests without it.
+  it("shows the page whenever Claude Code asks with prompt=consent, as `claude mcp login` does", async () => {
+    // The first login, Allow: the address is now allowed, port aside.
+    const ask = { prompt: "consent" };
+    const first = await authorize(
+      REAL.claudeCode.client_id,
+      "http://localhost:52345/callback",
+      ask,
+    );
+    expect(first.location?.pathname).toBe("/consent");
+    expect((await allow(first.location!)).searchParams.get("code")).toBeTruthy();
+
+    // Every later login asks again, on the same port or another.
+    for (const port of [52345, 41001]) {
+      const redirectUri = `http://localhost:${port}/callback`;
+      const login = await authorize(REAL.claudeCode.client_id, redirectUri, ask);
+      expect(login.location?.pathname).toBe("/consent");
+      expect(login.location?.searchParams.get("redirect_uri")).toBe(redirectUri);
+      expect(login.location?.searchParams.get("code")).toBeNull();
+    }
+    // The same request without prompt=consent gets a code at once.
+    const plain = await authorize(REAL.claudeCode.client_id, "http://localhost:41001/callback");
+    expect(plain.location?.searchParams.get("code")).toBeTruthy();
+  });
+
+  it("shows the page for the publisher's web address after an Allow on its loopback one", async () => {
+    const first = await authorize(PORTAL, "http://127.0.0.1:7001/cb");
+    expect(first.location?.pathname).toBe("/consent");
+    expect((await allow(first.location!)).searchParams.get("code")).toBeTruthy();
+    const web = await authorize(PORTAL, "https://docs.example.org/cb");
+    expect(web.location?.pathname).toBe("/consent");
+    expect(web.location?.searchParams.get("redirect_uri")).toBe("https://docs.example.org/cb");
   });
 });
