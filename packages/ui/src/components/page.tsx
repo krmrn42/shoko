@@ -40,7 +40,7 @@ export function LabeledSection({
       id={id}
       aria-labelledby={id ? `${id}-label` : undefined}
       className={cn(
-        "border-t border-line py-12 md:grid md:grid-cols-[11rem_1fr] md:gap-10",
+        "border-t border-rule py-12 md:grid md:grid-cols-[11rem_1fr] md:gap-10",
         className,
       )}
     >
@@ -55,7 +55,7 @@ export function LabeledSection({
   );
 }
 
-/** A static code or transcript block. No JavaScript, no copy button. */
+/** A static code or transcript block on a well of sunk paper. No JavaScript, no copy button. */
 export function Pre({
   children,
   label,
@@ -66,9 +66,9 @@ export function Pre({
   className?: string;
 }) {
   return (
-    <figure className={cn("border border-line", className)}>
+    <figure className={cn("bg-wash", className)}>
       {label ? (
-        <figcaption className="border-b border-line px-4 py-2 font-mono text-xs text-muted">
+        <figcaption className="border-b border-rule px-4 py-2 font-mono text-xs text-muted">
           {label}
         </figcaption>
       ) : null}

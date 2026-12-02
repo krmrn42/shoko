@@ -15,7 +15,8 @@ import type { ActionResult, FormAction } from "@/lib/dashboard/result";
 /**
  * A form bound to a server action. Submits without a page reload, keeps what was typed
  * when the server says no, shows field errors next to their fields, and announces
- * success in a toast.
+ * success in a toast. `method="post"`: submitted before hydration, the browser sends the
+ * fields in a request body, never in the URL (#279, test/form-method.test.ts).
  */
 export function ActionForm<T>({
   action,
@@ -60,7 +61,14 @@ export function ActionForm<T>({
 
   const fieldErrors = state && !state.ok ? (state.fieldErrors ?? {}) : {};
   return (
-    <form ref={formRef} onSubmit={onSubmit} className={className} aria-label={label} noValidate>
+    <form
+      ref={formRef}
+      method="post"
+      onSubmit={onSubmit}
+      className={className}
+      aria-label={label}
+      noValidate
+    >
       {state && !state.ok && !state.fieldErrors ? (
         <Notice tone="error" title={state.error} />
       ) : null}

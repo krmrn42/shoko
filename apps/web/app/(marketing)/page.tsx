@@ -90,9 +90,7 @@ export default function HomePage() {
         </ol>
         <div className="mt-10 max-w-3xl">
           <p className="mb-2 font-mono text-xs text-muted">Paste this to your agent</p>
-          <p className="border border-line px-4 py-3 font-mono text-sm break-words select-all">
-            {prompt}
-          </p>
+          <p className="bg-wash px-4 py-3 font-mono text-sm break-words select-all">{prompt}</p>
         </div>
       </LabeledSection>
 
@@ -113,11 +111,11 @@ export default function HomePage() {
       </LabeledSection>
 
       <LabeledSection label="Sources" id="sources">
-        <ul className="border-b border-line">
+        <ul className="border-b border-rule">
           {sources.map((s) => (
             <li
               key={s.name}
-              className="flex flex-wrap items-baseline justify-between gap-x-6 border-t border-line py-3 first:border-t-0"
+              className="flex flex-wrap items-baseline justify-between gap-x-6 border-t border-rule py-3 first:border-t-0"
             >
               <Link href={s.href} className="font-medium underline">
                 {s.name}
@@ -155,7 +153,7 @@ export default function HomePage() {
         </p>
       </LabeledSection>
 
-      <section className="border-t border-line py-20">
+      <section className="border-t border-rule py-20">
         <h2 className="mb-6 text-3xl font-semibold tracking-tight">Give your agent your docs.</h2>
         <Link href="/sign-up" className={buttonClass("primary")}>
           Start free

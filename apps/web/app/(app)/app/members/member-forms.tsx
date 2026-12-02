@@ -153,7 +153,7 @@ export function RemoveMemberButton({
         description: `${email} loses access at once. You can invite them again later.`,
         confirmLabel: "Remove",
         body: (
-          <div className="space-y-3 border border-line p-4">
+          <div className="space-y-3 bg-wash p-4">
             <p className="text-sm">
               {activeKeys === 0
                 ? "They created no active API keys here."

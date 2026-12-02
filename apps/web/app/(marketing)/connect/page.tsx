@@ -47,9 +47,9 @@ export default function ConnectPage() {
       <h2 className="mt-16 mb-4 font-mono text-xs tracking-wider text-muted uppercase">
         Or set it up by hand
       </h2>
-      <ul className="max-w-3xl border-b border-line">
+      <ul className="max-w-3xl border-b border-rule">
         {clients.map(([label, href]) => (
-          <li key={href} className="border-t border-line py-3">
+          <li key={href} className="border-t border-rule py-3">
             <Link href={href} className="underline">
               {label}
             </Link>

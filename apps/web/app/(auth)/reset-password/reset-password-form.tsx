@@ -179,7 +179,7 @@ export function ResetPasswordForm({
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-5" noValidate>
+    <form method="post" onSubmit={onSubmit} className="space-y-5" noValidate>
       {error ? <Notice tone="error" title={error} /> : null}
       <Field
         label={first ? "Password" : "New password"}

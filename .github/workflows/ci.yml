@@ -5,20 +5,27 @@ on:
   push:
     branches: [main]
 
+# A pull request's new push cancels its older run: only the newest commit can merge.
+# A push to main is never cancelled (#195, #198). One group per commit, and nothing
+# cancels, so a later push can neither stop this run nor replace it while it waits.
+# A shared group would do both: even without cancel-in-progress, GitHub keeps one
+# waiting run per group and cancels it for the next. On 2026-11-28 a kb merge
+# cancelled the run of the code commit before it; its own run skipped the tests and
+# showed green, so main looked green while it failed a test (#195).
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 # Each job runs only for the paths it checks (#77). The `changes` job decides.
 #
-# Branch protection requires four checks by name: `Typecheck, lint, test, build` and
-# `Docker image (web|mcp|worker)`. A job skipped by its `if` reports success under its
-# own name, so `check` may skip as a whole. A skipped matrix job does not: it reports
-# once under the unexpanded name and the three required names stay pending forever. So
-# the docker jobs always start and skip their steps instead.
+# The `main` ruleset requires these jobs' checks by name, among them `Typecheck, lint,
+# test, build` and `Docker image (web|mcp|worker)`. A job skipped by its `if` reports
+# success under its own name, so `check` may skip as a whole. A skipped matrix job does
+# not: it reports once under the unexpanded name and the three required names stay
+# pending forever. So the docker jobs always start and skip their steps instead.
 #
 # Fail safe: if `changes` fails, every job runs in full. Otherwise a broken detector
 # would skip the required jobs, and skipped counts as green.

@@ -12,7 +12,8 @@ export function AppShell({ sidebar, children }: { sidebar: ReactNode; children: 
       >
         Skip to content
       </a>
-      <aside className="border-b border-line md:border-r md:border-b-0">
+      {/* The sidebar is sunk paper; the page beside it is the sheet. No rule between them. */}
+      <aside className="bg-wash">
         <div className="md:sticky md:top-0 md:h-dvh md:overflow-y-auto">{sidebar}</div>
       </aside>
       <main
@@ -61,7 +62,8 @@ type LinkLike = ComponentType<{
 const NAV_ROW = "px-2";
 
 /**
- * Sidebar entry. The active item is marked by inversion and `aria-current`, not colour.
+ * Sidebar entry. The active item is the page's paper on the sunk sidebar, in semibold, with
+ * an ink mark on its left edge, and `aria-current`; never inversion or colour.
  * Pass Next's `Link` as `as` for client-side navigation. `icon` sits at the right edge.
  */
 export function NavItem({
@@ -87,8 +89,10 @@ export function NavItem({
         aria-current={active ? "page" : undefined}
         className={cn(
           NAV_ROW,
-          "flex items-center justify-between gap-3 py-1.5 text-sm no-underline",
-          active ? "bg-fg font-medium text-bg" : "text-fg hover:bg-wash",
+          "flex items-center justify-between gap-3 border-l-2 py-1.5 text-sm no-underline",
+          active
+            ? "border-fg bg-bg font-semibold text-fg"
+            : "border-transparent text-fg hover:bg-bg/60",
         )}
       >
         <span className="min-w-0 truncate">{children}</span>
@@ -145,7 +149,7 @@ export function SubNav({
 }) {
   return (
     <nav aria-label={label} className="mb-10">
-      <ul className="-mx-1 flex gap-5 overflow-x-auto border-b border-line px-1 sm:gap-6">
+      <ul className="-mx-1 flex gap-5 overflow-x-auto border-b border-rule px-1 sm:gap-6">
         {items.map((item) => (
           <li key={item.href} className="shrink-0">
             <LinkComponent
@@ -183,7 +187,7 @@ export function AuthFrame({
         <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
         {children}
         {footer ? (
-          <div className="border-t border-line pt-6 text-sm text-muted">{footer}</div>
+          <div className="border-t border-rule pt-6 text-sm text-muted">{footer}</div>
         ) : null}
       </div>
     </div>

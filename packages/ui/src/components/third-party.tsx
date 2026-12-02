@@ -4,7 +4,7 @@ import { forwardRef, type ButtonHTMLAttributes } from "react";
 // Third-party marks (D21a)
 //
 // A third party's mark or button is drawn as its owner's brand guidelines require, not in
-// Shoko's black and white. Each lives here with its styles in ../third-party.css and its
+// Shoko's ink on paper. Each lives here with its styles in ../third-party.css and its
 // assets in ../third-party/, so nothing is fetched from the third party when it is shown.
 // ---------------------------------------------------------------------------
 

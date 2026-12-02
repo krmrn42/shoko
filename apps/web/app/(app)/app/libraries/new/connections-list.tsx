@@ -77,13 +77,13 @@ export function ConnectionsList({
       </h2>
       <div role="status" className="space-y-2">
         {removed.map((line) => (
-          <p key={line} className="border border-line px-4 py-3 text-sm">
+          <p key={line} className="bg-wash px-4 py-3 text-sm">
             <span className="font-semibold">Done.</span> {line}
           </p>
         ))}
       </div>
       {connections.length > 0 ? (
-        <ul className="divide-y divide-line/15 border-y border-line">
+        <ul className="divide-y divide-rule border-y border-rule">
           {connections.map((connection) => (
             <ConnectionRow
               key={connection.id}
@@ -242,7 +242,7 @@ function RemoveConnection({
               </p>
               <ul
                 aria-labelledby={listId}
-                className="mt-1 max-h-40 overflow-y-auto border-y border-line/15 py-1 font-mono text-sm"
+                className="mt-1 max-h-40 overflow-y-auto border-y border-rule py-1 font-mono text-sm"
               >
                 {connection.libraries.map((library) => (
                   <li key={library} className="py-0.5 break-words">

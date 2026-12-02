@@ -59,6 +59,7 @@ const everything: Record<string, string> = {
   STRIPE_PORTAL_CONFIGURATION_ID: "bpc_test",
   STRIPE_AUTOMATIC_TAX: "false",
   EDGE_SECRET: "edge",
+  POSTHOG_PROJECT_KEY: "phc_TestProjectKey0123456789",
 };
 
 const own = (service: Service) =>
@@ -365,5 +366,14 @@ describe("infra/services.tf", () => {
     expect(secrets("web")).not.toContain("GITHUB_APP_PRIVATE_KEY");
     expect(secrets("mcp")).not.toContain("GITHUB_APP_PRIVATE_KEY");
     expect(plain("worker")).not.toContain("WEB_PUBLIC_URL");
+    // D31: the PostHog project token is plain (public by design), web's only, and mounted
+    // only when the Terraform variable is set.
+    expect(plain("web")).toContain("POSTHOG_PROJECT_KEY");
+    expect(local("analytics_env")).toEqual(["POSTHOG_PROJECT_KEY"]);
+    expect(tf).toMatch(/POSTHOG_PROJECT_KEY = var\.posthog_project_key\s*\} : k => v if v != ""/);
+    for (const service of ["mcp", "worker"] as const) {
+      expect(plain(service)).not.toContain("POSTHOG_PROJECT_KEY");
+    }
+    for (const service of services) expect(secrets(service)).not.toContain("POSTHOG_PROJECT_KEY");
   });
 });

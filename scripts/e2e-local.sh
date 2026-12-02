@@ -11,15 +11,23 @@
 #   E2E_REPO                            owner/name, a repository that installation covers
 #   GITHUB_APP_CLIENT_ID and GITHUB_APP_PRIVATE_KEY_FILE in .env.local (the worker mints the
 #   token; the key is named by path and never copied into the repository)
+# The standing one is the `testshoko` installation of `stillshoko` (kb/infra.md, D24):
+#   E2E_GITHUB_INSTALLATION_ID=184900422 E2E_REPO=testshoko/testpublic, with the app's
+#   GITHUB_APP_ID=5879629 and GITHUB_APP_CLIENT_ID=Iv23liJVPa8iMiyEF4xc.
 # Without E2E_LIVE=1 the index is apps/mcp/scripts/fake-turbopuffer.ts (the in-memory
 # turbopuffer behind the real SDK, on the worker port + 1); only GitHub is contacted.
 # Live parts are behind explicit flags. Needed in the environment (never in a committed file):
 #   TURBOPUFFER_API_KEY                 with E2E_LIVE=1 (a development account, never production's)
 #   VOYAGE_API_KEY or VOYAGEAI_API_KEY  for E2E_PASS=voyage
 # Optional: E2E_REF / E2E_REF2 (tags or branches: the first sync, and a second one for the
-# incremental step), E2E_GREP, E2E_QUERY, E2E_PARAPHRASES (all must suit the repository),
+# incremental step), E2E_GREP, E2E_QUERY (default: the repository's name; keyword search
+# ranks content, not paths), E2E_PARAPHRASES (all must suit the repository),
 # E2E_LEDGER, E2E_SLICE_SECONDS (fake pass, default 10), VOYAGE_REQUESTS_PER_MINUTE /
 # VOYAGE_TOKENS_PER_MINUTE (voyage pass, default 3 / 10000: the free account cap).
+#
+# A run signs up three people, and the product allows 5 sign-ups an hour from one network
+# address, counted in the database: a second run within the hour on the same DATABASE_URL
+# fails with TOO_MANY_SIGNUPS. Give each run a fresh database.
 #
 # Everything else (DATABASE_URL, public URLs, secrets) comes from .env.local. The mcp and
 # worker run from their production builds (pnpm build) on the ports in MCP_PUBLIC_URL and

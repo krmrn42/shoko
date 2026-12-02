@@ -84,7 +84,7 @@ export function SignInMethodsList({
         ref={status}
         role="status"
         tabIndex={-1}
-        className={done ? "border border-line px-4 py-3 text-sm font-medium" : "sr-only"}
+        className={done ? "bg-wash px-4 py-3 text-sm font-medium" : "sr-only"}
       >
         <span className={WRAP}>{done?.text}</span>
       </div>

@@ -52,7 +52,7 @@ export default async function NoOrganizationPage() {
           primary={orgs.length === 0}
         />
         {orgs.length === 0 ? (
-          <section className="space-y-3 border-t border-line pt-6" aria-labelledby="delete-account">
+          <section className="space-y-3 border-t border-rule pt-6" aria-labelledby="delete-account">
             <h2 id="delete-account" className="text-sm font-semibold">
               Delete your account
             </h2>

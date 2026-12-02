@@ -124,7 +124,7 @@ export function AddLibraryForm({
             ))}
           </fieldset>
 
-          <div className="flex flex-wrap items-center gap-4 border-t border-line pt-6">
+          <div className="flex flex-wrap items-center gap-4 border-t border-rule pt-6">
             <SubmitButton pending={pending} pendingLabel="Adding">
               Add library
             </SubmitButton>

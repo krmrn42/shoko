@@ -15,7 +15,7 @@ export default function ChangelogPage() {
         {changelog.map((e) => (
           <article
             key={`${e.date} ${e.title}`}
-            className="border-t border-line py-8 md:grid md:grid-cols-[9rem_1fr]"
+            className="border-t border-rule py-8 md:grid md:grid-cols-[9rem_1fr]"
           >
             <time dateTime={e.date} className="mb-3 block font-mono text-sm text-muted md:mb-0">
               {e.date}

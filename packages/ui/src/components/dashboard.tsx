@@ -44,7 +44,7 @@ export function Facts({
   return (
     <dl
       className={cn(
-        "grid grid-cols-2 gap-x-6 gap-y-5 border-b border-line pb-6 sm:grid-cols-3 lg:grid-cols-4",
+        "grid grid-cols-2 gap-x-6 gap-y-5 border-b border-rule pb-6 sm:grid-cols-3 lg:grid-cols-4",
         className,
       )}
     >
@@ -86,7 +86,7 @@ export function Meter({
         aria-valuemin={0}
         aria-valuemax={max}
         aria-valuenow={Math.min(value, max)}
-        className="h-2.5 border border-line"
+        className="h-2.5 border border-edge"
       >
         {/* SVG geometry, not a style attribute: the CSP allows no inline styles (L2). */}
         <svg className="block h-full w-full" aria-hidden="true">
@@ -105,8 +105,8 @@ export interface StepItem {
 }
 
 /**
- * A numbered sequence. The current step's number is inverted, done steps show a check
- * and the word "Done", later steps are dashed and muted.
+ * A numbered sequence. The current step's number has a 2px ink edge and is semibold, done
+ * steps show a check on sunk paper and the word "Done", later steps are dashed and muted.
  */
 export function Steps({ items, label }: { items: StepItem[]; label: string }) {
   return (
@@ -115,15 +115,15 @@ export function Steps({ items, label }: { items: StepItem[]; label: string }) {
         <li
           key={i}
           aria-current={step.state === "current" ? "step" : undefined}
-          className="grid grid-cols-[2.75rem_1fr] gap-x-4 border-b border-line py-6 first:pt-0 sm:grid-cols-[4rem_1fr] sm:gap-x-6"
+          className="grid grid-cols-[2.75rem_1fr] gap-x-4 border-b border-rule py-6 first:pt-0 sm:grid-cols-[4rem_1fr] sm:gap-x-6"
         >
           <span
             aria-hidden="true"
             className={cn(
-              "flex size-11 items-center justify-center border text-xl font-semibold tabular-nums sm:size-14 sm:text-2xl",
-              step.state === "current" && "border-fg bg-fg text-bg",
-              step.state === "done" && "border-line",
-              step.state === "todo" && "border-dashed border-line text-muted",
+              "flex size-11 items-center justify-center text-xl font-semibold tabular-nums sm:size-14 sm:text-2xl",
+              step.state === "current" && "border-2 border-fg",
+              step.state === "done" && "bg-wash",
+              step.state === "todo" && "border border-dashed border-edge text-muted",
             )}
           >
             {step.state === "done" ? (
@@ -162,7 +162,7 @@ export function Steps({ items, label }: { items: StepItem[]; label: string }) {
 
 /** Plain rows separated by rules, for people, agents, groups and libraries. */
 export function List({ children, className }: { children: ReactNode; className?: string }) {
-  return <ul className={cn("divide-y divide-line border-y border-line", className)}>{children}</ul>;
+  return <ul className={cn("divide-y divide-rule border-y border-rule", className)}>{children}</ul>;
 }
 
 export function ListItem({

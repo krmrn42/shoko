@@ -7,9 +7,15 @@
       output tokens, requests and tool errors of one subagent between two UTC timestamps
       (YYYY-MM-DDTHH:MM:SS, as the digest prints them): the share of a subagent the lead
       continued with SendMessage for another ticket (R-013)
+  python3 -I kb/retro/tools/subagent-stats.py lead-work <session id> [--dir <project dir>]
+      a session that briefs agents: skills it loaded before its first brief, briefs whose agent
+      opened a PR that hold a closing keyword (even negated), and the git commit, git push or
+      gh writes of the session and its subagents that ran outside `bash -c '... agent_github_env
+      <role> && ...'` (or piped it), or were refused by the permission check, with the reason.
+      Run it on a session no launcher started (`agent=-` in `session-digest.sh list`) (R-021)
 
-Reads ~/.claude/projects/<project dir>/<session id>/subagents/agent-*.jsonl. Prints counts,
-agent ids and file names only, never file contents.
+Reads ~/.claude/projects/<project dir>/<session id>.jsonl and <session id>/subagents/agent-*.jsonl. Prints counts,
+agent ids, timestamps, brief descriptions and refusal reasons, never file contents.
 """
 import glob
 import json
@@ -125,6 +131,91 @@ def tokens(sid, aid, start, end, pdir):
     print(f"{aid} {start} .. {end or 'end'}: output_tokens={out} requests={len(seen)} errors={errors}")
 
 
+CLOSING = re.compile(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+#\d+", re.I)
+
+
+def tool_results(rec):
+    c = rec.get("message", {}).get("content")
+    if isinstance(c, list):
+        for x in c:
+            if isinstance(x, dict) and x.get("type") == "tool_result":
+                r = x.get("content")
+                if isinstance(r, list):
+                    r = " ".join(y.get("text", "") for y in r if isinstance(y, dict))
+                yield x.get("tool_use_id"), str(r)
+
+
+def lead_work(sid, pdir):
+    base = session_dir(sid, pdir)
+    skills, first_brief, briefs, closing, seen, agent_of = [], None, 0, [], set(), {}
+    for rec in records(base + ".jsonl"):
+        for x in tool_uses(rec):
+            if x.get("id") in seen:
+                continue
+            seen.add(x.get("id"))
+            inp = x.get("input", {})
+            if x.get("name") == "Skill" and first_brief is None:
+                skills.append(inp.get("skill", ""))
+            elif x.get("name") in ("Agent", "Task"):
+                briefs += 1
+                first_brief = first_brief or rec.get("timestamp", "")[:19]
+                if CLOSING.search(inp.get("prompt", "")):
+                    closing.append((x.get("id"), f"{rec.get('timestamp', '')[:19]} {inp.get('description', '')[:50]}"))
+        for uid, r in tool_results(rec):
+            m = re.search(r"agentId: (\w+)", r)
+            if m:
+                agent_of[uid] = "agent-" + m.group(1)
+    print(f"skills loaded before the first brief ({first_brief}): {', '.join(skills) or 'none'}")
+    # Only a brief whose agent opened a PR counts: the author quotes the brief in its PR body.
+    def opened_pr(uid):
+        f = os.path.join(base, "subagents", agent_of.get(uid, "-") + ".jsonl")
+        return os.path.isfile(f) and any("gh pr create" in str(rec) for rec in records(f))
+    closing = [c for uid, c in closing if opened_pr(uid)]
+    print(f"briefs: {briefs}; whose agent opened a PR and that hold a closing keyword, even negated: {len(closing)}")
+    for c in closing:
+        print(f"  {c}")
+    # In a session no launcher started, git and gh carry the owner's login unless the very
+    # command sources env.sh under bash and calls agent_github_env unpiped (CLAUDE.md, "Agents").
+    # So a write is counted by its command: outside that wrapper, or refused by the permission
+    # check (with its reason). The output of a write that did run says nothing reliable.
+    # Only where a command starts, so a grep for the words is not a write.
+    write = re.compile(
+        r"(?:^|[;&(\n]|(?<!\\)\||\$\(|\bthen\b|\bdo\b)\s*(?:\w+=\S*\s+)*"
+        r"(?:git (?:-C \S+ )?(?:push|commit)\b|gh (?:pr|issue) (?:create|comment|merge|close|edit|reopen|review)\b"
+        r"|gh (?:variable|secret|label) (?:set|create|delete)\b|gh api\b[^\n]*(?:-X|--method) ?(?:POST|PATCH|PUT|DELETE))"
+    )
+    wrapped = re.compile(r"bash -c\b.*agent_github_env \w+", re.S)
+    piped = re.compile(r"agent_github_env \w+(?:\s+\d?>>?&?[\w/.-]*)*\s*\|(?!\|)")
+    # Text written through a heredoc (a PR body, a comment) is not a command.
+    heredoc = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1\s*(?=\n|$)", re.S)
+    outside, refused, done = 0, {}, set()
+    files = [base + ".jsonl"] + sorted(glob.glob(os.path.join(base, "subagents", "agent-*.jsonl")))
+    for f in files:
+        who = "session" if f.endswith(sid + ".jsonl") else os.path.basename(f)[: -len(".jsonl")]
+        uses = {}
+        for rec in records(f):
+            ts = rec.get("timestamp", "")[:19]
+            for x in tool_uses(rec):
+                if x.get("name") == "Bash":
+                    uses[x.get("id")] = (x.get("input", {}).get("command", ""), x.get("input", {}).get("description", ""))
+            for uid, r in tool_results(rec):
+                if uid in done:
+                    continue
+                done.add(uid)
+                cmd, what = uses.get(uid, ("", ""))
+                if not write.search(heredoc.sub(" ", cmd)):
+                    continue
+                if "auto mode classifier" in r:
+                    why = re.search(r"Reason: \[([^\]]+)\]", r)
+                    why = why.group(1) if why else "?"
+                    refused[why] = refused.get(why, 0) + 1
+                    print(f"  refused write {who} {ts} ({why})")
+                elif not wrapped.search(cmd) or piped.search(cmd):
+                    outside += 1
+                    print(f"  write outside the app {who} {ts} :: {what[:60]}")
+    print(f"writes outside the app: {outside}; refused writes by reason: {refused or 'none'}")
+
+
 def main(argv):
     if len(argv) < 2:
         usage()
@@ -138,6 +229,8 @@ def main(argv):
         scratch(args[0], pdir)
     elif cmd == "tokens" and len(args) in (3, 4):
         tokens(args[0], args[1], args[2], args[3] if len(args) == 4 else None, pdir)
+    elif cmd == "lead-work" and len(args) == 1:
+        lead_work(args[0], pdir)
     else:
         usage()
 
