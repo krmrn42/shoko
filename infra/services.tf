@@ -37,14 +37,14 @@ variable "posthog_project_key" {
 # Issue #277: the worker emails each owner of a paid organization once per billing period
 # when the projected bill reaches the spending limit. It needs resend-api-key, which only
 # web reads today; mounting it on the worker gives worker-runtime secretAccessor on it
-# (secrets.tf), and the Deploy workflow cannot change IAM. So it ships off, and is switched
-# on in this order: `release` applies that one binding (targeted, with
-# -var worker_budget_email=true and the image tags running now), then a pull request sets
-# the default to true. Off: the worker has no key and sends no email (it logs that once).
+# (secrets.tf), and the Deploy workflow cannot change IAM. It shipped off; `release`
+# applied that one binding (targeted, with -var worker_budget_email=true and the image tags
+# then running) before this default became true. Off: the worker has no key and sends no
+# email (it logs that once).
 variable "worker_budget_email" {
-  description = "Mount resend-api-key on the worker for the spending-limit email (issue #277). Apply the worker's secretAccessor binding on resend-api-key before setting it true."
+  description = "Mount resend-api-key on the worker for the spending-limit email (issue #277). The worker's secretAccessor binding on resend-api-key must exist while it is true."
   type        = bool
-  default     = false
+  default     = true
 }
 
 locals {

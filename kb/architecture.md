@@ -63,7 +63,7 @@ C4Container
   Rel(mcp, embed, "Embeds queries")
   Rel(mcp, tpuf, "Queries")
   Rel(web, mail, "Sends account, invitation and non-payment email")
-  Rel(worker, mail, "Sends the spending-limit email (D32; off until worker_budget_email)")
+  Rel(worker, mail, "Sends the spending-limit email (D32)")
 ```
 
 ## Components of the shared code (C4 level 3)
