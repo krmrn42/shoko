@@ -1706,7 +1706,7 @@ export function createAuth(options: CreateAuthOptions = {}) {
           const clientId = query.get("client_id");
           const redirectUri = query.get("redirect_uri");
           const organizationId = requestState?.consentOrganizationShown;
-          const session = await getSessionFromCtx(ctx).catch(() => null);
+          const session = await getSessionFromCtx(ctx);
           if (clientId && redirectUri && organizationId && session) {
             await recordAllowedReturnAddress(
               db,

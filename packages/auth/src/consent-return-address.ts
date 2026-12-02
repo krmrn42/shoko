@@ -70,12 +70,16 @@ interface ConsentKey {
   organizationId: string;
 }
 
-async function registeredRedirectUris(db: Database, clientId: string): Promise<string[] | null> {
+/**
+ * The client's registration as compared. A client that is gone has none (its consents went
+ * with it: `oauth_consents.client_id` cascades), which matches no registration recorded.
+ */
+async function registeredRedirectUris(db: Database, clientId: string): Promise<string[]> {
   const [client] = await db
     .select({ redirectUris: schema.oauthClients.redirectUris })
     .from(schema.oauthClients)
     .where(eq(schema.oauthClients.clientId, clientId));
-  return client ? registration(client.redirectUris) : null;
+  return registration(client?.redirectUris ?? []);
 }
 
 const consentOf = ({ clientId, userId, organizationId }: ConsentKey) =>
@@ -107,7 +111,6 @@ export async function returnAddressNotAllowed(
   if (consents.length === 0) return false;
   if (!redirectUri) return true;
   const current = await registeredRedirectUris(db, key.clientId);
-  if (!current) return true;
   const wanted = returnAddressKey(redirectUri);
   return !consents.some(
     ({ approved, registered }) =>
@@ -129,7 +132,6 @@ export async function recordAllowedReturnAddress(
   redirectUri: string,
 ): Promise<void> {
   const current = await registeredRedirectUris(db, key.clientId);
-  if (!current) return;
   const wanted = returnAddressKey(redirectUri);
   await db.transaction(async (tx) => {
     const rows = await tx

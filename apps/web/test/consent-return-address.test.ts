@@ -352,6 +352,61 @@ describe("(e) a consent given before #145, with no allowed address recorded", ()
   });
 });
 
+describe("a request whose return address is not plain", () => {
+  it("shows the page when the query and the body name different addresses", async () => {
+    const person = await h.signUp("Twoaddresses");
+    const clientId = await register([LOOPBACK, ELSEWHERE]);
+    await allowAt(person, clientId, LOOPBACK);
+    // The body (which the endpoint authorizes) names the allowed address, the query the
+    // other: neither decides, so the person is asked.
+    const verifier = randomBytes(32).toString("base64url");
+    const body = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: LOOPBACK,
+      scope: "openid offline_access libraries:read",
+      state: "x",
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+      resource: h.config.mcp.resource,
+    });
+    const query = new URLSearchParams({
+      redirect_uri: ELSEWHERE,
+      resource: h.config.mcp.resource,
+    });
+    const res = await h.auth.handler(
+      new Request(`${WEB}/api/auth/oauth2/authorize?${query}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          cookie: cookieOf(person),
+          Origin: WEB,
+          Accept: "text/html",
+        },
+        body,
+        redirect: "manual",
+      }),
+    );
+    const to = await destination(res);
+    expect(codeAt(to, ELSEWHERE)).toBeNull();
+    expect(isConsentPage(to), `expected the consent page, went to ${to}`).toBe(true);
+  });
+});
+
+describe("a session with no organization", () => {
+  it("gets no code, as before, though the client is allowed at that address", async () => {
+    const person = await h.signUp("Noorg");
+    const clientId = await register([LOOPBACK]);
+    await allowAt(person, clientId, LOOPBACK);
+    await h.db
+      .update(schema.sessions)
+      .set({ activeOrganizationId: null })
+      .where(eq(schema.sessions.userId, person.userId));
+    const { to } = await authorize(person, clientId, LOOPBACK);
+    expect(codeAt(to, LOOPBACK)).toBeNull();
+  });
+});
+
 describe("what an Allow records", () => {
   it("records nothing for a Deny", async () => {
     const person = await h.signUp("Denier");
