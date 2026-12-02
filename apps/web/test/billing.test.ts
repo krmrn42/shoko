@@ -398,6 +398,10 @@ describe("spending limit", () => {
     const summary = await billingSummary(t.asOwner, now);
     expect(summary.projection.cents).toBe(5_000);
     expect(summary.notices.map((n) => n.title)).toEqual(["The monthly spending limit is reached."]);
+    // It says what the sync does, as the email linking here does: growth waits, the rest is
+    // applied (review of #307).
+    expect(summary.notices[0]!.body).toContain("New and grown documents are not indexed");
+    expect(summary.notices[0]!.body).toContain("Deletions and changes that fit are still applied");
     expect(await budgetStatus(db, t.orgId, now)).toMatchObject({
       reached: true,
       projectionReached: false,

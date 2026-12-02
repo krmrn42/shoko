@@ -266,7 +266,7 @@ export function billingNotices(input: {
       notices.push({
         tone: "error",
         title: "The monthly spending limit is reached.",
-        body: "New and changed content is not indexed this period. Search keeps working. Raise the limit to index the rest.",
+        body: "New and grown documents are not indexed this period. Deletions and changes that fit are still applied, and search keeps working. Raise the limit to index the rest.",
       });
     } else if (input.limit.share >= PERCENT_WARN) {
       notices.push({
