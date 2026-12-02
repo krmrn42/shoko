@@ -25,7 +25,7 @@ A client can register itself when it does one of these:
 - It returns to a program on your computer (`http://127.0.0.1`, `http://[::1]` or `http://localhost`, any port) or to an app on your device (an address with the app's own scheme, such as `com.example.app:/callback`).
 - It is Cursor, Claude, ChatGPT or VS Code. These return to their own sign-in page.
 
-Shoko refuses any other return address, so that nobody can register a client that sends your sign-in to a site of their own. Such a client stops with this error when it registers:
+Shoko refuses any other return address. A client with another address stops with this error when it registers:
 
 ```
 invalid_redirect_uri: Shoko does not accept the return address … in an open registration.

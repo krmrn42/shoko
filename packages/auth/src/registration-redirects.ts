@@ -15,7 +15,8 @@
  * - a private-use scheme (anything that is not `http` or `https`): an app on the device.
  *   Better Auth's native rules then judge it as before (reserved schemes such as
  *   `javascript:` and `data:` stay refused; host-bearing ones such as
- *   `cursor://anysphere.cursor-mcp/oauth/callback` stay accepted);
+ *   `cursor://anysphere.cursor-mcp/oauth/callback` stay accepted). Some such schemes are a
+ *   browser's way to open a web page (`googlechromes://…`); D10 records that as left open;
  * - an `https` address equal, as a whole string, to one of `VENDOR_CALLBACKS`.
  *
  * Better Auth's own checks still run on whatever passes here. Client ID Metadata Document
