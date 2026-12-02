@@ -18,7 +18,8 @@
       errors, and its writes into the lead's own checkout (Write or Edit there; a git command
       there that commits, merges, resets, stashes or changes branch); totals per kind (R-029).
       Also its writes into the checkout it started in, when that is its caller's: started
-      without `isolation`, or by another subagent (R-030)
+      without `isolation`, or by another subagent into a directory not named after it (R-030).
+      Text inside a heredoc is not read as a command
 
 Reads ~/.claude/projects/<project dir>/<session id>.jsonl and <session id>/subagents/agent-*.jsonl. Prints counts,
 agent ids, timestamps, brief descriptions and refusal reasons, never file contents.
@@ -242,10 +243,13 @@ def isolation(sid, pdir):
     # A git command that changes a checkout, with its own -C if it has one.
     mutate = re.compile(r"\bgit (?:-C (\S+) )?(?:switch|checkout|commit|merge|reset|stash|pull|rebase|cherry-pick|restore)(?=\s|$)")
     cds = re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)\s+(\S+)")
+    # Text written through a heredoc (a script, a PR body) is not a command.
+    heredoc = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1\s*(?=\n|$)", re.S)
 
     def git_in(cmd, cwd, roots):
         """The first of roots that a changing git command in cmd runs in: its own -C,
         else the last cd before it, else the agent's working directory."""
+        cmd = heredoc.sub(" ", cmd)
         for m in mutate.finditer(cmd):
             d = m.group(1)
             if not d:
@@ -271,7 +275,9 @@ def isolation(sid, pdir):
                 # R-030: an agent not given a harness worktree starts in its caller's checkout
                 # (the lead's, or the agent's that started it); that one is not its own either.
                 start = cwd.rstrip("/") + "/"
-                roots = [own] + ([start] if iso != "worktree" and start != own else [])
+                # A harness worktree is named after the agent it was made for: that one is its own.
+                mine = iso == "worktree" or os.path.basename(start.rstrip("/")) == aid
+                roots = [own] + ([start] if not mine and start != own else [])
             c = rec.get("message", {}).get("content")
             if isinstance(c, list):
                 for x in c:
