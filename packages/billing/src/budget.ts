@@ -5,7 +5,7 @@ import {
   creditTier,
   effectiveCeilingCents,
   loadBillingState,
-  SPENDING_LIMIT_MARK,
+  spendingLimitPhrase,
   type CeilingTier,
   type DbOrTx,
 } from "./limits";
@@ -30,12 +30,16 @@ export interface BudgetStatus {
   projectedCents: number;
   /** A 30-day period at today's sizes. */
   nextPeriodCents: number;
-  /** Libraries whose last sync, this period, left content out at the limit. */
-  cappedLibraries: number;
   /**
-   * The projected bill has reached the limit. While the limit stops growth (D5), a sync
-   * keeps the projection just under it and leaves the rest out, so a library it left content
-   * out of this period counts as reaching it too.
+   * Libraries whose last sync, this period, left content out at the limit in force now. One
+   * held back under a lower limit that the owner has since raised does not count.
+   */
+  cappedLibraries: number;
+  /** The projection alone is at or over the limit. */
+  projectionReached: boolean;
+  /**
+   * The limit is reached: the projection is at or over it, or, while the limit stops growth
+   * (D5) and so keeps the projection just under it, a library was held back by it.
    */
   reached: boolean;
 }
@@ -86,11 +90,12 @@ export async function budgetStatus(
         eq(L.organizationId, organizationId),
         isNull(L.deletionRequestedAt),
         eq(L.status, "limit_reached"),
-        like(L.lastError, `%${SPENDING_LIMIT_MARK}%`),
+        like(L.lastError, `%${spendingLimitPhrase(ceilingCents)}%`),
         gte(L.lastSyncedAt, start),
       ),
     );
 
+  const projectionReached = projection.cents >= ceilingCents;
   return {
     period,
     ceilingCents,
@@ -98,6 +103,7 @@ export async function budgetStatus(
     projectedCents: projection.cents,
     nextPeriodCents: invoiceCents(today * BILLING_DAYS_PER_MONTH),
     cappedLibraries: capped.length,
-    reached: projection.cents >= ceilingCents || capped.length > 0,
+    projectionReached,
+    reached: projectionReached || capped.length > 0,
   };
 }

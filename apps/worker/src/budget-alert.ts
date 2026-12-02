@@ -1,7 +1,12 @@
 import { and, eq, gt, inArray, lte } from "drizzle-orm";
 import { parseRoles } from "@shoko/access";
 import { EmailSendError, type EmailMessage } from "@shoko/auth/email";
-import { budgetStatus, tierCondition, type BudgetStatus } from "@shoko/billing";
+import {
+  budgetStatus,
+  organizationNameLines,
+  tierCondition,
+  type BudgetStatus,
+} from "@shoko/billing";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
 
@@ -12,14 +17,20 @@ import { schema, type Database } from "@shoko/db";
  *
  * - At most one per owner per period: a `budget_alerts` row (organization, period start,
  *   owner) is the claim, written before the send. Two ticks at once cannot both claim it.
- * - A send that fails for a reason that may pass (Resend unreachable, failing, rate
- *   limiting) deletes the claim, so the next tick tries again. A message Resend refused
- *   outright (400, 422) keeps its claim: trying again would be refused again.
- * - If the worker stops between the claim and the send, that owner is not emailed this
- *   period: never twice was chosen over at least once.
+ * - When Resend answered that it did not take the message (any HTTP error: 400, 422, 429,
+ *   5xx), the claim is given back and the next tick tries again. A refusal (400, 422) may
+ *   be the request's own fault, such as a wrong `EMAIL_FROM` that refuses every message, so
+ *   it is retried too, and logged as an error for `watch`.
+ * - When the outcome is unknown (a timeout or a dropped connection: Resend may have taken
+ *   it), or the worker stops between the claim and the send, the claim stays and that
+ *   owner is not emailed again this period: never twice was chosen over at least once
+ *   (review M1). Logged as an error.
+ * - At most MAX_BUDGET_ALERTS_PER_TICK sends a tick, so a hanging Resend (10 s each) keeps
+ *   the tick inside Cloud Scheduler's 180 s deadline; the rest go on the next tick.
  * - An owner who joins while the limit is reached gets it on the next tick.
  *
- * Logs carry the organization id and counts only: no address, organization name or amount.
+ * Logs carry the organization id, counts and Resend's status only: no address,
+ * organization name or amount.
  */
 export interface BudgetAlertDeps {
   db: Database;
@@ -29,6 +40,12 @@ export interface BudgetAlertDeps {
   webUrl: string;
 }
 
+export const MAX_BUDGET_ALERTS_PER_TICK = 10;
+
+/** Fixed: the organization's name is untrusted text (review L1, N5), so it is not here. */
+export const BUDGET_ALERT_SUBJECT =
+  "Shoko: an organization you own is at its monthly spending limit";
+
 export async function sendBudgetAlerts(
   deps: BudgetAlertDeps,
   now: Date,
@@ -37,6 +54,7 @@ export async function sendBudgetAlerts(
   const S = schema.subscriptions;
   const B = schema.budgetAlerts;
   const result = { sent: 0, failed: 0 };
+  let attempts = 0;
   const paid = await db
     .select({ organizationId: S.organizationId, periodStart: S.currentPeriodStart })
     .from(S)
@@ -50,6 +68,7 @@ export async function sendBudgetAlerts(
     );
 
   for (const { organizationId, periodStart } of paid) {
+    if (attempts >= MAX_BUDGET_ALERTS_PER_TICK) break;
     const members = await db
       .select({ userId: schema.users.id, email: schema.users.email, role: schema.members.role })
       .from(schema.members)
@@ -78,12 +97,14 @@ export async function sendBudgetAlerts(
 
     let sent = 0;
     for (const owner of pending) {
+      if (attempts >= MAX_BUDGET_ALERTS_PER_TICK) break;
       const claimed = await db
         .insert(B)
         .values({ organizationId, userId: owner.userId, periodStart: status.period.start })
         .onConflictDoNothing()
         .returning({ userId: B.userId });
       if (!claimed.length) continue; // another tick has it
+      attempts++;
       try {
         await deps.send(
           budgetAlertEmail({
@@ -96,24 +117,37 @@ export async function sendBudgetAlerts(
         sent++;
       } catch (error) {
         result.failed++;
-        const refused = error instanceof EmailSendError && !error.outage;
-        if (!refused) {
-          await db
-            .delete(B)
-            .where(
-              and(
-                eq(B.organizationId, organizationId),
-                eq(B.userId, owner.userId),
-                eq(B.periodStart, status.period.start),
-              ),
-            );
+        // A send error without an HTTP status means Resend's answer never came: it may
+        // have taken the message. Anything else was not sent.
+        const status_ = error instanceof EmailSendError ? error.status : undefined;
+        const unknown = error instanceof EmailSendError && status_ === undefined;
+        if (unknown) {
+          logger.error("budget alert may not have been delivered; not sent again this period", {
+            organizationId,
+            error: error.message,
+          });
+          continue;
         }
+        await db
+          .delete(B)
+          .where(
+            and(
+              eq(B.organizationId, organizationId),
+              eq(B.userId, owner.userId),
+              eq(B.periodStart, status.period.start),
+            ),
+          );
         // EmailSendError never names the recipient.
-        logger.warn("budget alert not sent", {
+        const fields = {
           organizationId,
-          retry: !refused,
+          ...(status_ !== undefined ? { status: status_ } : {}),
           error: error instanceof Error ? error.message : "unknown error",
-        });
+        };
+        if (status_ === 400 || status_ === 422) {
+          logger.error("budget alert refused by the email provider", fields);
+        } else {
+          logger.warn("budget alert not sent; tried again next tick", fields);
+        }
       }
     }
     result.sent += sent;
@@ -135,7 +169,10 @@ const date = (d: Date) =>
 
 /**
  * The email. While the limit stops growth (D5), "what happens now" is that new content
- * waits for the next period or a higher limit. It names no library and quotes no content.
+ * waits for the next period or a higher limit. The headline says what the numbers show:
+ * the projection reached the limit, or the limit held content back (review L2). It names
+ * no library, quotes no content, and shows the organization's name only quoted and defused
+ * (review L1, N5).
  */
 export function budgetAlertEmail(input: {
   to: string;
@@ -149,7 +186,11 @@ export function budgetAlertEmail(input: {
   const tier = status.tierLimited;
   const condition = tier ? tierCondition(tier) : null;
   const lines = [
-    `The projected bill of ${input.organizationName} for this billing period has reached its monthly spending limit.`,
+    ...organizationNameLines(input.organizationName),
+    "",
+    status.projectionReached
+      ? "The projected bill for this billing period has reached the monthly spending limit."
+      : "The monthly spending limit held back new content this billing period: adding it would take the projected bill over the limit.",
     "",
     `Spending limit: ${dollars(status.ceilingCents)}`,
     `Projected bill for this period (ends ${ends}): ${dollars(status.projectedCents)}`,
@@ -171,9 +212,5 @@ export function budgetAlertEmail(input: {
     "",
     "Shoko",
   ];
-  return {
-    to: input.to,
-    subject: `Shoko: ${input.organizationName} reached its monthly spending limit`,
-    text: lines.join("\n"),
-  };
+  return { to: input.to, subject: BUDGET_ALERT_SUBJECT, text: lines.join("\n") };
 }
