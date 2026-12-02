@@ -114,7 +114,7 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
             id="remove"
             title="Remove from organization"
             description="They lose access to every library here at once, and their connected AI clients stop working."
-            className="border-t border-line pt-10"
+            className="border-t border-rule pt-10"
           >
             <RemoveMemberButton
               action={removeMemberAction.bind(null, id)}

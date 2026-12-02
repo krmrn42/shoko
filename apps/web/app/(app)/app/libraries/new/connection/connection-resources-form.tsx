@@ -94,7 +94,7 @@ export function ConnectionResourcesForm({
         <>
           <input type="hidden" name="flow" value={flow} />
           {fieldErrors.resources ? (
-            <p role="alert" className="border-2 border-line px-4 py-3 text-sm font-semibold">
+            <p role="alert" className="border-2 border-fg px-4 py-3 text-sm font-semibold">
               Error. {fieldErrors.resources}
             </p>
           ) : null}
@@ -136,7 +136,7 @@ export function ConnectionResourcesForm({
                 </Button>
               </div>
             </div>
-            <ul className="divide-y divide-line/15 border-y border-line">
+            <ul className="divide-y divide-rule border-y border-rule">
               {resources.map((resource, index) => (
                 // Filtered-out rows stay in the form (hidden), so their ticks are sent.
                 <li key={resource.id} hidden={!shown.includes(resource)}>

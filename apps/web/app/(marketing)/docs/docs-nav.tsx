@@ -21,7 +21,7 @@ export function DocsNav({ groups }: { groups: NavGroup[] }) {
                     aria-current={active ? "page" : undefined}
                     className={
                       active
-                        ? "-mx-2 block bg-fg px-2 py-1 font-medium text-bg no-underline"
+                        ? "-mx-2 block bg-wash px-2 py-1 font-semibold no-underline"
                         : "-mx-2 block px-2 py-1 hover:bg-wash"
                     }
                   >

@@ -262,7 +262,7 @@ export default async function AgentPage({
             id="delete"
             title="Delete agent"
             description="Its keys stop working and it leaves every group. This cannot be undone."
-            className="border-t border-line pt-10"
+            className="border-t border-rule pt-10"
           >
             <ActionButton
               action={deleteAgentAction.bind(null, id)}

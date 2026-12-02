@@ -453,7 +453,7 @@ export default async function LibraryPage({
               id="delete"
               title="Delete library"
               description="Agents stop seeing it at once. Its index and stored text are removed. This cannot be undone; the source itself is not touched."
-              className="border-t border-line pt-10"
+              className="border-t border-rule pt-10"
             >
               <DeleteLibraryForm action={deleteLibraryAction.bind(null, id)} name={library.name} />
             </Section>

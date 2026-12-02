@@ -30,9 +30,9 @@ export function GoogleButtonView({
         </p>
       </div>
       <div className="flex items-center gap-3 text-xs text-muted" role="separator">
-        <span className="h-px flex-1 border-t border-line" />
+        <span className="h-px flex-1 border-t border-rule" />
         or
-        <span className="h-px flex-1 border-t border-line" />
+        <span className="h-px flex-1 border-t border-rule" />
       </div>
     </div>
   );

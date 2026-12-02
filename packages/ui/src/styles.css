@@ -1,7 +1,10 @@
 /*
- * Shoko design system (D21): black and white only, IBM Plex Sans and Mono, self-hosted.
- * Light and dark are both strictly monochrome. State is never carried by colour:
- * use weight, borders, inversion and words.
+ * Shoko design system (D21): ink on paper. No accent colour; the neutrals are slightly warm.
+ * IBM Plex Sans and Mono, self-hosted. Light and dark are both monochrome. State is never
+ * carried by colour: use weight, tone, edges, inversion and words.
+ *
+ * Box only what you act on: controls get an `edge` (at least 3:1, WCAG 2.2 SC 1.4.11);
+ * everything else is separated by space, then a `rule`, then a `wash` well.
  *
  * Import once from the app's global stylesheet:
  *   @import "@shoko/ui/styles.css";
@@ -17,7 +20,7 @@
 
 @import "tailwindcss";
 @import "./prose.css";
-/* The one exception to black and white (D21a): marks drawn as their owners specify. */
+/* The one exception to ink on paper (D21a): marks drawn as their owners specify. */
 @import "./third-party.css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
@@ -53,43 +56,53 @@
 }
 
 @theme inline {
+  /* Paper: the page. */
   --color-bg: var(--shoko-bg);
+  /* Ink: text, the primary fill, the focus ring. */
   --color-fg: var(--shoko-fg);
-  /* Secondary text. A grey, never a hue; contrast >= 7:1 on bg in both themes. */
+  /* Secondary text. A warm grey, never a hue; contrast >= 7:1 on bg and on wash in both themes. */
   --color-muted: var(--shoko-muted);
-  --color-line: var(--shoko-line);
-  /* Hover and selected surfaces. */
+  /* Sunk paper: wells (code, values to copy), the sidebar, hover and selected surfaces. */
   --color-wash: var(--shoko-wash);
+  /* Decorative dividers between sections and rows. Faint by design: never a control's only boundary. */
+  --color-rule: var(--shoko-rule);
+  /* The boundary of something you act on: inputs, buttons, checkboxes, badges. >= 3:1 on bg and wash. */
+  --color-edge: var(--shoko-edge);
   --color-transparent: transparent;
   --color-current: currentColor;
 }
 
+/* Contrast on bg (wash): fg 16.5 (15.4), muted 8.1 (7.5), edge 3.4 (3.2), rule 1.25. */
 :root {
-  --shoko-bg: #ffffff;
-  --shoko-fg: #000000;
-  --shoko-muted: #4a4a4a;
-  --shoko-line: #000000;
-  --shoko-wash: #f2f2f2;
+  --shoko-bg: #fbfaf7;
+  --shoko-wash: #f4f2ec;
+  --shoko-fg: #1c1b19;
+  --shoko-muted: #504d47;
+  --shoko-edge: #8c8880;
+  --shoko-rule: #e4e1d9;
   color-scheme: light;
 }
 
+/* Contrast on bg (wash): fg 15.5 (14.3), muted 7.9 (7.3), edge 3.9 (3.6), rule 1.3. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --shoko-bg: #000000;
-    --shoko-fg: #ffffff;
-    --shoko-muted: #b8b8b8;
-    --shoko-line: #ffffff;
-    --shoko-wash: #161616;
+    --shoko-bg: #151412;
+    --shoko-wash: #1d1c19;
+    --shoko-fg: #edebe6;
+    --shoko-muted: #ada9a1;
+    --shoko-edge: #77736b;
+    --shoko-rule: #2e2c28;
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --shoko-bg: #000000;
-  --shoko-fg: #ffffff;
-  --shoko-muted: #b8b8b8;
-  --shoko-line: #ffffff;
-  --shoko-wash: #161616;
+  --shoko-bg: #151412;
+  --shoko-wash: #1d1c19;
+  --shoko-fg: #edebe6;
+  --shoko-muted: #ada9a1;
+  --shoko-edge: #77736b;
+  --shoko-rule: #2e2c28;
   color-scheme: dark;
 }
 
@@ -110,7 +123,7 @@
   *,
   ::before,
   ::after {
-    border-color: var(--color-line);
+    border-color: var(--color-rule);
   }
   ::selection {
     background: var(--color-fg);

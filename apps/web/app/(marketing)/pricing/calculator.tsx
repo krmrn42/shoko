@@ -16,7 +16,7 @@ export function Calculator() {
   const result = monthlyPrice(valid ? size : 0, frequency);
 
   return (
-    <form className="border border-line p-6 md:p-8" onSubmit={(e) => e.preventDefault()}>
+    <form className="bg-wash p-6 md:p-8" onSubmit={(e) => e.preventDefault()}>
       <div className="grid gap-6 sm:grid-cols-2">
         <div className="space-y-2">
           <Label htmlFor={gbId}>Extracted text, in GB</Label>
@@ -47,7 +47,7 @@ export function Calculator() {
           </Select>
         </div>
       </div>
-      <div className="mt-8 border-t border-line pt-6" aria-live="polite">
+      <div className="mt-8 border-t border-rule pt-6" aria-live="polite">
         {!valid ? (
           <p className="text-muted">Enter a size of zero or more.</p>
         ) : result.free ? (

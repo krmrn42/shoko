@@ -84,7 +84,7 @@ export default async function SettingsPage() {
           id="delete-organization"
           title="Delete this organization"
           description={`Deletes ${org.name} and everything in it: ${plural(summary.libraries, "library", "libraries")} with their indexes, ${plural(summary.agents, "agent", "agents")} and their keys, and access for ${plural(summary.members, "person", "people")}. It disappears for everyone at once; its search indexes are deleted within minutes. Your sources are not touched. This cannot be undone.`}
-          className="border-t border-line pt-10"
+          className="border-t border-rule pt-10"
         >
           <TypedConfirmForm
             action={deleteOrgAction}

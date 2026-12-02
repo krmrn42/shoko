@@ -217,7 +217,7 @@ export default async function GroupPage({ params }: { params: Promise<{ id: stri
               id="delete"
               title="Delete group"
               description="Its people and agents lose the access it gave them. The people, agents and libraries stay."
-              className="border-t border-line pt-10"
+              className="border-t border-rule pt-10"
             >
               {isEveryone ? (
                 <Notice title="New members are added to Everyone only while it exists." />
