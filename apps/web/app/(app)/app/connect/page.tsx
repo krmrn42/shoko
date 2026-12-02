@@ -124,8 +124,11 @@ export default async function ConnectPage() {
           <p className="text-sm">
             Sign-in works for a client that returns to a program on your computer or to an app on
             your device. If yours stops with <code className="font-mono">invalid_redirect_uri</code>
-            , connect it with an agent key instead: see{" "}
-            <a href="#headless">Agents without a browser</a> below.
+            ,{" "}
+            {me.isAdmin
+              ? "connect it with an agent key instead"
+              : "ask an owner or admin of this organization for an agent key, and connect it with that instead"}
+            : see <a href="#headless">Agents without a browser</a> below.
           </p>
           <p className="text-sm">
             <Link href="/docs/connect/other">Which clients can sign in</Link>
