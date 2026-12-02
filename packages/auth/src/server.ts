@@ -18,10 +18,16 @@ import { jwt, organization } from "better-auth/plugins";
 import { nextCookies } from "better-auth/next-js";
 import { deleteSessionCookie, setSessionCookie } from "better-auth/cookies";
 import { mcp } from "@better-auth/mcp";
+import { getOAuthProviderState } from "@better-auth/oauth-provider";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { CIMD_ORIGIN_BOUND_FIELDS } from "./cimd";
 import { authorizationClientId, mustChooseOrganization } from "./consent-choice";
+import {
+  authorizationRedirectUri,
+  recordAllowedReturnAddress,
+  returnAddressNotAllowed,
+} from "./consent-return-address";
 import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
@@ -1385,7 +1391,11 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // person must name the organization. Better Auth's own continuations (after
           // sign-in, after Allow) reach the endpoint through this hook too.
           const state = currentRequestState();
-          if (state) state.authorizeClientId = authorizationClientId(ctx);
+          if (state) {
+            state.authorizeClientId = authorizationClientId(ctx);
+            // Issue #145: and the return address it names, for the same decision.
+            state.authorizeRedirectUri = authorizationRedirectUri(ctx);
+          }
           const resource = ctx.query?.resource;
           if (!resource) {
             throw new APIError("BAD_REQUEST", {
@@ -1682,6 +1692,29 @@ export function createAuth(options: CreateAuthOptions = {}) {
             throw ctx.redirect(`${location}&from=application`);
           }
         }
+        // Issue #145: an Allow Better Auth accepted covers the return address its page
+        // showed. The address comes from the signed query the page was given (Better Auth
+        // verified it, or refused the Allow); the organization is the one the page named,
+        // which consentReferenceId checked is the session's and bound the consent to.
+        if (
+          ctx.path === "/oauth2/consent" &&
+          !(ctx.context.returned instanceof Error) &&
+          (ctx.body as { accept?: unknown } | undefined)?.accept === true
+        ) {
+          const signed = await getOAuthProviderState();
+          const query = new URLSearchParams(signed?.query ?? "");
+          const clientId = query.get("client_id");
+          const redirectUri = query.get("redirect_uri");
+          const organizationId = requestState?.consentOrganizationShown;
+          const session = await getSessionFromCtx(ctx).catch(() => null);
+          if (clientId && redirectUri && organizationId && session) {
+            await recordAllowedReturnAddress(
+              db,
+              { clientId, userId: session.user.id, organizationId },
+              redirectUri,
+            );
+          }
+        }
         // Better Auth's leave endpoint runs no organization hook, so a member who left
         // would keep their group rows and get them back if invited again.
         if (ctx.path === "/organization/leave") {
@@ -1808,12 +1841,25 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // organization the session happens to hold. With `prompt=none` the client gets
           // `interaction_required` instead. The Allow on that page names the organization
           // and is let through; a request whose client is not known shows the page.
-          shouldRedirect: async ({ user }) => {
+          // Issue #145 (consent-return-address.ts), and: a consent covers only the return
+          // addresses the person allowed, under the client's registration of that moment.
+          // A consent that exists for the session's organization but not for this address
+          // shows the page, which names the address. So the page is skipped only for a
+          // client allowed in this one organization AND at this return address.
+          shouldRedirect: async ({ user, session }) => {
             const state = currentRequestState();
             if (state?.consentOrganizationShown) return false;
             const clientId = state?.authorizeClientId;
             if (!clientId) return true;
-            return mustChooseOrganization(db, clientId, user.id);
+            if (await mustChooseOrganization(db, clientId, user.id)) return true;
+            const organizationId = session.activeOrganizationId as string | null | undefined;
+            // No organization: consentReferenceId refuses the request, as before.
+            if (!organizationId) return false;
+            return returnAddressNotAllowed(
+              db,
+              { clientId, userId: user.id, organizationId },
+              state.authorizeRedirectUri ?? null,
+            );
           },
           consentReferenceId: ({ session }) => {
             const orgId = session.activeOrganizationId as string | null | undefined;

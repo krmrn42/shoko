@@ -67,7 +67,13 @@ export interface ClientDescription {
   knownPublisher: boolean;
   /** The name the application gave itself, shown only as an unverified label. */
   unverifiedName: string | null;
+  /** Where it returns, short: the host (and port) or the app's scheme, for the headline. */
   returnsTo: string | null;
+  /**
+   * Where the code goes, in full: the redirect URI of this request, as Allow will cover it
+   * (issue #145: a consent covers only the return addresses the person was shown).
+   */
+  returnAddress: string | null;
   returnKind: ReturnKind | null;
   /**
    * The code goes somewhere other than the publisher's origin (for a CIMD client that can
@@ -95,6 +101,7 @@ export function describeClient(input: {
   knownPublishers: readonly string[];
 }): ClientDescription {
   const returnsTo = redirectLabel(input.redirectUri);
+  const returnAddress = returnsTo ? (input.redirectUri ?? null) : null;
   const kind = input.redirectUri ? returnKind(input.redirectUri) : null;
   const name = input.clientName?.trim() || null;
   const publisher = input.clientId.startsWith("https://") ? hostOf(input.clientId) : null;
@@ -108,6 +115,7 @@ export function describeClient(input: {
       knownPublisher: known,
       unverifiedName: known ? null : name,
       returnsTo,
+      returnAddress,
       returnKind: kind,
       returnsElsewhere: Boolean(
         input.redirectUri && !sameOrigin(input.redirectUri, input.clientId),
@@ -120,6 +128,7 @@ export function describeClient(input: {
     knownPublisher: false,
     unverifiedName: name,
     returnsTo,
+    returnAddress,
     returnKind: kind,
     returnsElsewhere: false,
   };

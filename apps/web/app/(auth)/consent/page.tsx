@@ -24,8 +24,10 @@ const RETURN_NOTE: Record<"this-computer" | "app", string> = {
  * verified (security review L5). Names who is asking: the verified publisher (host of a
  * CIMD client id), or else where it returns to. A self-asserted name leads only for a
  * known publisher (OAUTH_KNOWN_PUBLISHERS, second review N11); otherwise it is a
- * secondary, unverified label. Where it returns (prominently when that is not the
- * publisher), the organization the connection is bound to, and the libraries it will be
+ * secondary, unverified label. Where it returns, as the full redirect URI (prominently when
+ * that is not the publisher): Allow covers only that address, so a link of the same client
+ * to another of its addresses comes back here (consent-return-address.ts in @shoko/auth,
+ * issue #145). The organization the connection is bound to, and the libraries it will be
  * able to search. The connection is bound to the session's active organization
  * (consentReferenceId in @shoko/auth); switching organization here changes that before
  * Allow. A client already allowed in several of the person's organizations is sent here on
@@ -111,7 +113,7 @@ export default async function ConsentPage({
         {who.returnsTo && who.returnsElsewhere ? (
           <div className="border-2 border-fg p-3">
             <dt className="font-medium">Returns to</dt>
-            <dd className="font-mono text-base font-semibold break-all">{who.returnsTo}</dd>
+            <dd className="font-mono text-base font-semibold break-all">{who.returnAddress}</dd>
             <dd className="mt-1 text-xs">
               Not {who.publisher}. {returnNote}
             </dd>
@@ -119,7 +121,7 @@ export default async function ConsentPage({
         ) : who.returnsTo ? (
           <div>
             <dt className="text-muted">Will return to</dt>
-            <dd className="font-mono break-all">{who.returnsTo}</dd>
+            <dd className="font-mono break-all">{who.returnAddress}</dd>
             {returnNote ? <dd className="mt-1 text-xs text-muted">{returnNote}</dd> : null}
           </div>
         ) : null}

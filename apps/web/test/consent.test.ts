@@ -23,6 +23,16 @@ describe("describeClient", () => {
     expect(who.publisher).toBeNull();
     expect(who.unverifiedName).toBe("Claude Code");
     expect(who.returnKind).toBe("this-computer");
+    expect(who.returnAddress).toBe("http://127.0.0.1:8765/callback");
+    // Two addresses on one host are told apart: each is its own Allow (issue #145).
+    expect(
+      describeClient({
+        clientId: "x",
+        clientName: null,
+        redirectUri: "https://sites.example/mallory/cb",
+        knownPublishers,
+      }).returnAddress,
+    ).toBe("https://sites.example/mallory/cb");
     const app = describeClient({
       clientId: "x",
       clientName: "Claude",
@@ -33,10 +43,19 @@ describe("describeClient", () => {
       "Allow an application at cursor://anysphere to search your libraries?",
     );
     expect(app.returnKind).toBe("app");
+    expect(app.returnAddress).toBe("cursor://anysphere/cb");
+    const none = describeClient({
+      clientId: "x",
+      clientName: null,
+      redirectUri: null,
+      knownPublishers,
+    });
+    expect(none.headline).toBe("Allow an application to search your libraries?");
+    expect(none.returnAddress).toBeNull();
     expect(
-      describeClient({ clientId: "x", clientName: null, redirectUri: null, knownPublishers })
-        .headline,
-    ).toBe("Allow an application to search your libraries?");
+      describeClient({ clientId: "x", clientName: null, redirectUri: "not a url", knownPublishers })
+        .returnAddress,
+    ).toBeNull();
   });
 
   it("names a known publisher's Client ID Metadata Document client with its verified host", () => {
@@ -59,6 +78,8 @@ describe("describeClient", () => {
     expect(who.unverifiedName).toBeNull();
     // The code goes to this computer, not to claude.ai: shown prominently.
     expect(who.returnsTo).toBe("localhost:4567");
+    // Issue #145: the page names the whole address, which is what Allow covers.
+    expect(who.returnAddress).toBe("http://localhost:4567/callback");
     expect(who.returnKind).toBe("this-computer");
     expect(who.returnsElsewhere).toBe(true);
 

@@ -109,6 +109,11 @@ interface RequestState {
    * authorization endpoint is reached.
    */
   authorizeClientId?: string | null;
+  /**
+   * The redirect URI an authorization request names, or null when it names none or two
+   * (consent-return-address.ts, issue #145). Unset until the authorization endpoint is reached.
+   */
+  authorizeRedirectUri?: string | null;
   /** Set by a password reset that disconnected OAuth clients (see server.ts). */
   agentsDisconnected: boolean;
   /** Set by sendInvitationEmail. */
