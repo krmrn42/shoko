@@ -51,6 +51,7 @@ Neon Postgres · turbopuffer (index) · Voyage `voyage-4-lite` (embeddings, trai
 - Ink on paper, light and dark (D21): the six tokens `bg`, `wash`, `fg`, `muted`, `edge`, `rule`, and nothing else. IBM Plex Sans and Mono. No accent colour, shadow or radius, except in a third party's mark (next rule). State is shown by weight, tone, edges, inversion and words.
 - Box only what you act on: inputs, buttons, checkboxes, badges and link tiles get an `edge`; a ghost button (a quiet row action: Remove, Cancel, Copy on a code block) is the one control without. Everything else separates by space, then a `rule`, then a `wash` well. Inversion is for the one primary action, "needs attention" and errors.
 - A third party's mark or button is shown as its owner's brand guidelines require (colours, shape, typeface, wording, clear space), from local files in `@shoko/ui` (`third-party.css`), never restyled to ours and never fetched from the owner; read the owner's current page first and cite it with the date in D21a. No official file or no permission: a neutral glyph and the name.
+- Sizes, spacing and widths come only from the closed scales in `styles.css` (D21). A step outside them generates no CSS and fails `scales.test.ts`. A new step is a library change and needs its reason.
 - Build from `@shoko/ui` primitives; a new primitive goes there, not in an app.
 - One obvious path per task. No dead controls, no choice the product can make itself, no field we can derive.
 - Words a non-engineer acts on: name the thing, say what happens next, quote limits with numbers.

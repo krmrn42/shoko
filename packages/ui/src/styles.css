@@ -25,34 +25,102 @@
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* Remove Tailwind's palette, shadows and radii so no colour or depth can creep in. */
+/*
+ * Closed scales (D21, issue #286). Each namespace is reset and only the steps below exist, so a
+ * class outside them (`p-7`, `text-4xl`, `max-w-xl`, `font-bold`, `xl:`) generates no CSS at all.
+ * `packages/ui/test/scales.test.ts` fails when the source uses one. A step is added here, with
+ * its reason, only when no existing step can do the job.
+ */
 @theme {
+  /* No colour, depth or rounding: removed so they cannot creep in. */
   --color-*: initial;
   --shadow-*: initial;
   --inset-shadow-*: initial;
   --drop-shadow-*: initial;
   --text-shadow-*: initial;
   --radius-*: initial;
+  --radius-none: 0;
 
   --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
 
-  --text-xs: 0.75rem;
+  /* Type. Body copy is `base`, the dashboard's controls and tables `sm`, page titles `2xl`. */
+  --text-*: initial;
+  --text-xs: 0.75rem; /* labels in caps, meta, footnotes */
   --text-xs--line-height: 1.125rem;
+  --text-code: 0.8125rem; /* code blocks: Plex Mono reads larger than Sans at the same size */
+  --text-code--line-height: 1.375rem;
   --text-sm: 0.875rem;
   --text-sm--line-height: 1.375rem;
   --text-base: 1rem;
   --text-base--line-height: 1.625rem;
-  --text-lg: 1.125rem;
+  --text-lg: 1.125rem; /* a lead paragraph */
   --text-lg--line-height: 1.75rem;
-  --text-xl: 1.375rem;
+  --text-xl: 1.375rem; /* section headings */
   --text-xl--line-height: 1.875rem;
-  --text-2xl: 1.75rem;
+  --text-2xl: 1.75rem; /* page titles */
   --text-2xl--line-height: 2.25rem;
-  --text-3xl: 2.5rem;
+  --text-3xl: 2.5rem; /* marketing page titles, large figures */
   --text-3xl--line-height: 3rem;
+  /* The one hero size, fluid between phone and desktop; carries its own leading and tracking. */
+  --text-display: clamp(3rem, 1.5rem + 4vw, 4.5rem);
+  --text-display--line-height: 1.04;
+  --text-display--letter-spacing: -0.03em;
 
-  --radius-none: 0;
+  /* Plex is loaded at these three weights only; any other would be faked by the browser. */
+  --font-weight-*: initial;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+
+  --tracking-*: initial;
+  --tracking-tight: -0.025em; /* headings */
+  --tracking-normal: 0em;
+  --tracking-wider: 0.05em; /* mono labels in caps */
+
+  --leading-*: initial;
+  --leading-snug: 1.375;
+
+  /*
+   * Spacing and small sizes, in Tailwind's numbering (1 = 0.25rem). Inside a control: 0.5 to 3.
+   * Between related things: 1.5 to 6. Between sections: 8 to 24.
+   */
+  --spacing: initial;
+  --spacing-*: initial;
+  --spacing-0: 0px;
+  --spacing-px: 1px;
+  --spacing-0_5: 0.125rem;
+  --spacing-1: 0.25rem;
+  --spacing-1_5: 0.375rem;
+  --spacing-2: 0.5rem;
+  --spacing-3: 0.75rem;
+  --spacing-4: 1rem;
+  --spacing-5: 1.25rem;
+  --spacing-6: 1.5rem;
+  --spacing-8: 2rem;
+  --spacing-10: 2.5rem;
+  --spacing-12: 3rem;
+  --spacing-16: 4rem;
+  --spacing-24: 6rem;
+  /* One `sm` label line and its gap: puts a button level with a labelled field's input. */
+  --spacing-label: 1.75rem;
+
+  /*
+   * Measures: how wide a thing may grow (`max-w-*`, `w-*`, `min-w-*`, `basis-*`). Running text
+   * in `sm` uses Tailwind's `max-w-prose` (65ch), which follows the font size.
+   */
+  --container-*: initial;
+  --container-field: 14rem; /* the narrowest a field gets before its row wraps */
+  --container-narrow: 24rem; /* sign-in, toasts, a short select */
+  --container-form: 36rem; /* a form, a settings block */
+  --container-text: 42rem; /* reading text in `base` or `lg`, docs, notices */
+  --container-wide: 64rem; /* the dashboard's content */
+  --container-page: 72rem; /* the marketing site */
+
+  --breakpoint-*: initial;
+  --breakpoint-sm: 40rem;
+  --breakpoint-md: 48rem;
+  --breakpoint-lg: 64rem;
 }
 
 @theme inline {

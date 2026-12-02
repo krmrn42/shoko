@@ -23,9 +23,9 @@ export default async function SettingsPage() {
   const org = orgs.find((o) => o.id === ctx.actor.organizationId)!;
 
   return (
-    <div className="space-y-14">
+    <div className="space-y-12">
       <Section id="organization" title="Organization">
-        <div className="max-w-xl">
+        <div className="max-w-form">
           {me.can("member.manage") ? (
             <InlineTextForm
               action={renameOrgAction}
@@ -48,7 +48,7 @@ export default async function SettingsPage() {
         title="Your organizations"
         description="Libraries, people and agents belong to one organization. The dashboard and your new AI connections use the one marked Current."
       >
-        <List className="max-w-2xl">
+        <List className="max-w-text">
           {orgs.map((o) => (
             <ListItem
               key={o.id}
@@ -67,7 +67,7 @@ export default async function SettingsPage() {
             </ListItem>
           ))}
         </List>
-        <div className="max-w-xl pt-2">
+        <div className="max-w-form pt-2">
           <InlineTextForm
             action={createOrgAction}
             name="name"

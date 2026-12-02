@@ -9,9 +9,9 @@ export const metadata = pageMetadata({
 
 export default function ChangelogPage() {
   return (
-    <div className="mx-auto max-w-6xl px-6 py-14 md:py-20">
-      <h1 className="mb-12 text-4xl font-semibold tracking-tight">Changelog</h1>
-      <div className="max-w-3xl">
+    <div className="mx-auto max-w-page px-6 py-12 md:py-16">
+      <h1 className="mb-12 text-3xl font-semibold tracking-tight">Changelog</h1>
+      <div className="max-w-text">
         {changelog.map((e) => (
           <article
             key={`${e.date} ${e.title}`}

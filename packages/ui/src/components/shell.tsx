@@ -19,9 +19,9 @@ export function AppShell({ sidebar, children }: { sidebar: ReactNode; children: 
       <main
         id="main"
         tabIndex={-1}
-        className="min-w-0 px-4 py-8 outline-none sm:px-6 md:px-12 md:py-14"
+        className="min-w-0 px-4 py-8 outline-none sm:px-6 md:px-12 md:py-12"
       >
-        <div className="mx-auto max-w-5xl">{children}</div>
+        <div className="mx-auto max-w-wide">{children}</div>
       </main>
     </div>
   );
@@ -183,7 +183,7 @@ export function AuthFrame({
 }) {
   return (
     <div className="flex min-h-dvh items-center justify-center px-6 py-16">
-      <div className="w-full max-w-sm space-y-8">
+      <div className="w-full max-w-narrow space-y-8">
         <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
         {children}
         {footer ? (

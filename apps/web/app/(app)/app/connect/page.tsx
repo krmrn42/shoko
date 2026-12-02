@@ -136,7 +136,7 @@ export default async function ConnectPage() {
         description="Give your AI client this one address. It asks you to sign in once, then it can search the libraries you can read. Read-only."
       />
 
-      <div className="space-y-14">
+      <div className="space-y-12">
         <div className="space-y-3">
           <CopyField value={mcpUrl} label="Shoko MCP server URL" size="lg" copyLabel="Copy URL" />
           <p className="text-sm text-muted">

@@ -63,7 +63,7 @@ export function SignOutButton(props: Omit<ButtonProps, "onClick">) {
         {pending ? "Signing out" : "Sign out"}
       </Button>
       {failure ? (
-        <p role="alert" className="max-w-sm text-right text-xs font-semibold">
+        <p role="alert" className="max-w-narrow text-right text-xs font-semibold">
           {failure}
         </p>
       ) : null}

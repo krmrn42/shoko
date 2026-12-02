@@ -25,13 +25,13 @@ export function ConnectorGallery({ tiles }: { tiles: GalleryTile[] }) {
     <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" aria-label="Connectors">
       {tiles.map((tile) => {
         const className = cn(
-          "group flex h-full min-h-36 flex-col justify-between border border-edge p-4 no-underline",
+          "group flex h-full flex-col justify-between border border-edge p-4 no-underline",
           "hover:border-fg hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg",
         );
         const body = (
           <>
             <span className="flex items-start justify-between">
-              <ConnectorIcon type={tile.source.type} className="size-9" />
+              <ConnectorIcon type={tile.source.type} className="size-10" />
               <span aria-hidden="true" className="font-mono text-xl leading-none">
                 +
               </span>

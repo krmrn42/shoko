@@ -84,7 +84,7 @@ export function Dialog({ open, onClose, title, description, children, footer }: 
       onCancel={onClose}
       onKeyDown={onKeyDown}
       // A dialog floats over the page with no shadow (D21), so it keeps an edge.
-      className="m-auto w-full max-w-lg border border-edge bg-bg p-0 text-fg"
+      className="m-auto w-full max-w-form border border-edge bg-bg p-0 text-fg"
     >
       <div className="space-y-4 p-6">
         <h2 id={titleId} className="text-lg font-semibold">
@@ -269,7 +269,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       <div
         aria-live="polite"
         // Never wider than the screen: at 320 px a fixed 20rem ran past the left edge.
-        className="fixed right-4 bottom-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2"
+        className="fixed right-4 bottom-4 z-50 flex w-narrow max-w-[calc(100vw-2rem)] flex-col gap-2"
       >
         {messages.map((m) => (
           <div
@@ -479,7 +479,7 @@ export function CodeBlock({
           className="inline-flex items-center gap-1.5 font-mono text-xs hover:underline"
           aria-label={copied ? "Copied" : `Copy ${label ?? "code"}`}
         >
-          <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5">
+          <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3">
             {copied ? (
               <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="1.5" />
             ) : (
@@ -496,7 +496,7 @@ export function CodeBlock({
       </figcaption>
       <pre
         className={cn(
-          "p-4 font-mono text-sm leading-relaxed",
+          "p-4 font-mono text-code",
           wrap ? "break-words whitespace-pre-wrap" : "overflow-x-auto",
         )}
       >

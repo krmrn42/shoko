@@ -25,7 +25,7 @@ export function SiteChrome({ children }: { children: ReactNode }) {
 export function SiteHeader() {
   return (
     <header className="border-b border-rule">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-8 gap-y-3 px-6 py-4">
+      <div className="mx-auto flex max-w-page flex-wrap items-center justify-between gap-x-8 gap-y-3 px-6 py-4">
         <Link href="/" aria-label="Shoko, home" className="no-underline">
           <Wordmark className="text-lg" />
         </Link>
@@ -84,7 +84,7 @@ export function SiteFooter() {
   const { contact } = siteConfig;
   return (
     <footer className="mt-24 border-t border-rule">
-      <div className="mx-auto grid max-w-6xl gap-10 px-6 py-12 sm:grid-cols-2 md:grid-cols-4">
+      <div className="mx-auto grid max-w-page gap-10 px-6 py-12 sm:grid-cols-2 md:grid-cols-4">
         {footerColumns.map((col) => (
           <nav key={col.title} aria-label={col.title}>
             <h2 className="mb-3 font-mono text-xs tracking-wider text-muted uppercase">
@@ -123,7 +123,7 @@ export function SiteFooter() {
         </div>
       </div>
       <div className="border-t border-rule">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-6 py-5 font-mono text-xs text-muted">
+        <div className="mx-auto flex max-w-page flex-wrap items-center justify-between gap-2 px-6 py-5 font-mono text-xs text-muted">
           <span>shoko · stillshoko.com</span>
           {legalIsDraft() ? (
             <span className="border border-edge px-2 py-0.5 text-fg">Legal pages are drafts</span>

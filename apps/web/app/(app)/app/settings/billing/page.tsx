@@ -136,7 +136,7 @@ export default async function BillingPage({
             title="Free allowance"
             description="It belongs to the person who created this organization and is shared by every free organization they created. At a limit, nothing new is indexed. Search keeps working."
           >
-            <div className="max-w-xl space-y-6">
+            <div className="max-w-form space-y-6">
               <Meter
                 label="Stored text"
                 value={b.freeAllowance?.storedBytes ?? b.usage.storedBytes}
@@ -172,7 +172,7 @@ export default async function BillingPage({
               </p>
             ) : null}
             {owner ? (
-              <div className="max-w-md">
+              <div className="max-w-form">
                 <SpendCeilingForm
                   dollars={b.ceilingCents === null ? null : Math.round(b.ceilingCents / 100)}
                 />
@@ -252,7 +252,7 @@ export default async function BillingPage({
           title="Prices"
           description={`Per GB of stored text, per month. 1 GB is 1,000,000,000 bytes. $${b.minimumCents / 100} minimum on the paid plan; it includes the first GB at daily sync. Hourly libraries are billed as at least ${formatBytes(MIN_BILLABLE_BYTES.hourly)}, every-5-minutes libraries as at least ${formatBytes(MIN_BILLABLE_BYTES.live)}.`}
         >
-          <div className="max-w-md">
+          <div className="max-w-form">
             <Table>
               <THead>
                 <Tr>

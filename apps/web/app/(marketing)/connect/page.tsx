@@ -22,15 +22,15 @@ const clients = [
 export default function ConnectPage() {
   const prompt = `Set up the Shoko MCP server for me by following ${webUrl()}/connect.md`;
   return (
-    <div className="mx-auto max-w-6xl px-6 py-14 md:py-20">
-      <h1 className="mb-6 max-w-3xl text-4xl font-semibold tracking-tight md:text-5xl">
+    <div className="mx-auto max-w-page px-6 py-12 md:py-16">
+      <h1 className="mb-6 max-w-text text-3xl font-semibold tracking-tight">
         Give your agent one link.
       </h1>
-      <p className="mb-10 max-w-2xl text-lg text-muted">
+      <p className="mb-10 max-w-text text-lg text-muted">
         Paste this to your agent. It fetches the page, follows it, and asks you only for what it
         cannot do itself, such as signing in.
       </p>
-      <div className="max-w-3xl">
+      <div className="max-w-text">
         <CodeBlock code={prompt} label="Prompt" />
       </div>
       <p className="mt-6 text-sm">
@@ -47,7 +47,7 @@ export default function ConnectPage() {
       <h2 className="mt-16 mb-4 font-mono text-xs tracking-wider text-muted uppercase">
         Or set it up by hand
       </h2>
-      <ul className="max-w-3xl border-b border-rule">
+      <ul className="max-w-text border-b border-rule">
         {clients.map(([label, href]) => (
           <li key={href} className="border-t border-rule py-3">
             <Link href={href} className="underline">

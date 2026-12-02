@@ -5,7 +5,7 @@ import { DocsNav } from "./docs-nav";
 export default function DocsLayout({ children }: { children: ReactNode }) {
   const groups = docsNavigation();
   return (
-    <div className="mx-auto max-w-6xl gap-12 px-6 py-10 md:grid md:grid-cols-[14rem_1fr] md:py-14">
+    <div className="mx-auto max-w-page gap-12 px-6 py-10 md:grid md:grid-cols-[14rem_1fr] md:py-12">
       <aside className="mb-10 md:mb-0">
         <div className="md:sticky md:top-8">
           <details className="md:hidden">

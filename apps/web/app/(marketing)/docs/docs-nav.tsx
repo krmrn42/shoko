@@ -7,7 +7,7 @@ import type { NavGroup } from "../_lib/content";
 export function DocsNav({ groups }: { groups: NavGroup[] }) {
   const pathname = usePathname();
   return (
-    <nav aria-label="Documentation" className="space-y-7 text-sm">
+    <nav aria-label="Documentation" className="space-y-8 text-sm">
       {groups.map((g) => (
         <div key={g.title}>
           <h2 className="mb-2 font-mono text-xs tracking-wider text-muted uppercase">{g.title}</h2>

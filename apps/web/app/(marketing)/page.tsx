@@ -60,12 +60,10 @@ https://github.com/acme/handbook/blob/main/docs/runbooks/rollback.md
 export default function HomePage() {
   const prompt = `Set up the Shoko MCP server for me by following ${webUrl()}/connect.md`;
   return (
-    <div className="mx-auto max-w-6xl px-6">
-      <section className="pt-20 pb-20 md:pt-32 md:pb-28">
-        <h1 className="max-w-4xl text-balance text-5xl leading-[1.04] font-semibold tracking-[-0.03em] md:text-7xl">
-          {siteConfig.tagline}
-        </h1>
-        <p className="mt-8 max-w-2xl font-mono text-base text-muted md:text-lg">
+    <div className="mx-auto max-w-page px-6">
+      <section className="pt-16 pb-16 md:pt-24 md:pb-24">
+        <h1 className="max-w-text text-balance text-display font-semibold">{siteConfig.tagline}</h1>
+        <p className="mt-8 max-w-text font-mono text-base text-muted md:text-lg">
           {siteConfig.subhead}
         </p>
         <div className="mt-10 flex flex-wrap items-center gap-4">
@@ -88,14 +86,14 @@ export default function HomePage() {
             </li>
           ))}
         </ol>
-        <div className="mt-10 max-w-3xl">
+        <div className="mt-10 max-w-text">
           <p className="mb-2 font-mono text-xs text-muted">Paste this to your agent</p>
           <p className="bg-wash px-4 py-3 font-mono text-sm break-words select-all">{prompt}</p>
         </div>
       </LabeledSection>
 
       <LabeledSection label="What the agent can do" id="tools">
-        <p className="mb-6 max-w-2xl">
+        <p className="mb-6 max-w-text">
           Five tools, all read-only: <code className="font-mono text-sm">list_libraries</code>,{" "}
           <code className="font-mono text-sm">glob</code>,{" "}
           <code className="font-mono text-sm">grep</code>,{" "}
@@ -127,7 +125,7 @@ export default function HomePage() {
       </LabeledSection>
 
       <LabeledSection label="Access" id="access">
-        <p className="max-w-2xl text-lg">
+        <p className="max-w-text text-lg">
           Access is read-only and granted per library, through groups, to people and to agents.
           Shoko does not copy per-page permissions from the source, so anyone granted a library can
           search all of it.
@@ -140,7 +138,7 @@ export default function HomePage() {
       </LabeledSection>
 
       <LabeledSection label="Pricing" id="pricing">
-        <p className="max-w-2xl text-lg">
+        <p className="max-w-text text-lg">
           Per GB of text, by how often it syncs: ${frequencies[0].rate} daily, $
           {frequencies[1].rate} hourly, ${frequencies[2].rate} every five minutes.{" "}
           {pricing.freeMegabytes} MB and {pricing.freeLibraries} libraries are free. No seats.
@@ -153,7 +151,7 @@ export default function HomePage() {
         </p>
       </LabeledSection>
 
-      <section className="border-t border-rule py-20">
+      <section className="border-t border-rule py-16">
         <h2 className="mb-6 text-3xl font-semibold tracking-tight">Give your agent your docs.</h2>
         <Link href="/sign-up" className={buttonClass("primary")}>
           Start free

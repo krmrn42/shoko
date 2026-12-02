@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: "Not found", robots: { index: false }
 export default function NotFound() {
   return (
     <SiteChrome>
-      <div className="mx-auto max-w-6xl px-6 py-24">
+      <div className="mx-auto max-w-page px-6 py-24">
         <p className="mb-6 font-mono text-sm text-muted">404</p>
         <h1 className="mb-4 text-3xl font-semibold tracking-tight">This page does not exist.</h1>
         <p className="mb-8 max-w-prose text-muted">

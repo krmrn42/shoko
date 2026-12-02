@@ -87,7 +87,7 @@ export function ConnectionResourcesForm({
   return (
     <ActionForm
       action={createConnectionLibrariesAction}
-      className="max-w-3xl space-y-8"
+      className="max-w-text space-y-8"
       label="Add libraries"
     >
       {({ fieldErrors, pending }) => (
@@ -105,7 +105,7 @@ export function ConnectionResourcesForm({
             </legend>
             <div className="mb-3 flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
               {resources.length >= FILTER_FROM ? (
-                <div className="w-full max-w-xs space-y-1.5">
+                <div className="w-full max-w-narrow space-y-1.5">
                   <Label htmlFor={filterId}>Filter by name</Label>
                   <Input
                     id={filterId}
@@ -140,7 +140,7 @@ export function ConnectionResourcesForm({
               {resources.map((resource, index) => (
                 // Filtered-out rows stay in the form (hidden), so their ticks are sent.
                 <li key={resource.id} hidden={!shown.includes(resource)}>
-                  <label className="flex items-start gap-3 py-2.5">
+                  <label className="flex items-start gap-3 py-3">
                     {resource.added ? (
                       <Checkbox className="mt-0.5" checked disabled readOnly />
                     ) : (

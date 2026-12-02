@@ -52,14 +52,14 @@ export function Calculator() {
           <p className="text-muted">Enter a size of zero or more.</p>
         ) : result.free ? (
           <>
-            <p className="text-4xl font-semibold tracking-tight">$0 per month</p>
+            <p className="text-3xl font-semibold tracking-tight">$0 per month</p>
             <p className="mt-2 text-sm text-muted">
               Inside the free tier: up to {pricing.freeMegabytes} MB with daily sync.
             </p>
           </>
         ) : (
           <>
-            <p className="text-4xl font-semibold tracking-tight">
+            <p className="text-3xl font-semibold tracking-tight">
               {money(result.total)}{" "}
               <span className="text-lg font-normal tracking-normal">per month</span>
             </p>

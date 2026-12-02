@@ -99,7 +99,7 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
 
         {canManage ? (
           <Section id="role" title="Role">
-            <div className="max-w-xl">
+            <div className="max-w-form">
               <RoleForm
                 action={changeRoleAction.bind(null, id)}
                 current={current}

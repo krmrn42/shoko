@@ -72,7 +72,7 @@ export function Pre({
           {label}
         </figcaption>
       ) : null}
-      <pre tabIndex={0} className="overflow-x-auto p-4 font-mono text-[0.8125rem] leading-6 md:p-5">
+      <pre tabIndex={0} className="overflow-x-auto p-4 font-mono text-code md:p-5">
         <code>{children}</code>
       </pre>
     </figure>
