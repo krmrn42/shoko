@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { ForbiddenError } from "@shoko/access";
+import { neutralizeUntrustedName } from "@shoko/auth/invitation-email";
 import type { MeterEventInput, WebhookDeps } from "@shoko/billing";
 import {
   Stripe,
@@ -20,7 +21,7 @@ import {
 } from "../lib/dashboard/billing";
 import { ActionError, ValidationError, type DashboardContext } from "../lib/dashboard/context";
 import { deleteAccount, deleteOrganization } from "../lib/dashboard/organization";
-import { sendNonPaymentNotices } from "../lib/nonpayment-email";
+import { NONPAYMENT_SUBJECT, sendNonPaymentNotices } from "../lib/nonpayment-email";
 import { handleWebhookRequest } from "../lib/stripe-webhook";
 import { setupDashboardTest } from "./helpers";
 
@@ -564,12 +565,16 @@ describe("a paid plan that ends for non-payment (N7)", () => {
       .select({ name: schema.organizations.name })
       .from(schema.organizations)
       .where(eq(schema.organizations.id, t.orgId));
-    expect(sent.filter((m) => m.subject.includes(org!.name)).map((m) => m.to)).toEqual([
-      t.owner.email,
-    ]);
-    expect(mine[0]!.subject).toMatch(/ended because payment failed/);
-    expect(mine[0]!.text).toContain("- wiki");
-    expect(mine[0]!.text).not.toContain("- handbook");
+    const nameLine = `Organization name: "${neutralizeUntrustedName(org!.name)}"`;
+    expect(sent.filter((m) => m.text.includes(nameLine)).map((m) => m.to)).toEqual([t.owner.email]);
+    // N5 (issue #277 review, L1): the subject is fixed; names are quoted and labelled.
+    expect(mine[0]!.subject).toBe(NONPAYMENT_SUBJECT);
+    expect(mine[0]!.subject).not.toContain(org!.name);
+    expect(mine[0]!.text).toContain(
+      "(The name was typed by an owner or admin of the organization; Shoko does not check it.)",
+    );
+    expect(mine[0]!.text).toContain('- "wiki"');
+    expect(mine[0]!.text).not.toContain("handbook");
     expect(mine[0]!.text).toContain(
       "They stop being searchable on 24 December 2026 and are deleted on 9 January 2027.",
     );

@@ -823,6 +823,41 @@ export const billingPaidInvoices = pgTable(
 );
 
 /**
+ * Issue #277: the spending-limit email, at most one per owner of a paid organization per
+ * billing period; `period_start` is the Stripe period's start. One row per owner who was
+ * due it (D32; the state machine is `apps/worker/src/budget-alert-send.ts`):
+ * - `sent_at` set: done. Resend took the email, or may have and must not be asked again.
+ * - `sent_at` empty: still to send. A tick takes it only when `next_attempt_at` has come,
+ *   and moves `next_attempt_at` on (the lease) before it sends, so two ticks never send at
+ *   once and a worker that stopped mid-send is replaced later.
+ * - `attempt` numbers the Resend idempotency key, first used at `key_used_at` (Resend keeps
+ *   it 24 hours). `key_maybe_taken`: a send under it was not answered "not taken", so the
+ *   key is never changed. `sending`: a send under it started and was never answered.
+ * - `lease_token`: the tick holding the row now; every write after its claim must match it,
+ *   so a tick that lost the lease cannot overwrite the one that took it over.
+ */
+export const budgetAlerts = pgTable(
+  "budget_alerts",
+  {
+    organizationId: orgId(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+    attempt: integer("attempt").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+    keyUsedAt: timestamp("key_used_at", { withTimezone: true }),
+    keyMaybeTaken: boolean("key_maybe_taken").notNull().default(false),
+    sending: boolean("sending").notNull().default(false),
+    leaseToken: text("lease_token"),
+  },
+  (t) => [
+    primaryKey({ name: "budget_alerts_pk", columns: [t.organizationId, t.periodStart, t.userId] }),
+  ],
+);
+
+/**
  * Stripe webhook events already processed: idempotency by event id. A system table, so
  * `organization_id` is nullable here (an ignored event may belong to no organization),
  * unlike every tenant table.

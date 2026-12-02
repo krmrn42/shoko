@@ -4,7 +4,22 @@ export interface EmailMessage {
   to: string;
   subject: string;
   text: string;
+  /**
+   * For a caller that may send this message again after a send whose outcome it cannot
+   * know (no answer: Resend may have taken it). Resend sends at most one email per key for
+   * 24 hours, and answers a repeat with the same text as it answered the first; a repeat
+   * with another text is refused with 409 `invalid_idempotent_request`. Up to 256
+   * characters; it should name no person, since it is sent to Resend as a header.
+   */
+  idempotencyKey?: string;
 }
+
+/** Resend's 409 answers about an idempotency key, the only answer body passed on. */
+export type EmailSendErrorCode = "invalid_idempotent_request" | "concurrent_idempotent_requests";
+const KEY_CODES: readonly string[] = [
+  "invalid_idempotent_request",
+  "concurrent_idempotent_requests",
+];
 
 /**
  * An email that did not go out. The message never names the recipient.
@@ -18,15 +33,23 @@ export class EmailSendError extends Error {
   readonly outage: boolean;
   /** The provider's Retry-After, when it sent one. */
   readonly retryAfterMs: number | undefined;
+  /** For a 409 about the message's idempotency key, which of Resend's two it was. */
+  readonly code: EmailSendErrorCode | undefined;
   constructor(
     message: string,
-    options: { status?: number; outage: boolean; retryAfterMs?: number },
+    options: {
+      status?: number;
+      outage: boolean;
+      retryAfterMs?: number;
+      code?: EmailSendErrorCode;
+    },
   ) {
     super(message);
     this.name = "EmailSendError";
     this.status = options.status;
     this.outage = options.outage;
     this.retryAfterMs = options.retryAfterMs;
+    this.code = options.code;
   }
 }
 
@@ -74,6 +97,7 @@ export async function sendEmail(config: Config, message: EmailMessage): Promise<
       headers: {
         Authorization: `Bearer ${config.email.resendApiKey}`,
         "Content-Type": "application/json",
+        ...(message.idempotencyKey ? { "Idempotency-Key": message.idempotencyKey } : {}),
       },
       body: JSON.stringify({
         from: config.email.from,
@@ -88,12 +112,27 @@ export async function sendEmail(config: Config, message: EmailMessage): Promise<
     throw new EmailSendError("Could not reach Resend", { outage: true });
   }
   if (!res.ok) {
-    // The response body can quote the recipient; keep it out of errors and logs.
-    await res.body?.cancel();
+    // The response body can quote the recipient; keep it out of errors and logs. Of a 409,
+    // only the error's name is read, and passed on only when it is one of the two about the
+    // idempotency key.
+    const code = res.status === 409 ? await keyCode(res) : undefined;
+    await res.body?.cancel().catch(() => undefined);
     throw new EmailSendError(`Resend rejected the email (${res.status})`, {
       status: res.status,
-      outage: res.status !== 400 && res.status !== 422,
+      outage: res.status !== 400 && res.status !== 422 && res.status !== 409,
       retryAfterMs: retryAfterMs(res.headers.get("retry-after")),
+      ...(code ? { code } : {}),
     });
+  }
+}
+
+async function keyCode(res: Response): Promise<EmailSendErrorCode | undefined> {
+  try {
+    const name = ((await res.json()) as { name?: unknown }).name;
+    return typeof name === "string" && KEY_CODES.includes(name)
+      ? (name as EmailSendErrorCode)
+      : undefined;
+  } catch {
+    return undefined;
   }
 }

@@ -425,6 +425,12 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "STRIPE_SECRET_KEY",
     "STRIPE_METER_EVENT_NAME",
     "STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION",
+    // Issue #277: the spending-limit email to owners, with its link to Settings, Billing.
+    // Optional: without RESEND_API_KEY the worker sends none. WEB_PUBLIC_URL also keeps the
+    // console fallback (which prints whole messages) off in production.
+    "RESEND_API_KEY",
+    "EMAIL_FROM",
+    "WEB_PUBLIC_URL",
   ],
 };
 
@@ -463,7 +469,8 @@ function isLoopbackUrl(value: string | undefined): boolean {
  *   source tokens.
  * - worker: TOKEN_ENCRYPTION_KEY in production (decrypts source tokens); the embedding
  *   provider's key; Cloud Tasks or the shared secret (continuations, deletions, and
- *   authenticating direct calls locally). It never touches sessions or API keys.
+ *   authenticating direct calls locally). It never touches sessions or API keys. Email
+ *   (RESEND_API_KEY) is optional: without it the spending-limit email is off (issue #277).
  */
 type Requirement = "authSecret" | "pepper" | "encryptionKey" | "embeddingKey" | "jobs" | "email";
 const requirements: Record<Service | "all", Requirement[]> = {

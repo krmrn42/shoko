@@ -170,6 +170,7 @@ describe("migration chain", () => {
       "0019_google_identities",
       "0020_counters_key_prefix",
       "0021_consent_return_addresses",
+      "0022_budget_alerts",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -721,6 +722,62 @@ describe("migration chain", () => {
           registered_redirect_uris: null,
         },
       ]);
+    } finally {
+      await c.end();
+      await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
+    }
+  });
+
+  it("0022 adds budget_alerts beside a paid organization, which has sent none yet; one row per owner and period", async () => {
+    const name = dbName("mig_step21");
+    await recreate(name);
+    await migrateTo(urlFor(fresh), migrationsFolder);
+    const through0021 = folderThrough("0021_consent_return_addresses");
+    tmpDirs.push(through0021);
+    await migrateTo(urlFor(name), through0021);
+    const c = new pg.Client({ connectionString: urlFor(name) });
+    await c.connect();
+    try {
+      await c.query(
+        `INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+         VALUES ('u-a', 'A', 'a@example.test', true, now(), now())`,
+      );
+      await c.query(
+        `INSERT INTO organizations (id, name, slug, created_at) VALUES ('o-a', 'A', 'a', now())`,
+      );
+      await c.query(
+        `INSERT INTO subscriptions (id, organization_id, plan, state, spend_ceiling_cents)
+         VALUES ('s-a', 'o-a', 'paid', 'active', 5000)`,
+      );
+      await migrateTo(urlFor(name), migrationsFolder);
+      expect(await schemaOf(urlFor(name))).toEqual(await schemaOf(urlFor(fresh)));
+      expect((await c.query(`SELECT * FROM budget_alerts`)).rows).toEqual([]);
+      const period = "2026-12-01T00:00:00Z";
+      const insert = () =>
+        c.query(
+          `INSERT INTO budget_alerts (organization_id, user_id, period_start) VALUES ('o-a', 'u-a', $1)`,
+          [period],
+        );
+      await insert();
+      await expect(insert()).rejects.toThrow(/budget_alerts_pk/);
+      // A new row is still to send: no key used yet, due at once.
+      const [row] = (
+        await c.query(
+          `SELECT sent_at, attempt, key_used_at, key_maybe_taken, sending, lease_token, next_attempt_at <= now() AS due FROM budget_alerts`,
+        )
+      ).rows;
+      expect(row).toEqual({
+        sent_at: null,
+        attempt: 0,
+        key_used_at: null,
+        key_maybe_taken: false,
+        sending: false,
+        lease_token: null,
+        due: true,
+      });
+      // Deleting the person or the organization removes their rows.
+      await c.query(`DELETE FROM users WHERE id = 'u-a'`);
+      expect((await c.query(`SELECT * FROM budget_alerts`)).rows).toEqual([]);
     } finally {
       await c.end();
       await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));

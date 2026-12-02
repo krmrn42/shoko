@@ -348,6 +348,9 @@ importers:
       '@shoko/access':
         specifier: workspace:*
         version: link:../../packages/access
+      '@shoko/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
       '@shoko/billing':
         specifier: workspace:*
         version: link:../../packages/billing
@@ -378,10 +381,6 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
-    devDependencies:
-      '@shoko/auth':
-        specifier: workspace:*
-        version: link:../../packages/auth
 
   packages/access:
     dependencies:
@@ -443,6 +442,9 @@ importers:
 
   packages/billing:
     dependencies:
+      '@shoko/auth':
+        specifier: workspace:*
+        version: link:../auth
       '@shoko/config':
         specifier: workspace:*
         version: link:../config

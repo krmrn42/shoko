@@ -37,6 +37,7 @@ C4Container
   System_Ext(sources, "Data sources")
   System_Ext(tpuf, "turbopuffer")
   System_Ext(embed, "Embedding API")
+  System_Ext(mail, "Resend", "Transactional email")
 
   System_Boundary(shoko, "Shoko on Google Cloud") {
     Container(web, "web", "Next.js on Cloud Run", "Marketing, docs, dashboard, OAuth authorization server")
@@ -61,6 +62,8 @@ C4Container
   Rel(worker, tpuf, "Writes chunks")
   Rel(mcp, embed, "Embeds queries")
   Rel(mcp, tpuf, "Queries")
+  Rel(web, mail, "Sends account, invitation and non-payment email")
+  Rel(worker, mail, "Sends the spending-limit email (D32; off until worker_budget_email)")
 ```
 
 ## Components of the shared code (C4 level 3)
@@ -114,6 +117,8 @@ erDiagram
   LIBRARY ||--o{ DOCUMENT : indexes
   ORGANIZATION ||--o{ USAGE_DAY : accrues
   ORGANIZATION ||--o| SUBSCRIPTION : has
+  ORGANIZATION ||--o{ BUDGET_ALERT : "spending-limit email, one per owner and period (D32)"
+  USER ||--o{ BUDGET_ALERT : "is sent"
   ORGANIZATION ||--o| ORGANIZATION_STATE : "creator, deletion"
   ORGANIZATION ||--o{ MCP_TOOL_DAY : "activation counter"
   ORGANIZATION ||--o{ GITHUB_INSTALLATION : "linked after proof (D24); one GitHub connection each (D25)"

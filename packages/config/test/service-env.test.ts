@@ -84,7 +84,6 @@ describe("SERVICE_ENV", () => {
       secretKey: "rk_live_test",
       meterEventName: "shoko_gb_days",
     });
-    expect(worker.email).toBeNull();
     const mcp = parseConfig({ ...everything, SHOKO_SERVICE: "mcp" });
     expect(mcp.tokenEncryption).toBeNull();
     expect(mcp.stripe).toBeNull();
@@ -291,6 +290,17 @@ describe("web needs email in production (gap C)", () => {
     expect(() => parseConfig(own("mcp"), { service: "mcp" })).not.toThrow();
     expect(() => parseConfig(own("worker"), { service: "worker" })).not.toThrow();
   });
+
+  it("the worker sends the spending-limit email only with RESEND_API_KEY, and never prints it in production (issue #277)", () => {
+    const worker = parseConfig(own("worker"), { service: "worker" });
+    expect(worker.email).toEqual({ resendApiKey: "re_test", from: "Shoko <hello@stillshoko.com>" });
+    expect(worker.web.publicUrl).toBe("https://stillshoko.com");
+    const { RESEND_API_KEY: _r, ...workerNoEmail } = own("worker");
+    const off = parseConfig(workerNoEmail, { service: "worker" });
+    expect(off.email).toBeNull();
+    expect(off.emailConsoleFallback).toBe(false);
+    expect(SERVICE_ENV.mcp).not.toContain("RESEND_API_KEY");
+  });
 });
 
 /**
@@ -313,7 +323,11 @@ describe("infra/services.tf", () => {
   };
   const envKeys = (text: string) =>
     [...text.matchAll(/^\s*([A-Z][A-Z0-9_]+)\s*=/gm)].map((m) => m[1]!);
-  const local = (name: string) => envKeys(block(tf.search(new RegExp(`\\n  ${name} = `))));
+  /** The keys of a local that is a map; none for any other local (a URL, a list). */
+  const local = (name: string) => {
+    const at = tf.search(new RegExp(`\\n  ${name} = \\{`));
+    return at < 0 ? [] : envKeys(block(at));
+  };
 
   const plain = (service: Service): string[] => {
     const body = block(tf.indexOf("\n  plain_env = {"));
@@ -365,7 +379,13 @@ describe("infra/services.tf", () => {
     expect(secrets("worker")).toContain("GITHUB_APP_PRIVATE_KEY");
     expect(secrets("web")).not.toContain("GITHUB_APP_PRIVATE_KEY");
     expect(secrets("mcp")).not.toContain("GITHUB_APP_PRIVATE_KEY");
-    expect(plain("worker")).not.toContain("WEB_PUBLIC_URL");
+    // Issue #277: the worker links to Settings, Billing in the spending-limit email, and
+    // mounts the Resend key only once the variable `worker_budget_email` is on.
+    expect(plain("worker")).toEqual(expect.arrayContaining(["WEB_PUBLIC_URL", "EMAIL_FROM"]));
+    expect(plain("worker")).not.toContain("MCP_PUBLIC_URL");
+    expect(secrets("worker")).toContain("RESEND_API_KEY");
+    expect(tf).toMatch(/svc == "worker" && name == "RESEND_API_KEY" && !var\.worker_budget_email/);
+    expect(tf).toMatch(/variable "worker_budget_email" \{[^}]*default\s*=\s*false/);
     // D31: the PostHog project token is plain (public by design), web's only, and mounted
     // only when the Terraform variable is set.
     expect(plain("web")).toContain("POSTHOG_PROJECT_KEY");
