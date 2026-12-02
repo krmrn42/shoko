@@ -4,7 +4,7 @@ Google Cloud project **`stillshoko`** (display name "Shoko"), project number **6
 
 ## What is live (since 2026-11-22)
 
-**Since 2026-12-02 00:17 UTC production runs `main` at `40559cf`** (PR #254, [#146](https://github.com/krmrn42/shoko/issues/146): `scripts/e2e-local.sh`'s default search query; tooling only, the services' runtime bundles do not include it), rolled out by Deploy run 46776946059 (push, green, its "Smoke test" step 9 of 9 `ok` as the deployer). Revisions `web-00035-wtn` (`web:40559cfd9d75-60f3be`), `mcp-00036-zhb`, `worker-00035-t46` (`:40559cfd9d75`) at 100%; migrate `migrate-gw77n` succeeded, no new migration (0000 to 0020). Verified 00:19 to 00:22 UTC: health, 0 ERROR lines. See "Verified on 2026-12-02 UTC". Each earlier deploy: "Earlier deploys, newest first", after the diagram below.
+**Since 2026-12-02 02:09 UTC production runs `main` at `5c37208`** (PR #281, [#279](https://github.com/krmrn42/shoko/issues/279): every auth form and the dashboard's `ActionForm` declare `method="post"`, so a submit before the page has hydrated sends no password or credential in a URL), rolled out by Deploy run 46792424131 (push, green, its "Smoke test" step 9 of 9 `ok` as the deployer). Revisions `web-00036-7ps` (`web:5c372088b608-60f3be`), `mcp-00037-g6g`, `worker-00036-qcq` (`:5c372088b608`) at 100%; migrate `migrate-pfns5` succeeded, no new migration (0000 to 0020). Verified 02:10 to 02:16 UTC: a JavaScript-off sign-in is `POST /sign-in` with no query and renders the page again, the hydrated change-password refusal is one `fetch`, 0 ERROR lines. See "Verified on 2026-12-02 UTC". Each earlier deploy: "Earlier deploys, newest first", after the diagram below.
 
 | Service | URL | Access |
 |---|---|---|
@@ -16,7 +16,7 @@ Cloud Run still routes the run.app hostnames (deterministic `*-671821410117.us-c
 
 ```mermaid
 C4Container
-  title Shoko production since 2026-12-02 (main at 40559cf, infra/ unchanged since 9c9ea0f, stillshoko.com)
+  title Shoko production since 2026-12-02 (main at 5c37208, infra/ unchanged since 9c9ea0f, stillshoko.com)
   Person(user, "User", "Browser")
   System_Ext(client, "MCP client", "Claude, Cursor, headless agent")
   System_Ext(neon, "Neon Postgres", "free plan, aws-us-east-2, pooled endpoint, TLS")
@@ -63,6 +63,8 @@ C4Container
 ```
 
 ### Earlier deploys, newest first
+
+**Before that, from 2026-12-02 00:17 UTC, production ran `main` at `40559cf`** (PR #254, [#146](https://github.com/krmrn42/shoko/issues/146): `scripts/e2e-local.sh`'s default search query; tooling only), rolled out by Deploy run 46776946059 (push, green, smoke-tested by its own step): revisions `web-00035-wtn`, `mcp-00036-zhb`, `worker-00035-t46`. See "Verified on 2026-12-02 UTC".
 
 **Before that, from 2026-12-01 22:29 UTC, production ran `main` at `a1a90fd`** (PR #231, no file the images are built from), rolled out by Deploy run 46759605670 (push, green), the first run whose "Smoke test" step ran: revisions `web-00034-4wr`, `mcp-00035-jb2`, `worker-00034-xbx`. See "Verified on 2026-12-01 UTC".
 
@@ -429,6 +431,28 @@ shred -u ~/.config/shoko/smoke-test-password
 The file must not end with a newline (the version is used as typed). If the password is lost, "Forgot password" mails the owner's mailbox.
 
 ## Verified on 2026-12-02 UTC
+
+### Deploy `5c37208` (PR #281, [#279](https://github.com/krmrn42/shoko/issues/279): auth forms and `ActionForm` declare `method="post"`)
+
+2026-12-02 02:10 to 02:16 UTC, by `release`, on the lead's brief (the four checks `merge-gate`'s review of #281 lists). Deploy run 46792424131 (push, 02:05:47 to 02:09:16, green). By risk (`shoko-deploy`): what runs, the migrate job, the workflow's smoke test, the changed journey with JavaScript off and on, the logs. No throwaway account, no production change. Done with a Playwright script (headless Chromium) that read the smoke-test password from Secret Manager into the form and printed only paths, methods, statuses and booleans.
+
+| Check | How | Result | Status |
+|---|---|---|---|
+| What runs | `gcloud run services describe` web, mcp, worker; `revisions describe web-00036-7ps` | `web-00036-7ps` (`web:5c372088b608-60f3be`, image `sha256:bd7c0bc3…`), `mcp-00037-g6g` (`mcp:5c372088b608`), `worker-00036-qcq` (`worker:5c372088b608`), each Ready, latest, 100% traffic; web created 02:08:51 | ✅ |
+| Migrate job | the run log, `executions describe migrate-pfns5`, its log | image `worker:5c372088b608`; 02:08:22 to 02:08:45 succeeded, "migrations applied", exit 0. No file under `packages/db` changed: no new migration (0000 to 0020) | ✅ |
+| Smoke test | the run's "Smoke test" step (02:09:07 to 02:09:12, as the deployer), read from the run log; not rerun | `smoke test passed`, 9 of 9 `ok`. Annotations: only GitHub's "Node.js 20 is deprecated" | ✅ |
+| JavaScript off, `/sign-in` | a context with JavaScript disabled; a made-up `@example.com` address (no account) and an invented marker password, "Sign in" pressed, 02:11:36 | one document request: `POST https://stillshoko.com/sign-in`, no query, `application/x-www-form-urlencoded`, the marker in the body only; answered 200 with "Sign in · Shoko" rendered again on `/sign-in` with no query, the password field empty, the marker nowhere in the page. First run of the unhydrated POST on the standalone server in Cloud Run | ✅ |
+| Its request log | Cloud Run's request log (`run.googleapis.com/requests`) for web, 02:11:30 to 02:12:00 | `POST https://stillshoko.com/sign-in` 200 on `web-00036-7ps`, no query (and the `GET` before it, the same) | ✅ |
+| The marker in logs | `gcloud logging read` for the marker since 02:05, web and every resource; the same for the address (counts only) | 0, 0, 0 lines | ✅ |
+| JavaScript on, Settings, Account | signed in as the smoke-test account; "Change password" with a random wrong current password, a random new one, "Also sign out my other browsers" unticked | the form has `method="post"` and no `action`; under Current password "Error: That is not your current password." (the field error's own prefix); exactly one request, a `fetch` `POST /app/settings/account` with `Next-Action`, 200; no document request; the page stayed on `/app/settings/account` with no query and kept the field | ✅ |
+| Nothing changed | signed out, then signed in again with the stored `smoke-test-password`, signed out | the stored password still signs in: the password is unchanged | ✅ |
+| Logs | `severity>=ERROR` on the services and the job since 02:05; warnings; `"Invalid Server Actions"` on web since 2026-11-25; web 5xx since 02:05 | 0 ERROR; 0 `Invalid Server Actions` lines; 0 web 5xx. Warnings: mcp 401 `POST /mcp` at 02:09:12 (the smoke test's wrong key), web 404 `GET /wp-admin/install.php` at 02:11:21 (a scanner) | ✅ |
+
+Not verified: ❌ `--sync` (not in the brief; the diff does not touch the sync path, but `shoko-deploy` asks for it when code web runs changes); ❌ the other auth forms (sign-up, forgot, reset, choose password) and other `ActionForm`s in production, JavaScript off or on: the same attribute, checked by `apps/web/test/form-method.test.ts` and by the reviewer on a production build, not here.
+
+What differs from the brief: the refusal reads "Error: That is not your current password.", with the field error's "Error:" prefix. The first run of the JavaScript-on script stopped on its exact-text match of the refusal before signing out, so one session of the smoke-test account was left to expire by itself (the Account page lists 13 other browsers signed in); nothing was changed to remove it, because "Sign out everywhere else" would change the account.
+
+Cost: no change.
 
 ### Deploy `40559cf` (PR #254, [#146](https://github.com/krmrn42/shoko/issues/146): `scripts/e2e-local.sh`'s default search query; tooling only)
 

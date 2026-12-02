@@ -1,6 +1,6 @@
 # Plan
 
-Overall status: **NOT COMPLETE.** Since 2026-12-02 00:17 UTC production runs `main` at `40559cf` (PR #254, tooling only; Deploy run 46776946059, push, green and smoke-tested by the workflow; verified 00:22 UTC: [infra.md](infra.md), "Verified on 2026-12-02 UTC"). Each earlier deploy, with what was and was not verified, is in [infra.md](infra.md), "What is live"; this file's own account of them, as it stood on 2026-12-02, is under "History" below.
+Overall status: **NOT COMPLETE.** Since 2026-12-02 02:09 UTC production runs `main` at `5c37208` (PR #281, [#279](https://github.com/krmrn42/shoko/issues/279): auth forms and the dashboard's forms declare `method="post"`, so no password or credential goes in a URL before the page has loaded; Deploy run 46792424131, push, green and smoke-tested by the workflow; verified 02:16 UTC, JavaScript off and on: [infra.md](infra.md), "Verified on 2026-12-02 UTC"). From 00:17 UTC it ran `40559cf` (PR #254, tooling only). Each earlier deploy, with what was and was not verified, is in [infra.md](infra.md), "What is live"; this file's own account of them, as it stood on 2026-12-02, is under "History" below.
 
 Open in production (reconciled 2026-12-02 UTC with the records of PRs #241, #244 and #268 and the open issues):
 
