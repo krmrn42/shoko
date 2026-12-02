@@ -7,7 +7,7 @@ Open in production (reconciled 2026-12-02 UTC with the records of PRs #241, #244
 - ❌ The owner's paid test subscription is still running and the $5 is not refunded ([owner-actions.md](owner-actions.md), "Cancel and refund").
 - ❌ No usage on the Stripe meter for a paying customer ([#50](https://github.com/krmrn42/shoko/issues/50)).
 - ❌ Payment methods that confirm later ([#43](https://github.com/krmrn42/shoko/issues/43); ACH is off).
-- ❌ For #99 (`928d59d`): a Google sign-in started from an authorization request, and a real client in a two-organization account ([#196](https://github.com/krmrn42/shoko/issues/196)).
+- ✅ For #99 (`928d59d`): a Google sign-in started from an authorization request (local stack with the fake Google; production up to Google's page) and Claude Code in a two-organization account, verified 2026-12-02 on `6826cf0` ([#196](https://github.com/krmrn42/shoko/issues/196); [infra.md](infra.md), "Verified on 2026-12-02 UTC"). A real Google account past Google's page stays an owner check, only when the Google client's settings change.
 - ❌ What migrations `0019` and `0020` and the 2026-11-27 throwaway left in the database was not counted ([#152](https://github.com/krmrn42/shoko/issues/152)).
 - ❌ The worker's tick lost its database connection mid-query three times on 2026-11-28 and 2026-11-29 (two ticks answered 500), a case the #109 fix does not cover; `watch`'s count, not checked by a `release` record ([#246](https://github.com/krmrn42/shoko/issues/246)).
 - ✅ Every GitHub App webhook event is proven in production since 2026-12-01 ([#51](https://github.com/krmrn42/shoko/issues/51), [#123](https://github.com/krmrn42/shoko/issues/123), both closed; [infra.md](infra.md), "Verified on 2026-12-01 UTC").
