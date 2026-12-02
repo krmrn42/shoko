@@ -1,13 +1,13 @@
 # Messaging
 
 Purpose: what Shoko says, to whom, and which claims are allowed. Every public sentence must trace to a row in "Proof" or to `kb/launch/copy.md`'s claims table.
-Last reviewed: 2026-11-27
+Last reviewed: 2026-12-02 (truth check of the merged changes up to PR #314)
 
 Builds on `kb/research/go-to-market.md` 1 and `kb/research/market-and-pricing.md` 2. Brand rules: D21 (very few words, no hype) and `.claude/skills/shoko-docs/SKILL.md`.
 
 ## Positioning statement
 
-For **engineering leads of small teams whose code is spread over several GitHub repositories**, who use Claude Code and find the agent blind to everything outside the repo it runs in, **Shoko is a hosted, read-only search index for agents** that puts every repo and the team's Notion, Linear, Jira or Confluence behind one MCP link. Unlike vendor MCP servers, it searches all sources with the same grep, glob and semantic tools, gives bots their own scoped keys, and charges per GB of text, not per seat.
+For **engineering leads of small teams whose code is spread over several GitHub repositories**, who use an AI coding agent and find it blind to everything outside the repo it runs in, **Shoko is a hosted, read-only search index for agents** that puts every repo and the team's Notion, Linear, Jira or Confluence behind one MCP link. Unlike vendor MCP servers, it searches all sources with the same grep, glob and semantic tools, gives bots their own scoped keys, and charges per GB of text, not per seat.
 
 ## The promise (one sentence)
 
@@ -19,7 +19,7 @@ D1 ("Let your agent search your docs.") stays the headline until the owner chang
 
 | Pillar | Say | Proof in the product today |
 |---|---|---|
-| 1. Every repo, one link | "Add your repositories and docs as libraries. Give your agent one link. It sets itself up." | One endpoint `https://mcp.stillshoko.com/mcp`, OAuth discovery (D10, D11); `connect.md` is written for the agent; Claude Code connect verified in production (`kb/infra.md`, 2026-11-22). GitHub App: tick repositories, no token (D24, D25). |
+| 1. Every repo, one link | "Add your repositories and docs as libraries. Give your agent one link. It sets itself up." | One endpoint `https://mcp.stillshoko.com/mcp`, OAuth discovery (D10, D11); `connect.md` is written for the agent; Claude Code connect verified in production (`kb/infra.md`, 2026-11-22, and again with Claude Code 2.1.334 on 2026-12-02: sign-in, consent page, `list_libraries`). GitHub App: tick repositories, no token (D24, D25). |
 | 2. The tools agents already use | "`glob`, `grep` with line numbers, keyword, semantic or hybrid `search`, and `read` by line range, across every library." | D3; `packages/mcp-tools/src/server.ts`; home page transcript (illustrative). |
 | 3. Read-only, scoped, revocable | "Read-only by design. Grant libraries to people and to agents through groups. Give a bot its own key." | `readOnlyHint: true` on all five tools; GitHub App permissions Contents read + Metadata read only (D24); groups and grants (D17); `shk_` API keys per agent identity, revoke in one click; tokens AES-256-GCM (D15); deleting a library deletes its index (`security.md`). |
 
@@ -77,7 +77,7 @@ Price line (use beside the pillars, not as one): "100 MB and 3 libraries free. T
 |---|---|---|
 | `apps/web/app/(marketing)/_lib/site.ts` `subhead` | "GitHub, Confluence, Jira, Notion, Linear. Read-only. One link." | "Every repo and doc your team has. Read-only. One link." Keep the source list in the Sources section. Needs owner approval (touches D1's framing). |
 | `apps/web/app/(marketing)/page.tsx` hero | No line says who it is for | Add one line under the subhead: "For teams whose code lives in more than one repository." |
-| `page.tsx` "How it works" step 1 | "Connect GitHub, Confluence, Jira, Notion or Linear." | "Tick your GitHub repositories. Add Notion, Linear, Jira or Confluence." (GitHub first: the proven path.) |
+| `page.tsx` "How it works" step 1 | "Connect GitHub, Confluence, Jira, Notion or Linear. Pick what to include." (`page.tsx:9`) | "Tick your GitHub repositories. Add Notion, Linear, Jira or Confluence." (GitHub first: the proven path.) |
 | `page.tsx` tools section | Tools listed; cross-repo not said | Add "across every library you can read" after the tool list. |
 | `page.tsx` Access section | Read-only and groups | Add the bot hook: "Agents get their own API key, scoped like a person." |
 | `page.tsx` Pricing section | No $5 minimum, no "when you pay" | Add "$5 monthly minimum" and "You pay when you need a 4th library, more than 100 MB, or hourly sync." |

@@ -5,6 +5,7 @@
 - Goal: first conversations that test A1 to A6, then first activated and paying organizations, without public posting by the owner
 - Required approval: owner decision
 - Status: Parked until January 2027 (owner decision 2026-11-27: "I won't do the outreach now"; inbound only until at least 2026-12-31). Not rejected; revisit in the January plan. The body below is kept unchanged as the record.
+- Facts changed since (truth check 2026-12-02): dev.to publishing is stopped pending N-22 (play 2's optional article); the 2026-11-30 start date in "Recommendation" has passed unused; play 4 still waits on a classic `public_repo` token (N-17). Not superseded otherwise; message wording follows the owner's 2026-11-30 "AI agent" rule (#91).
 - Owner correction 2026-11-27: there is no "setup call" (play 2 below). Shoko is self-serve; a talk someone asks for is a sales conversation, and requests go to `hello@stillshoko.com` as a plain contact line.
 
 ## The bar, in the owner's words
@@ -50,7 +51,7 @@ Inferences (not verified):
 | Trigger and how to find it | The owner knows the person, they are a software engineer, and their team works in 4+ GitHub.com repos with Claude Code or Cursor. The owner checks from memory; the agent gets no names. |
 | Why the match is exact | Not public; the owner knows the setup. A1 and A4 are tested on real teams, not guessed. |
 | Channel, who sends | The owner, in whatever channel they already use with that person; then a 15-minute screen share. |
-| Message (owner, 50 words) | "Hi <name>, I built Shoko: one MCP link that lets Claude Code grep and search all of a team's GitHub repos, read-only. I'd value your honest critique, not a sale. If your team works across several repos, could I show it to you for 15 minutes this week or next?" |
+| Message (owner, 51 words) | "Hi <name>, I built Shoko: one MCP link that lets your AI agent grep and search all of a team's GitHub repos, read-only. I'd value your honest critique, not a sale. If your team works across several repos, could I show it to you for 15 minutes this week or next?" |
 | Agent vs owner | Agent: script, note template, coding notes into evidence. Owner: picks people, sends, runs the chat. Owner time: about 1 h a week (2 chats + notes). |
 | Volume | 2 a week for 4 weeks: 8 chats. |
 | Compliance | Personal note to an acquaintance; no list, no bulk, no automation. A follow-up only if they asked for one. |
@@ -83,7 +84,7 @@ Notes into evidence: the agent emails the owner a template with one row per chat
 | Trigger and how to find it | None: no outbound message. People searching "Claude Code multiple repos" (the F1 to F3 and F8 problem) find a useful page. |
 | Why the match is exact | Only people with the problem read a page about it, and only those who want help ask for a call. |
 | Channel, who sends | The README of the public repo `stillshoko/mcp` (M-004) and one problem page (M-013): "Claude Code across many repos: three ways". Honest trade-offs: `--add-dir` (local, free), a workspace-root repo with a manifest (the F8 pattern), a hosted index (Shoko). Optional: Shoko Bot writes the same how-to on dev.to without promoting Shoko (dev.to's AI rule, `persona.md`). Call requests reach the owner, who answers 1:1 only those who asked. |
-| Message (brand voice, call-to-action) | "Four or more repos on Claude Code? Ask for a 15-minute setup call. We connect your repos with you, read-only, and you tell us what broke. <address>" |
+| Message (brand voice, call-to-action; withdrawn, there is no setup call) | "Four or more repos and an AI agent? Ask for a 15-minute setup call. We connect your repos with you, read-only, and you tell us what broke. <address>" |
 | Agent vs owner | Agent: writes README, page copy (as a `marketing` issue), dev.to article; watches traffic. Owner: creates the repo (N-10), merges the page, answers requests. Owner time: 30 min once, then up to 1 h a week if calls come. |
 | Volume | Unknown (inference: 0 to 2 requests a month at first). |
 | Compliance | Inbound, so no anti-spam rule applies. dev.to: AI text disclosed, no promotion. Page claims from `messaging.md` "Proof" only. |
@@ -97,7 +98,7 @@ Notes into evidence: the agent emails the owner a template with one row per chat
 | Trigger and how to find it | A post (blog, dev.to, Medium) of 45 days or less where the author describes **their team** keeping Claude Code aware of 4+ GitHub.com repos **by hand**: clones, workspace-root repo, manifest, `CLAUDE.md` lists. Kind: F8. Excluded: authors selling or maintaining their own tool, solo setups, GitLab or Bitbucket (F9). Agent's weekly sweep: dev.to API tag `claudecode` and `ai`, title filter `repo|polyrepo|microservice`; web search `"Claude Code" "multiple repositories" OR polyrepo` limited to the past month. |
 | Why the match is exact | They wrote down the problem and the maintenance cost of their workaround; Shoko replaces the manifest with a hosted index on the proven path. |
 | Channel, who sends | The owner, by hand: a LinkedIn message, or the contact address the author publishes for professional contact. Never an address taken from GitHub (F12). Never automated (F14). |
-| Message (owner, 56 words) | "Hi <name>, I read your post "<title>". The repo manifest you maintain by hand is the problem I work on. I built Shoko, a hosted read-only index, so Claude Code can grep and search every GitHub repo through one MCP link. Would you try it on two non-sensitive repos and tell me where it falls short?" |
+| Message (owner, 57 words) | "Hi <name>, I read your post "<title>". The repo manifest you maintain by hand is the problem I work on. I built Shoko, a hosted read-only index, so an AI agent can grep and search every GitHub repo through one MCP link. Would you try it on two non-sensitive repos and tell me where it falls short?" |
 | Agent vs owner | Agent: sweep, 5-point check, at most 2 candidates a week to the owner by email (URL and pass/fail only; nothing stored in the repo). Owner: reads the post, writes one line about it, sends. Owner time: about 30 min a week. |
 | Volume | 0 to 2 a week (F10, I1). |
 | Compliance | One message, no follow-up. Email: accurate sender, honest subject, postal address, an opt-out line, honoured in 10 business days (F13). EU: LinkedIn only; no email to Germany or Austria (I2). |

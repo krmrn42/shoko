@@ -1,7 +1,7 @@
 # Channels
 
 Purpose: where the audience in `audience.md` can be reached, ranked by expected paying organizations per hour of effort for a pre-launch product with no audience and no marketing budget.
-Last reviewed: 2026-11-28
+Last reviewed: 2026-12-02
 
 Submission details per directory live in `kb/launch/listings.md`; do not repeat them here. Every channel is $0 until the owner approves a campaign by email. "Owner" means it needs the owner's account, identity, approval or a deploy (`guardrails.md`).
 
@@ -30,7 +30,7 @@ Why this order: 1 and 2 are permanent and put Shoko where Claude Code users look
 | Bluesky | Works: handle `stillshoko.com`, display name "StillShoko Bot" | Bio and `bot` self-label set 2026-11-27 (M-027); 2 posts, 0 followers (2026-11-28) |
 | dev.to | Account works: `stillshokobot`, name "StillShoko Bot"; summary and website still empty (public API, 2026-11-28) | Publishing stopped 2026-11-28 pending N-22 (`post-validator` FAIL); no promotion; no comments |
 | GitHub App `stillshoko-bot` | Installed on the `stillshoko` org: issues and discussions write | Only the org's own repos; the org has one repo, `.github` |
-| GitHub user `stillshokobot` | Fine-grained token | Documented as unable to write to public repos the user does not own or belong to: commenting in other projects' repos and the awesome-list PR are blocked until a classic `public_repo` token arrives. The run may use `gh issue` and `gh pr` but not `gh api`, so discussion answers need a tool script |
+| GitHub user `stillshokobot` | Fine-grained token (the marketer's). The same account also has a classic `repo` token for `release` and `journey-tester` only (`.claude/tools/test-accounts/README.md`, PRs #227 and #242), not the marketer's | Documented as unable to write to public repos the user does not own or belong to: commenting in other projects' repos and the awesome-list PR are blocked until a classic `public_repo` token arrives. The run may use `gh issue` and `gh pr` but not `gh api`, so discussion answers need a tool script |
 | X | Account not created | Parked until the owner creates and links it (N-13) |
 
 ## Parked until January 2027 (owner decision 2026-11-27)

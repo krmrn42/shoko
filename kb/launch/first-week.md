@@ -1,6 +1,6 @@
 # First week
 
-Seven days after the first listing goes in, with a $0 budget (the monthly cap stays `kb/spend.md`: about $18.54 idle against $20). Nothing here costs money. Day 1 is the day the first submission is made, which is after the checklist's steps 1 to 11 (steps 5, 9 and 11 are still 🚧 in `kb/launch-checklist.md`: finish or consciously accept each first). Listings and prerequisites are in [listings.md](listings.md); text to paste is in [copy.md](copy.md).
+Seven days after the first listing goes in, with a $0 budget (the monthly cap stays `kb/spend.md`: about $18.60 idle against $20, `kb/spend.md` line 27). Nothing here costs money. Day 1 is the day the first submission is made, which is after the checklist's steps 1 to 11 (steps 5, 9 and 11 are still 🚧 in `kb/launch-checklist.md`: finish or consciously accept each first). Listings and prerequisites are in [listings.md](listings.md); text to paste is in [copy.md](copy.md).
 
 One person runs this. Keep the time boxes: about two hours a day, plus two short triage passes.
 
@@ -9,7 +9,7 @@ One person runs this. Keep the time boxes: about two hours a day, plus two short
 | Day | Do | Done when |
 |---|---|---|
 | 1 | Run the checklist's "It worked when" checks for steps 3 and 4. Take the baseline numbers below (all zero except the owner's own accounts, which you exclude). Create the Gmail labels for `support@` (below). Send a test mail to `support@` and `hello@` from an outside account. Publish to the official registry (listings row 1). Submit to the Claude Connectors Directory (row 2). | The registry search returns `com.stillshoko/shoko`; the Anthropic portal shows a submission with a status |
-| 2 | Submit to Smithery (row 3) and mcp.so (row 6); open the awesome-remote-mcp-servers pull request (row 5). Create the public repository from prerequisite P5 if you want rows 4, 6 and 9. First triage pass over sign-ups and mail. | Each submission has a confirmation or a URL you saved in the tracking sheet |
+| 2 | Submit to mcp.so (row 6); open the awesome-remote-mcp-servers pull request (row 5; it needs the Glama badge, so only after row 1 has been picked up, and the classic token, N-17). Smithery has no way to submit (row 3, superseded 2026-11-27). Create the public repository from prerequisite P5 if you want rows 6 and 9. First triage pass over sign-ups and mail. | Each submission has a confirmation or a URL you saved in the tracking sheet |
 | 3 | Submit to Cursor (row 9). Read the Anthropic portal status. Sit down with the first real sign-ups' data (not their content): which libraries failed, why (`libraries.last_error`). Fix or document the top stall; fixes outside `kb/` follow the repository's pull request rules. | The top stall has a fix or a docs line |
 | 4 | Decide on one Reddit post (row 12), only after reading the target subreddit's rules, and only if rows 1 and 2 are live. Post once, then stay in the thread. Answer questions in the communities in row 13 where Shoko actually fits. | One post, or a written decision not to post |
 | 5 | Midweek review: run every query below, compare to Day 1, check spend in the three consoles. Reply to every open message. | The numbers are in the sheet; no message is older than one business day |
@@ -42,7 +42,7 @@ where email not like '%@resend.dev'
 group by 1 order by 1;
 ```
 
-Sign-ups by source. Links you share carry `?ref=<tag>` (lower case, `[a-z0-9_-]`, at most 64 characters; `utm_source` is the fallback), for example `https://stillshoko.com/?ref=show-hn`. Use one tag per listing or post (`smithery`, `mcp-so`, `reddit-mcp`, ...) and record it in the tracking sheet. The marketing pages remember the tag in the browser tab (session storage, no cookie, nothing sent), and the sign-up form stores it on `users.signup_source` (`kb/dev-guide.md`, "Activation and sign-up source"). First touch wins; a re-claiming sign-up replaces it. Listings that link straight to the MCP URL (the registry, the directories) never pass the website, so their sign-ups show as `(none)`; ask those people in the first reply ("how did you find Shoko?"). Migration `0010_activation` is deployed (production has migrations through 0014, `kb/launch-checklist.md` header), so `signup_source` exists.
+Sign-ups by source. Links you share carry `?ref=<tag>` (lower case, `[a-z0-9_-]`, at most 64 characters; `utm_source` is the fallback), for example `https://stillshoko.com/?ref=show-hn`. Use one tag per listing or post (`smithery`, `mcp-so`, `reddit-mcp`, ...) and record it in the tracking sheet. The marketing pages remember the tag in the browser tab (session storage, no cookie, nothing sent; true while analytics is off, as it is today. When PostHog goes live, D31 keeps `ref` and `utm_*` as the only query parts it sends, `apps/web/lib/analytics/pages.ts:90`), and the sign-up form stores it on `users.signup_source` (`kb/dev-guide.md`, "Activation and sign-up source"). First touch wins; a re-claiming sign-up replaces it. Listings that link straight to the MCP URL (the registry, the directories) never pass the website, so their sign-ups show as `(none)`; ask those people in the first reply ("how did you find Shoko?"). Migration `0010_activation` is deployed (production has migrations through 0022, `kb/launch-checklist.md` header, 2026-12-02), so `signup_source` exists.
 
 ```sql
 select coalesce(u.signup_source, '(none)') as source,
@@ -86,7 +86,7 @@ group by 1 order by 2;
 
 ### 4. Agent connected
 
-OAuth grants are in `oauth_consents` (one per user and client) and tokens in `oauth_access_tokens` (`resources` holds the MCP URL, `created_at` is when a token was issued). Headless agents use API keys, whose `last_used_at` is set on use.
+OAuth grants are in `oauth_consents` (one per user, client and organization since #99: a client allowed in two organizations has two rows; `approved_redirect_uris` holds the return addresses allowed, #145) and tokens in `oauth_access_tokens` (`resources` holds the MCP URL, `created_at` is when a token was issued). Headless agents use API keys, whose `last_used_at` is set on use.
 
 ```sql
 select date_trunc('day', created_at) as day, count(distinct user_id) as users, count(distinct client_id) as clients
