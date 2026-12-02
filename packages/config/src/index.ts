@@ -287,6 +287,21 @@ const envObject = z.object({
 
   /** Cloudflare origin lock (hosting doc 4.4). When set, requests without it are rejected. */
   EDGE_SECRET: optionalString,
+
+  /**
+   * D31, issue #259: the PostHog project (EU Cloud) that counts visits, as PostHog's project
+   * token (`phc_...`). Public by PostHog's design: the browser sends it with every event, so
+   * it is a plain variable, not a secret. Unset: web loads no analytics code, sends nothing
+   * and its forwarding path answers 404. Only web reads it.
+   */
+  POSTHOG_PROJECT_KEY: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .trim()
+      .regex(/^phc_[A-Za-z0-9]{10,100}$/, "must be a PostHog project token (phc_...)")
+      .optional(),
+  ),
 });
 
 /** Read by every service. */
@@ -352,6 +367,8 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "STRIPE_PORTAL_CONFIGURATION_ID",
     "STRIPE_AUTOMATIC_TAX",
     "STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION",
+    // D31: page views in the browser, forwarded by web to PostHog (issue #259).
+    "POSTHOG_PROJECT_KEY",
   ],
   mcp: [
     ...COMMON_ENV,
@@ -572,6 +589,11 @@ export interface Config {
     /** Entries after the client address in X-Forwarded-For (L6). */
     trustedProxyHops: number;
   };
+  /**
+   * D31, issue #259: the PostHog project that counts visits; null when not configured, and
+   * then nothing is loaded or sent (@shoko/config/analytics).
+   */
+  analytics: { projectKey: string } | null;
   mcp: {
     publicUrl: string;
     /** The OAuth protected resource identifier (RFC 8707 audience): `<mcp public url>/mcp`. */
@@ -821,6 +843,7 @@ export function parseConfig(
     logLevel: e.LOG_LEVEL,
     database: { url: e.DATABASE_URL, poolMax: e.DATABASE_POOL_MAX },
     web: { publicUrl: e.WEB_PUBLIC_URL, trustedProxyHops: e.TRUSTED_PROXY_HOPS },
+    analytics: e.POSTHOG_PROJECT_KEY ? { projectKey: e.POSTHOG_PROJECT_KEY } : null,
     mcp: {
       publicUrl: e.MCP_PUBLIC_URL,
       resource: `${e.MCP_PUBLIC_URL}/mcp`,

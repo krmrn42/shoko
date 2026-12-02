@@ -21,6 +21,17 @@
 # All three services: min instances 0, max 3, request-based billing
 # (cpu_idle = true), startup CPU boost. No VPC connector, no load balancer.
 
+# D31, issue #259: PostHog's project token for the EU Cloud project that counts visits.
+# Declared here, next to the one place it is mounted. Public by PostHog's design (every
+# browser sends it), so a plain variable rather than a secret. Empty: web gets no
+# POSTHOG_PROJECT_KEY, loads no analytics code and sends nothing. It stays empty until
+# PostHog may be named as a subprocessor (issue #262).
+variable "posthog_project_key" {
+  description = "POSTHOG_PROJECT_KEY on web (D31): the PostHog EU project token, phc_... Empty keeps analytics off."
+  type        = string
+  default     = ""
+}
+
 locals {
   registry = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.images.repository_id}"
 
@@ -72,6 +83,13 @@ locals {
     } : k => v if v != ""
   }
 
+  # D31: analytics on web only once a project token is set; empty leaves the variable out.
+  analytics_env = {
+    for k, v in {
+      POSTHOG_PROJECT_KEY = var.posthog_project_key
+    } : k => v if v != ""
+  }
+
   # Client-side Voyage limits while the account is capped (no payment method). Only the
   # worker reads them (document embeddings); mcp embeds one short query per semantic
   # search and does not pace itself. null removes the variable (kb/owner-actions.md).
@@ -94,7 +112,7 @@ locals {
   }
 
   plain_env = {
-    web = merge(local.public_urls, local.tasks_env, local.stripe_env, local.github_app_web_env, {
+    web = merge(local.public_urls, local.tasks_env, local.stripe_env, local.github_app_web_env, local.analytics_env, {
       EMBEDDING_PROVIDER = var.embedding_provider
       EMAIL_FROM         = var.email_from
       # L6: Cloud Run is reached directly, so Google's own entry in X-Forwarded-For is

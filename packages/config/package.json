@@ -8,7 +8,8 @@
     "./logger": "./src/logger.ts",
     "./free-embedding": "./src/free-embedding.ts",
     "./canonical-host": "./src/canonical-host.ts",
-    "./names": "./src/names.ts"
+    "./names": "./src/names.ts",
+    "./analytics": "./src/analytics.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
