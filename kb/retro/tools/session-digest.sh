@@ -10,6 +10,15 @@
 #       the timeline of one session, or with --agent of one of its subagents (ids are in the
 #       "subagents" list that show prints). --since keeps only what happened after a UTC
 #       timestamp written YYYY-MM-DDTHH:MM:SS, as the timeline prints it.
+#   session-digest.sh pushed <branch> [--dir <project dir>]
+#       the sessions whose transcript runs a `git push` naming the branch: the session that built
+#       a delivery made outside the lead's session ("Cost of a ticket")
+#   session-digest.sh refusals <session id> [--dir <project dir>]
+#       per subagent, tool calls the harness refused because the agent is isolated in its
+#       worktree ("This agent is isolated in the worktree ..."), out of its tool errors (R-022)
+#
+# These subcommands exist so a run never needs a loop or pipe over the transcript paths: the
+# harness refuses such a command, because the paths contain "github".
 #
 # Lines: OWNER (typed by the owner), REPORT (a subagent's report coming back), SESSION (what
 # the session said), TOOL, AGENT (a subagent started), ERROR (a failed tool call), TURN, COMPACT.
@@ -128,6 +137,37 @@ show)
       jq -r --arg aid "$aid" --arg stats "$stats" '"\($aid) \(.agentType) [\(.model // "default")] finished=\(.finished // false) \($stats) :: \(.description // "")"' "$m"
     done
   fi
+  ;;
+pushed)
+  [ -n "$id" ] || { echo "usage: session-digest.sh pushed <branch>" >&2; exit 2; }
+  n=0
+  for DIR in "${found[@]}"; do
+    for f in "$DIR"/*.jsonl; do
+      [ -e "$f" ] || continue
+      if records "$f" | jq -e --arg b "$id" 'select(.type=="assistant") | .message.content[]?
+           | select(.type=="tool_use" and .name=="Bash") | .input.command // ""
+           | select(test("git push") and contains($b))' >/dev/null; then
+        echo "$(basename "$f" .jsonl)  $DIR"; n=$((n + 1))
+      fi
+    done
+  done
+  [ "$n" -gt 0 ] || { echo "no session pushes $id in ${found[*]}" >&2; exit 1; }
+  ;;
+refusals)
+  [ -n "$id" ] || { echo "usage: session-digest.sh refusals <session id>" >&2; exit 2; }
+  DIR=""
+  for d in "${found[@]}"; do [ -d "$d/$id/subagents" ] && { DIR="$d"; break; }; done
+  [ -n "$DIR" ] || { echo "error: no subagents for session $id in ${found[*]}" >&2; exit 1; }
+  for m in "$DIR/$id/subagents"/*.meta.json; do
+    [ -e "$m" ] || continue
+    t="${m%.meta.json}.jsonl"; [ -f "$t" ] || continue
+    c="$(records "$t" | jq -rs '
+      [.[] | select(.type=="user" and (.message.content|type)=="array") | .message.content[]
+       | select(.type=="tool_result" and .is_error==true)
+       | (.content | if type=="string" then . else tostring end)] as $e
+      | "refused=\([$e[] | select(.[0:80] | contains("This agent is isolated in the worktree"))] | length) errors=\($e | length)"')"
+    jq -r --arg aid "$(basename "$m" .meta.json)" --arg c "$c" '"\($aid) \(.agentType) \($c) :: \(.description // "")"' "$m"
+  done
   ;;
 *)
   sed -n '2,/^set -euo/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'

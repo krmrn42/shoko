@@ -27,7 +27,7 @@ flowchart TD
   g --> h[8. Report to the lead]
 ```
 
-1. In the worktree `.claude/worktrees/retro`, on a new branch from `origin/main`. Read `STATE.md` and `ledger.md`. Check that the PRs `STATE.md` names from the last run are merged (`gh pr view`): an unmerged memory PR means this run starts from older memory, so merge its content into this run's memory PR and say so; never number a suggestion without checking the open PR's ledger too.
+1. In the worktree you were started in, on a new branch from `origin/main` (read `main`'s files with `git show origin/main:<path>`). Read `STATE.md` and `ledger.md`. Check that the PRs `STATE.md` names from the last run are merged (`gh pr view`): an unmerged memory PR means this run starts from older memory, so merge its content into this run's memory PR and say so; never number a suggestion without checking the open PR's ledger too.
 2. For each ledger row: look up its change PR. Not merged yet: "waiting for the owner", not measured. Merged: write the merge date; when the check date has come, take the measure again exactly as the row says, over deliveries after the merge date, write the result, decide keep, change or undo.
 3. `tools/session-digest.sh list`, then `show <id> --since <watermark>` for each session since the last run. Read the delivery's issue and PR on GitHub. The subagent list shows each one's errors and tokens; read one with `--agent <id>` when it failed, cost far more than its peers, or was briefed twice.
 4. Write the observations.
@@ -64,7 +64,7 @@ Use numbers that can be taken again from GitHub or the digest, the same way each
 | Failed deploys | Failed attempts of the Deploy workflow per ten attempts. A re-run shows only its last attempt in `gh run list`, so take each run's `attempt` from `gh run list --workflow Deploy --json databaseId,attempt` and each attempt's conclusion from `gh api repos/krmrn42/shoko/actions/runs/<id>/attempts/<n> --jq .conclusion`; rollbacks from "Incidents" in `kb/reliability.md` |
 | Escaped defects | Rows added to `kb/reliability.md` |
 
-Token counts are output tokens: a measure of work done, comparable from run to run, not the bill. A delivery built outside the lead's session has no `#<issue>` subagent: its cost is the total of the session that built it, the one that pushed its branch, found with `grep -lE 'git push[^"]*<PR branch>' ~/.claude/projects/-home-data-repos-github-com-krmrn42{,-shoko*}/*.jsonl`, named with the figure.
+Token counts are output tokens: a measure of work done, comparable from run to run, not the bill. A delivery built outside the lead's session has no `#<issue>` subagent: its cost is the total of the session that built it, the one that pushed its branch, found with `tools/session-digest.sh pushed <PR branch>`, named with the figure.
 
 A measure over fewer than three deliveries is written with its count ("2 deliveries: cannot tell").
 
