@@ -47,6 +47,9 @@ let startAnalytics: typeof Start;
 beforeAll(async () => {
   // The SDK takes the page's fetch when it loads, as it would in a browser: stub it first.
   vi.stubGlobal("fetch", vi.fn(capture));
+  // Without the browser's async CompressionStream the SDK gzips synchronously (its own
+  // fallback): the same body, sent within the timer tick, so the test needs no real waiting.
+  vi.stubGlobal("CompressionStream", undefined);
   // The visitor came from another site: that is what tells marketing which channel worked.
   Object.defineProperty(document, "referrer", { value: "https://news.ycombinator.com/" });
   ({ startAnalytics } = await import("../lib/analytics/client"));
@@ -107,12 +110,10 @@ async function sentEvents(): Promise<Sent["events"]> {
   posthog!.captureException(new Error(marker));
   history.replaceState({}, "", here);
   document.title = title;
-  // PostHog batches on a timer, then compresses off the timer: advance the clock, then let
-  // the compression finish, until both markers have been sent.
+  // PostHog batches on a timer: advance the clock until both markers have been sent.
   const arrived = () => events().filter((e) => isMarker(e, marker)).length === 2;
   for (let i = 0; i < 100 && !arrived(); i++) {
     await vi.advanceTimersByTimeAsync(1000);
-    await new Promise((resolve) => setImmediate(resolve));
   }
   expect(arrived()).toBe(true);
   return events().filter((e) => !isMarker(e));
