@@ -1,36 +1,36 @@
 # Retro state
 
-Last run: 2026-12-02 (UTC), the eighteenth: #158, kb only, PR #162 (`bc924eb`, merged 11-27 18:30:00 in lead session 5d7a7958); `## Live` by lead 1facb25f 12-02 00:35:58, after the #144 retro found it missing. Rewrite this file every run; keep it under 40 lines.
+Last run: 2026-12-02 (UTC), the nineteenth: #279 (P1 security), PR #281 (`5c37208`), Deploy 46792424131, record #282, `## Live` 02:17:28. Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 R-023 (`fce9462`) and R-024 (`c08226a`) still wait on their branches for #247; #272 (R-025) is not triaged. No change to how we work this run. This run's memory PR: see the lead's report. #146's memory PR #273 merged 12-02 00:43:45.
+Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 R-023 (`fce9462`), R-024 (`c08226a`) and now R-026 (`f55115e`) wait on their own branches for #247 (gate-approved at `7709675`, owner review pending; a push would dismiss it). #158's memory PR #275 merged 00:48:00. This run's memory PR: see the lead's report.
 
 ## Watermark
 
-- Lead `1facb25f` to `2026-12-02T00:44:09` (my own start). Re-read for #158: `5d7a7958` 11-27 18:10 to 18:33, and `release` agent-a04af4475906266de 18:24 to 18:27.
-- R-003: no hand-made copy. Harness worktree `agent-a57f294494cc0dd46`. Refusals: 2, both a command naming the env variable holding `GITHUB` (as the #146 run), redone as plain `git config` and `gh auth status`.
+- Lead `1facb25f` to `2026-12-02T02:18:01` (my own start). Read: its digest from 00:44:09; `release` agent-affcd54ca51e3c028 whole; the Chromium error grep over every subagent transcript of every session.
+- R-003: no hand-made copy. Not a harness worktree: `.claude/worktrees/retro`. Refusals 0. My own slips: `pnpm exec` run once in the lead's worktree installed its `node_modules` (ignored by git, no tracked change); one file briefly at the scratchpad top level, moved.
 
-## Covered: #158
+## Covered: #279
 
-- Filed by retro agent-a0c8416489ebaad44 18:22:05 (failed-deploy retro, from the run logs, with its check commands and "Done when"); never `ready`, never triaged. Lead checked the attempts 18:23:50, briefed `release` by `SendMessage` 18:24:18 together with an untracked budgets read; `release` read the logs itself (18:24:55, 18:25:00), PR #162 18:26:21 (1 commit `d2b2fab`); gate brief 18:26:41, `MERGE` 18:29:37 (re-read logs and attempts API itself; `--squash`); merged 18:30:00 at the judged head; closed 18:30:03. `## Live` 12-02 00:35:58.
-- Lead time (from creation, never `ready`): 4 d 6 h 13 min 53 s; filed to merged 7 min 55 s, close to `## Live` 102.1 h. Round trips 0; commits after the gate 0. Owner touches 0. Deploys 0 (kb only).
-- Cost (README): 29,850 output tokens: `release` window 12,588 (`subagent-stats.py tokens`, R-013), gate agent-a2fb4877df2d27055 17,262. Lead 1facb25f 61,412 by 00:44 (per session).
-- Checked: attempts 1 to 3 of 46036902952 failure, 4 success, 46029061424 failure (attempts API); `kb/infra.md:105`, `:145`, `:661` on `main` `0fafa9e` give the log causes and four attempts. The lead's `## Live` check would fail with the old wording, and it says the logs were not re-read (R-023: no).
-- Right, kept: (1) An issue that carries its own check (`gh run view … --log-failed` per attempt) and a "Done when" a reader can test: filed to merged in 8 min, 0 round trips, two independent re-reads of the logs (`release`, gate). (2) The brief told `release` to verify the retro's claim from the logs, not copy it. (3) The gate judged against the moved `main` and named the exact head. (4) The 12-02 `## Live` named what was not verified and why it was late.
-- Wrong, by cost: (1) No `## Live` for 102.1 h (R-024's baseline, now posted; the kb was right from 11-27, so the cost was the record and a retro run owed 4 days late). (2) The brief bundled a budgets read with no issue into #158's PR, against `CLAUDE.md` ("Backlog", on `main` since `08c2e95`): cost 0, the gate passed both; once, watched (R-010 covers bundling since #190). (3) `release` continued for a new job (R-018's baseline) and wrote `pr3-body.md` at the scratchpad top level (R-012's baseline): data, not new.
+- Found by triager agent-a913232b47cb31627 re-triaging #66 (report 01:01:28); lead read the code and filed 01:01:50; `watch` counted 0 of 37,648 web request entries over the 30-day window, control 1,655 (01:05:20): P1, not P0, in 3 min 24 s. Triage `ready` 01:07:25 (widened to `ActionForm`, comment 7331353262); implementer 01:08:30; PR 01:25:35 (`0e2dfee`), no closing keyword until criterion 2 passed (body edited 01:52:03). `reviewer` 01:45:15 (one Low), `journey-tester` 01:50:27 (pass, two flows not runnable); one combined list 01:50:35; fix `87f8d86` 01:51:31. Gate brief 02:02:16, APPROVE 02:05:41 at `87f8d86`; merged 02:05:44; Deploy 02:05:47 to 02:09:16 (1 attempt, success); `release` 02:09:36 to 02:17:08, its record waited for `main`'s CI (done 02:16:12, uncancelled).
+- Lead time: ready to `## Live` 1 h 10 min 3 s (created to Live 1 h 15 min 38 s). Round trips 0 refusals + 1 review round; commits after the first review 1. Owner touches 0. Failed deploy attempts 0 of 1.
+- Cost (README): 221,920 output tokens: implementer 67,686, `reviewer` 47,295, `journey-tester` 36,169, `release` 28,009, gate 20,823, triager 16,702, `watch` 5,236; the finding triager (72,135, #269 #272) not counted. Lead 1facb25f 92,697 by 02:18 (per session).
+- Brief's facts checked: triage widening true; `token=` drop is the PR body's (not reproduced by me) and #280 is a different finding (sign-out on password change, filed 01:25:26); reviewer Low fixed in `87f8d86` true; Chromium true and wider (below); gate's list lacked "Error:" true (review body item 3; `release` 02:11:50 to 02:13:04); Notion: `packages/connectors/src/notion.ts:20` is hard-coded and `apps/mcp/scripts/stack.ts` fakes no Notion, so a pasted token reaches the real vendor (read, not observed).
+- Right, kept: (1) Severity measured before triage, with a control, so the zero meant something. (2) Triage fixed the class in one PR (shared `ActionForm`) plus a guard test; the reviewer broke the guard once and it was fixed. (3) The lead waited for both examiners and sent one list (R-001): 1 commit after review. (4) A finding `main` already has became #280, not scope. (5) Closing keyword only once the last criterion passed. (6) `## Live` checks would fail with the issue open (JavaScript-off POST, no query, 0 marker lines), and it lists what was not run. (7) No `--sync` on a change away from sync (R-019).
+- Wrong, by cost: (1) Playwright's headless shell 1194 missing: 5 of the ticket's 7 subagents, 16 in 3 sessions since 11-27; R-026. (2) The gate quoted UI text without its "Error:" prefix: `release`'s exact match failed, 74 s, and left one smoke-account session open (the account shows 13 other browsers signed in). Once; watched. (3) `shoko-dev-stack:22` says nothing real is contacted, false for pasted tokens; two flows not runnable, paths leaving under #53. Once; watched.
 
 ## Decided this run
 
-- R-013: worked, 3 of 3 runs, kept. R-024's row gains #158's 102.1 h. No new suggestion: nothing new seen twice; the rest is covered by R-010, R-012, R-018, R-024.
+- R-026 (new): `shoko-dev-stack` names the one-time browser install. Progress notes on R-001, R-002, R-019; nothing due by date.
 
 ## Due next
 
-- R-001, R-002 2026-12-04 or 5 ticket PRs after 11-28 06:19 (#254 the first: 0 commits after review, merged at the approved head); R-008, R-012, R-018 2026-12-04 or 3 lead sessions after 11-28 (1facb25f the first); R-010, R-015, R-019 2026-12-11; R-004, R-007, R-011, R-014, R-017 2026-12-18; R-020 to R-025 2026-12-22 after merge; R-009 after 5 runs after #247 merges; R-016 watched to 2027-01-04.
+- R-001, R-002 2026-12-04 or 5 ticket PRs (2 so far: #254, #281); R-008, R-012, R-018 2026-12-04 or 3 lead sessions after 11-28 (1facb25f the first: 0 `AskUserQuestion`; scratch 0 shared names, 6 of 34 agents at the top level; 0 new jobs by `SendMessage` in this window); R-010, R-015, R-019 2026-12-11; R-004, R-007, R-011, R-014, R-017 2026-12-18; R-020 to R-026 2026-12-22 after merge; R-009 after 5 runs after #247 merges; R-016 watched to 2027-01-04.
 
 ## Watched, not changed
 
 - PRs merged by the owner's login with no approval: #213, #235, #237, #243 (#269), and #173 past a refusal. Days with no lead run while an agent's check was ready: #51/#123 ~29 h, #146 30 h.
-- Once each: `owner-action` kept after an agent gained the means (#51, #123); an unchecked premise in a brief; an owner answer given as a new issue (#147, #212); two PRs on one status file merged out of gate order (#177, #168); a triage restating frozen criteria narrower (#146); work briefed with no issue (#158's budgets half). `shoko-deploy:41` says records PRs open without auto-merge, against D28 and its line 14 (in #272).
+- Once each: `owner-action` kept after an agent gained the means (#51, #123); an unchecked premise in a brief; an owner answer given as a new issue (#147, #212); two PRs on one status file merged out of gate order (#177, #168); a triage restating frozen criteria narrower (#146); work briefed with no issue (#158); a gate's verification list quoting UI text inexactly (#279); the local stack reaching a real vendor on a pasted token (#279); smoke-account sessions left open by verifications.
 
 ## Could not examine
 
-- The owner's time outside sessions; sessions ebbd9b13, 69ab7f57, c6d3cd68 (not the lead's, not needed for #158).
+- The owner's time outside sessions; whether the 1194 install succeeds here (dry-run only); the implementer's and `journey-tester`'s transcripts beyond their digest lines and the error grep; sessions ebbd9b13, 69ab7f57, c6d3cd68 beyond that grep.
