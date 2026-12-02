@@ -28,7 +28,7 @@ flowchart TD
   g --> h[8. Report to the lead]
 ```
 
-1. In the worktree you were started in, on a new branch from `origin/main` (read `main`'s files with `git show origin/main:<path>`). Read `STATE.md` and `ledger.md`. Check that the PRs `STATE.md` names from the last run are merged (`gh pr view`): an unmerged memory PR means this run starts from older memory, so merge its content into this run's memory PR and say so; never number a suggestion without checking the open PR's ledger too.
+1. In your own worktree, `.claude/worktrees/retro`, on a new branch from `origin/main` (read `main`'s files with `git show origin/main:<path>`). Read `STATE.md` and `ledger.md`. Check that the PRs `STATE.md` names from the last run are merged (`gh pr view`): an unmerged memory PR means this run starts from older memory, so merge its content into this run's memory PR and say so; never number a suggestion without checking the open PR's ledger too.
 2. For each ledger row: look up its change PR. Not merged yet: "waiting for the owner", not measured. Merged: write the merge date; when the check date has come, take the measure again exactly as the row says, over deliveries after the merge date, write the result, decide keep, change or undo.
 3. `tools/session-digest.sh list`, then `show <id> --since <watermark>` for each session since the last run. Read the delivery's issue and PR on GitHub. The subagent list shows each one's errors and tokens; read one with `--agent <id>` when it failed, cost far more than its peers, or was briefed twice.
 4. Write the observations.
