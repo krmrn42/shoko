@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, ci-198-main-runs-never-cancelled] # DEMO ONLY, reverted before merge
+    branches: [main]
 
 # A pull request's new push cancels its older run: only the newest commit can merge.
 # A push to main is never cancelled (#195, #198). One group per commit, and nothing
