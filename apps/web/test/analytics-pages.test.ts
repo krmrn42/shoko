@@ -142,6 +142,10 @@ describe("scrubMessage", () => {
     ],
     ["NEXT_REDIRECT;replace;/app/members/m1;307;", "NEXT_REDIRECT;replace;/app/members/[id];"],
     ["Minified React error #418", "Minified React error #418"],
+    [
+      `failed at ${ORIGIN}/pricing?utm_source=hn&q=contracts(ACME)`,
+      `failed at ${ORIGIN}/pricing?utm_source=hn)`,
+    ],
     ["TypeError: x.map is not a function", "TypeError: x.map is not a function"],
     ["Failed to fetch", "Failed to fetch"],
   ])("%s", (message, scrubbed) => {

@@ -149,7 +149,7 @@ const QUOTED = /'[^']*'|"[^"]*"|`[^`]*`|\u2018[^\u2019]*\u2019|\u201c[^\u201d]*\
  * letters and digits with both in it, a long run of either, a long number.
  */
 const ID_LIKE =
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[a-z]{2,10}_[A-Za-z0-9_-]{4,}\b|\b(?=[A-Za-z_-]*\d)(?=[\d_-]*[A-Za-z])[A-Za-z0-9_-]{8,}\b|\b[A-Za-z0-9]{20,}\b|\b\d{6,}\b/g;
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b(?!utm_)[a-z]{2,10}_[A-Za-z0-9_-]{4,}\b|\b(?=[A-Za-z_-]*\d)(?=[\d_-]*[A-Za-z])[A-Za-z0-9_-]{8,}\b|\b[A-Za-z0-9]{20,}\b|\b\d{6,}\b/g;
 
 /**
  * An error message as an event may carry it. URLs as everywhere (`rewriteText`); then a
