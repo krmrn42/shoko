@@ -22,10 +22,11 @@ const nextConfig: NextConfig = {
   typedRoutes: false,
   // `next dev` prints every request's URL. Not the callbacks': their query carries an
   // authorization code and a state (D24, D25). Production has no such log line; Cloud Run's
-  // request log keeps URLs, which is why a code is exchanged and a state spent at once.
+  // request log keeps URLs, which is why a code is exchanged and a state spent at once. Nor
+  // the analytics forwarding path's (issue #259): one line per batch of events says nothing.
   logging: {
     incomingRequests: {
-      ignore: [/^\/api\/github\/callback/, /^\/api\/connections\/[^/]+\/callback/],
+      ignore: [/^\/api\/github\/callback/, /^\/api\/connections\/[^/]+\/callback/, /^\/ingest\//],
     },
   },
   // Markdown content is read from disk by the raw-markdown route at request time.

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { CLIENT_IP_HEADER, clientIpFromForwardedFor } from "@shoko/auth/client-ip";
 import { getConfig } from "@shoko/config";
+import { urlCarriesCredential } from "./lib/credential-urls";
 import { createNonce, securityHeaders } from "./lib/security-headers";
 import { canonicalRedirectTarget } from "@shoko/config/canonical-host";
 
@@ -53,17 +54,7 @@ export function proxy(request: NextRequest) {
   // authorization code) is never sent on as a referrer, whatever the page does (review 4,
   // R5). infra/logging.tf drops the request-log entries of the same URLs, and
   // test/proxy.test.ts holds the two to one list.
-  if (
-    /[?&]token=/.test(request.nextUrl.search) ||
-    request.nextUrl.pathname.startsWith("/accept-invitation/") ||
-    // Issue #95: sign-in with Google's code, state and Workspace domain (`hd`), at Better
-    // Auth's callback for any social provider.
-    request.nextUrl.pathname.startsWith("/api/auth/callback/") ||
-    // D24: GitHub's authorization code and state.
-    request.nextUrl.pathname === "/api/github/callback" ||
-    // D25: a connection provider's authorization code and state.
-    /^\/api\/connections\/[^/]+\/callback$/.test(request.nextUrl.pathname)
-  ) {
+  if (urlCarriesCredential(request.nextUrl.pathname, request.nextUrl.search)) {
     response.headers.set("Referrer-Policy", "no-referrer");
   }
   return response;

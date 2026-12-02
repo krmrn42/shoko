@@ -3,5 +3,7 @@ packages:
   - packages/*
 allowBuilds:
   esbuild: true
+  # posthog-js depends on core-js, whose install script only prints a message (#259).
+  core-js: false
 minimumReleaseAgeExclude:
   - hono@4.13.20
