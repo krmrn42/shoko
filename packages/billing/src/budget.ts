@@ -33,7 +33,16 @@ export interface BudgetStatus extends Omit<LimitStanding, "share"> {
   nextPeriodCents: number;
 }
 
-/** How the projection stands against the limit in force: the one rule for Billing and the email. */
+/**
+ * How the projection stands against the limit in force: the one rule for Billing, the banner
+ * and the email. The invariant (#277, review of #307): the limit is **reached** when the
+ * projection leaves no room under it by the sync's own arithmetic; content was **held back**
+ * when a library's last sync this period left content out at the limit in force. The
+ * organization is at its limit (`reached`: the email, an error on Billing and the banner)
+ * when either holds, and Billing names which. A hold-back is a fact about the last sync, not
+ * proof that there is no room now (what was left out is not stored), so Billing does not say
+ * that of it.
+ */
 export interface LimitStanding {
   /** How much of the limit the projection takes, by the sync's arithmetic (`ceilingShareUsed`). */
   share: number;
@@ -45,7 +54,7 @@ export interface LimitStanding {
    */
   cappedLibraries: number;
   /**
-   * The limit is reached: the projection leaves no room, or a library was held back by it.
+   * At the limit: the projection leaves no room, or a library was held back by it.
    * The sync stops growth just under the limit (whole bytes, whole documents), so a stopped
    * organization's projection stays a hair under it and only the held-back library says so.
    */

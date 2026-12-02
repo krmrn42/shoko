@@ -347,7 +347,7 @@ describe("spending limit", () => {
     expect(await titles()).toContain("The monthly spending limit is reached.");
   });
 
-  it("an organization the sync stopped just under a $50 limit is told it is reached, as its email says (review of #307)", async () => {
+  it("an organization the sync stopped just under a $50 limit is told the limit held content back, as its email says (review of #307)", async () => {
     const t = await team();
     const now = new Date();
     await db.insert(schema.subscriptions).values({
@@ -390,18 +390,33 @@ describe("spending limit", () => {
       "New content stops being indexed when adding it would take the projected bill over the limit.",
     );
     expect(await budgetStatus(db, t.orgId, now)).toMatchObject({ reached: false });
-    // The sync left the document out and said so: both say reached.
+    // The sync left the document out and said so: the email is due, and Billing says the
+    // limit held content back, as the email's headline does.
     await db
       .update(schema.libraries)
       .set({ status: "limit_reached", lastError: ceilingMessage(5_000, 1), lastSyncedAt: now })
       .where(eq(schema.libraries.id, lib!.id));
     const summary = await billingSummary(t.asOwner, now);
     expect(summary.projection.cents).toBe(5_000);
-    expect(summary.notices.map((n) => n.title)).toEqual(["The monthly spending limit is reached."]);
-    // It says what the sync does, as the email linking here does: growth waits, the rest is
-    // applied (review of #307).
-    expect(summary.notices[0]!.body).toContain("New and grown documents are not indexed");
-    expect(summary.notices[0]!.body).toContain("Deletions and changes that fit are still applied");
+    expect(summary.notices.map((n) => n.title)).toEqual([
+      "The monthly spending limit held back new content.",
+    ]);
+    // It says what the sync does, as the email linking here does (review of #307).
+    expect(summary.notices[0]!.body).toContain("The next sync adds what fits");
+    expect(summary.notices[0]!.body).toContain("deletions and changes that fit are still applied");
+    // Over the limit, the notice says it is reached and that growth waits.
+    await db
+      .update(schema.libraries)
+      .set({ storedBytes: allowed! + 10_000 })
+      .where(eq(schema.libraries.id, lib!.id));
+    const over = await billingSummary(t.asOwner, now);
+    expect(over.notices.map((n) => n.title)).toEqual(["The monthly spending limit is reached."]);
+    expect(over.notices[0]!.body).toContain("New and grown documents are not indexed");
+    expect(over.notices[0]!.body).toContain("Deletions and changes that fit are still applied");
+    await db
+      .update(schema.libraries)
+      .set({ storedBytes: allowed! - 10_000 })
+      .where(eq(schema.libraries.id, lib!.id));
     expect(await budgetStatus(db, t.orgId, now)).toMatchObject({
       reached: true,
       projectionReached: false,

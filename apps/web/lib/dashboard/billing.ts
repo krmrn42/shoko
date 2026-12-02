@@ -209,7 +209,7 @@ export function billingNotices(input: {
   state: BillingState;
   storedBytes: number;
   /** Where the projection stands against the limit in force (`limitStanding`); null on the free plan. */
-  limit: Pick<LimitStanding, "reached" | "share"> | null;
+  limit: Pick<LimitStanding, "projectionReached" | "cappedLibraries" | "share"> | null;
   now?: Date;
   /** N7: after an ending for non-payment, the libraries over the free plan. */
   overFreePlan?: { count: number; names: string[] };
@@ -262,11 +262,18 @@ export function billingNotices(input: {
     });
   }
   if (input.limit) {
-    if (input.limit.reached) {
+    // `limitStanding`'s invariant: say which holds, and of a hold-back only what is known.
+    if (input.limit.projectionReached) {
       notices.push({
         tone: "error",
         title: "The monthly spending limit is reached.",
         body: "New and grown documents are not indexed this period. Deletions and changes that fit are still applied, and search keeps working. Raise the limit to index the rest.",
+      });
+    } else if (input.limit.cappedLibraries > 0) {
+      notices.push({
+        tone: "error",
+        title: "The monthly spending limit held back new content.",
+        body: "The last sync left out new or grown documents that would have taken the projected bill over the limit. The next sync adds what fits; deletions and changes that fit are still applied, and search keeps working. Raise the limit if the rest still does not fit.",
       });
     } else if (input.limit.share >= PERCENT_WARN) {
       notices.push({
