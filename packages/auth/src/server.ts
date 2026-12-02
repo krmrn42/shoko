@@ -22,12 +22,10 @@ import { getOAuthProviderState } from "@better-auth/oauth-provider";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { CIMD_ORIGIN_BOUND_FIELDS } from "./cimd";
-import { authorizationClientId, mustChooseOrganization } from "./consent-choice";
-import {
-  authorizationRedirectUri,
-  recordAllowedReturnAddress,
-  returnAddressNotAllowed,
-} from "./consent-return-address";
+import { authorizeAnswer, errorCodeOf, leavesSite } from "./authorize-answer";
+import { clientApproved } from "./client-approval";
+import { authorizationClientId } from "./consent-choice";
+import { authorizationRedirectUri, recordAllowedReturnAddress } from "./consent-return-address";
 import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
@@ -896,6 +894,27 @@ export function createAuth(options: CreateAuthOptions = {}) {
   // Issue #62: sign-in with Google, when its OAuth client is configured (google.ts).
   const googleSignIn = { db, logger: authLogger, webUrl, notify: notifyGoogleIdentity };
 
+  /**
+   * Whether the authorization under way is one the person approved (D17, client-approval.ts),
+   * for the client and return address its request names (kept by hooks.before) and the
+   * session's organization. Pressing Allow on the consent page is approving it now: Better
+   * Auth authorizes again inside that request, for the address the page named. Asked by
+   * `postLogin.shouldRedirect` and by the after-hook rule for `/oauth2/authorize` (#113).
+   */
+  async function authorizationApproved(
+    userId: string,
+    organizationId: string | null | undefined,
+  ): Promise<boolean> {
+    const state = currentRequestState();
+    if (state?.consentOrganizationShown) return true;
+    return clientApproved(db, {
+      clientId: state?.authorizeClientId ?? null,
+      userId,
+      organizationId: organizationId ?? null,
+      redirectUri: state?.authorizeRedirectUri ?? null,
+    });
+  }
+
   const auth = betterAuth({
     appName: "Shoko",
     baseURL: webUrl,
@@ -1394,8 +1413,8 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // Research 1.4 / risk 4: without `resource`, the provider issues an opaque token
         // that the MCP server cannot verify. Refuse up front with RFC 8707 invalid_target.
         if (ctx.path === "/oauth2/authorize") {
-          // Issue #99: kept for `postLogin.shouldRedirect` below, which decides whether the
-          // person must name the organization. Better Auth's own continuations (after
+          // Issue #99: kept for `authorizationApproved`, which `postLogin.shouldRedirect`
+          // and the after-hook rule of #113 ask. Better Auth's own continuations (after
           // sign-in, after Allow) reach the endpoint through this hook too.
           const state = currentRequestState();
           if (state) {
@@ -1689,6 +1708,38 @@ export function createAuth(options: CreateAuthOptions = {}) {
             throw ctx.redirect(`${webUrl}/sign-in?${query.toString()}`);
           }
         }
+        // Issue #113 (#69, D17): the authorization endpoint sends nobody to the address of
+        // a client the person has not approved. Better Auth sends its errors (an unknown
+        // scope, no PKCE, `prompt=none`, `response_type=token`, another resource, ...) to
+        // the request's registered redirect URI before it looks at the session, so with open
+        // registration a link on Shoko's site sent anyone to any address. Decided where the
+        // endpoint answers, for every answer that would leave the site, whatever produced
+        // it: unless the person approved the client at that address (the check that skips
+        // the consent page), the browser lands on Shoko's error page with the error's code,
+        // and nothing of the request (its state, the description, the address). Better
+        // Auth gives a code there only once that check passed, or inside the Allow, so this
+        // changes only errors. No exceptions, for loopback or a vendor's callback either
+        // (kb/research/mcp-and-auth.md, 2026-11-27, "Recommendation").
+        if (ctx.path === "/oauth2/authorize") {
+          const answer = authorizeAnswer(ctx.context.returned);
+          if (answer && leavesSite(answer.url, webUrl)) {
+            const session = await getSessionFromCtx(ctx).catch(() => null);
+            const approved =
+              session !== null &&
+              (await authorizationApproved(
+                session.user.id,
+                session.session.activeOrganizationId as string | null | undefined,
+              ));
+            if (!approved) {
+              const page = `${webUrl}${AUTH_ERROR_PATH}?${new URLSearchParams({
+                error: errorCodeOf(answer.url),
+                from: "application",
+              })}`;
+              if (answer.json) return ctx.json({ redirect: true, url: page });
+              throw ctx.redirect(page);
+            }
+          }
+        }
         // An error of the authorization server that has no application address to go to
         // lands on Shoko's error page; say there that it came from an application's request
         // (the page words an unknown code accordingly). Only wording depends on it.
@@ -1842,31 +1893,20 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // One connection maps to one organization: the user's active org at consent.
         postLogin: {
           page: "/consent",
-          // Issue #99 (consent-choice.ts): a client allowed in more than one of the
-          // person's organizations goes to the consent page every time, before Better
-          // Auth looks for a consent already given, so it is never connected to whichever
-          // organization the session happens to hold. With `prompt=none` the client gets
-          // `interaction_required` instead. The Allow on that page names the organization
-          // and is let through; a request whose client is not known shows the page.
-          // Issue #145 (consent-return-address.ts), and: a consent covers only the return
-          // addresses the person allowed, under the client's registration of that moment.
-          // A consent that exists for the session's organization but not for this address
-          // shows the page, which names the address. So the page is skipped only for a
-          // client allowed in this one organization AND at this return address.
+          // The consent page, before Better Auth looks for a consent already given, unless
+          // the person approved the client (D17, client-approval.ts): allowed in this one
+          // of their organizations (#99: a client allowed in two is never connected to
+          // whichever one the session happens to hold) AND at this return address under
+          // the client's current registration (#145). The page names the organization and
+          // the address; its Allow is let through. A client with no consent at all gets the
+          // same page by this route. With `prompt=none` Better Auth answers
+          // `interaction_required`, which the after-hook rule for `/oauth2/authorize` puts
+          // on Shoko's error page, since the person has not approved the client (#113).
           shouldRedirect: async ({ user, session }) => {
-            const state = currentRequestState();
-            if (state?.consentOrganizationShown) return false;
-            const clientId = state?.authorizeClientId;
-            if (!clientId) return true;
-            if (await mustChooseOrganization(db, clientId, user.id)) return true;
             const organizationId = session.activeOrganizationId as string | null | undefined;
             // No organization: consentReferenceId refuses the request, as before.
             if (!organizationId) return false;
-            return returnAddressNotAllowed(
-              db,
-              { clientId, userId: user.id, organizationId },
-              state.authorizeRedirectUri ?? null,
-            );
+            return !(await authorizationApproved(user.id, organizationId));
           },
           consentReferenceId: ({ session }) => {
             const orgId = session.activeOrganizationId as string | null | undefined;
