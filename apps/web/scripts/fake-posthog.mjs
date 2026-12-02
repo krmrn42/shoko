@@ -1,33 +1,37 @@
 // A stand-in for PostHog EU (issue #259), for a local stack or a local production build. Load
-// it into web with `node --import`; with SHOKO_FAKE_POSTHOG_FILE set, every request web makes
-// to https://eu.i.posthog.com is answered here instead of sent, and written to that file as one
-// JSON line: the URL, the headers and the decoded events, exactly as PostHog would get them.
-// Without the variable it does nothing. It refuses a web whose public URL is not localhost.
+// it into web with `node --import`: every request web makes to https://eu.i.posthog.com is
+// answered here instead of sent, and written as one JSON line (the URL, the headers and the
+// decoded body, exactly as PostHog would get them) to a fresh file in the system's temporary
+// directory, whose path it prints, or to SHOKO_FAKE_POSTHOG_FILE when that is set. It refuses
+// a web whose public URL is not localhost.
 //
-//   SHOKO_FAKE_POSTHOG_FILE=/tmp/posthog.jsonl POSTHOG_PROJECT_KEY=phc_localtest0000 \
-//     NODE_OPTIONS=--import=file://$PWD/apps/web/scripts/fake-posthog.mjs pnpm stack up
+//   POSTHOG_PROJECT_KEY=phc_localtest0000 \
+//     NODE_OPTIONS=--import=$PWD/apps/web/scripts/fake-posthog.mjs pnpm stack up
 //
-// A file URL, as the stack loads its fake clock: given as a plain path inside the repository,
-// `next dev` reloads every page in a loop (journey test of PR #274; the same file as a file URL,
-// or a copy outside the repository, does not).
+// Keep the file out of the repository and out of agent scratch folders: with it under the
+// session scratchpad, `next dev` reloaded every page in a loop (journey test of PR #274); under
+// the temporary directory it does not.
 import { appendFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
-const file = process.env.SHOKO_FAKE_POSTHOG_FILE;
 const HOST = "https://eu.i.posthog.com/";
 
 const publicUrl = process.env.WEB_PUBLIC_URL;
 const local = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(publicUrl ?? "");
 // Tools that start web (pnpm, the stack) run with it too and have no public URL of their own.
-if (file && (publicUrl ? !local : process.env.NODE_ENV === "production")) {
+if (publicUrl ? !local : process.env.NODE_ENV === "production") {
   throw new Error("fake-posthog.mjs is for a web on localhost only.");
 }
 
-if (file && /--import[= ](?!file:)\S*fake-posthog\.mjs/.test(process.env.NODE_OPTIONS ?? "")) {
-  throw new Error(
-    "Load fake-posthog.mjs as a file URL: NODE_OPTIONS=--import=file://$PWD/apps/web/scripts/fake-posthog.mjs",
-  );
+// The first process to load it (pnpm, for `pnpm stack up`) names the file; the processes it
+// starts inherit the name, so one run writes one file.
+if (!process.env.SHOKO_FAKE_POSTHOG_FILE) {
+  process.env.SHOKO_FAKE_POSTHOG_FILE = join(tmpdir(), `shoko-fake-posthog-${Date.now()}.jsonl`);
+  console.error(`fake PostHog: events go to ${process.env.SHOKO_FAKE_POSTHOG_FILE}`);
 }
+const file = process.env.SHOKO_FAKE_POSTHOG_FILE;
 
 function decode(body, url) {
   let bytes = Buffer.from(body ?? "");
@@ -42,7 +46,7 @@ function decode(body, url) {
   }
 }
 
-if (file && !globalThis.__shokoFakePostHog) {
+if (!globalThis.__shokoFakePostHog) {
   globalThis.__shokoFakePostHog = true;
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (input, init = {}) => {
