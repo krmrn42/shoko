@@ -13,6 +13,7 @@
     "stripe:setup": "tsx src/setup-cli.ts"
   },
   "dependencies": {
+    "@shoko/auth": "workspace:*",
     "@shoko/config": "workspace:*",
     "@shoko/db": "workspace:*",
     "drizzle-orm": "0.45.4",

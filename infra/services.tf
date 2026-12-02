@@ -16,7 +16,9 @@
 #   mcp    API_KEY_PEPPER (checks shk_ keys), TURBOPUFFER_API_KEY, VOYAGE_API_KEY (queries).
 #   worker TOKEN_ENCRYPTION_KEY (decrypts), TURBOPUFFER_API_KEY, VOYAGE_API_KEY,
 #          GITHUB_APP_PRIVATE_KEY (D24: mints installation tokens; optional),
-#          STRIPE_SECRET_KEY (daily usage to the meter; optional).
+#          STRIPE_SECRET_KEY (daily usage to the meter; optional), RESEND_API_KEY (issue
+#          #277: the spending-limit email to owners; mounted only when
+#          var.worker_budget_email is true).
 #
 # All three services: min instances 0, max 3, request-based billing
 # (cpu_idle = true), startup CPU boost. No VPC connector, no load balancer.
@@ -32,6 +34,19 @@ variable "posthog_project_key" {
   default     = ""
 }
 
+# Issue #277: the worker emails each owner of a paid organization once per billing period
+# when the projected bill reaches the spending limit. It needs resend-api-key, which only
+# web reads today; mounting it on the worker gives worker-runtime secretAccessor on it
+# (secrets.tf), and the Deploy workflow cannot change IAM. So it ships off, and is switched
+# on in this order: `release` applies that one binding (targeted, with
+# -var worker_budget_email=true and the image tags running now), then a pull request sets
+# the default to true. Off: the worker has no key and sends no email (it logs that once).
+variable "worker_budget_email" {
+  description = "Mount resend-api-key on the worker for the spending-limit email (issue #277). Apply the worker's secretAccessor binding on resend-api-key before setting it true."
+  type        = bool
+  default     = false
+}
+
 locals {
   registry = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.images.repository_id}"
 
@@ -44,7 +59,8 @@ locals {
   web_public_url = var.web_public_url != "" ? var.web_public_url : local.run_url["web"]
   mcp_public_url = var.mcp_public_url != "" ? var.mcp_public_url : local.run_url["mcp"]
 
-  # web and mcp advertise both URLs (issuer, resource); the worker reads neither.
+  # web and mcp advertise both URLs (issuer, resource). The worker reads only the web URL,
+  # for the link in the spending-limit email (issue #277).
   public_urls = {
     WEB_PUBLIC_URL = local.web_public_url
     MCP_PUBLIC_URL = local.mcp_public_url
@@ -125,6 +141,8 @@ locals {
     worker = merge(local.tasks_env, local.turbopuffer_env, local.voyage_limits, local.github_app_worker_env, {
       EMBEDDING_PROVIDER     = var.embedding_provider
       FREE_DAILY_EMBED_BYTES = tostring(var.free_daily_embed_bytes)
+      WEB_PUBLIC_URL         = local.web_public_url
+      EMAIL_FROM             = var.email_from
     })
   }
 
@@ -157,6 +175,7 @@ locals {
       VOYAGE_API_KEY         = "voyage-api-key"
       STRIPE_SECRET_KEY      = "stripe-secret-key"
       GITHUB_APP_PRIVATE_KEY = "github-app-private-key"
+      RESEND_API_KEY         = "resend-api-key"
     }
   }
 
@@ -176,12 +195,16 @@ locals {
     "google-client-secret",
   ]
 
-  # What each service really mounts: optional secrets only once they have a version.
+  # What each service really mounts: optional secrets only once they have a version, and the
+  # worker's Resend key only once var.worker_budget_email is on (issue #277).
   # secrets.tf grants secretAccessor from this map, so readers match mounts exactly.
   mounted_secret_env = {
     for svc, env in local.secret_env : svc => {
       for name, secret in env : name => secret
-      if !contains(local.optional_secret_ids, secret) || contains(var.optional_secrets_ready, secret)
+      if(
+        (!contains(local.optional_secret_ids, secret) || contains(var.optional_secrets_ready, secret))
+        && !(svc == "worker" && name == "RESEND_API_KEY" && !var.worker_budget_email)
+      )
     }
   }
 

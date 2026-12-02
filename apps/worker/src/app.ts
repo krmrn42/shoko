@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import type { JWTVerifyGetKey } from "jose";
 import { z } from "zod";
+import { canSendEmail, sendEmail, type EmailMessage } from "@shoko/auth/email";
 import {
   freeIdentityKey,
   freeOwnerOf,
@@ -77,6 +78,11 @@ export interface WorkerAppDeps {
   oidcKeys?: JWTVerifyGetKey;
   /** Where daily usage goes (D18). Defaults to the Stripe meter when Stripe is configured. */
   meterSink?: MeterSink | null;
+  /**
+   * Issue #277: how the spending-limit email is sent. Defaults to Resend when RESEND_API_KEY
+   * is set (locally, the console); null: the tick sends none.
+   */
+  sendEmail?: ((message: EmailMessage) => Promise<void>) | null;
   now?: () => number;
 }
 
@@ -170,6 +176,14 @@ export function createWorkerApp(deps: WorkerAppDeps) {
       : config.stripe
         ? stripeMeterSink(createStripeClient(config.stripe.secretKey), config.stripe.meterEventName)
         : null;
+
+  const send =
+    deps.sendEmail !== undefined
+      ? deps.sendEmail
+      : canSendEmail(config)
+        ? (message: EmailMessage) => sendEmail(config, message)
+        : null;
+  if (!send) logger.info("spending-limit emails are off: RESEND_API_KEY is not set");
 
   app.use("*", async (c, next) => {
     const started = performance.now();
@@ -267,6 +281,7 @@ export function createWorkerApp(deps: WorkerAppDeps) {
       enqueueRevocation,
       connections,
       sliceBudgetMs: config.worker.sliceBudgetMs,
+      ...(send ? { budgetAlerts: { send, webUrl: config.web.publicUrl } } : {}),
       ...(deps.now ? { now: deps.now } : {}),
     });
     // D18: report closed days to the Stripe meter. Only with Stripe configured; a failure
