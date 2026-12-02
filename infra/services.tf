@@ -41,6 +41,11 @@ variable "posthog_project_key" {
 # applied that one binding (targeted, with -var worker_budget_email=true and the image tags
 # then running) before this default became true. Off: the worker has no key and sends no
 # email (it logs that once).
+# Deploy's targeted applies take the binding along (the services and the migrate job
+# depend on every accessor), so a merge that changes this default deploys only once the
+# binding already matches it. Switching it off: `release` first applies the change by hand
+# (-target the worker service and the migrate job, -var worker_budget_email=false, the
+# image tags running), which drops the mount and the binding; then the PR merges.
 variable "worker_budget_email" {
   description = "Mount resend-api-key on the worker for the spending-limit email (issue #277). The worker's secretAccessor binding on resend-api-key must exist while it is true."
   type        = bool
