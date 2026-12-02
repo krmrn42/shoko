@@ -155,6 +155,13 @@
       "when": 1796169580913,
       "tag": "0021_consent_return_addresses",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796196605910,
+      "tag": "0022_budget_alerts",
+      "breakpoints": true
     }
   ]
 }

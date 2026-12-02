@@ -13,6 +13,7 @@
   "dependencies": {
     "@hono/node-server": "2.1.11",
     "@shoko/access": "workspace:*",
+    "@shoko/auth": "workspace:*",
     "@shoko/billing": "workspace:*",
     "@shoko/config": "workspace:*",
     "@shoko/connectors": "workspace:*",
@@ -23,8 +24,5 @@
     "hono": "4.13.20",
     "jose": "6.2.18",
     "zod": "4.6.7"
-  },
-  "devDependencies": {
-    "@shoko/auth": "workspace:*"
   }
 }

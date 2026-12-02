@@ -304,6 +304,12 @@ export const WITHHELD_MESSAGE =
 
 export const SUSPENDED_MESSAGE = `Payment failed more than ${PAST_DUE_GRACE_DAYS} days ago, so libraries do not sync. Everything indexed stays searchable. Update the card in Settings, Billing to sync again.`;
 
+/**
+ * Words every spending-limit message of a sync carries: the Billing page and the budget
+ * alert (issue #277) find libraries held back by the limit by them.
+ */
+export const SPENDING_LIMIT_MARK = "monthly spending limit";
+
 export function ceilingMessage(
   ceilingCents: number,
   notAddedCount: number,
@@ -315,7 +321,7 @@ export function ceilingMessage(
     : condition
       ? `A new paid organization's limit is at most $${(ceilingCents / 100).toFixed(0)} ${condition}; then it can be raised in Settings, Billing. Until then, delete a library or narrow this one to index the rest.`
       : "Raise the limit in Settings, Billing, or delete a library or narrow this one, to index the rest.";
-  return `Adding more to this library would take your organization over its monthly spending limit of $${(ceilingCents / 100).toFixed(2)}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} ${raise} The next sync adds what fits.`;
+  return `Adding more to this library would take your organization over its ${SPENDING_LIMIT_MARK} of $${(ceilingCents / 100).toFixed(2)}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} ${raise} The next sync adds what fits.`;
 }
 
 export async function loadOrgLimits(

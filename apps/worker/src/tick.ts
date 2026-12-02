@@ -5,6 +5,7 @@ import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
 import { deleteExpiredCounters } from "@shoko/db/counters";
 import type { SyncJob } from "@shoko/jobs";
+import { sendBudgetAlerts, type BudgetAlertDeps } from "./budget-alert";
 import { connectionHousekeeping, type Connections } from "./connections";
 import { deleteUnusedOAuthClients } from "./maintenance/oauth-clients";
 import { enforceNonPayment } from "./nonpayment";
@@ -31,7 +32,9 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  *    become `removed`; revocations of removed connections that still hold tokens are sent
  *    (again); authorization flows whose state or result expired and removed connections
  *    nothing references are deleted; refreshes whose answer was lost are retried, and
- *    connections whose refresh token would expire unused are refreshed.
+ *    connections whose refresh token would expire unused are refreshed;
+ * 9. issue #277: email each owner of a paid organization once per period when the
+ *    projected bill reaches the spending limit (budget-alert.ts), when email is configured.
  */
 export interface TickDeps {
   db: Database;
@@ -46,6 +49,8 @@ export interface TickDeps {
   now?: () => number;
   /** Max libraries enqueued per tick. */
   batch?: number;
+  /** Issue #277: how to send the spending-limit email. Absent: step 9 is off. */
+  budgetAlerts?: Pick<BudgetAlertDeps, "send" | "webUrl">;
 }
 
 export interface TickResult {
@@ -72,6 +77,9 @@ export interface TickResult {
   librariesWithheld: number;
   librariesRestored: number;
   nonPaymentDeletions: number;
+  /** Issue #277: spending-limit emails sent, and sends that failed. */
+  budgetAlertsSent: number;
+  budgetAlertsFailed: number;
 }
 
 /** A freshly created library gets its initial sync from the dashboard; give it this long. */
@@ -109,6 +117,8 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     librariesWithheld: 0,
     librariesRestored: 0,
     nonPaymentDeletions: 0,
+    budgetAlertsSent: 0,
+    budgetAlertsFailed: 0,
   };
   const paidCache = new Map<string, boolean>();
   const paid = async (org: string) => {
@@ -348,6 +358,17 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     }
   } catch (error) {
     deps.logger.error("tick connections step failed", { error });
+  }
+
+  // 9. Spending-limit emails (issue #277), after step 3's snapshot.
+  if (deps.budgetAlerts) {
+    try {
+      const alerts = await sendBudgetAlerts({ db, logger: deps.logger, ...deps.budgetAlerts }, at);
+      result.budgetAlertsSent = alerts.sent;
+      result.budgetAlertsFailed = alerts.failed;
+    } catch (error) {
+      deps.logger.error("tick budget alert step failed", { error });
+    }
   }
 
   return result;

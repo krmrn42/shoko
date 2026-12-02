@@ -13,11 +13,10 @@ import { schema, type Database } from "@shoko/db";
 /**
  * Security review N7: one email to each owner when a paid plan ends for non-payment, with
  * the libraries over the free plan and the dates they stop being searchable and are
- * deleted. The worker has no email credentials, so the web app sends it, after each Stripe
- * webhook (the ending arrives as one). A row is claimed (`nonpayment_notice_sent_at`)
- * before sending and released if sending fails; the webhook then answers 500, Stripe
- * retries, and the retry (a duplicate event) sends it. At least once: an owner may get it
- * twice if a second owner's send fails.
+ * deleted. The web app sends it, after each Stripe webhook (the ending arrives as one). A
+ * row is claimed (`nonpayment_notice_sent_at`) before sending and released if sending
+ * fails; the webhook then answers 500, Stripe retries, and the retry (a duplicate event)
+ * sends it. At least once: an owner may get it twice if a second owner's send fails.
  */
 export async function sendNonPaymentNotices(
   db: Database,

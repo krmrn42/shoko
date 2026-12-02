@@ -11,3 +11,4 @@ export * from "./limits";
 export * from "./report";
 export * from "./webhook";
 export * from "./free-identity";
+export * from "./budget";

@@ -823,6 +823,27 @@ export const billingPaidInvoices = pgTable(
 );
 
 /**
+ * Issue #277: the spending-limit email, at most one per owner of a paid organization per
+ * billing period. The row is written before the email is sent (the claim) and deleted
+ * again if the send fails for a reason that may pass, so a later tick tries again and an
+ * email that went out is never sent twice. `period_start` is the Stripe period's start.
+ */
+export const budgetAlerts = pgTable(
+  "budget_alerts",
+  {
+    organizationId: orgId(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
+    sentAt: timestamp("sent_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [
+    primaryKey({ name: "budget_alerts_pk", columns: [t.organizationId, t.periodStart, t.userId] }),
+  ],
+);
+
+/**
  * Stripe webhook events already processed: idempotency by event id. A system table, so
  * `organization_id` is nullable here (an ignored event may belong to no organization),
  * unlike every tenant table.
