@@ -51,7 +51,7 @@ Nobody foresees every product, policy or canon question; some appear only while 
 1. **Split it.** A topic with one irreversible part is not irreversible as a whole. Each part is judged on its own; most are two-way doors.
 2. **Look for the rule.** A one-way door that a written rule already settles is followed and cited, not asked: `CLAUDE.md`, the decisions, the quality attributes, the canon, the privacy and subprocessors pages, the agent's own rules. (Example, #152: personal data must not reach the model's API. That is settled by `CLAUDE.md`, "No personal data in requests to outside services", and by `release`, "counts and statuses only"; so the agent picks the means that enforces it and asks nothing.)
 3. **Cost inside the cap is a two-way door.** A recurring cost that keeps the idle run rate under the cap in D23 is decided by the agent and flagged in its report: the item, the amount, the new run rate. Only a cost past the cap, or a new vendor or contract, is asked.
-4. **"Who does it" is not a question.** A step only the owner can take (a vendor console, a payment, a grant) goes to the lead's `What you need to do` as exact steps, after the agent has decided what the step is.
+4. **"Who does it" is not a question.** A step that needs the owner's own login, console or money goes to the lead's `What you need to do` as exact steps, after the agent has decided what the step is. A step an agent can run on the owner's word (IAM, a secret or variable it can set: `shoko-deploy`, "What stays manual") is asked as one yes for that agent, never handed to the owner to run.
 5. **A refusal is not a policy question.** When a permission check, IAM or a vendor API refuses an agent, it says what was refused and proposes the narrowest access that would do the job; if that is reversible it decides it, and granting it is an owner step (4).
 6. **Order and timing are the lead's**: whether something is done now or after other work is planning, not a question.
 
@@ -69,7 +69,7 @@ What is left is asked with the options the agent would accept and one recommenda
 |---|---|
 | The issue contradicts a decision, the canon or a quality attribute | The owner, as a one-way door: a decision changes only through them |
 | Two written rules contradict each other | The higher one wins (quality attributes in their order, then the decisions). The agent builds on it, says so in its report, and the `librarian` fixes the lower one |
-| Something only the owner can do: a vendor app, DNS, a new secret, a payment | Not a question: an `owner-action` item with what it unblocks, in the lead's report under "What you need to do" |
+| Something only the owner can do: a vendor app, DNS, a secret value only they hold, a payment | Not a question: an `owner-action` item with what it unblocks, in the lead's report under "What you need to do" |
 | A fact about a vendor, an API or the market | The `researcher` |
 | The issue's claim cannot be checked | The person who filed it: `needs-info` |
 | The work is bigger than the issue | The lead re-slices it (a two-way door); the owner hears of it only if a one-way door is in it |

@@ -27,7 +27,7 @@ flowchart TD
   g --> h[8. Report to the lead]
 ```
 
-1. In the worktree `.claude/worktrees/retro`, on a new branch from `origin/main`. Read `STATE.md` and `ledger.md`. Check that the PRs `STATE.md` names from the last run are merged (`gh pr view`): an unmerged memory PR means this run starts from older memory, so merge its content into this run's memory PR and say so; never number a suggestion without checking the open PR's ledger too.
+1. In the worktree you were started in, on a new branch from `origin/main` (read `main`'s files with `git show origin/main:<path>`). Read `STATE.md` and `ledger.md`. Check that the PRs `STATE.md` names from the last run are merged (`gh pr view`): an unmerged memory PR means this run starts from older memory, so merge its content into this run's memory PR and say so; never number a suggestion without checking the open PR's ledger too.
 2. For each ledger row: look up its change PR. Not merged yet: "waiting for the owner", not measured. Merged: write the merge date; when the check date has come, take the measure again exactly as the row says, over deliveries after the merge date, write the result, decide keep, change or undo.
 3. `tools/session-digest.sh list`, then `show <id> --since <watermark>` for each session since the last run. Read the delivery's issue and PR on GitHub. The subagent list shows each one's errors and tokens; read one with `--agent <id>` when it failed, cost far more than its peers, or was briefed twice.
 4. Write the observations.
@@ -60,11 +60,11 @@ Use numbers that can be taken again from GitHub or the digest, the same way each
 | Lead time | From the `ready` label to the `## Live` comment, both from the issue's timeline (`gh api repos/{owner}/{repo}/issues/<n>/timeline`). An issue never labelled `ready` is measured from its creation, and the figure says so |
 | Round trips | `DO NOT MERGE` verdicts plus review rounds, per PR, from its comments |
 | Owner touches | `OWNER` lines per lead session in the digest, after the first |
-| Cost of a ticket | Output tokens of the subagents whose description starts with `#<issue>` (the lead starts every brief's description that way), from the digest's subagent list, plus the share of any subagent the lead continued for the ticket (a `SendMessage` to it naming `#<issue>` or the ticket's PR or commit): `tools/subagent-stats.py tokens <session> <agent id> <that SendMessage> <its next REPORT>`, and that share taken out of the ticket its description names. The lead's own tokens are per session, not per ticket: report them per session |
+| Cost of a ticket | Output tokens of the subagents whose description starts with `#<issue>` (the lead starts every brief's description that way), from the digest's subagent list, plus the share of any subagent the lead continued for the ticket (a `SendMessage` to it naming `#<issue>` or the ticket's PR or commit): `tools/subagent-stats.py tokens <session> <agent id> <that SendMessage> <its next REPORT>`, and that share taken out of the ticket its description names. The lead's own tokens are per session, not per ticket: report them per session. A subagent whose description names two tickets is counted whole for the pair, never split, and the figure says so |
 | Failed deploys | Failed attempts of the Deploy workflow per ten attempts. A re-run shows only its last attempt in `gh run list`, so take each run's `attempt` from `gh run list --workflow Deploy --json databaseId,attempt` and each attempt's conclusion from `gh api repos/krmrn42/shoko/actions/runs/<id>/attempts/<n> --jq .conclusion`; rollbacks from "Incidents" in `kb/reliability.md` |
 | Escaped defects | Rows added to `kb/reliability.md` |
 
-Token counts are output tokens: a measure of work done, comparable from run to run, not the bill. A delivery built outside the lead's session has no `#<issue>` subagent: its cost is the total of the session that built it, the one that pushed its branch, found with `grep -lE 'git push[^"]*<PR branch>' ~/.claude/projects/-home-data-repos-github-com-krmrn42{,-shoko*}/*.jsonl`, named with the figure.
+Token counts are output tokens: a measure of work done, comparable from run to run, not the bill. A delivery built outside the lead's session has no `#<issue>` subagent: its cost is the total of the session that built it, the one that pushed its branch, found with `tools/session-digest.sh pushed <PR branch>`, named with the figure.
 
 A measure over fewer than three deliveries is written with its count ("2 deliveries: cannot tell").
 
