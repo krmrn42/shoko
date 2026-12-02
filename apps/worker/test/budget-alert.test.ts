@@ -330,13 +330,14 @@ describe("the spending-limit email (issue #277)", () => {
     const keys = new Map<string, string>();
     const delivered: { to: string; key: string | null }[] = [];
     const requests: { to: string; key: string | null }[] = [];
-    const state = { next: "deliver" as "deliver" | "unreachable" | "lost-answer" };
+    const state = { next: "deliver" as "deliver" | "unreachable" | "lost-answer" | "503" };
     vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
       const body = String(init.body);
       const to = (JSON.parse(body) as { to: string[] }).to[0]!;
       const key = new Headers(init.headers).get("idempotency-key");
       requests.push({ to, key });
       if (state.next === "unreachable") return Promise.reject(new TypeError("fetch failed"));
+      if (state.next === "503") return Promise.resolve(new Response("{}", { status: 503 }));
       if (key && keys.has(key)) {
         return Promise.resolve(
           keys.get(key) === body
@@ -443,6 +444,7 @@ describe("the spending-limit email (issue #277)", () => {
       userId: owner.id,
       periodStart: dec1,
       keyUsedAt: t0,
+      sending: true,
       nextAttemptAt: new Date(t0.getTime() + CLAIM_LEASE_MS),
     });
     expect((await s.tick(at("2026-12-01T10:05:00Z"))).budgetAlertsSent).toBe(0);
@@ -450,6 +452,27 @@ describe("the spending-limit email (issue #277)", () => {
     expect(s.sent.map((m) => m.idempotencyKey)).toEqual([
       budgetAlertKey(s.org.id, dec1, owner.id, 0),
     ]);
+  });
+
+  // Review NEW-3 (proof at 3c85360), through the tick and the database: the repeat of a
+  // lost answer gets a 503, and the next attempt must keep the key.
+  it("NEW-3: answer lost, then a 503 on the repeat, then healthy: one email, under one key", async () => {
+    const s = await setup({ owners: 1 });
+    const resend = fakeResend();
+    s.sendWith(resend.send);
+    resend.state.next = "lost-answer";
+    await s.tick(at("2026-12-01T10:00:00Z"));
+    resend.state.next = "503";
+    await s.tick(at("2026-12-01T10:05:00Z"));
+    resend.state.next = "deliver";
+    await s.tick(at("2026-12-01T10:10:00Z"));
+    await s.tick(at("2026-12-01T10:15:00Z"));
+    expect(resend.delivered).toHaveLength(1);
+    const key = budgetAlertKey(s.org.id, dec1, s.owners[0]!.id, 0);
+    expect(resend.requests.map((r) => r.key)).toEqual([key, key, key]);
+    const [row] = await db.select().from(schema.budgetAlerts);
+    expect(row).toMatchObject({ attempt: 0, keyMaybeTaken: true, sending: false });
+    expect(row!.sentAt).not.toBeNull();
   });
 
   it("two ticks at once send each owner's email once", async () => {

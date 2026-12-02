@@ -1,6 +1,6 @@
-import { and, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, lte, or } from "drizzle-orm";
 import { parseRoles } from "@shoko/access";
-import { EmailSendError, type EmailMessage } from "@shoko/auth/email";
+import type { EmailMessage } from "@shoko/auth/email";
 import {
   budgetStatus,
   organizationNameLines,
@@ -9,6 +9,7 @@ import {
 } from "@shoko/billing";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
+import { CLAIM_LEASE_MS, sendOneAlert, type AlertRowStore } from "./budget-alert-send";
 
 /**
  * Issue #277: each owner of a paid organization gets one email when the projected bill for
@@ -18,20 +19,12 @@ import { schema, type Database } from "@shoko/db";
  * - One `budget_alerts` row per owner and period. `sent_at` set means done. A tick takes a
  *   row only when its `next_attempt_at` has come, and first moves that on by CLAIM_LEASE_MS
  *   (the lease), so two ticks never send the same email at once.
- * - Every send carries a Resend idempotency key: organization, period, owner and the row's
- *   `attempt`. Resend sends at most one email per key for 24 hours.
- * - No answer (a timeout or a dropped connection; Resend may or may not have taken it), or
- *   a worker that stopped mid-send: the next tick sends again with the same key. If Resend
- *   took the first, it answers the repeat without sending (same text) or with 409
- *   `invalid_idempotent_request` (the numbers changed meanwhile); that 409, or a key first
- *   used more than KEY_REUSE_LIMIT_MS ago, ends it as "may have been sent", logged as an
- *   error. Never twice (review M1), and a send that never reached Resend is not lost
- *   (review NEW-1).
- * - Resend answered that it did not take it (any other HTTP error): the next attempt gets a
- *   new key. After a 429 or 5xx, on the next tick. After a refusal (400, 422) the owner
- *   waits REFUSAL_BACKOFF_MS, doubling up to REFUSAL_BACKOFF_MAX_MS, so owners Resend keeps
- *   refusing cannot take every tick's sends from the others (review NEW-2). Refusals are
- *   logged as errors: a wrong `EMAIL_FROM` refuses every message (review L3).
+ * - Every send carries a Resend idempotency key, and the key changes only when every send
+ *   under it was answered "not taken": `budget-alert-send.ts` holds that state machine and
+ *   D32's invariant (at most one email; one if Resend is healthy within the key's life).
+ * - After a refusal (400, 422) the owner waits, so owners Resend keeps refusing cannot take
+ *   every tick's sends from the others (review NEW-2). Refusals are logged as errors: a
+ *   wrong `EMAIL_FROM` refuses every message (review L3).
  * - At most MAX_BUDGET_ALERTS_PER_TICK sends a tick, so a hanging Resend (10 s each) keeps
  *   the tick inside Cloud Scheduler's 180 s deadline; the rest go on the next tick.
  * - An owner who joins while the limit is reached gets it on the next tick.
@@ -48,14 +41,12 @@ export interface BudgetAlertDeps {
 }
 
 export const MAX_BUDGET_ALERTS_PER_TICK = 10;
-const MINUTE = 60_000;
-/** How long a tick holds an owner's email while it sends it. Far above one send's 10 s. */
-export const CLAIM_LEASE_MS = 15 * MINUTE;
-/** Resend keeps a key 24 hours; a key first used longer ago than this is not used again. */
-export const KEY_REUSE_LIMIT_MS = 23 * 60 * MINUTE;
-/** The wait after Resend's first refusal for an owner, doubled after each one, up to the max. */
-export const REFUSAL_BACKOFF_MS = 15 * MINUTE;
-export const REFUSAL_BACKOFF_MAX_MS = 60 * MINUTE;
+export {
+  CLAIM_LEASE_MS,
+  KEY_REUSE_LIMIT_MS,
+  REFUSAL_BACKOFF_MAX_MS,
+  REFUSAL_BACKOFF_MS,
+} from "./budget-alert-send";
 
 /** Fixed: the organization's name is untrusted text (review L1, N5), so it is not here. */
 export const BUDGET_ALERT_SUBJECT =
@@ -135,8 +126,6 @@ export async function sendBudgetAlerts(
         eq(B.userId, owner.userId),
         eq(B.periodStart, status.period.start),
       );
-      const settle = (values: Partial<typeof B.$inferInsert>) =>
-        db.update(B).set(values).where(row);
       await db
         .insert(B)
         .values({
@@ -146,84 +135,51 @@ export async function sendBudgetAlerts(
           nextAttemptAt: now,
         })
         .onConflictDoNothing();
-      // The lease: only one tick moves `next_attempt_at` past now.
-      const [claim] = await db
-        .update(B)
-        .set({
-          nextAttemptAt: new Date(now.getTime() + CLAIM_LEASE_MS),
-          keyUsedAt: sql`coalesce(${B.keyUsedAt}, ${now.toISOString()}::timestamptz)`,
-        })
-        .where(and(row, isNull(B.sentAt), lte(B.nextAttemptAt, now)))
-        .returning({ attempt: B.attempt, keyUsedAt: B.keyUsedAt });
-      if (!claim) continue; // another tick has it
-      if (claim.keyUsedAt!.getTime() <= now.getTime() - KEY_REUSE_LIMIT_MS) {
-        // An earlier send with this key had no answer, and Resend has forgotten the key by
-        // now: sending again could deliver a second email.
-        await settle({ sentAt: now });
-        result.failed++;
-        logger.error("budget alert may have been delivered; not sent again this period", {
-          organizationId,
-          reason: "the idempotency key of an unanswered send is too old to use again",
-        });
-        continue;
-      }
-      attempts++;
-      try {
-        await deps.send({
-          ...budgetAlertEmail({
-            to: owner.email,
-            organizationName: org.name,
-            webUrl: deps.webUrl,
-            status,
-          }),
-          idempotencyKey: budgetAlertKey(
-            organizationId,
-            status.period.start,
-            owner.userId,
-            claim.attempt,
-          ),
-        });
-        await settle({ sentAt: now });
-        sent++;
-      } catch (error) {
-        result.failed++;
-        // EmailSendError never names the recipient.
-        const e = error instanceof EmailSendError ? error : undefined;
-        const fields = {
-          organizationId,
-          ...(e?.status !== undefined ? { status: e.status } : {}),
-          error: error instanceof Error ? error.message : "unknown error",
-        };
-        if (e?.code === "invalid_idempotent_request") {
-          // Resend took an earlier send with this key (when the numbers were different).
-          await settle({ sentAt: now });
-          logger.error("budget alert may have been delivered; not sent again this period", {
-            ...fields,
-            reason: "Resend already has a message under this idempotency key",
+      const store: AlertRowStore = {
+        claim: async (at) => {
+          // The lease: only one tick moves `next_attempt_at` past now.
+          const [claimed] = await db
+            .update(B)
+            .set({ nextAttemptAt: new Date(at.getTime() + CLAIM_LEASE_MS) })
+            .where(and(row, isNull(B.sentAt), lte(B.nextAttemptAt, at)))
+            .returning({
+              attempt: B.attempt,
+              keyUsedAt: B.keyUsedAt,
+              keyMaybeTaken: B.keyMaybeTaken,
+              sending: B.sending,
+            });
+          return claimed ?? null;
+        },
+        save: async (values) => {
+          await db.update(B).set(values).where(row);
+        },
+      };
+      const message = budgetAlertEmail({
+        to: owner.email,
+        organizationName: org.name,
+        webUrl: deps.webUrl,
+        status,
+      });
+      const outcome = await sendOneAlert({
+        store,
+        now,
+        logger,
+        organizationId,
+        send: (attempt) => {
+          attempts++;
+          return deps.send({
+            ...message,
+            idempotencyKey: budgetAlertKey(
+              organizationId,
+              status.period.start,
+              owner.userId,
+              attempt,
+            ),
           });
-        } else if (e?.status === undefined || e.code === "concurrent_idempotent_requests") {
-          // No answer, or Resend is still on an earlier send with this key: maybe taken.
-          // The same key next tick sends it once at most.
-          await settle({ nextAttemptAt: now });
-          logger.warn(
-            "budget alert: no answer from the email provider; tried again next tick",
-            fields,
-          );
-        } else {
-          // Resend answered that it did not take it: a new key next time.
-          const refused = e.status === 400 || e.status === 422;
-          const wait = refused
-            ? Math.min(REFUSAL_BACKOFF_MS * 2 ** claim.attempt, REFUSAL_BACKOFF_MAX_MS)
-            : 0;
-          await settle({
-            attempt: claim.attempt + 1,
-            keyUsedAt: null,
-            nextAttemptAt: new Date(now.getTime() + wait),
-          });
-          if (refused) logger.error("budget alert refused by the email provider", fields);
-          else logger.warn("budget alert not sent; tried again next tick", fields);
-        }
-      }
+        },
+      });
+      if (outcome === "sent") sent++;
+      else if (outcome === "failed" || outcome === "ended") result.failed++;
     }
     result.sent += sent;
     if (sent) logger.info("budget alert sent", { organizationId, owners: sent });
