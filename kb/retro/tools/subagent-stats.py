@@ -13,6 +13,10 @@
       gh writes of the session and its subagents that ran outside `bash -c '... agent_github_env
       <role> && ...'` (or piped it), or were refused by the permission check, with the reason.
       Run it on a session no launcher started (`agent=-` in `session-digest.sh list`) (R-021)
+  python3 -I kb/retro/tools/subagent-stats.py isolation <session id> [--dir <project dir>]
+      per subagent the lead started: whether its Agent call asked for `isolation`, its tool
+      errors, and its writes into the lead's own checkout (Write or Edit there; a git command
+      there that commits, merges, resets, stashes or changes branch); totals per kind (R-029)
 
 Reads ~/.claude/projects/<project dir>/<session id>.jsonl and <session id>/subagents/agent-*.jsonl. Prints counts,
 agent ids, timestamps, brief descriptions and refusal reasons, never file contents.
@@ -216,6 +220,80 @@ def lead_work(sid, pdir):
     print(f"writes outside the app: {outside}; refused writes by reason: {refused or 'none'}")
 
 
+def isolation(sid, pdir):
+    base = session_dir(sid, pdir)
+    lead_cwd, calls, agent_of, seen = None, {}, {}, set()
+    for rec in records(base + ".jsonl"):
+        lead_cwd = lead_cwd or rec.get("cwd")
+        for x in tool_uses(rec):
+            if x.get("name") in ("Agent", "Task") and x.get("id") not in seen:
+                seen.add(x.get("id"))
+                inp = x.get("input", {})
+                calls[x.get("id")] = (rec.get("timestamp", "")[:19], inp.get("subagent_type", "-"), inp.get("isolation") or "-")
+        for uid, r in tool_results(rec):
+            m = re.search(r"agentId: (\w+)", r)
+            if m and uid in calls:
+                agent_of["agent-" + m.group(1)] = calls[uid]
+    if not lead_cwd:
+        sys.exit("no cwd in the lead's transcript")
+    own = lead_cwd.rstrip("/") + "/"
+    others = own + ".claude/worktrees/"
+    # A git command that changes a checkout, with its own -C if it has one.
+    mutate = re.compile(r"\bgit (?:-C (\S+) )?(?:switch|checkout|commit|merge|reset|stash|pull|rebase|cherry-pick|restore)(?=\s|$)")
+    cds = re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)\s+(\S+)")
+
+    def in_lead(cmd, cwd):
+        """Whether any changing git command in cmd runs in the lead's checkout: its own -C,
+        else the last cd before it, else the agent's working directory."""
+        for m in mutate.finditer(cmd):
+            d = m.group(1)
+            if not d:
+                before = cds.findall(cmd[: m.start()])
+                d = before[-1] if before else cwd or ""
+            if d.strip("'\"").rstrip("/") + "/" == own:
+                return True
+        return False
+
+    print(f"lead's checkout: {lead_cwd}")
+    totals = {}
+    for f in sorted(glob.glob(os.path.join(base, "subagents", "agent-*.jsonl"))):
+        aid = os.path.basename(f)[: -len(".jsonl")]
+        ts, typ, iso = agent_of.get(aid, ("?", "?", "?"))
+        cwd, errors, hits, done = None, 0, [], set()
+        for rec in records(f):
+            cwd = cwd or rec.get("cwd")
+            c = rec.get("message", {}).get("content")
+            if isinstance(c, list):
+                for x in c:
+                    if isinstance(x, dict) and x.get("type") == "tool_result" and x.get("is_error"):
+                        if ("r", x.get("tool_use_id")) not in done:
+                            done.add(("r", x.get("tool_use_id")))
+                            errors += 1
+            for x in tool_uses(rec):
+                if x.get("id") in done:
+                    continue
+                done.add(x.get("id"))
+                inp = x.get("input", {})
+                if x.get("name") in ("Write", "Edit", "NotebookEdit"):
+                    p = inp.get("file_path", "")
+                    if p.startswith(own) and not p.startswith(others):
+                        hits.append(f"{rec.get('timestamp', '')[:19]} {x.get('name')} {p[len(own):]}")
+                elif x.get("name") == "Bash":
+                    if in_lead(inp.get("command", ""), cwd):
+                        hits.append(f"{rec.get('timestamp', '')[:19]} Bash {inp.get('description', '')[:60]}")
+        kind = "merge-gate" if typ == "merge-gate" else "other"
+        t = totals.setdefault((iso, kind), [0, 0, 0])
+        t[0] += 1
+        t[1] += errors
+        t[2] += len(hits)
+        print(f"{aid} {ts} {typ} isolation={iso} errors={errors} lead-checkout-writes={len(hits)} :: {description(f)[:50]}")
+        for h in hits:
+            print(f"    {h}")
+    print("== isolation, kind: subagents, tool errors (per subagent), writes into the lead's checkout")
+    for (iso, kind), (n, e, w) in sorted(totals.items()):
+        print(f"{iso:9} {kind:10} subagents={n} errors={e} ({e / n:.1f}) lead-checkout-writes={w}")
+
+
 def main(argv):
     if len(argv) < 2:
         usage()
@@ -231,6 +309,8 @@ def main(argv):
         tokens(args[0], args[1], args[2], args[3] if len(args) == 4 else None, pdir)
     elif cmd == "lead-work" and len(args) == 1:
         lead_work(args[0], pdir)
+    elif cmd == "isolation" and len(args) == 1:
+        isolation(args[0], pdir)
     else:
         usage()
 
