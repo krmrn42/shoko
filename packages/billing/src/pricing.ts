@@ -82,6 +82,17 @@ export function unitsForCeiling(ceilingCents: number): number {
   return roundUnits(MINIMUM_UNITS + (ceilingCents - PAID_MINIMUM_CENTS) / UNIT_PRICE_CENTS);
 }
 
+/**
+ * How much of a monthly limit a projection takes: 1 or more means the limit is reached.
+ * Measured in units, as the sync's stop is (`ceilingAllowanceBytes`), never in cents: at
+ * the $5 floor the minimum alone costs the limit, yet it includes 30 GB-days the sync
+ * still indexes. Above the minimum's units, units and cents give the same answer.
+ */
+export function ceilingShareUsed(projectedUnits: number, ceilingCents: number): number {
+  const allowed = unitsForCeiling(ceilingCents);
+  return allowed > 0 ? Math.max(0, projectedUnits) / allowed : Number.POSITIVE_INFINITY;
+}
+
 // ---------------------------------------------------------------------------
 // Days and periods
 // ---------------------------------------------------------------------------

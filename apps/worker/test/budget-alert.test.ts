@@ -199,6 +199,20 @@ describe("the spending-limit email (issue #277)", () => {
     expect((await s.tick(at("2026-12-01T10:05:00Z"))).budgetAlertsSent).toBe(2);
   });
 
+  it("at the $5 floor, sends nothing while the usage fits in the minimum, and sends past it (review of #307)", async () => {
+    const s = await setup({ bytes: 0 });
+    await s.setCeiling(500);
+    // The period's first tick: the bill is the $5 minimum, which is the limit.
+    expect((await s.tick(at("2026-12-01T00:10:00Z"))).budgetAlertsSent).toBe(0);
+    // 1 GB daily for the 31 days left is 31 GB-days, over the 30 the minimum includes.
+    await s.setBytes(GB);
+    expect((await s.tick(at("2026-12-01T00:15:00Z"))).budgetAlertsSent).toBe(2);
+    expect(s.sent[0]!.text).toContain(
+      "The projected bill for this billing period has reached the monthly spending limit.",
+    );
+    expect(s.sent[0]!.text).toContain("Spending limit: $5.00");
+  });
+
   it("sends at most one per period: later ticks send none, the next period's first crossing sends again", async () => {
     const s = await setup();
     await s.tick(at("2026-12-01T10:00:00Z"));

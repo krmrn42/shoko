@@ -10,6 +10,7 @@ import {
   type DbOrTx,
 } from "./limits";
 import {
+  ceilingShareUsed,
   dailyUnits,
   invoiceCents,
   projectWindow,
@@ -35,7 +36,10 @@ export interface BudgetStatus {
    * held back under a lower limit that the owner has since raised does not count.
    */
   cappedLibraries: number;
-  /** The projection alone is at or over the limit. */
+  /**
+   * The projection alone leaves no room under the limit, by the sync's own arithmetic
+   * (`ceilingShareUsed`): at the $5 floor the minimum alone does not count.
+   */
   projectionReached: boolean;
   /**
    * The limit is reached: the projection is at or over it, or, while the limit stops growth
@@ -95,7 +99,7 @@ export async function budgetStatus(
       ),
     );
 
-  const projectionReached = projection.cents >= ceilingCents;
+  const projectionReached = ceilingShareUsed(projection.units, ceilingCents) >= 1;
   return {
     period,
     ceilingCents,

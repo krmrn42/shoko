@@ -302,6 +302,45 @@ describe("spending limit", () => {
     expect(summary.ceilingCents).toBe(5000);
   });
 
+  it("at the $5 floor, usage the minimum includes is neither at nor close to the limit (review of #307)", async () => {
+    const t = await team();
+    const now = new Date();
+    await db.insert(schema.subscriptions).values({
+      organizationId: t.orgId,
+      plan: "paid",
+      stripeCustomerId: `cus_${t.orgId.slice(0, 6)}`,
+      stripeSubscriptionId: `sub_${t.orgId.slice(0, 6)}`,
+      spendCeilingCents: 500,
+      paidSince: new Date(now.getTime() - 3 * DAY),
+      currentPeriodStart: new Date(now.getTime() - 3 * DAY),
+      currentPeriodEnd: new Date(now.getTime() + 27 * DAY),
+    });
+    const library = (name: string, storedBytes: number) =>
+      db.insert(schema.libraries).values({
+        organizationId: t.orgId,
+        name,
+        sourceType: "github",
+        sourceConfig: { repo: "a/b" },
+        embeddingProvider: "fake",
+        embeddingModel: "fake",
+        storedBytes,
+        syncFrequency: "daily",
+      });
+    const titles = async () => (await billingSummary(t.asOwner, now)).notices.map((n) => n.title);
+    // 0.5 GB daily for about 28 days: 14 GB-days of the 30 the minimum includes. The bill
+    // is the $5 minimum, which is the limit.
+    await library("docs", 500_000_000);
+    const under = await billingSummary(t.asOwner, now);
+    expect(under.projection.cents).toBe(500);
+    expect(under.notices.map((n) => n.title)).not.toContain(
+      "The monthly spending limit is reached.",
+    );
+    expect(under.notices.map((n) => n.title)).not.toContain("Close to the monthly spending limit.");
+    // Another 1.5 GB: about 56 GB-days, past what the minimum includes.
+    await library("wiki", 1_500_000_000);
+    expect(await titles()).toContain("The monthly spending limit is reached.");
+  });
+
   it("shows the projection, costs by library and the limit notice", async () => {
     const t = await team();
     const now = new Date();

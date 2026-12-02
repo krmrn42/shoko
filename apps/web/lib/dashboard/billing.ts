@@ -11,6 +11,7 @@ import {
   applyCheckout,
   billableBytes,
   calendarMonthWindow,
+  ceilingShareUsed,
   closedDays,
   creditTier,
   dailyUnits,
@@ -179,7 +180,7 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     notices: billingNotices({
       state,
       storedBytes: pool?.storedBytes ?? storedBytes,
-      projectedCents: projection.cents,
+      projectedUnits: projection.units,
       ceilingCents,
       now,
       ...(nonPaymentOver
@@ -198,7 +199,8 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
 export function billingNotices(input: {
   state: BillingState;
   storedBytes: number;
-  projectedCents: number;
+  /** This period's projected weighted GB-days: the limit is measured as the sync measures it. */
+  projectedUnits: number;
   ceilingCents: number | null;
   now?: Date;
   /** N7: after an ending for non-payment, the libraries over the free plan. */
@@ -252,13 +254,14 @@ export function billingNotices(input: {
     });
   }
   if (input.ceilingCents !== null) {
-    if (input.projectedCents >= input.ceilingCents) {
+    const used = ceilingShareUsed(input.projectedUnits, input.ceilingCents);
+    if (used >= 1) {
       notices.push({
         tone: "error",
         title: "The monthly spending limit is reached.",
         body: "New and changed content is not indexed this period. Search keeps working. Raise the limit to index the rest.",
       });
-    } else if (input.projectedCents >= input.ceilingCents * PERCENT_WARN) {
+    } else if (used >= PERCENT_WARN) {
       notices.push({
         tone: "info",
         title: "Close to the monthly spending limit.",

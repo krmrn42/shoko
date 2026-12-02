@@ -9,7 +9,9 @@ import { schema, type Database } from "@shoko/db";
 import { fixtures, setupTestDatabase } from "@shoko/db/testing";
 import {
   budgetStatus,
+  ceilingAllowanceBytes,
   ceilingMessage,
+  MIN_SPEND_CEILING_CENTS,
   SPENDING_LIMIT_MARK,
   spendingLimitPhrase,
 } from "../src/index";
@@ -125,6 +127,50 @@ describe("budgetStatus: has the projected bill reached the spending limit (issue
       .set({ spendCeilingCents: 2_584 })
       .where(eq(schema.subscriptions.organizationId, org.id));
     expect(await budgetStatus(db, org.id, firstDay)).toMatchObject({ reached: false });
+  });
+
+  it("at the $5 floor, the minimum alone has not reached it: only past the 30 GB-days it includes, where the sync stops (review of #307)", async () => {
+    // A 30-day period, so the minimum's 30 GB-days are exactly 1 GB daily from the first day.
+    const end = new Date("2026-12-31T00:00:00Z");
+    const { org, libs } = await paidOrg(
+      { spendCeilingCents: MIN_SPEND_CEILING_CENTS, currentPeriodEnd: end },
+      [{ bytes: 0 }],
+    );
+    const setBytes = (bytes: number) =>
+      db
+        .update(schema.libraries)
+        .set({ storedBytes: bytes })
+        .where(eq(schema.libraries.id, libs[0]!.id));
+    // The sync's stop: the library may grow to exactly 1 GB.
+    expect(
+      ceilingAllowanceBytes({
+        ceilingCents: MIN_SPEND_CEILING_CENTS,
+        accruedUnits: 0,
+        otherDailyUnits: 0,
+        remainingDays: 30,
+        frequency: "daily",
+      }),
+    ).toBe(GB);
+    // Nothing indexed: the bill is the $5 minimum, which is the limit, and it is not reached.
+    expect(await budgetStatus(db, org.id, firstDay)).toMatchObject({
+      ceilingCents: 500,
+      projectedCents: 500,
+      projectionReached: false,
+      reached: false,
+    });
+    // A byte under what the sync allows: still $5, still not reached.
+    await setBytes(GB - 1);
+    expect(await budgetStatus(db, org.id, firstDay)).toMatchObject({
+      projectedCents: 500,
+      reached: false,
+    });
+    // At what the sync allows: no room left, so reached, with the bill still $5.
+    await setBytes(GB);
+    expect(await budgetStatus(db, org.id, firstDay)).toMatchObject({
+      projectedCents: 500,
+      projectionReached: true,
+      reached: true,
+    });
   });
 
   it("in the middle: closed days count as recorded, the rest at today's size", async () => {
