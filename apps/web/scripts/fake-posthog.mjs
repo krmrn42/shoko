@@ -5,7 +5,11 @@
 // Without the variable it does nothing. It refuses a web whose public URL is not localhost.
 //
 //   SHOKO_FAKE_POSTHOG_FILE=/tmp/posthog.jsonl POSTHOG_PROJECT_KEY=phc_localtest0000 \
-//     NODE_OPTIONS=--import=$PWD/apps/web/scripts/fake-posthog.mjs pnpm stack up
+//     NODE_OPTIONS=--import=file://$PWD/apps/web/scripts/fake-posthog.mjs pnpm stack up
+//
+// A file URL, as the stack loads its fake clock: given as a plain path inside the repository,
+// `next dev` reloads every page in a loop (journey test of PR #274; the same file as a file URL,
+// or a copy outside the repository, does not).
 import { appendFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 
@@ -17,6 +21,12 @@ const local = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(publicUrl ?? "")
 // Tools that start web (pnpm, the stack) run with it too and have no public URL of their own.
 if (file && (publicUrl ? !local : process.env.NODE_ENV === "production")) {
   throw new Error("fake-posthog.mjs is for a web on localhost only.");
+}
+
+if (file && /--import[= ](?!file:)\S*fake-posthog\.mjs/.test(process.env.NODE_OPTIONS ?? "")) {
+  throw new Error(
+    "Load fake-posthog.mjs as a file URL: NODE_OPTIONS=--import=file://$PWD/apps/web/scripts/fake-posthog.mjs",
+  );
 }
 
 function decode(body, url) {
