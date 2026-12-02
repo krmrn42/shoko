@@ -1,25 +1,24 @@
 # State
 
-Last run: 2026-12-01 23:38 to 2026-12-02 ~09:00 UTC (lead session 1facb25f). Rewrite this file every run; keep it under 60 lines.
+Last run: 2026-12-01 23:38 to 2026-12-02 ~17:15 UTC (lead session 1facb25f). Rewrite this file every run; keep it under 60 lines.
 
 Overall: **NOT COMPLETE.**
 
 ## Health
 
-- ✅ Production runs `60aa253` (#267, #145): Deploy run 46829592353 green, smoke test 9 of 9, migration 0021 applied; verified by `release` 07:09–07:17 (record #301), `--sync` 11 of 11, 0 ERROR. Web `web-00040-nkq`, mcp `mcp-00041-tqk`, worker `worker-00040-57x`. Merged since and shipping nothing: #299, #300, #301, #304, #305.
-- ✅ #198 fix: 13 CI runs on `main` since, 0 cancelled (retro, R-015, check 2026-12-11).
-- `watch` daily last ran 12-01; **not run 12-02**. #246 (P2) worker tick loses its DB connection.
+- ✅ Production runs `5e4c236` (#306, the spending-limit email, switched off): Deploy run 46912976206 green, migration 0022 applied; verified by `release` 15:30–15:41 (record #313): `--sync` 11 of 11, 0 ERROR, worker has no `RESEND_API_KEY`. Web `web-00042-nwd`, mcp `mcp-00043-mdx`, worker `worker-00042-stb`. Before it, `6b91bea` (#308, #113) verified (#311).
+- ⚠️ **GitHub Actions major outage** from about 16:55 UTC (githubstatus "Incident with Webhooks and Actions"): no CI, Approvals or Deploy runs. Merge nothing that ships until Actions is back and a run is seen.
+- `watch` daily done 12-02 (healthy). #246 (P2) worker tick DB disconnect: once at 15:00 on the old revision, 0 since.
 
-## In flight (one shipping merge at a time: #308, then #306)
+## In flight (one shipping merge at a time; #307 is P1 and goes first once ready)
 
-- PR #308 (#113, P1): gate APPROVE at `3b60631`; waits on the owner (D17). After merge: watch Deploy, `release` with the gate's list (pullrequestreview-6147036268; use the smoke-test account, no throwaway), `## Live` on #113 **and** #69, then `retro`.
-- PR #306 (#277, P1), ships the spending-limit email switched off, migration 0022. Head `3527ee4`, CI green; 6 reviewer rounds, all 8 findings fixed, reviewer verdict "no findings open" on `3527ee4` (10:10 UTC). Gate REQUEST_CHANGES at `3527ee4` (pullrequestreview-6148712088) only for gate 5 (then unreviewed head, now reviewed) and timing. After #308 is live: update #306 from `main` (merge commit), gate again (it lists `release`'s checks), owner approval (D32 is new).
-- Draft PR #307 (switch-on, closes #277): stacked on #306's branch. After #306 is live: rebase onto `main`; the owner's word for `release`'s targeted IAM apply (`resend-api-key/worker`, one binding); no full `infra/deploy.sh` between that apply and #307's merge; re-read its help text against the new email wording.
-- PR #302 (#269): waits on the owner's read of the live bypass list (`gh api repos/krmrn42/shoko/rulesets/28249288 --jq '.bypass_actors'`), pasted on #269; then `merge-gate`, owner approval. After merge: `librarian` fixes `kb/security-review.md:171,296`, `kb/launch-checklist.md:31`, `kb/owner-actions.md:15`; the lead comments on #147 (criterion 4).
+- PR #307 (#277, P1, closes #277): switches the email on. Head `2f61ba7`; `journey-tester` pass (issuecomment-7352352566); `reviewer` round 2 found a new Medium (pullrequestreview-6155143205): the floor fix makes a stopped organization read "Close to" on Billing. The #277 implementer is fixing it with `journey-tester`'s five minor findings. Then: `reviewer` again on the new head, `merge-gate`, the owner's "go" for `release`'s targeted IAM apply (`resend-api-key` → `worker-runtime`), then the owner's approval. **Between that apply and #307's merge nothing that deploys may merge** (PR body; Deploy's targeted applies would try to destroy the binding).
+- PR #315 (#295, P2, closes #295): DCR accepts only loopback, private-use schemes and five exact vendor `https` callbacks. Head `dc26d1c`, reviewer: no High or Medium, two Lows answered (pullrequestreview-6155229179). CI not run (outage). Next: CI on `dc26d1c` (re-trigger if absent), `merge-gate`, owner approval (D10). Must merge before #307's IAM apply or after #307. After deploy, `release` per the PR body.
+- PR #302 (#269): waits on the owner's bypass read (`gh api repos/krmrn42/shoko/rulesets/28249288 --jq '.bypass_actors'`) on #269; then gate, owner. After merge: `librarian` fixes `kb/security-review.md:171,296`, `kb/launch-checklist.md:31`, `kb/owner-actions.md:15`; lead comments on #147.
 
 ## Ready, not merged (owner approval only; gate APPROVE)
 
-- PR #303 (retro R-030, R-009; ships nothing), gate APPROVE at `3327311`. After merge: confirm no Deploy run.
+- PR #303 (retro R-030, R-031; ships nothing), gate APPROVE at `914ef87` (pullrequestreview-6153961989). Until it merges the lead follows R-031 by hand: `git fetch -q origin main` and `git switch -q --detach origin/main` before each brief.
 
 ## Merged, not verified
 
@@ -27,34 +26,33 @@ Overall: **NOT COMPLETE.**
 
 ## Backlog
 
-- Untriaged: `gh issue list --state open --limit 500 --search "-label:P0 -label:P1 -label:P2 -label:P3"`. Ready: `gh issue list --limit 500 --label ready`.
-- Delivered 12-02: #145 (`## Live` 7338053838), #196 (`## Live` 7337377312 plus correction 7337627043).
-- New from the owner's DCR research (#145): #295 (P2, blocked on #297), #297 (P2 research, ready, `researcher`), #296 (P2, ready: 7 days from the Allow, not idle-only; the owner may change it by decision before a PR opens).
-- Next: #280 (P2), #291 (P2), #297, #296 (after #308 merges: same file), #272, #246, #248, #208.
-- #257 stays open for its later steps. The local stack reaches the real Notion and GitHub for pasted tokens (`packages/connectors/src/notion.ts:20`); goes away under #53.
+- Delivered 12-02: #145, #196, #113 (`## Live` 7349929786, correction 7350413563), #69 closed with it (7349930776, correction 7350412955). #297 research closed (record #314).
+- #277: #306 live switched off (comment 7350813676); delivered when #307 is live.
+- Next: #296 (after #315: same `mcp({...})` options and D10), #280, #291, #272, #246, #248, #208. #197 has retro's proposed connect check per documented client (R-032).
+- Retro follow-up: on its next "how we work" PR, `team-lead.md:29` "hours behind" becomes "behind `main` by 15 minutes or more (10 of them by 2 to 3.5 hours)".
 
 ## Waiting on owner
 
-- Approve #308, #303. The bypass read for #269 (#302). Later: the IAM word for #307. Owner PRs still open: #251, #253, #256. #201 blocked on #277; #82, #76, #50, #35 and other `owner-action` items in the hygiene report.
+- Approve #303. The bypass read for #269 (#302). Optional on #295: strict "no https" (drops Cursor) or close browser-forwarding schemes (Low 1), by `## Owner decision` before #315 merges. For #307: the IAM "go", then approval. For #315: approval (D10). Owner PRs #251, #253, #256; #201 blocked on #277.
 
 ## Process notes (for `retro`)
 
-- The `main` ruleset does not require up-to-date branches (`strict_required_status_checks_policy: false`); only the gate's rule caught #267's untested combination with #261. The lead brought the gate back once before the branch was updated (retro #145, watched).
-- `## Live` must carry every ❌ from `release`'s report: #196's first `## Live` dropped one (corrected).
-- #306: 6 reviewer rounds on the send/retry logic, each finding a new sequence until the lead asked for the invariant and an exhaustive sequence test (round 4). The lead skipped the reviewer on round 6's head; the gate refused on gate 5.
+- #306: 6 reviewer rounds; the lead skipped `reviewer` on round 6's head (gate refused, gate 5). For #277's retro.
+- #307: the round-1 fix (`246fd3c`) introduced a regression caught in round 2. For #277's retro.
+- Actions events were delayed about 20 minutes at 16:00 (PR #314, fixed by close/reopen), then a major outage from about 16:55.
 
 ## Cadence
 
 | Check | Last done | Next |
 |---|---|---|
-| `watch`, daily | 2026-12-01 | 2026-12-02 (overdue) |
+| `watch`, daily | 2026-12-02 | 2026-12-03 |
 | `watch`, weekly | 2026-11-27 | 2026-12-04 |
 | Security sweep, monthly | 2026-12-01, access (#245) | January: billing |
-| Kb audit, weekly | 2026-12-02, status files (#276) | next area in rotation; `kb/plan.md` is over 400 words |
+| Kb audit, weekly | 2026-12-02, status files (#276) | next area; `kb/plan.md` is over 400 words |
 | Archive pass, monthly | never | not due before 2026-12-22 |
 | Backlog hygiene, weekly | never | 2026-12-04 |
-| `retro` | ✅ #196 (R-029, #299), #145 (R-030, #303) | #113, #277 when delivered |
+| `retro` | ✅ #196, #145, #113 (R-031, R-032) | #277 when delivered |
 
 ## Next run's first action
 
-Check whether the owner approved #308, #303 or #302 outside a session; verify any merge (`release`, `## Live`, `retro`). Then `watch` daily, then #306 to the gate.
+Check that Actions is back and CI ran on #307's and #315's heads. Check whether the owner approved #303, #302 or #315 outside a session; verify any merge (`release`, `## Live`, `retro`). Then `watch` daily.
