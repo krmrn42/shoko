@@ -12,6 +12,7 @@ import {
   pageSends,
   rewriteUrl,
   scrubEvent,
+  scrubMessage,
 } from "../lib/analytics/pages";
 
 const ORIGIN = "https://stillshoko.com";
@@ -85,10 +86,66 @@ describe("rewriteUrl", () => {
     );
   });
 
-  it("leaves other sites' URLs alone", () => {
+  it("rebuilds our URL whole, so nothing after a bracket, quote or backtick survives (review Low 3)", () => {
+    expect(
+      rewriteUrl(
+        `${ORIGIN}/app/libraries/${LIBRARY}?x=1&q=contracts(ACME_SECRET_Q)#tab(ACME_SECRET_FRAG)`,
+        ORIGIN,
+      ),
+    ).toBe(`${ORIGIN}/app/libraries/[id]`);
+    expect(
+      rewriteUrl(`${ORIGIN}/sign-in?callbackURL=/app/libraries/${LIBRARY}&x[]=1`, ORIGIN),
+    ).toBe(`${ORIGIN}/sign-in`);
+    expect(rewriteUrl(`${ORIGIN}/docs?utm_source=a{b}&q=\`secret\`'x'`, ORIGIN)).toBe(
+      `${ORIGIN}/docs?utm_source=a%7Bb%7D`,
+    );
+  });
+
+  it("cuts another site's URL to its origin: no referring page's path or query", () => {
     expect(rewriteUrl("https://news.ycombinator.com/", ORIGIN)).toBe(
       "https://news.ycombinator.com/",
     );
+    expect(
+      rewriteUrl("https://intranet.acme.example/projects/secret-merger?id=42#notes", ORIGIN),
+    ).toBe("https://intranet.acme.example/");
+  });
+
+  it("leaves a string that is not a URL", () => {
+    expect(rewriteUrl("$direct", ORIGIN)).toBe("$direct");
+  });
+});
+
+describe("scrubMessage", () => {
+  it.each([
+    ["Cannot load /app/libraries/lib_SECRETID?q=x", "Cannot load /app/libraries/[id]"],
+    [`see ${ORIGIN}/app/agents/abc?k=1#x(y)).`, `see ${ORIGIN}/app/agents/[id])).`],
+    [
+      "visit https://react.dev/errors/418?args[]=Acme%20secret for the full message",
+      "visit https://react.dev/ for the full message",
+    ],
+    [
+      `bad redirect ${encodeURIComponent(`${ORIGIN}/app/libraries/lib_SECRETID`)}`,
+      "bad redirect [url]",
+    ],
+    [
+      "Cannot read properties of undefined (reading 'name')",
+      "Cannot read properties of undefined (reading '\u2026')",
+    ],
+    ["typed \u201cAcme handbook\u201d and `heron`", "typed \u201c\u2026\u201d and `\u2026`"],
+    [
+      "sync of /api/libraries/9b3471e6-4585-43df-8072-7f8e56f2c74b/sync failed",
+      "sync of /api/libraries/[id]/sync failed",
+    ],
+    [
+      "user zV3kq9TtR2mN8pL1xY4wB6cD0eF7gH5j, key shk_abcdef, order 12345678",
+      "user [id], key [id], order [id]",
+    ],
+    ["NEXT_REDIRECT;replace;/app/members/m1;307;", "NEXT_REDIRECT;replace;/app/members/[id];"],
+    ["Minified React error #418", "Minified React error #418"],
+    ["TypeError: x.map is not a function", "TypeError: x.map is not a function"],
+    ["Failed to fetch", "Failed to fetch"],
+  ])("%s", (message, scrubbed) => {
+    expect(scrubMessage(message, ORIGIN)).toBe(scrubbed);
   });
 });
 
@@ -178,8 +235,85 @@ describe("scrubEvent", () => {
     expect(text).toContain(
       `Failed to load ${ORIGIN}/app/agents/[id] (see ${ORIGIN}/app/members/[id])`,
     );
+    expect(text).toContain(`"filename":"${ORIGIN}/app/agents/[id]"`);
     expect(text).toContain('"$prev_pageview_pathname":"/app/members/[id]"');
     expect(text).toContain('"count":2');
+  });
+
+  it("rewrites the page's own URL whole, wherever the browser left brackets unencoded", () => {
+    const href = `/app/libraries/${LIBRARY}?x=1&q=contracts(ACME_SECRET_Q)#tab(ACME_SECRET_FRAG)`;
+    const event = {
+      event: "$pageview",
+      properties: {
+        $current_url: `${ORIGIN}${href}`,
+        $initial_current_url: `${ORIGIN}${href}`,
+        // The fragment ends in a bracket, put back after the rewritten URL.
+        note: `opened ${ORIGIN}${href} from ${encodeURIComponent(`${ORIGIN}${href}`)}.`,
+      },
+    };
+    const scrubbed = scrubEvent(event, at(href), "")!;
+    expect(JSON.stringify(scrubbed)).not.toMatch(/SECRET|contracts|tab|x=1/);
+    expect(scrubbed.properties).toMatchObject({
+      $current_url: `${ORIGIN}/app/libraries/[id]`,
+      $initial_current_url: `${ORIGIN}/app/libraries/[id]`,
+      note: `opened ${ORIGIN}/app/libraries/[id]) from ${encodeURIComponent(`${ORIGIN}/app/libraries/[id]`)}).`,
+    });
+  });
+
+  it("sends another site's referrer as its origin only", () => {
+    const event = {
+      event: "$pageview",
+      properties: {
+        $current_url: `${ORIGIN}/docs`,
+        $referrer: "https://intranet.acme.example/projects/secret-merger?id=42",
+        $initial_referrer: "https://intranet.acme.example/projects/secret-merger?id=42",
+        $referring_domain: "intranet.acme.example",
+      },
+    };
+    expect(scrubEvent(event, at("/docs"), "Docs")!.properties).toEqual({
+      $current_url: `${ORIGIN}/docs`,
+      $referrer: "https://intranet.acme.example/",
+      $initial_referrer: "https://intranet.acme.example/",
+      $referring_domain: "intranet.acme.example",
+      $title: "Docs",
+    });
+  });
+
+  it("scrubs an error's message, and drops breadcrumbs we never add", () => {
+    const event = {
+      event: "$exception",
+      properties: {
+        $current_url: `${ORIGIN}/app/libraries/${LIBRARY}`,
+        $exception_list: [
+          {
+            type: "Error",
+            value: "Cannot load /app/libraries/lib_SECRETID?q=x for owner@acme.test",
+            stacktrace: {
+              frames: [{ filename: `${ORIGIN}/_next/static/chunks/0kok75l8htu5p.js` }],
+            },
+          },
+          "not an entry",
+        ],
+        $exception_message: `Unexpected token 'h', "handbook c"... is not valid JSON`,
+        $exception_values: ["Library 9b3471e6-4585-43df-8072-7f8e56f2c74b not found", 3],
+        $exception_steps: [{ $message: "opened Acme handbook" }],
+      },
+    };
+    const scrubbed = scrubEvent(event, at(`/app/libraries/${LIBRARY}`), "")!;
+    expect(scrubbed.properties).toEqual({
+      $current_url: `${ORIGIN}/app/libraries/[id]`,
+      $exception_list: [
+        {
+          type: "Error",
+          value: "Cannot load /app/libraries/[id] for [email]",
+          stacktrace: { frames: [{ filename: `${ORIGIN}/_next/static/chunks/0kok75l8htu5p.js` }] },
+        },
+        "not an entry",
+      ],
+      $exception_message: "Unexpected token '\u2026', \"\u2026\"... is not valid JSON",
+      $exception_values: ["Library [id] not found", 3],
+      $title: "Library",
+    });
   });
 
   it("keeps a public page's own title, and another site's referrer", () => {

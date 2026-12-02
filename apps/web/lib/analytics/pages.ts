@@ -85,7 +85,14 @@ function analyticsTitle(pathname: string, documentTitle: string): string {
   return documentTitle;
 }
 
-/** One of our URLs as an event may name it; any other site's URL as it is. */
+const keptParameter = (name: string) => name.startsWith("utm_") || name === "ref";
+
+/**
+ * One whole URL as an event may name it. Ours is rebuilt from its origin, the path's pattern
+ * and the `utm_*` and `ref` parameters, so nothing else of it survives, whatever characters it
+ * holds. Any other site's is cut to its origin: attribution needs no more, and a referring
+ * page's own path and query are that site's business. A string that is not a URL is left.
+ */
 export function rewriteUrl(value: string, origin: string): string {
   let url: URL;
   try {
@@ -93,13 +100,81 @@ export function rewriteUrl(value: string, origin: string): string {
   } catch {
     return value;
   }
-  if (url.origin !== origin) return value;
+  if (url.origin !== origin) return `${url.protocol}//${url.host}/`;
   const kept = new URLSearchParams();
-  for (const [name, v] of url.searchParams) {
-    if (name.startsWith("utm_") || name === "ref") kept.append(name, v);
-  }
+  for (const [name, v] of url.searchParams) if (keptParameter(name)) kept.append(name, v);
   const query = kept.size ? `?${kept}` : "";
   return `${url.origin}${analyticsPath(url.pathname)}${query}`;
+}
+
+/** A value that is exactly one absolute URL (`$current_url`, `$referrer`, a frame's file). */
+const WHOLE_URL = /^[a-z][a-z0-9+.-]*:\/\/\S+$/i;
+/**
+ * A URL inside free text runs to the next whitespace: browsers leave brackets, quotes and
+ * backticks unencoded in a query or fragment, so stopping earlier would keep their rest.
+ */
+const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;
+/** The same, percent-encoded, as inside another URL's query (`https%3A%2F%2F...`). */
+const ENCODED_URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*%3A%2F%2F\S+/gi;
+/** Punctuation that ends a sentence or closes a bracket after a URL; put back after it. */
+const TRAILING = /[)\]}>"'`.,;:!?]+$/;
+
+function rewriteUrlInText(match: string, rewrite: (url: string) => string): string {
+  const trailing = TRAILING.exec(match)?.[0] ?? "";
+  return rewrite(match.slice(0, match.length - trailing.length)) + trailing;
+}
+
+/** Every URL in a string, ours and others', rewritten by `rewriteUrl`. */
+function rewriteText(text: string, origin: string): string {
+  if (WHOLE_URL.test(text)) return rewriteUrl(text, origin);
+  return text
+    .replace(URL_IN_TEXT, (m) => rewriteUrlInText(m, (u) => rewriteUrl(u, origin)))
+    .replace(ENCODED_URL_IN_TEXT, (m) =>
+      rewriteUrlInText(m, (u) => {
+        try {
+          return encodeURIComponent(rewriteUrl(decodeURIComponent(u), origin));
+        } catch {
+          return "[url]";
+        }
+      }),
+    );
+}
+
+/** A path inside an error message, after a space, a bracket, a quote or `=`. */
+const PATH_IN_TEXT = /(^|[\s([{'"`=:;,])(\/(?!\/)[^\s]*)/g;
+const EMAIL = /[^\s@"'`<>()[\]{},;:]+@[^\s@"'`<>()[\]{},;:]+\.[a-z]{2,}/gi;
+const QUOTED = /'[^']*'|"[^"]*"|`[^`]*`|\u2018[^\u2019]*\u2019|\u201c[^\u201d]*\u201d/g;
+/**
+ * What looks like an id or a secret: a UUID, a prefixed id (`lib_...`, `shk_...`), a run of
+ * letters and digits with both in it, a long run of either, a long number.
+ */
+const ID_LIKE =
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[a-z]{2,10}_[A-Za-z0-9_-]{4,}\b|\b(?=[A-Za-z_-]*\d)(?=[\d_-]*[A-Za-z])[A-Za-z0-9_-]{8,}\b|\b[A-Za-z0-9]{20,}\b|\b\d{6,}\b/g;
+
+/**
+ * An error message as an event may carry it. URLs as everywhere (`rewriteText`); then a
+ * percent-encoded URL goes, a path is cut to its pattern without query or fragment, and
+ * addresses, quoted text (where V8 and our code put a value: `reading 'name'`,
+ * `"handbook c"... is not valid JSON`) and anything shaped like an id are replaced. Plain words
+ * stay, which is why client code never builds a message from customer data (kb/dev-guide.md,
+ * "Analytics").
+ */
+export function scrubMessage(text: string, origin: string): string {
+  return scrubMessageText(rewriteText(text, origin));
+}
+
+/** `scrubMessage` for a message whose URLs `rewriteText` has already rewritten. */
+function scrubMessageText(text: string): string {
+  return text
+    .replace(ENCODED_URL_IN_TEXT, "[url]")
+    .replace(EMAIL, "[email]")
+    .replace(QUOTED, (q) => `${q[0]}\u2026${q[q.length - 1]}`)
+    .replace(PATH_IN_TEXT, (_m, before: string, path: string) => {
+      const trailing = TRAILING.exec(path)?.[0] ?? "";
+      const bare = path.slice(0, path.length - trailing.length).split(/[?#]/)[0]!;
+      return `${before}${analyticsPath(bare)}${trailing}`;
+    })
+    .replace(ID_LIKE, "[id]");
 }
 
 /** Whether the page at `href` may send anything at all. */
@@ -111,9 +186,7 @@ export function pageSends(href: string): boolean {
   );
 }
 
-const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/** Every value of an event, with our URLs in any string and every `*pathname` rewritten. */
+/** Every value of an event, with the URLs in any string and every `*pathname` rewritten. */
 function rewriteValue(value: unknown, key: string, rewrite: (s: string) => string): unknown {
   if (typeof value === "string") {
     if (/pathname$/i.test(key) && value.startsWith("/")) {
@@ -137,6 +210,29 @@ interface EventLike {
 }
 
 /**
+ * The message fields of an `$exception` event, each scrubbed like `scrubMessage` (their URLs
+ * are already rewritten: rewriting twice would read a pattern's `]` as trailing punctuation).
+ */
+function scrubException(properties: Record<string, unknown>): void {
+  const message = (v: unknown) => (typeof v === "string" ? scrubMessageText(v) : v);
+  if ("$exception_message" in properties) {
+    properties.$exception_message = message(properties.$exception_message);
+  }
+  if (Array.isArray(properties.$exception_values)) {
+    properties.$exception_values = properties.$exception_values.map(message);
+  }
+  if (Array.isArray(properties.$exception_list)) {
+    properties.$exception_list = properties.$exception_list.map((entry: unknown) =>
+      entry && typeof entry === "object" && "value" in entry
+        ? { ...entry, value: message(entry.value) }
+        : entry,
+    );
+  }
+  // Breadcrumbs the SDK can attach to an error; we add none, so nothing there is ours to send.
+  delete properties.$exception_steps;
+}
+
+/**
  * PostHog's `before_send`: the event as it may leave the browser, or null to send nothing.
  * `location` is the page's (window.location); `documentTitle` its title, used only for a
  * public page.
@@ -152,12 +248,12 @@ export function scrubEvent<E extends EventLike>(
   if (typeof current === "string" && current.startsWith(location.origin) && !pageSends(current)) {
     return null;
   }
-  // Every occurrence of one of our URLs inside any string: a referrer, an exception message,
-  // a stack frame's file.
-  const ours = new RegExp(`${escapeRegExp(location.origin)}[^\\s"'<>()\\[\\]{}\\\\]*`, "g");
-  const rewrite = (s: string) => s.replace(ours, (url) => rewriteUrl(url, location.origin));
   const { $set: _set, $set_once: _setOnce, ...rest } = event;
-  const properties = rewriteValue(event.properties, "", rewrite) as Record<string, unknown>;
+  // Every URL inside any string, at any depth: a referrer, an exception, a stack frame's file.
+  const properties = rewriteValue(event.properties, "", (s) =>
+    rewriteText(s, location.origin),
+  ) as Record<string, unknown>;
+  scrubException(properties);
   // The page's title: PostHog sends it as `$title`, and a page view also as `title`.
   const title = analyticsTitle(new URL(location.href).pathname, documentTitle);
   properties.$title = title;
