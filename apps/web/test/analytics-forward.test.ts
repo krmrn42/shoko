@@ -1,7 +1,7 @@
 /**
  * Issue #259: the forwarding path. The browser sends analytics only to our own origin
- * (`/ingest/e/`), and web passes the request on to PostHog EU: to a fixed host, for our own
- * project only, with none of the visitor's cookies or credentials, with the visitor's address
+ * (`/ingest/e`), and web passes its events on to PostHog EU: to a fixed host, in a body web
+ * builds itself for our own project only, with none of the visitor's cookies or credentials, with the visitor's address
  * as PostHog documents it, and with nothing of PostHog's back but the status and the body.
  */
 import { gzipSync } from "node:zlib";
@@ -58,13 +58,19 @@ const logger = () => {
   return { log, warn };
 };
 
-const batch = (apiKey = KEY) =>
-  gzipSync(
-    JSON.stringify({
-      api_key: apiKey,
-      batch: [{ event: "$pageview", properties: { token: apiKey } }],
-    }),
-  );
+const THEIRS = "phc_SomeoneElsesProject999";
+
+const pageview = (token = KEY) => ({
+  event: "$pageview",
+  timestamp: "2026-12-01T10:00:00.000Z",
+  properties: { token, distinct_id: "$posthog_cookieless", $pathname: "/pricing" },
+});
+
+/** What posthog-js sends with our settings: an array of events, gzipped. */
+const batch = () => gzipSync(JSON.stringify([pageview()]));
+
+/** The body PostHog gets: ours, whatever the browser sent. */
+const sentTo = (call: Upstream) => JSON.parse(call.body.toString("utf8")) as unknown;
 
 /** A browser's request to our forwarding path, as proxy.ts hands it on. */
 function browserRequest(
@@ -100,22 +106,25 @@ describe("forwardAnalytics", () => {
 
   it("passes our project's events to PostHog EU, with nothing of the visitor's but the address and browser", async () => {
     const { calls, fetch } = upstream();
-    const body = batch();
-    const res = await forwardAnalytics(browserRequest("/ingest/e/", { body }), ["e"], {
-      config: ON,
-      fetch,
-    });
+    const res = await forwardAnalytics(
+      browserRequest("/ingest/e?compression=gzip-js&ip=1&_=1733000000&ver=1.456.2&x=secret", {
+        headers: { "Content-Encoding": "gzip" },
+      }),
+      ["e"],
+      { config: ON, fetch },
+    );
     expect(calls).toHaveLength(1);
     const [call] = calls;
+    // No query: the body web sends is plain JSON.
     expect(call!.url).toBe("https://eu.i.posthog.com/e/");
     expect(call!.method).toBe("POST");
     expect(call!.headers).toEqual({
-      "content-type": "text/plain",
+      "content-type": "application/json",
       "user-agent": "Mozilla/5.0 Test",
       // The one address proxy.ts trusts (L6), as PostHog's proxy guides forward it.
       "x-forwarded-for": "203.0.113.7",
     });
-    expect(call!.body.equals(body)).toBe(true);
+    expect(sentTo(call!)).toEqual({ api_key: KEY, batch: [pageview()] });
 
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('{"status":"Ok"}');
@@ -160,48 +169,87 @@ describe("forwardAnalytics", () => {
     expect(calls).toEqual([]);
   });
 
-  it("keeps only the compression parameter of the query", async () => {
+  it("reads every body the SDK sends: one event, an array, a batch, gzipped or base64 in a form", async () => {
     const { calls, fetch } = upstream();
-    const form = `data=${encodeURIComponent(
-      Buffer.from(JSON.stringify({ api_key: KEY, batch: [] })).toString("base64"),
-    )}`;
-    await forwardAnalytics(
-      browserRequest("/ingest/e/?compression=base64&ip=1&_=1733000000&ver=1.456.2&x=secret", {
-        body: form,
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      }),
+    const form = (json: unknown) =>
+      `data=${encodeURIComponent(Buffer.from(JSON.stringify(json)).toString("base64"))}`;
+    for (const [query, body, type] of [
+      ["", JSON.stringify(pageview()), "text/plain"],
+      ["", JSON.stringify([pageview(), pageview()]), "text/plain"],
+      ["", JSON.stringify({ api_key: KEY, batch: [pageview()] }), "text/plain"],
+      ["?compression=gzip-js", gzipSync(JSON.stringify([pageview()])), "text/plain"],
+      ["?compression=base64", form([pageview()]), "application/x-www-form-urlencoded"],
+    ] as const) {
+      const res = await forwardAnalytics(
+        browserRequest(`/ingest/e${query}`, { body, headers: { "Content-Type": type } }),
+        ["e"],
+        { config: ON, fetch },
+      );
+      expect(res.status).toBe(200);
+    }
+    expect(calls.map((c) => (sentTo(c) as { batch: unknown[] }).batch.length)).toEqual([
+      1, 2, 1, 1, 1,
+    ]);
+    for (const call of calls) expect(call.url).toBe("https://eu.i.posthog.com/e/");
+  });
+
+  // Review of PR #274, Low 1: PostHog reads the project from the batch's `token` and from an
+  // event's `token`, `$token` or `api_key` before `properties.token`. Each shape that named
+  // another project reached PostHog with that project's token in it.
+  it.each([
+    ["a batch's own token", { token: THEIRS, batch: [pageview()] }],
+    ["a batch's api_key", { api_key: THEIRS, batch: [pageview(THEIRS)] }],
+    ["an event's token, in an array", [{ ...pageview(), token: THEIRS }]],
+    ["an event's $token", { ...pageview(), $token: THEIRS }],
+    ["an event's token", { ...pageview(), token: THEIRS }],
+    ["an event's api_key", { ...pageview(), api_key: THEIRS }],
+    ["its properties' token", pageview(THEIRS)],
+  ])("is no relay to another project: %s becomes ours", async (_name, payload) => {
+    const { calls, fetch } = upstream();
+    const res = await forwardAnalytics(
+      browserRequest("/ingest/e", { body: JSON.stringify(payload) }),
       ["e"],
       { config: ON, fetch },
     );
-    expect(calls[0]!.url).toBe("https://eu.i.posthog.com/e/?compression=base64");
-    expect(calls[0]!.headers["content-type"]).toBe("application/x-www-form-urlencoded");
+    expect(res.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body.toString("utf8")).not.toContain(THEIRS);
+    expect(sentTo(calls[0]!)).toEqual({ api_key: KEY, batch: [pageview()] });
   });
 
-  it("refuses events for any other project, so it is no relay", async () => {
+  it("answers 400 and sends nothing for a body that holds no events", async () => {
     const { calls, fetch } = upstream();
     for (const body of [
-      batch("phc_SomeoneElsesProject000"),
-      JSON.stringify({ api_key: "phc_SomeoneElsesProject000", batch: [] }),
-      JSON.stringify({ event: "x", properties: { token: "phc_SomeoneElsesProject000" } }),
-      JSON.stringify({ batch: [] }),
+      JSON.stringify({ api_key: KEY, batch: [] }),
+      JSON.stringify([]),
+      JSON.stringify({ batch: [{ properties: {} }] }),
+      JSON.stringify([pageview(), "x"]),
+      JSON.stringify(null),
+      JSON.stringify("x"),
       "not json",
       gzipSync("not json"),
       "",
     ]) {
-      const res = await forwardAnalytics(browserRequest("/ingest/e/", { body }), ["e"], {
+      const res = await forwardAnalytics(browserRequest("/ingest/e", { body }), ["e"], {
         config: ON,
         fetch,
       });
-      expect(res.status).toBe(400);
+      expect(res.status, String(body)).toBe(400);
     }
     expect(calls).toEqual([]);
-    // A single event carrying our token in its properties is ours.
-    const single = JSON.stringify({ event: "x", properties: { token: KEY } });
-    const res = await forwardAnalytics(browserRequest("/ingest/e/", { body: single }), ["e"], {
-      config: ON,
-      fetch,
+  });
+
+  it("gives an event without properties our token", async () => {
+    const { calls, fetch } = upstream();
+    await forwardAnalytics(
+      browserRequest("/ingest/e", { body: JSON.stringify({ event: "x", properties: [1] }) }),
+      ["e"],
+      { config: ON, fetch },
+    );
+    expect(sentTo(calls[0]!)).toEqual({
+      api_key: KEY,
+      batch: [{ event: "x", properties: { token: KEY } }],
     });
-    expect(res.status).toBe(200);
   });
 
   it("refuses a body over its size limit", async () => {

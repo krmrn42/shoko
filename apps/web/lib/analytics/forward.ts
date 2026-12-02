@@ -12,14 +12,18 @@ import type { Logger } from "@shoko/config/logger";
  * A route rather than a Next.js rewrite: a rewrite to another host forwards every request
  * header, the session cookie included. Here what goes to PostHog is chosen, not filtered:
  *
- * - Only `POST /ingest/e/`, the one endpoint the SDK uses with our settings, to the fixed
- *   EU host; nothing in the request picks the target.
- * - Only events for our own project, so the path is no relay for anyone else's.
- * - Headers: Content-Type, Content-Encoding, User-Agent (PostHog's cookieless hash needs
- *   it), and X-Forwarded-For set to the one address proxy.ts trusts (L6), as PostHog's proxy
- *   guides forward it; the project discards it (an owner setting). No cookie, no
- *   Authorization, nothing else.
- * - Query: only `compression`, which says how the body is encoded.
+ * - Only `POST /ingest/e` (the SDK's capture endpoint), to the fixed EU host; nothing in the
+ *   request picks the target.
+ * - Only our own project: the browser's body is decoded into its events and web sends a body
+ *   it builds itself, `{ api_key: <our key>, batch: [...] }`, with every token an event names
+ *   (`token`, `$token`, `api_key`, `properties.token`) replaced by ours. PostHog reads a
+ *   project from several of those fields, so checking them would only be as good as our list
+ *   of them; replacing the body makes the path no relay into anyone else's project (review of
+ *   PR #274, Low 1). The browser's bytes are never forwarded.
+ * - Headers: Content-Type (JSON), User-Agent (PostHog's cookieless hash needs it), and
+ *   X-Forwarded-For set to the one address proxy.ts trusts (L6), as PostHog's proxy guides
+ *   forward it; the project discards it (an owner setting). No cookie, no Authorization,
+ *   nothing else. No query.
  * - Back to the browser: PostHog's status and body, with no header of PostHog's but the
  *   content type; so never a Set-Cookie.
  * - Nothing is logged on success; a failure is logged without the URL.
@@ -29,7 +33,8 @@ import type { Logger } from "@shoko/config/logger";
 export const MAX_ANALYTICS_BODY_BYTES = 512 * 1024;
 
 const FORWARDED_PATHS = ["e"];
-const COMPRESSIONS = ["gzip-js", "base64"];
+/** Where PostHog reads a project token from an event, besides `properties.token`. */
+const EVENT_TOKEN_FIELDS = ["token", "$token", "api_key"];
 const UPSTREAM_TIMEOUT_MS = 10_000;
 
 export interface ForwardDeps {
@@ -58,28 +63,25 @@ export async function forwardAnalytics(
   const body = await readCapped(request);
   if (!body) return answer(413, "Too large");
 
-  const query = new URL(request.url).searchParams;
-  const compression = query.get("compression");
-  const upstreamQuery =
-    compression && COMPRESSIONS.includes(compression) ? `?compression=${compression}` : "";
-  if (!isForProject(body, request.headers.get("content-type"), compression, projectKey)) {
-    return answer(400, "Bad request");
-  }
+  const compression = new URL(request.url).searchParams.get("compression");
+  const events = decodeEvents(body, request.headers.get("content-type"), compression);
+  if (!events) return answer(400, "Bad request");
 
-  const headers = new Headers();
-  for (const name of ["content-type", "content-encoding", "user-agent"]) {
-    const value = request.headers.get(name);
-    if (value) headers.set(name, value);
-  }
+  const headers = new Headers({ "content-type": "application/json" });
+  const agent = request.headers.get("user-agent");
+  if (agent) headers.set("user-agent", agent);
   const ip = request.headers.get(CLIENT_IP_HEADER);
   if (ip) headers.set("x-forwarded-for", ip);
 
   let upstream: Response;
   try {
-    upstream = await send(`${POSTHOG_EU_INGEST_HOST}/${path[0]}/${upstreamQuery}`, {
+    upstream = await send(`${POSTHOG_EU_INGEST_HOST}/${path[0]}/`, {
       method: "POST",
       headers,
-      body: new Uint8Array(body),
+      body: JSON.stringify({
+        api_key: projectKey,
+        batch: events.map((e) => forProject(e, projectKey)),
+      }),
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
   } catch (error) {
@@ -107,13 +109,24 @@ async function readCapped(request: Request): Promise<Buffer | null> {
   return Buffer.concat(chunks);
 }
 
-/** Whether every project token the payload names is ours (and it names at least one). */
-function isForProject(
+type Event = Record<string, unknown> & { event: string };
+
+const isEvent = (value: unknown): value is Event =>
+  !!value &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  typeof (value as Event).event === "string";
+
+/**
+ * The events of a capture request as the SDK sends it: JSON, gzipped (`compression=gzip-js`)
+ * or base64 in a form field (`compression=base64`, sendBeacon); one event, an array, or
+ * `{ batch: [...] }`. Null when it is none of these or holds no event.
+ */
+function decodeEvents(
   body: Buffer,
   contentType: string | null,
   compression: string | null,
-  projectKey: string,
-): boolean {
+): Event[] | null {
   let payload: unknown;
   try {
     let bytes = body;
@@ -125,21 +138,23 @@ function isForProject(
     }
     payload = JSON.parse(bytes.toString("utf8"));
   } catch {
-    return false;
+    return null;
   }
-  const tokens: unknown[] = [];
-  const tokenOf = (event: unknown) => {
-    if (event && typeof event === "object") {
-      const properties = (event as { properties?: { token?: unknown } }).properties;
-      if (properties?.token !== undefined) tokens.push(properties.token);
-    }
+  const batch = (payload as { batch?: unknown } | null)?.batch;
+  const list = Array.isArray(payload) ? payload : Array.isArray(batch) ? batch : [payload];
+  return list.length > 0 && list.every(isEvent) ? list : null;
+}
+
+/** An event with every token it names removed, and ours as its properties' token. */
+function forProject(event: Event, projectKey: string): Event {
+  const copy: Event = { ...event };
+  for (const field of EVENT_TOKEN_FIELDS) delete copy[field];
+  const properties = copy.properties;
+  copy.properties = {
+    ...(properties && typeof properties === "object" && !Array.isArray(properties)
+      ? properties
+      : {}),
+    token: projectKey,
   };
-  if (Array.isArray(payload)) payload.forEach(tokenOf);
-  else if (payload && typeof payload === "object") {
-    const { api_key: apiKey, batch } = payload as { api_key?: unknown; batch?: unknown };
-    if (apiKey !== undefined) tokens.push(apiKey);
-    if (Array.isArray(batch)) batch.forEach(tokenOf);
-    else tokenOf(payload);
-  }
-  return tokens.length > 0 && tokens.every((t) => t === projectKey);
+  return copy;
 }
