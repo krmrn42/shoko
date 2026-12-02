@@ -2,7 +2,7 @@
 
 Last run: 2026-12-01, the thirteenth: delivery of #123 (record PRs #239 `eefb9bb`, #244 `f438750`; tools PR #242 `189b109`), the same two `release` runs as #51. Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PR #247 (R-020, R-021, R-009 changed; head `2413806`, auto-merge armed, no review yet) waits for `merge-gate` and the owner. This run's memory PR: see its title `Retro: memory, 2026-12-01 (#123)`. #51's memory PR #255 merged 12-02 00:00:02. No new suggestion this run.
+Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PR #247 (R-020, R-021, R-009 changed; head `2413806`, auto-merge armed, no review yet) waits for `merge-gate` and the owner. This run's memory PR: #260. #51's memory PR #255 merged 12-02 00:00:02. No new suggestion this run.
 
 ## Watermark
 
