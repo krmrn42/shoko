@@ -286,3 +286,50 @@ describe("authorization requests from CIMD clients (N11)", () => {
     expect(`${status} ${text}`).toMatch(/invalid_client|same origin/);
   });
 });
+
+/** Press Allow on the consent page at `page`, naming the session's organization. */
+async function allow(page: URL): Promise<URL> {
+  const session = await auth.api.getSession({ headers: new Headers({ cookie }) });
+  const res = await auth.handler(
+    new Request(`${WEB}/api/auth/oauth2/consent`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: WEB,
+        cookie,
+        "x-shoko-organization": String(session?.session.activeOrganizationId),
+      },
+      body: JSON.stringify({ accept: true, oauth_query: page.search.slice(1) }),
+    }),
+  );
+  return new URL(((await res.json()) as { url: string }).url);
+}
+
+const addressOf = (url: URL | null) => (url ? `${url.origin}${url.pathname}` : null);
+
+describe("a CIMD client's Allow covers the return address shown (issue #145)", () => {
+  it("connects Claude Code without the page on its next run, on another port", async () => {
+    const first = await authorize(REAL.claudeCode.client_id, "http://localhost:51234/callback");
+    expect(first.location?.pathname).toBe("/consent");
+    const back = await allow(first.location!);
+    expect(addressOf(back)).toBe("http://localhost:51234/callback");
+    expect(back.searchParams.get("code")).toBeTruthy();
+
+    // The next run listens on another port: a code at once, no page.
+    const second = await authorize(REAL.claudeCode.client_id, "http://localhost:40999/callback");
+    expect(addressOf(second.location)).toBe("http://localhost:40999/callback");
+    expect(second.location?.searchParams.get("code")).toBeTruthy();
+    // Its other registered address, 127.0.0.1, was never shown: the page.
+    const other = await authorize(REAL.claudeCode.client_id, "http://127.0.0.1:40999/callback");
+    expect(other.location?.pathname).toBe("/consent");
+  });
+
+  it("shows the page for the publisher's web address after an Allow on its loopback one", async () => {
+    const first = await authorize(PORTAL, "http://127.0.0.1:7001/cb");
+    expect(first.location?.pathname).toBe("/consent");
+    expect((await allow(first.location!)).searchParams.get("code")).toBeTruthy();
+    const web = await authorize(PORTAL, "https://docs.example.org/cb");
+    expect(web.location?.pathname).toBe("/consent");
+    expect(web.location?.searchParams.get("redirect_uri")).toBe("https://docs.example.org/cb");
+  });
+});
