@@ -135,7 +135,7 @@ export default async function ConsentPage({
             organizations={orgs.map((o) => ({ id: o.id, name: o.name }))}
             activeId={org.id}
           />
-          <div className="space-y-3 border border-line p-4">
+          <div className="space-y-3 bg-wash p-4">
             <p className="text-sm font-medium">
               {libraries.length === 0
                 ? `You cannot read any library in ${org.name} yet.`

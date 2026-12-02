@@ -5,7 +5,7 @@ description: Where things are in the Shoko repository, the third-party services,
 
 # Shoko map
 
-Goal: change the right place the first time, and keep the properties customers rely on: tenant isolation, read-only access to sources, honest limits, a calm black-and-white product.
+Goal: change the right place the first time, and keep the properties customers rely on: tenant isolation, read-only access to sources, honest limits, a calm, monochrome, ink-on-paper product.
 
 Detail lives in `kb/`: `decisions.md` (why), `architecture.md` (C4, data model, flows), `dev-guide.md` (rules, where to add things, sync and search internals), `infra.md` (production, runbooks, every verification), `security-review.md` (what attackers already tried). Read the section you need; do not re-derive it.
 
@@ -48,7 +48,8 @@ Neon Postgres · turbopuffer (index) · Voyage `voyage-4-lite` (embeddings, trai
 
 ## UI and UX canon
 
-- Black and white only, light and dark. IBM Plex Sans and Mono. No colour, shadow or radius, except in a third party's mark (next rule). State is shown by weight, border, inversion and words.
+- Ink on paper, light and dark (D21): the six tokens `bg`, `wash`, `fg`, `muted`, `edge`, `rule`, and nothing else. IBM Plex Sans and Mono. No accent colour, shadow or radius, except in a third party's mark (next rule). State is shown by weight, tone, edges, inversion and words.
+- Box only what you act on: inputs, buttons, checkboxes, badges and link tiles get an `edge`. Everything else separates by space, then a `rule`, then a `wash` well. Inversion is for the one primary action, "needs attention" and errors.
 - A third party's mark or button is shown as its owner's brand guidelines require (colours, shape, typeface, wording, clear space), from local files in `@shoko/ui` (`third-party.css`), never restyled to ours and never fetched from the owner; read the owner's current page first and cite it with the date in D21a. No official file or no permission: a neutral glyph and the name.
 - Build from `@shoko/ui` primitives; a new primitive goes there, not in an app.
 - One obvious path per task. No dead controls, no choice the product can make itself, no field we can derive.

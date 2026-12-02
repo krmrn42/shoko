@@ -70,7 +70,7 @@ export default async function AccountSettingsPage() {
         id="delete-account"
         title="Delete your account"
         description="Signs you out everywhere and disconnects every AI client you allowed. This cannot be undone."
-        className="border-t border-line pt-10"
+        className="border-t border-rule pt-10"
       >
         {deletion.blocks.length > 0 ? (
           <Notice

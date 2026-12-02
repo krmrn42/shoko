@@ -94,7 +94,7 @@ export function GithubRepositoriesForm({
             .
           </p>
           {fieldErrors.repositories ? (
-            <p role="alert" className="border-2 border-line px-4 py-3 text-sm font-semibold">
+            <p role="alert" className="border-2 border-fg px-4 py-3 text-sm font-semibold">
               Error. {fieldErrors.repositories}
             </p>
           ) : null}
@@ -134,7 +134,7 @@ export function GithubRepositoriesForm({
             </fieldset>
           ) : null}
 
-          <div className="space-y-3 border-t border-line pt-6">
+          <div className="space-y-3 border-t border-rule pt-6">
             <p className="text-sm" role="status">
               <span className="font-semibold tabular-nums">{count} selected.</span>{" "}
               {room !== null ? (
@@ -187,7 +187,7 @@ function InstallationChecklist({
 
   return (
     <fieldset aria-labelledby={headingId}>
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-3">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-rule pb-3">
         <div>
           <h2 id={headingId} className="text-lg font-semibold">
             {installation.account}
@@ -224,7 +224,7 @@ function InstallationChecklist({
           />
         </div>
       ) : null}
-      <ul className="divide-y divide-line/15">
+      <ul className="divide-y divide-rule">
         {shown.map((r) => (
           <li key={r.id}>
             <label

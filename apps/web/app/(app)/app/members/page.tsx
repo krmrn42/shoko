@@ -116,7 +116,7 @@ export default async function MembersPage() {
               ? "You are the only owner. Make someone else an owner first, or delete the organization in Settings, Organization."
               : "You lose access to its libraries, and AI clients you connected here stop working."
           }
-          className="border-t border-line pt-10"
+          className="border-t border-rule pt-10"
         >
           <ActionButton
             action={leaveAction}

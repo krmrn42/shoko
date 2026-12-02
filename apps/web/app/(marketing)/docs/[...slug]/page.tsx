@@ -40,7 +40,7 @@ export default async function DocPage({ params }: Props) {
         <Prose html={renderMarkdown(doc.markdown)} />
         <nav
           aria-label="Previous and next"
-          className="mt-16 flex justify-between gap-6 border-t border-line pt-6 text-sm"
+          className="mt-16 flex justify-between gap-6 border-t border-rule pt-6 text-sm"
         >
           {prev ? (
             <Link href={`/docs/${prev.slug}`} className="no-underline hover:underline">

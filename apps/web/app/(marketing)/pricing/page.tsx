@@ -67,11 +67,11 @@ export default function PricingPage() {
       </section>
 
       <LabeledSection label="Rates" id="rates">
-        <dl className="grid border border-line sm:grid-cols-3">
+        <dl className="grid border-y border-rule sm:grid-cols-3">
           {frequencies.map((f) => (
             <div
               key={f.id}
-              className="border-b border-line p-6 last:border-b-0 sm:border-r sm:border-b-0 sm:last:border-r-0"
+              className="border-b border-rule py-6 last:border-b-0 sm:border-r sm:border-b-0 sm:px-6 sm:first:pl-0 sm:last:border-r-0"
             >
               <dt className="font-mono text-xs tracking-wider text-muted uppercase">{f.every}</dt>
               <dd className="mt-4 text-5xl font-semibold tracking-tight">

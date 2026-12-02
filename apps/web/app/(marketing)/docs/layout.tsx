@@ -9,7 +9,7 @@ export default function DocsLayout({ children }: { children: ReactNode }) {
       <aside className="mb-10 md:mb-0">
         <div className="md:sticky md:top-8">
           <details className="md:hidden">
-            <summary className="cursor-pointer border border-line px-3 py-2 text-sm font-medium">
+            <summary className="cursor-pointer border border-edge px-3 py-2 text-sm font-medium">
               Documentation menu
             </summary>
             <div className="mt-4">

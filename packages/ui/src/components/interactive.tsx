@@ -83,7 +83,8 @@ export function Dialog({ open, onClose, title, description, children, footer }: 
       onClose={onClose}
       onCancel={onClose}
       onKeyDown={onKeyDown}
-      className="m-auto w-full max-w-lg border border-line bg-bg p-0 text-fg"
+      // A dialog floats over the page with no shadow (D21), so it keeps an edge.
+      className="m-auto w-full max-w-lg border border-edge bg-bg p-0 text-fg"
     >
       <div className="space-y-4 p-6">
         <h2 id={titleId} className="text-lg font-semibold">
@@ -97,7 +98,7 @@ export function Dialog({ open, onClose, title, description, children, footer }: 
         {children}
       </div>
       {footer ? (
-        <div className="flex justify-end gap-2 border-t border-line px-6 py-4">{footer}</div>
+        <div className="flex justify-end gap-2 border-t border-rule px-6 py-4">{footer}</div>
       ) : null}
     </dialog>
   );
@@ -191,7 +192,7 @@ export function Tabs({
         role="tablist"
         aria-label={label}
         onKeyDown={onKeyDown}
-        className="-mx-1 flex gap-5 overflow-x-auto border-b border-line px-1 sm:gap-6"
+        className="-mx-1 flex gap-5 overflow-x-auto border-b border-rule px-1 sm:gap-6"
       >
         {items.map((item, i) => {
           const selected = item.id === active;
@@ -276,7 +277,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             role={m.tone === "error" ? "alert" : "status"}
             className={cn(
               "border px-4 py-3 text-sm",
-              m.tone === "error" ? "border-fg bg-fg font-semibold text-bg" : "border-line bg-bg",
+              m.tone === "error" ? "border-fg bg-fg font-semibold text-bg" : "border-edge bg-bg",
             )}
           >
             {m.tone === "error" ? "Error: " : ""}
@@ -350,8 +351,8 @@ export function CopyButton({
 }
 
 /**
- * A value to copy, shown in full: the MCP URL, an invitation link, a new API key.
- * `size="lg"` makes the value the focal point of a page.
+ * A value to copy, shown in full on a well of sunk paper: the MCP URL, an invitation link,
+ * a new API key. `size="lg"` makes the value the focal point of a page by its size.
  */
 export function CopyField({
   value,
@@ -367,12 +368,7 @@ export function CopyField({
 }) {
   const { copied, copy } = useCopy(value);
   return (
-    <div
-      className={cn(
-        "flex min-w-0 items-stretch border border-line",
-        size === "lg" ? "border-2 border-fg" : undefined,
-      )}
-    >
+    <div className="flex min-w-0 items-stretch bg-wash">
       <output
         aria-label={label}
         className={cn(
@@ -387,8 +383,8 @@ export function CopyField({
         onClick={copy}
         aria-label={copied ? `${label} copied` : `${copyLabel} ${label}`}
         className={cn(
-          "shrink-0 border-l border-line bg-fg font-medium text-bg hover:bg-bg hover:text-fg",
-          size === "lg" ? "border-l-2 border-fg px-5 text-sm" : "px-3 text-sm",
+          "m-1.5 shrink-0 border border-edge bg-bg text-sm font-medium hover:border-fg",
+          size === "lg" ? "px-5" : "px-3",
         )}
       >
         <span aria-live="polite">{copied ? "Copied" : copyLabel}</span>
@@ -433,7 +429,7 @@ export function ResponsiveSidebar({
       <div
         id={navId}
         className={cn(
-          "flex-1 flex-col gap-8 border-t border-line py-4 md:flex md:border-t-0 md:py-0",
+          "flex-1 flex-col gap-8 border-t border-rule py-4 md:flex md:border-t-0 md:py-0",
           open ? "flex" : "hidden",
         )}
         onClick={(e) => {
@@ -442,7 +438,7 @@ export function ResponsiveSidebar({
       >
         <ul className="flex-1 space-y-0.5 px-2 md:px-3">{children}</ul>
         {footer ? (
-          <ul className="space-y-0.5 border-t border-line px-2 pt-4 md:px-3">{footer}</ul>
+          <ul className="space-y-0.5 border-t border-rule px-2 pt-4 md:px-3">{footer}</ul>
         ) : null}
       </div>
     </nav>
@@ -474,8 +470,8 @@ export function CodeBlock({
     }
   };
   return (
-    <figure className="border border-line">
-      <figcaption className="flex items-center justify-between border-b border-line px-3 py-1.5">
+    <figure className="bg-wash">
+      <figcaption className="flex items-center justify-between border-b border-rule px-3 py-1.5">
         <span className="font-mono text-xs text-muted">{label ?? ""}</span>
         <button
           type="button"

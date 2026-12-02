@@ -29,9 +29,10 @@ const buttonBase =
   "transition-colors duration-100 disabled:cursor-not-allowed disabled:border-dashed disabled:opacity-60";
 
 const buttonVariants: Record<ButtonVariant, string> = {
-  // Solid fg: the one primary action on a screen.
+  // Solid ink: the one primary action on a screen. One of the few inversions left (D21).
   primary: "border-fg bg-fg text-bg hover:bg-bg hover:text-fg",
-  secondary: "border-line bg-bg text-fg hover:bg-fg hover:text-bg",
+  // Paper with an edge; hover sinks the paper and darkens the edge, no inversion.
+  secondary: "border-edge bg-bg text-fg hover:border-fg hover:bg-wash",
   ghost: "border-transparent bg-transparent text-fg underline-offset-4 hover:underline",
   // Destructive: heavier border and bold label, inverts on hover. No red.
   danger: "border-2 border-fg bg-bg font-semibold text-fg hover:bg-fg hover:text-bg",
@@ -71,8 +72,9 @@ export function buttonClass(variant: ButtonVariant = "secondary", size: ButtonSi
 // ---------------------------------------------------------------------------
 
 const controlBase =
-  "block w-full border border-line bg-bg px-3 text-fg placeholder:text-muted " +
-  "aria-[invalid=true]:border-2 disabled:cursor-not-allowed disabled:border-dashed disabled:opacity-60";
+  "block w-full border border-edge bg-bg px-3 text-fg placeholder:text-muted hover:border-fg " +
+  "aria-[invalid=true]:border-2 aria-[invalid=true]:border-fg " +
+  "disabled:cursor-not-allowed disabled:border-dashed disabled:opacity-60";
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(
   function Input({ className, ...props }, ref) {
@@ -130,7 +132,7 @@ export const Checkbox = forwardRef<
       <input
         ref={ref}
         type="checkbox"
-        className="peer size-4 appearance-none border border-line bg-bg checked:bg-fg disabled:border-dashed disabled:opacity-60"
+        className="peer size-4 appearance-none border border-edge bg-bg checked:border-fg checked:bg-fg disabled:border-dashed disabled:opacity-60"
         // As for Select: a tick the browser remembers is not a tick the page holds.
         autoComplete="off"
         {...props}
@@ -183,8 +185,9 @@ export function Field({ label, htmlFor, hint, error, children }: FieldProps) {
 // Surfaces
 // ---------------------------------------------------------------------------
 
+/** A set-apart block: a well of sunk paper, not a box. */
 export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("border border-line bg-bg p-6", className)} {...props} />;
+  return <div className={cn("bg-wash p-6", className)} {...props} />;
 }
 
 export function CardTitle({ className, ...props }: HTMLAttributes<HTMLHeadingElement>) {
@@ -203,9 +206,9 @@ export function Badge({
   ...props
 }: HTMLAttributes<HTMLSpanElement> & { variant?: BadgeVariant }) {
   const styles: Record<BadgeVariant, string> = {
-    outline: "border border-line",
+    outline: "border border-edge",
     solid: "border border-fg bg-fg text-bg",
-    muted: "border border-dashed border-line text-muted",
+    muted: "border border-dashed border-edge text-muted",
   };
   return (
     <span
@@ -223,9 +226,13 @@ export function Badge({
 // Table
 // ---------------------------------------------------------------------------
 
+/**
+ * An open table: no outer box, an edge under the header and rules between rows. The first
+ * and last columns sit on the text's edges.
+ */
 export function Table({ className, ...props }: TableHTMLAttributes<HTMLTableElement>) {
   return (
-    <div className="w-full overflow-x-auto border border-line">
+    <div className="w-full overflow-x-auto">
       <table className={cn("w-full border-collapse text-left text-sm", className)} {...props} />
     </div>
   );
@@ -240,7 +247,7 @@ export function TBody(props: HTMLAttributes<HTMLTableSectionElement>) {
 }
 
 export function Tr({ className, ...props }: HTMLAttributes<HTMLTableRowElement>) {
-  return <tr className={cn("border-b border-line last:border-b-0", className)} {...props} />;
+  return <tr className={cn("border-b border-rule", className)} {...props} />;
 }
 
 export function Th({ className, ...props }: ThHTMLAttributes<HTMLTableCellElement>) {
@@ -248,7 +255,7 @@ export function Th({ className, ...props }: ThHTMLAttributes<HTMLTableCellElemen
     <th
       scope="col"
       className={cn(
-        "border-b border-line px-4 py-2 text-xs font-medium whitespace-nowrap text-muted",
+        "border-b border-edge px-4 py-2 text-xs font-medium whitespace-nowrap text-muted first:pl-0 last:pr-0",
         className,
       )}
       {...props}
@@ -257,7 +264,7 @@ export function Th({ className, ...props }: ThHTMLAttributes<HTMLTableCellElemen
 }
 
 export function Td({ className, ...props }: TdHTMLAttributes<HTMLTableCellElement>) {
-  return <td className={cn("px-4 py-3 align-top", className)} {...props} />;
+  return <td className={cn("px-4 py-3 align-top first:pl-0 last:pr-0", className)} {...props} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -274,9 +281,9 @@ const noticeLabel: Record<NoticeTone, string | null> = {
 };
 
 /**
- * Inline notice. Tone is carried by words and weight: errors get a 2px border, bold
- * text and `role="alert"`; success is 1px with a plain label; info is 1px with its title
- * alone.
+ * Inline notice. Tone is carried by words and weight: errors get a 2px ink border, bold
+ * text and `role="alert"`; success and info sit on a well of sunk paper, success with a
+ * plain label, info with its title alone.
  */
 export function Notice({
   tone = "info",
@@ -293,8 +300,8 @@ export function Notice({
     <div
       role={tone === "error" ? "alert" : "status"}
       className={cn(
-        "border-line px-4 py-3 text-sm",
-        tone === "error" ? "border-2" : "border",
+        "px-4 py-3 text-sm",
+        tone === "error" ? "border-2 border-fg" : "bg-wash",
         className,
       )}
     >
@@ -321,7 +328,7 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-start gap-3 border border-dashed border-line px-8 py-12">
+    <div className="flex flex-col items-start gap-3 border border-dashed border-edge px-8 py-12">
       <h3 className="text-lg font-semibold">{title}</h3>
       {description ? <p className="max-w-prose text-sm text-muted">{description}</p> : null}
       {action ? <div className="pt-2">{action}</div> : null}
@@ -343,7 +350,7 @@ export function PageHeader({
   actions?: ReactNode;
 }) {
   return (
-    <header className="mb-10 flex flex-wrap items-end justify-between gap-4 border-b border-line pb-6">
+    <header className="mb-10 flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-6">
       <div className="space-y-2">
         <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
         {description ? <p className="max-w-prose text-sm text-muted">{description}</p> : null}

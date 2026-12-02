@@ -25,8 +25,8 @@ export function ConnectorGallery({ tiles }: { tiles: GalleryTile[] }) {
     <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" aria-label="Connectors">
       {tiles.map((tile) => {
         const className = cn(
-          "group flex h-full min-h-36 flex-col justify-between border border-line p-4 no-underline",
-          "hover:bg-fg hover:text-bg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg",
+          "group flex h-full min-h-36 flex-col justify-between border border-edge p-4 no-underline",
+          "hover:border-fg hover:bg-wash focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg",
         );
         const body = (
           <>
@@ -38,9 +38,7 @@ export function ConnectorGallery({ tiles }: { tiles: GalleryTile[] }) {
             </span>
             <span className="mt-6 block">
               <span className="block text-base font-semibold">{tile.source.label}</span>
-              <span className="mt-0.5 block text-xs text-muted group-hover:text-bg">
-                {tile.note}
-              </span>
+              <span className="mt-0.5 block text-xs text-muted">{tile.note}</span>
             </span>
           </>
         );

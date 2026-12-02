@@ -4,7 +4,7 @@ import { ImageResponse } from "next/og";
 
 const size = { width: 1200, height: 630 };
 
-// Static: generated once at build. Black and white, IBM Plex, no external requests.
+// Static: generated once at build. Ink on dark paper (D21), IBM Plex, no external requests.
 export const dynamic = "force-static";
 
 export async function GET() {
@@ -21,8 +21,8 @@ export async function GET() {
         display: "flex",
         flexDirection: "column",
         justifyContent: "space-between",
-        background: "#000",
-        color: "#fff",
+        background: "#151412",
+        color: "#edebe6",
         padding: 72,
       }}
     >
@@ -44,7 +44,7 @@ export async function GET() {
           fontFamily: "Plex Mono",
           fontSize: 28,
           display: "flex",
-          borderTop: "2px solid #fff",
+          borderTop: "2px solid #edebe6",
           paddingTop: 24,
         }}
       >
