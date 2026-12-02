@@ -4,7 +4,9 @@ Google Cloud project **`stillshoko`** (display name "Shoko"), project number **6
 
 ## What is live (since 2026-11-22)
 
-**Since 2026-12-01 22:29 UTC production runs `main` at `a1a90fd`** (PR #231: backlog-hygiene script, CI lint scope, a comment in `deploy.yml`, agents' tools and docs; no file the images are built from), rolled out by Deploy run 46759605670 (push, green), the first run whose "Smoke test" step ran: 9 of 9 `ok` as the deployer. Revisions `web-00034-4wr` (`web:a1a90fd2a3c4-60f3be`), `mcp-00035-jb2`, `worker-00034-xbx` (`:a1a90fd2a3c4`) at 100%; migrate `migrate-b9w5j` succeeded, no new migration. Verified 22:30 to 22:33 UTC: health, 0 ERROR lines. See "Verified on 2026-12-01 UTC".
+**Since 2026-12-02 00:17 UTC production runs `main` at `40559cf`** (PR #254, [#146](https://github.com/krmrn42/shoko/issues/146): `scripts/e2e-local.sh`'s default search query; tooling only, the services' runtime bundles do not include it), rolled out by Deploy run 46776946059 (push, green, its "Smoke test" step 9 of 9 `ok` as the deployer). Revisions `web-00035-wtn` (`web:40559cfd9d75-60f3be`), `mcp-00036-zhb`, `worker-00035-t46` (`:40559cfd9d75`) at 100%; migrate `migrate-gw77n` succeeded, no new migration (0000 to 0020). Verified 00:19 to 00:22 UTC: health, 0 ERROR lines. See "Verified on 2026-12-02 UTC".
+
+**Before that, from 2026-12-01 22:29 UTC, production ran `main` at `a1a90fd`** (PR #231, no file the images are built from), rolled out by Deploy run 46759605670 (push, green), the first run whose "Smoke test" step ran: revisions `web-00034-4wr`, `mcp-00035-jb2`, `worker-00034-xbx`. See "Verified on 2026-12-01 UTC".
 
 **Before that, from 2026-11-30 17:18 UTC, production ran `main` at `1292b59`**, rolled out by Deploy run 46471033323 (push, green, not smoke-tested by itself): revisions `web-00033-q7m`, `mcp-00034-zpc`, `worker-00033-pt6` at 100%, read by `release` at 18:44 while switching on the workflow's smoke test ("Verified on 2026-11-30 UTC"). The only one of the Deploy runs after `9c9ea0f` that changed what the services run is `78ec35e` (run 46113850444, 2026-11-28 05:54 UTC; PR #173 for [#146](https://github.com/krmrn42/shoko/issues/146): the seven OAuth client-management endpoints answer 404, and a registration made with a session creates a client with no owner). It was verified on `1292b59`'s revisions on 2026-11-30 18:55 to 18:59 UTC: the seven 404 signed out and signed in, a registration with a session answers without `user_id` exactly as one without and is refused `client_credentials` alike, the smoke test, 0 ERROR lines. `f11db17`, `77f4473`, `a444218` and `1292b59` change no file the images are built from. See "Verified on 2026-11-30 UTC".
 
@@ -423,6 +425,24 @@ shred -u ~/.config/shoko/smoke-test-password
 ```
 
 The file must not end with a newline (the version is used as typed). If the password is lost, "Forgot password" mails the owner's mailbox.
+
+## Verified on 2026-12-02 UTC
+
+### Deploy `40559cf` (PR #254, [#146](https://github.com/krmrn42/shoko/issues/146): `scripts/e2e-local.sh`'s default search query; tooling only)
+
+2026-12-02 00:19 to 00:22 UTC, by `release`, on the lead's brief (as `merge-gate`'s review on #254 asks), read-only. Deploy run 46776946059 (push, 00:13:17 to 00:18:20, green). `git diff --name-only a1a90fd 40559cf` (the last deploy; the commits between ship nothing) touches `apps/mcp/scripts/e2e-local.ts`, `scripts/e2e-local.sh`, and `.claude/` and `kb/` files only; the mcp image runs the bundle of `apps/mcp/src/main.ts`, which does not import the script (read, not compared by digest). By risk (`shoko-deploy`): what runs, the migrate job, the workflow's smoke test, the logs. No `--sync`, no journey, no throwaway, no production change.
+
+| Check | How | Result | Status |
+|---|---|---|---|
+| What runs | `gcloud run services describe` web, mcp, worker | `web-00035-wtn` (`web:40559cfd9d75-60f3be`), `mcp-00036-zhb` (`mcp:40559cfd9d75`), `worker-00035-t46` (`worker:40559cfd9d75`), each Ready, latest, 100% traffic, created 00:17:51 | ✅ |
+| Migrate job | `gcloud run jobs describe migrate`, `executions list`, the execution's log | image `worker:40559cfd9d75`; `migrate-gw77n` 00:16:04 to 00:17:41 succeeded, "migrations applied", exit 0. No file under `packages/db` changed, so no new migration (0000 to 0020) | ✅ |
+| Health | `curl` `https://stillshoko.com/api/health`, `https://mcp.stillshoko.com/health`, `/`, 00:20 | 200 each | ✅ |
+| Smoke test | the run's "Smoke test" step (00:18:11 to 00:18:15, as the deployer), read from the run log; not rerun | `smoke test passed`, 9 of 9 `ok`; "Smoke test not run" skipped. Annotations: only GitHub's "Node.js 20 is deprecated", as on 46759605670; no "Not smoke-tested" | ✅ |
+| Logs | `severity>=ERROR` on the services and the job since 00:13; warnings since 00:13 | 0 ERROR. One warning: mcp 401 `POST /mcp` at 00:18:15 (the smoke test's wrong key) | ✅ |
+
+Not verified: ❌ sync (not run: the deploy changes no code web or the worker runs); ❌ `scripts/e2e-local.sh` itself, which is a local script and not part of production.
+
+Cost: no change.
 
 ## Verified on 2026-12-01 UTC
 
