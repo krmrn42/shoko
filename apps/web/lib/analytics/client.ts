@@ -1,3 +1,7 @@
+// Hooks window.onerror and onunhandledrejection for error tracking. PostHog loads this file
+// from its CDN when it is missing; the no-external build never does, so without it no error was
+// ever captured (review of PR #274, Low 2). Bundled here, it is our own JS like the rest.
+import "posthog-js/dist/exception-autocapture";
 import { ErrorTrackingExtensions } from "posthog-js/dist/extension-bundles";
 import { posthog, type PostHog, type PostHogConfig } from "posthog-js/dist/module.slim.no-external";
 import { scrubEvent } from "./pages";
@@ -26,13 +30,25 @@ export function analyticsAllowed(win: Window = window): boolean {
   return !(nav.globalPrivacyControl === true || nav.doNotTrack === "1" || legacy === "1");
 }
 
+/** posthog-js reads `rewriteRequestPath` from its configuration (RequestRouter). */
+interface SdkPathOption {
+  rewriteRequestPath: (url: URL) => URL;
+}
+
 /**
  * Cookieless, no person profiles, nothing captured on its own but what `startAnalytics` and
  * error tracking capture, every event rewritten by `scrubEvent` before it is sent.
  */
-export function analyticsConfig(win: Window): Partial<PostHogConfig> {
+export function analyticsConfig(win: Window): Partial<PostHogConfig> & SdkPathOption {
   return {
     api_host: `${win.location.origin}${ANALYTICS_PATH}`,
+    // The SDK posts to `/ingest/e/`, and Next.js answers a path ending in a slash with a 308
+    // to the one without: two requests per batch. Sent without the slash, it is one. (The
+    // setting is the SDK's own, not in its types; test/analytics-client.test.ts holds the URL.)
+    rewriteRequestPath: (url) => {
+      url.pathname = url.pathname.replace(/(.)\/+$/, "$1");
+      return url;
+    },
     // Nothing in cookies, localStorage or sessionStorage; PostHog counts visitors with a
     // daily-salted hash it computes on its side.
     cookieless_mode: "always",
@@ -54,7 +70,8 @@ export function analyticsConfig(win: Window): Partial<PostHogConfig> {
     advanced_disable_flags: true,
     disable_external_dependency_loading: true,
     respect_dnt: true,
-    // Uncaught errors and rejections, rewritten like everything else; not console.error.
+    // Uncaught errors and rejections, scrubbed like everything else (`scrubEvent`, whose
+    // message rules are stricter); not console.error.
     capture_exceptions: {
       capture_unhandled_errors: true,
       capture_unhandled_rejections: true,

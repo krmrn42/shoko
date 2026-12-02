@@ -137,7 +137,9 @@ describe("analytics in the browser", () => {
       $referring_domain: "news.ycombinator.com",
     });
     for (const request of sent) {
-      expect(request.url).toBe(`${location.origin}/ingest/e/`);
+      // No trailing slash, so Next.js does not answer each batch with a 308 first.
+      expect(new URL(request.url).origin).toBe(location.origin);
+      expect(new URL(request.url).pathname).toBe("/ingest/e");
       expect(request.raw).not.toContain(LIBRARY);
       expect(request.raw).not.toContain("Acme");
       expect(request.raw).not.toContain("x=1");
@@ -185,6 +187,45 @@ describe("analytics in the browser", () => {
     expect(text).not.toContain("tab=keys");
     expect(text).toContain(`could not load ${location.origin}/app/agents/[id]`);
     expect(exception.properties.$title).toBe("Agent");
+  });
+
+  // Review of PR #274, Low 2: nothing hooked the page's uncaught errors and rejections, so
+  // none was ever reported. These go through window.onerror and onunhandledrejection, the
+  // hooks the browser calls, not through captureException.
+  it("reports uncaught errors and unhandled rejections by itself, scrubbed", async () => {
+    await visit(`/app/libraries/${LIBRARY}`, "Acme contracts · Shoko");
+    // The page handles it after PostHog has seen it, so the test runner does not count it.
+    const handled = (e: Event) => e.preventDefault();
+    window.addEventListener("error", handled);
+    const uncaught = new Error(`Cannot load /app/libraries/${LIBRARY}?q=x for owner@acme.test`);
+    window.dispatchEvent(
+      new ErrorEvent("error", {
+        error: uncaught,
+        message: uncaught.message,
+        filename: location.href,
+      }),
+    );
+    // What the browser dispatches; jsdom has no PromiseRejectionEvent of its own.
+    const rejection = Object.defineProperties(new Event("unhandledrejection"), {
+      reason: { value: new TypeError(`Unexpected token 'h', "handbook c"... is not valid JSON`) },
+      [Symbol.toStringTag]: { value: "PromiseRejectionEvent" },
+    });
+    window.dispatchEvent(rejection);
+    window.removeEventListener("error", handled);
+    const exceptions = (await sentEvents()).filter((e) => e.event === "$exception");
+    const messages = exceptions.map(
+      (e) => (e.properties.$exception_list as { value: string }[])[0]!.value,
+    );
+    expect(messages).toEqual([
+      "Cannot load /app/libraries/[id] for [email]",
+      "Unexpected token '\u2026', \"\u2026\"... is not valid JSON",
+    ]);
+    const text = JSON.stringify(exceptions);
+    for (const secret of [LIBRARY, "acme", "Acme", "handbook", "q=x"]) {
+      expect(text).not.toContain(secret);
+    }
+    for (const e of exceptions)
+      expect(e.properties.$current_url).toBe(`${location.origin}/app/libraries/[id]`);
   });
 
   it("does not even start with Global Privacy Control or Do Not Track set", async () => {
