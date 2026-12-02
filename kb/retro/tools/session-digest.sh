@@ -11,9 +11,11 @@
 #       "subagents" list that show prints). --since keeps only what happened after a UTC
 #       timestamp written YYYY-MM-DDTHH:MM:SS, as the timeline prints it.
 #   session-digest.sh pushed <branch> [--dir <project dir>]
-#       the sessions whose transcript runs a `git push` naming the branch: the session that built
-#       a delivery made outside the lead's session ("Cost of a ticket"). Without --dir it reads
-#       every project dir of this repository (~/.claude/projects/-home-data-repos-github-com-krmrn42*),
+#       the sessions whose transcript, or one of whose subagents' transcripts, runs a command
+#       holding both `git push` and the branch's name: the session that built a delivery made
+#       outside the lead's session ("Cost of a ticket"). A push by a subagent is printed with the
+#       subagent's id after the session's; `retro`'s own runs are skipped (R-028). Without --dir
+#       it reads every project dir of this repository (~/.claude/projects/-home-data-repos-github-com-krmrn42*),
 #       the parent dir and the marketing worktree's included
 #   session-digest.sh refusals <session id> [--dir <project dir>]
 #       per subagent, tool calls the harness refused because the agent is isolated in its
@@ -147,12 +149,18 @@ pushed)
   fi
   n=0
   for DIR in "${found[@]}"; do
-    for f in "$DIR"/*.jsonl; do
+    for f in "$DIR"/*.jsonl "$DIR"/*/subagents/agent-*.jsonl; do
       [ -e "$f" ] || continue
+      # retro's own runs name branches and "git push" in their searches: never the builder
+      case "$f" in */subagents/*) [ "$(jq -r '.agentType // ""' "${f%.jsonl}.meta.json" 2>/dev/null)" != retro ] || continue ;; esac
       if records "$f" | jq -e --arg b "$id" 'select(.type=="assistant") | .message.content[]?
            | select(.type=="tool_use" and .name=="Bash") | .input.command // ""
            | select(test("git push") and contains($b))' >/dev/null; then
-        echo "$(basename "$f" .jsonl)  $DIR"; n=$((n + 1))
+        case "$f" in
+          */subagents/*) s="${f%/subagents/*}"; echo "$(basename "$s")  $(basename "$f" .jsonl)  $DIR" ;;
+          *) echo "$(basename "$f" .jsonl)  $DIR" ;;
+        esac
+        n=$((n + 1))
       fi
     done
   done
