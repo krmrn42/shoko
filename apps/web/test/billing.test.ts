@@ -375,10 +375,11 @@ describe("spending limit", () => {
       .returning({ id: schema.libraries.id });
     // Filled to the sync's own allowance but for one 10 KB document that did not fit: the
     // projection is a hair under the limit in units, and $50.00 in cents.
-    const limits = await loadOrgLimits(db, t.orgId, lib!.id, now);
+    const allowed = (await loadOrgLimits(db, t.orgId, lib!.id, now)).maxOrgBytes;
+    expect(allowed).toBeGreaterThan(10_000);
     await db
       .update(schema.libraries)
-      .set({ storedBytes: limits.maxOrgBytes - 10_000 })
+      .set({ storedBytes: allowed! - 10_000 })
       .where(eq(schema.libraries.id, lib!.id));
     const titles = async () => (await billingSummary(t.asOwner, now)).notices.map((n) => n.title);
     // Nothing held back yet: neither the page nor the email calls it reached.
