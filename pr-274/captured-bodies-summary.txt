@@ -1,0 +1,42 @@
+fake received 42 requests; urls [ 'http://localhost:22833/ingest/e/' ]
+headers keys [
+  'accept',
+  'content-type',
+  'origin',
+  'referer',
+  'user-agent',
+  'sec-ch-ua',
+  'sec-ch-ua-mobile',
+  'sec-ch-ua-platform'
+]
+events 42 names [ '$pageview' ]
+2 $pageview | / | http://localhost:22833/ | Shoko. Let your agent search your docs. · Shoko | $direct | localhost:22833
+2 $pageview | /app | http://localhost:22833/app | Get started | $direct | localhost:22833
+2 $pageview | /app | http://localhost:22833/app | Get started | http://localhost:22833/sign-in | localhost:22833
+2 $pageview | /app/[other] | http://localhost:22833/app/[other] | Shoko | $direct | localhost:22833
+3 $pageview | /app/agents | http://localhost:22833/app/agents | Agents | $direct | localhost:22833
+2 $pageview | /app/connect | http://localhost:22833/app/connect | Connect | $direct | localhost:22833
+2 $pageview | /app/groups | http://localhost:22833/app/groups | Groups | $direct | localhost:22833
+1 $pageview | /app/groups/[id] | http://localhost:22833/app/groups/[id] | Group | $direct | localhost:22833
+2 $pageview | /app/libraries | http://localhost:22833/app/libraries | Libraries | $direct | localhost:22833
+2 $pageview | /app/libraries/[id] | http://localhost:22833/app/libraries/[id] | Library | $direct | localhost:22833
+2 $pageview | /app/libraries/new | http://localhost:22833/app/libraries/new | Add library | $direct | localhost:22833
+2 $pageview | /app/libraries/new/connection | http://localhost:22833/app/libraries/new/connection | Add libraries | $direct | localhost:22833
+4 $pageview | /app/members | http://localhost:22833/app/members | Members | $direct | localhost:22833
+2 $pageview | /app/members/[id] | http://localhost:22833/app/members/[id] | Member | $direct | localhost:22833
+1 $pageview | /app/settings/account | http://localhost:22833/app/settings/account | Account | $direct | localhost:22833
+4 $pageview | /docs/quickstart | http://localhost:22833/docs/quickstart | Quickstart · Shoko | $direct | localhost:22833
+2 $pageview | /forgot-password | http://localhost:22833/forgot-password | Reset password | $direct | localhost:22833
+2 $pageview | /pricing | http://localhost:22833/pricing | Pricing · Shoko | $direct | localhost:22833
+1 $pageview | /sign-in | http://localhost:22833/sign-in | Sign in | $direct | localhost:22833
+2 $pageview | /sign-up | http://localhost:22833/sign-up | Create account | $direct | localhost:22833
+property keys $browser,$browser_language,$browser_language_prefix,$browser_version,$config_defaults,$cookieless_mode,$current_url,$device_id,$device_type,$host,$initialization_time,$insert_id,$is_identified,$lib,$lib_custom_api_host,$lib_rate_limit_remaining_tokens,$lib_version,$os,$pageview_id,$pathname,$prev_pageview_duration,$prev_pageview_id,$prev_pageview_last_content,$prev_pageview_last_content_percentage,$prev_pageview_last_scroll,$prev_pageview_last_scroll_percentage,$prev_pageview_max_content,$prev_pageview_max_content_percentage,$prev_pageview_max_scroll,$prev_pageview_max_scroll_percentage,$prev_pageview_pathname,$process_person_profile,$raw_user_agent,$referrer,$referring_domain,$screen_height,$screen_width,$sdk_debug_extensions_init_method,$sdk_debug_extensions_init_time_ms,$sdk_dist_channel,$time,$timezone,$timezone_offset,$title,$viewport_height,$viewport_width,distinct_id,title,token
+distinct_id sample undefined keys top [ 'uuid', 'event', 'properties', 'timestamp' ]
+grep @ false
+grep fresh.test false
+grep acme false
+grep Gina false
+grep token true
+grep owner false
+grep [0-9a-f]{8}-[0-9a-f]{4} true
+grep Cssb1 false
