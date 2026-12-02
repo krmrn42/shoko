@@ -15,8 +15,9 @@
  *     (`{...props}` could set the method). A form that has no named field at all, so
  *     that a native submit sends nothing, may instead be listed in NOTHING_TO_SEND with
  *     its reason; the check holds it to having no `name` anywhere inside.
- *  2. No `<button>` or `<input>` sets `formMethod` to anything but post: it overrides
- *     the form's method for the submit it makes.
+ *  2. No element sets `formMethod` to anything but a literal post: it overrides the form's
+ *     method for the submit it makes. Any element, not only `<button>` and `<input>`:
+ *     @shoko/ui's `Button` and `Input`, and `SubmitButton`, pass it on to the DOM.
  *  3. Nothing imports `next/form`: its `<Form action="/path">` navigates by GET with the
  *     fields in the query, by design.
  *
@@ -122,17 +123,19 @@ function formsIn(source: string, fileName = "x.tsx", nothingToSend = false): Fin
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tag = node.tagName.getText(file);
       if (tag === "form") found.push({ at: `form:${line(node)}`, problem: judgeForm(node) });
-      if (tag === "button" || tag === "input") {
-        const override = attribute(node, "formMethod");
-        if (override) {
-          found.push({
-            at: `${tag}:${line(node)}`,
-            problem:
-              literal(override)?.toLowerCase() === "post"
-                ? null
-                : 'formMethod other than a literal "post" can submit this form by GET',
-          });
-        }
+      // Any element, ours or the DOM's: Button, SubmitButton and Input pass it on.
+      const override = node.attributes.properties.find(
+        (property): property is ts.JsxAttribute =>
+          ts.isJsxAttribute(property) && property.name.getText(file).toLowerCase() === "formmethod",
+      );
+      if (override) {
+        found.push({
+          at: `${tag}:${line(node)}`,
+          problem:
+            literal(override)?.toLowerCase() === "post"
+              ? null
+              : 'formMethod other than a literal "post" can submit this form by GET',
+        });
       }
     }
     ts.forEachChild(node, visit);
@@ -195,6 +198,24 @@ describe("the check itself", () => {
       "an input that overrides the method",
       `<form method="post"><input type="submit" formMethod={m} /></form>`,
     ],
+    // Review of PR #281: @shoko/ui's Button and Input, and SubmitButton, pass formMethod on
+    // to the DOM, and Chromium without JavaScript then sent GET ...?password=.
+    [
+      "a Button that overrides the method",
+      `<form method="post"><Input name="password" /><Button type="submit" formMethod="get">Go</Button></form>`,
+    ],
+    [
+      "a SubmitButton that overrides the method",
+      `<form method="post"><TextField name="credential" /><SubmitButton pending={false} formMethod="get">Go</SubmitButton></form>`,
+    ],
+    [
+      "an Input that overrides the method",
+      `<form method="post"><Input name="password" /><Input type="submit" formMethod="get" /></form>`,
+    ],
+    [
+      "formmethod written in lower case",
+      `<form method="post"><input name="password" /><button formmethod="get">Go</button></form>`,
+    ],
     ["next/form", `import Form from "next/form"; <Form action="/search"><input name="q" /></Form>`],
     [
       "a new credential form wrapped like ActionForm",
@@ -213,6 +234,10 @@ describe("the check itself", () => {
     [
       "a post override",
       `<form method="post"><input name="token" /><button formMethod="post">Go</button></form>`,
+    ],
+    [
+      "a post override on a Button",
+      `<form method="post"><Input name="token" /><Button formMethod="post">Go</Button></form>`,
     ],
   ])("accepts %s", (_, source) => {
     const findings = formsIn(source);
