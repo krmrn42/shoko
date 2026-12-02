@@ -9,11 +9,13 @@
       continued with SendMessage for another ticket (R-013)
   python3 -I kb/retro/tools/subagent-stats.py lead-work <session id> [--dir <project dir>]
       a session that briefs agents: skills it loaded before its first brief, briefs whose agent
-      opened a PR that hold a closing keyword (even negated), and its subagents' git or gh
-      writes refused by the permission check or made as the owner (R-021)
+      opened a PR that hold a closing keyword (even negated), and the git commit, git push or
+      gh writes of the session and its subagents that ran outside `bash -c '... agent_github_env
+      <role> && ...'` (or piped it), or were refused by the permission check, with the reason.
+      Run it on a session no launcher started (`agent=-` in `session-digest.sh list`) (R-021)
 
 Reads ~/.claude/projects/<project dir>/<session id>.jsonl and <session id>/subagents/agent-*.jsonl. Prints counts,
-agent ids and file names only, never file contents.
+agent ids, timestamps, brief descriptions and refusal reasons, never file contents.
 """
 import glob
 import json
@@ -172,23 +174,46 @@ def lead_work(sid, pdir):
     print(f"briefs: {briefs}; whose agent opened a PR and that hold a closing keyword, even negated: {len(closing)}")
     for c in closing:
         print(f"  {c}")
-    # A git or gh write that went out under the owner's login, or was refused for want of the app.
-    write = re.compile(r"\bgit (push|commit)\b|\bgh (pr|issue) (create|comment|merge|close|edit)\b")
-    for f in sorted(glob.glob(os.path.join(base, "subagents", "agent-*.jsonl"))):
-        aid, uses = os.path.basename(f)[: -len(".jsonl")], {}
+    # In a session no launcher started, git and gh carry the owner's login unless the very
+    # command sources env.sh under bash and calls agent_github_env unpiped (CLAUDE.md, "Agents").
+    # So a write is counted by its command: outside that wrapper, or refused by the permission
+    # check (with its reason). The output of a write that did run says nothing reliable.
+    # Only where a command starts, so a grep for the words is not a write.
+    write = re.compile(
+        r"(?:^|[;&(\n]|(?<!\\)\||\$\(|\bthen\b|\bdo\b)\s*(?:\w+=\S*\s+)*"
+        r"(?:git (?:-C \S+ )?(?:push|commit)\b|gh (?:pr|issue) (?:create|comment|merge|close|edit|reopen|review)\b"
+        r"|gh (?:variable|secret|label) (?:set|create|delete)\b|gh api\b[^\n]*(?:-X|--method) ?(?:POST|PATCH|PUT|DELETE))"
+    )
+    wrapped = re.compile(r"bash -c\b.*agent_github_env \w+", re.S)
+    piped = re.compile(r"agent_github_env \w+(?:\s+\d?>>?&?[\w/.-]*)*\s*\|(?!\|)")
+    # Text written through a heredoc (a PR body, a comment) is not a command.
+    heredoc = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1\s*(?=\n|$)", re.S)
+    outside, refused, done = 0, {}, set()
+    files = [base + ".jsonl"] + sorted(glob.glob(os.path.join(base, "subagents", "agent-*.jsonl")))
+    for f in files:
+        who = "session" if f.endswith(sid + ".jsonl") else os.path.basename(f)[: -len(".jsonl")]
+        uses = {}
         for rec in records(f):
             ts = rec.get("timestamp", "")[:19]
             for x in tool_uses(rec):
-                uses[x.get("id")] = x.get("input", {}).get("command", "")
+                if x.get("name") == "Bash":
+                    uses[x.get("id")] = (x.get("input", {}).get("command", ""), x.get("input", {}).get("description", ""))
             for uid, r in tool_results(rec):
-                cmd = uses.get(uid, "")
-                if not write.search(cmd):
+                if uid in done:
+                    continue
+                done.add(uid)
+                cmd, what = uses.get(uid, ("", ""))
+                if not write.search(heredoc.sub(" ", cmd)):
                     continue
                 if "auto mode classifier" in r:
                     why = re.search(r"Reason: \[([^\]]+)\]", r)
-                    print(f"  refused write {aid} {ts} ({why.group(1) if why else '?'})")
-                elif "Author identity unknown" in r or re.search(r'"a(uthor)?":\s*"krmrn42"', r):
-                    print(f"  write as the owner {aid} {ts}")
+                    why = why.group(1) if why else "?"
+                    refused[why] = refused.get(why, 0) + 1
+                    print(f"  refused write {who} {ts} ({why})")
+                elif not wrapped.search(cmd) or piped.search(cmd):
+                    outside += 1
+                    print(f"  write outside the app {who} {ts} :: {what[:60]}")
+    print(f"writes outside the app: {outside}; refused writes by reason: {refused or 'none'}")
 
 
 def main(argv):
