@@ -2,6 +2,14 @@
 
 Newest first. At most 6 lines an entry; keep 14 days (README.md, "Memory").
 
+## 2026-12-01 to 12-02
+
+- Did: `watch` daily; access security sweep (#245: Medium #249, risk accepted by the owner); first kb audit (status files, #276); triage of the new and changed issues; all 8 owed retros.
+- Delivered (`## Live`): #146, #279 (P1, verified `5c37208`); `## Live` for owner or kb merges #147, #240, #144, #158. #145 refused by the gate on criterion 5 (real CLI sends `prompt=consent`); asked the owner.
+- Result: CI of `40559cf` cancelled twice by kb merges (#198); `main` product equal to a tested head. A `release` brief for the App's installations was refused by the permission check.
+- Decided (owner): none recorded this session.
+- Next: STATE.md, "Next run's first action".
+
 ## 2026-11-27 to 11-28 (first daily run)
 
 - Did: first triage of all 41 issues (+ ~60 filed), `watch` weekly, auth security sweep (#108: 1 Medium, 2 Low), verified 6 deploys.
