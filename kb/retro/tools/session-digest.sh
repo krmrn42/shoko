@@ -12,7 +12,9 @@
 #       timestamp written YYYY-MM-DDTHH:MM:SS, as the timeline prints it.
 #   session-digest.sh pushed <branch> [--dir <project dir>]
 #       the sessions whose transcript runs a `git push` naming the branch: the session that built
-#       a delivery made outside the lead's session ("Cost of a ticket")
+#       a delivery made outside the lead's session ("Cost of a ticket"). Without --dir it reads
+#       every project dir of this repository (~/.claude/projects/-home-data-repos-github-com-krmrn42*),
+#       the parent dir and the marketing worktree's included
 #   session-digest.sh refusals <session id> [--dir <project dir>]
 #       per subagent, tool calls the harness refused because the agent is isolated in its
 #       worktree ("This agent is isolated in the worktree ..."), out of its tool errors (R-022)
@@ -37,10 +39,10 @@ set -euo pipefail
 P="$HOME/.claude/projects/-home-data-repos-github-com-krmrn42-shoko"
 DIRS=("$P--claude-worktrees-lead" "$P")
 cmd="${1:-}"; [ $# -gt 0 ] && shift
-id=""; since=""; agent=""
+id=""; since=""; agent=""; dirset=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --dir) DIRS=("$2"); shift 2 ;;
+    --dir) DIRS=("$2"); dirset=1; shift 2 ;;
     --since) since="$2"; shift 2 ;;
     --agent) agent="$2"; shift 2 ;;
     -*) echo "error: unknown option $1" >&2; exit 2 ;;
@@ -140,6 +142,9 @@ show)
   ;;
 pushed)
   [ -n "$id" ] || { echo "usage: session-digest.sh pushed <branch>" >&2; exit 2; }
+  if [ -z "$dirset" ]; then
+    found=(); for d in "${P%-shoko}"*/; do [ -d "$d" ] && found+=("${d%/}"); done
+  fi
   n=0
   for DIR in "${found[@]}"; do
     for f in "$DIR"/*.jsonl; do
