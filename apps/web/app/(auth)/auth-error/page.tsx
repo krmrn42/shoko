@@ -35,6 +35,11 @@ export default async function AuthErrorPage({ searchParams }: { searchParams: Pa
       <Notice tone="error" title={error.title}>
         {error.detail}
       </Notice>
+      {error.kind === "application" && error.code ? (
+        <p className="text-sm text-muted">
+          Error code: <code className="font-mono text-fg">{error.code}</code>
+        </p>
+      ) : null}
       {session ? (
         <Link href="/app/connect" className={cn(buttonClass("primary"), "w-full")}>
           Go to Connect in the dashboard

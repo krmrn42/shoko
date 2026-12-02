@@ -90,16 +90,16 @@ const consentOf = ({ clientId, userId, organizationId }: ConsentKey) =>
   );
 
 /**
- * Whether the authorization must show the consent page because its return address is not
- * one the person allowed: a consent exists for this client, person and organization, and
- * `redirectUri` is not among its addresses, or the client's registration changed since,
- * or the request names no single redirect URI. With no consent at all this answers false:
- * Better Auth shows its consent page then, as before.
+ * Whether the person allowed `redirectUri` for this client in this organization: a consent
+ * exists for them, it lists the address, and the client's registered redirect URIs are what
+ * they were when it was allowed. No consent, a consent from before this rule (no address
+ * recorded), or a changed registration: not allowed. Asked through `clientApproved`
+ * (client-approval.ts), never on its own.
  */
-export async function returnAddressNotAllowed(
+export async function returnAddressAllowed(
   db: Database,
   key: ConsentKey,
-  redirectUri: string | null,
+  redirectUri: string,
 ): Promise<boolean> {
   const consents = await db
     .select({
@@ -109,10 +109,9 @@ export async function returnAddressNotAllowed(
     .from(schema.oauthConsents)
     .where(consentOf(key));
   if (consents.length === 0) return false;
-  if (!redirectUri) return true;
   const current = await registeredRedirectUris(db, key.clientId);
   const wanted = returnAddressKey(redirectUri);
-  return !consents.some(
+  return consents.some(
     ({ approved, registered }) =>
       approved !== null &&
       registered !== null &&
