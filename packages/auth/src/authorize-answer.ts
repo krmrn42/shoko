@@ -34,9 +34,12 @@ const FALLBACK = "invalid_request";
 
 /**
  * The OAuth error an answer for the client carries, to name on Shoko's error page: the last
- * `error` of its query or, failing that, of its fragment (Better Auth appends its own after
- * whatever the registered address holds). Anything that is not a plain error code, or no
- * error at all, is `invalid_request`: the page never shows text from the request.
+ * `error` of its query or, failing that, of its fragment. For an answer in the query that
+ * is Better Auth's own (it appends after whatever the registered address holds). For one in
+ * the fragment, a client registered with `?error=<code>` in its address picks the code shown
+ * instead; that gains nothing, since anyone can link `/auth-error?error=<code>` directly, and
+ * the page words only codes it lists (review of PR #308). Anything that is not a plain error
+ * code, or no error at all, is `invalid_request`: the page never shows text from the request.
  */
 export function errorCodeOf(url: string): string {
   let parsed: URL;

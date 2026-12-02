@@ -1719,7 +1719,10 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // and nothing of the request (its state, the description, the address). Better
         // Auth gives a code there only once that check passed, or inside the Allow, so this
         // changes only errors. No exceptions, for loopback or a vendor's callback either
-        // (kb/research/mcp-and-auth.md, 2026-11-27, "Recommendation").
+        // (kb/research/mcp-and-auth.md, 2026-11-27, "Recommendation"). The approval asked
+        // is for the address the request names (`authorizeRedirectUri`), which is where
+        // Better Auth answers while no `requestUriResolver` (PAR) is configured; turning one
+        // on means checking the answer's actual destination instead (review of PR #308).
         if (ctx.path === "/oauth2/authorize") {
           const answer = authorizeAnswer(ctx.context.returned);
           if (answer && leavesSite(answer.url, webUrl)) {
