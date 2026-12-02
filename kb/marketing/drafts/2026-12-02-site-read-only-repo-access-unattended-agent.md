@@ -1,6 +1,8 @@
-# Draft: problem page 2 (M-013), "Read-only repo access for an unattended agent"
+Filed by: marketer, https://github.com/krmrn42/shoko/pull/317
 
-Drafted 2026-12-02 by a drafting subagent for the marketer; corrected the same day by an Opus review (section "Opus review 2026-12-02" at the end). Nothing on the site was changed. Read against `origin/main` at `4079560`. For the marketer to file as a `marketing` issue (body starts `Filed by: marketer, <link>`), following issue #138's structure.
+# New problem page: "Read-only repo access for an unattended agent" (M-013 page 2)
+
+Copy drafted 2026-12-02 for the marketer and corrected the same day by an Opus review (section "Opus review 2026-12-02" at the end). Read against `origin/main` at `4079560`. Same structure as #138; like #138, it waits on a `researcher` record of the GitHub quotes before it is ready. The draft is kept in `kb/marketing/drafts/2026-12-02-site-read-only-repo-access-unattended-agent.md`.
 
 ## Verdict first
 
