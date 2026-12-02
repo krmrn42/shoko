@@ -20,6 +20,10 @@
       Also its writes into the checkout it started in, when that is its caller's: started
       without `isolation`, or by another subagent into a directory not named after it (R-030).
       Text inside a heredoc is not read as a command
+  python3 -I kb/retro/tools/subagent-stats.py skills <session id> [--dir <project dir>]
+      each skill the session and its subagents loaded, against `main`'s copy of it 15 minutes
+      before the load (`git fetch` first): loads that lack a line of that copy, so came from
+      a checkout behind `main` (R-031)
 
 Reads ~/.claude/projects/<project dir>/<session id>.jsonl and <session id>/subagents/agent-*.jsonl. Prints counts,
 agent ids, timestamps, brief descriptions and refusal reasons, never file contents.
@@ -319,6 +323,42 @@ def isolation(sid, pdir):
         print(f"{iso:9} {kind:10} subagents={n} errors={e} ({e / n:.1f}) lead-checkout-writes={w} other-checkout-writes={o}")
 
 
+def skills(sid, pdir, grace=15):
+    """R-031: each skill an agent of the session loaded, against `main`'s copy of that skill
+    `grace` minutes before the load. A load whose text lacks a line of that copy came from a
+    checkout behind `main` (skills are read from the files of the lead's checkout)."""
+    import datetime
+    import subprocess
+
+    repo = os.path.dirname(os.path.abspath(__file__))
+    git = lambda *a: subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True).stdout
+    header = re.compile(r"^Base directory for this skill: (\S+)\n\n")
+    lines = lambda s: [l.strip() for l in s.splitlines() if l.strip()]
+    cache, total, stale = {}, 0, []
+    base = session_dir(sid, pdir)
+    for f in [base + ".jsonl"] + sorted(glob.glob(os.path.join(base, "subagents", "agent-*.jsonl"))):
+        who = "session" if f.endswith(sid + ".jsonl") else os.path.basename(f)[: -len(".jsonl")]
+        for rec in records(f):
+            c = rec.get("message", {}).get("content") if rec.get("type") == "user" else None
+            for x in c if isinstance(c, list) else []:
+                m = header.match(x.get("text", "")) if isinstance(x, dict) and x.get("type") == "text" else None
+                if not m:
+                    continue
+                ts, name = rec.get("timestamp", "")[:19], os.path.basename(m.group(1))
+                then = (datetime.datetime.fromisoformat(ts) - datetime.timedelta(minutes=grace)).isoformat()
+                commit = git("rev-list", "-1", "--first-parent", f"--before={then} +0000", "origin/main").strip()
+                if (commit, name) not in cache:
+                    body = git("show", f"{commit}:.claude/skills/{name}/SKILL.md")
+                    cache[commit, name] = lines(body.split("---", 2)[2] if body.startswith("---") else body)
+                got = set(lines(x["text"][m.end():]))
+                missing = [l for l in cache[commit, name] if l not in got]
+                total += 1
+                if missing:
+                    stale.append(f"  {who} {ts} {name}: {len(missing)} line(s) of main {commit[:7]} missing, read from {m.group(1)}")
+    print("\n".join(stale))
+    print(f"skill loads: {total}; older than main {grace} min before the load: {len(stale)}")
+
+
 def main(argv):
     if len(argv) < 2:
         usage()
@@ -336,6 +376,8 @@ def main(argv):
         lead_work(args[0], pdir)
     elif cmd == "isolation" and len(args) == 1:
         isolation(args[0], pdir)
+    elif cmd == "skills" and len(args) == 1:
+        skills(args[0], pdir)
     else:
         usage()
 
