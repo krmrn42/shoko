@@ -9,6 +9,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
+import { AUTH_ERROR_PATH } from "@shoko/auth";
 import { CONSENT_ORGANIZATION_CHANGED, CONSENT_ORGANIZATION_HEADER } from "@shoko/auth/constants";
 import { schema } from "@shoko/db";
 import { setupDashboardTest, WEB } from "./helpers";
@@ -263,10 +264,12 @@ describe("a client allowed in two of the person's organizations", () => {
     expect(refused.headers.get("location")).toBeNull();
   });
 
+  // Issue #113: on Shoko's error page, not at the client's address: a client allowed in two
+  // organizations is not approved until the person names one.
   it("answers prompt=none with an error for the client, never a code", async () => {
     await switchTo(person, a);
     const { to } = await authorize(clientId, person.headers.get("cookie"), { prompt: "none" });
-    expect(`${to.origin}${to.pathname}`).toBe(REDIRECT_URI);
+    expect(`${to.origin}${to.pathname}`).toBe(`${WEB}${AUTH_ERROR_PATH}`);
     expect(to.searchParams.get("code")).toBeNull();
     expect(to.searchParams.get("error")).toBe("interaction_required");
   });

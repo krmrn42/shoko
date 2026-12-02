@@ -18,7 +18,8 @@
  * OAuth and OpenID Connect ones are listed by hand, and a code that is on no list gets the
  * application wording when the authorization server marked the redirect as its own
  * (`from=application`), otherwise a fallback that names neither Google nor an application.
- * `error_description` is never shown.
+ * `error_description` is never shown. An application error shows its code when it is one
+ * listed here (issue #113), so a person can quote it; no other text of the request is shown.
  */
 
 export interface AuthErrorText {
@@ -28,10 +29,14 @@ export interface AuthErrorText {
 
 export type AuthError =
   | { kind: "sign-in"; code: string }
-  | ({ kind: "application" } & AuthErrorText)
+  /**
+   * `code` is the error code the page shows, so a person can quote it: only a code listed
+   * here, never text from the request (null for an unlisted one).
+   */
+  | ({ kind: "application"; code: string | null } & AuthErrorText)
   | ({ kind: "unknown" } & AuthErrorText);
 
-const START_AGAIN = "Start again from the application you were connecting.";
+const START_AGAIN = "Go back to the application and connect again.";
 
 /** @better-auth/oauth-provider, `getErrorURL(ctx, "<code>", …)`, and RFC 6749 codes it relays. */
 const APPLICATION: Record<string, AuthErrorText> = {
@@ -184,8 +189,8 @@ const UNKNOWN_APPLICATION: AuthErrorText = {
  */
 export function authErrorFor(code: string | null | undefined, from?: string | null): AuthError {
   if (code && Object.hasOwn(APPLICATION, code))
-    return { kind: "application", ...APPLICATION[code]! };
-  if (from === "application") return { kind: "application", ...UNKNOWN_APPLICATION };
+    return { kind: "application", code, ...APPLICATION[code]! };
+  if (from === "application") return { kind: "application", code: null, ...UNKNOWN_APPLICATION };
   if (code && SIGN_IN.has(code)) return { kind: "sign-in", code };
   return { kind: "unknown", ...UNKNOWN };
 }
