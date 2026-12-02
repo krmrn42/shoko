@@ -272,7 +272,7 @@ export function billingNotices(input: {
       notices.push({
         tone: "info",
         title: "Close to the monthly spending limit.",
-        body: "When the projected bill reaches it, new content stops being indexed.",
+        body: "New content stops being indexed when adding it would take the projected bill over the limit.",
       });
     }
   }

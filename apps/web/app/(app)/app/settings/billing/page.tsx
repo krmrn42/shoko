@@ -161,7 +161,7 @@ export default async function BillingPage({
           <Section
             id="limit"
             title="Spending limit"
-            description="When the projected bill for the period reaches the limit, new content stops being indexed. Search keeps working."
+            description={`New content stops being indexed when adding it would take the projected bill for the period over the limit. Search keeps working. The $${b.minimumCents / 100} minimum includes the first GB at daily sync, so a projected bill of $${b.minimumCents / 100}.00 still leaves room for it.`}
           >
             {b.ceilingTier.condition ? (
               <p className="mb-4 max-w-prose text-sm text-muted">

@@ -384,6 +384,11 @@ describe("spending limit", () => {
     const titles = async () => (await billingSummary(t.asOwner, now)).notices.map((n) => n.title);
     // Nothing held back yet: neither the page nor the email calls it reached.
     expect(await titles()).toEqual(["Close to the monthly spending limit."]);
+    // The projection reads $50.00 against $50.00, so the notice says what stops it: content
+    // that would take the bill over the limit (journey check of #307).
+    expect((await billingSummary(t.asOwner, now)).notices[0]!.body).toBe(
+      "New content stops being indexed when adding it would take the projected bill over the limit.",
+    );
     expect(await budgetStatus(db, t.orgId, now)).toMatchObject({ reached: false });
     // The sync left the document out and said so: both say reached.
     await db
