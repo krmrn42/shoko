@@ -436,6 +436,92 @@ describe("resuming an authorization by request (review of PR #267)", () => {
   });
 });
 
+/**
+ * Better Auth also authorizes again after any answer that sets a session cookie and carries
+ * a signed authorization query (sign-in, an organization switch from the consent page).
+ * These pin that the rule decides those continuations too, so an upgrade that skips
+ * `shouldRedirect` there fails here, as `/oauth2/continue` did (review of PR #267).
+ */
+describe("Better Auth's continuations with an address never allowed", () => {
+  /** Where a continuation's answer sends the browser, if anywhere. */
+  async function continuedTo(res: Response): Promise<URL | null> {
+    const location = res.headers.get("location");
+    if (location) return new URL(location, WEB);
+    const body = (await res.json().catch(() => null)) as { url?: unknown } | null;
+    return typeof body?.url === "string" ? new URL(body.url, WEB) : null;
+  }
+
+  it("an organization switch carrying the consent page's query gives no code", async () => {
+    const person = await h.signUp("Switcher");
+    const clientId = await register([LOOPBACK, ELSEWHERE]);
+    await allowAt(person, clientId, LOOPBACK);
+    const { to } = await authorize(person, clientId, ELSEWHERE);
+    expect(isConsentPage(to)).toBe(true);
+    // The client plugin adds the page's signed query to every POST made from the page.
+    const res = await h.auth.handler(
+      new Request(`${WEB}/api/auth/organization/set-active`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: WEB, cookie: cookieOf(person) },
+        body: JSON.stringify({
+          organizationId: person.organizationId,
+          oauth_query: to.search.slice(1),
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    // Better Auth answers with where the authorization goes next: the page again.
+    const next = await continuedTo(res);
+    expect(next && codeAt(next, ELSEWHERE)).toBeNull();
+    expect(next && isConsentPage(next), `expected the consent page, went to ${next}`).toBe(true);
+  });
+
+  it("signing in from the address's authorization link shows the page, no code", async () => {
+    const person = await h.signUp("Signinlink");
+    const clientId = await register([LOOPBACK, ELSEWHERE]);
+    await allowAt(person, clientId, LOOPBACK);
+    // Signed out, the link lands on sign-in with the signed query; signing in continues it.
+    const url = new URL(`${WEB}/api/auth/oauth2/authorize`);
+    url.search = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: ELSEWHERE,
+      scope: "openid offline_access libraries:read",
+      state: "x",
+      code_challenge: createHash("sha256").update(randomBytes(32)).digest("base64url"),
+      code_challenge_method: "S256",
+      resource: h.config.mcp.resource,
+    }).toString();
+    const signInPage = await destination(
+      await h.auth.handler(
+        new Request(url, {
+          headers: {
+            Accept: "text/html",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Dest": "document",
+          },
+          redirect: "manual",
+        }),
+      ),
+    );
+    expect(signInPage.pathname).toBe("/sign-in");
+    const res = await h.auth.handler(
+      new Request(`${WEB}/api/auth/sign-in/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: WEB },
+        body: JSON.stringify({
+          email: person.email,
+          password: "a-long-test-password",
+          oauth_query: signInPage.search.slice(1),
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const next = await continuedTo(res);
+    expect(next && codeAt(next, ELSEWHERE)).toBeNull();
+    expect(next && isConsentPage(next), `expected the consent page, went to ${next}`).toBe(true);
+  });
+});
+
 describe("a session with no organization", () => {
   it("gets no code, as before, though the client is allowed at that address", async () => {
     const person = await h.signUp("Noorg");
