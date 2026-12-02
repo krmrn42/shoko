@@ -13,6 +13,7 @@ Why then and not at the merge: the deploy, the verification and the time it all 
 | [ledger.md](ledger.md) | Every suggestion ever made, with its measure and its result. Rows are updated, never deleted. |
 | [tools/session-digest.sh](tools/session-digest.sh) | Turns a session transcript, or one subagent's, into a short timeline with totals. Changed only by `retro`, in its changes PR. |
 | [tools/subagent-stats.py](tools/subagent-stats.py) | Numbers about a session's subagents the digest does not give, for the ledger's measures. Changed only by `retro`, in its changes PR. |
+| [tools/closes.py](tools/closes.py) | Merged PRs that closed an issue not named on a `Closes #<n>` line (R-027). Changed only by `retro`, in its changes PR. |
 
 ## A run
 
