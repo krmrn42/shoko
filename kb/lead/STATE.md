@@ -9,7 +9,7 @@ Overall: **NOT COMPLETE.**
 - ✅ Production runs `5c37208` (PR #281, #279): Deploy 46792424131 green, smoke 9/9; `main` CI 46792424155 green, uncancelled; verified by `release` (record #282). Web `web-00036-7ps`.
 - ⚠️ Until PR #252 merges, a kb merge cancels a shipping commit's CI (#198; happened twice to `40559cf` this run).
 - ✅ `watch` daily 12-01: smoke 9/9, 0 ERROR in 24 h; #246 (P2) worker tick fails on a lost DB connection, 3 times since #109.
-- ✅ #279 delivered (`## Live`); retro running or owed (see Cadence).
+- ✅ #279 delivered (`## Live`); retro done.
 
 ## In flight
 
@@ -18,7 +18,7 @@ Overall: **NOT COMPLETE.**
 ## Ready, not merged (owner approval only; gate APPROVE)
 
 - PR #252 (#198, `.github/`). Approve first: it starts a Deploy; then `release` verifies, and the merge commit's own CI must finish uncancelled.
-- PR #247 (retro R-020, R-021, R-022; owner-only). R-023 (`retro/r023-live-checks`) and R-024 (`retro/r024-live-every-close`) wait on branches until it merges, then go in retro's next changes PR.
+- PR #247 (retro R-020, R-021, R-022; owner-only). R-023 (`retro/r023-live-checks`), R-024 (`retro/r024-live-every-close`) and R-026 (`retro/r026-playwright-browser`, Playwright browser install) wait on branches until it merges, then go in retro's next changes PR.
 
 ## Merged, not verified
 
@@ -28,7 +28,7 @@ Overall: **NOT COMPLETE.**
 
 - Untriaged: `gh issue list --state open --limit 500 --search "-label:P0 -label:P1 -label:P2 -label:P3"`. Ready: `gh issue list --limit 500 --label ready`.
 - Next: #145, #198 to finish; then #277 (P1, spend alert email), #280 (P2 ready, reviewer + journey-tester), #196 production half (owner's word), #272, #246, #248 (migration: after #145), #208.
-- Unconfirmed: the local stack's Notion credential check may reach the real Notion (journey-tester, 237 ms answer); check before filing.
+- The local stack reaches the real Notion and GitHub for pasted tokens (`packages/connectors/src/notion.ts:20`, no fake in `apps/mcp/scripts/stack.ts`; retro, by reading): `shoko-dev-stack` says nothing real is contacted. Paths go away under #53; retro watches it.
 
 ## Waiting on owner
 
@@ -53,7 +53,7 @@ Overall: **NOT COMPLETE.**
 | Kb audit, weekly | 2026-12-02, status files (#276) | next area in rotation; `kb/plan.md` is 765 words over 400 |
 | Archive pass, monthly | never | not due before 2026-12-22 |
 | Backlog hygiene, weekly | never | 2026-12-04 |
-| `retro` | ✅ #88, #51, #123, #240, #147, #144, #146, #158 | #279 started 02:30 UTC 12-02: read its report (`kb/retro/`), or start it if no record; #145, #198 when delivered |
+| `retro` | ✅ #88, #51, #123, #240, #147, #144, #146, #158 | #279 done (memory #284; R-026 decided) | #145, #198 when delivered |
 
 ## Next run's first action
 
