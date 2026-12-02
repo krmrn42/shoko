@@ -1,5 +1,5 @@
 {
-  "id": "7d129eaf-a104-4631-b70a-367ea5ae15f6",
+  "id": "6593632f-9049-4f58-aa0a-170db3592999",
   "prevId": "9a67b71c-6ec3-4367-922c-02a76d22c66f",
   "version": "7",
   "dialect": "postgresql",
@@ -2418,8 +2418,47 @@
           "name": "sent_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
+          "notNull": false
+        },
+        "attempt": {
+          "name": "attempt",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "next_attempt_at": {
+          "name": "next_attempt_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "key_used_at": {
+          "name": "key_used_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "key_maybe_taken": {
+          "name": "key_maybe_taken",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "sending": {
+          "name": "sending",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "lease_token": {
+          "name": "lease_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},

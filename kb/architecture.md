@@ -265,6 +265,8 @@ sequenceDiagram
   M-->>C: tool result
 ```
 
+Until the person has approved the client at the address the request names (D17, `clientApproved`), the authorization endpoint sends nothing to that address: the consent page for a valid request, Shoko's error page (`/auth-error`) for anything it refuses (#113).
+
 Syncing a library:
 
 ```mermaid

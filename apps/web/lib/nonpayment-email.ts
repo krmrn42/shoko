@@ -1,11 +1,13 @@
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
 import { parseRoles } from "@shoko/access";
 import type { EmailMessage } from "@shoko/auth/email";
+import { neutralizeUntrustedName } from "@shoko/auth/invitation-email";
 import {
   FREE_TIER,
   formatBytes,
   librariesOverFreeAllowance,
   nonPaymentSchedule,
+  organizationNameLines,
 } from "@shoko/billing";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
@@ -67,6 +69,10 @@ const date = (d: Date) =>
     timeZone: "UTC",
   });
 
+/** Fixed: the organization's name is untrusted text (N5). */
+export const NONPAYMENT_SUBJECT =
+  "Shoko: the paid plan of an organization you own ended because payment failed";
+
 async function noticeFor(
   db: Database,
   row: typeof schema.subscriptions.$inferSelect,
@@ -88,15 +94,19 @@ async function noticeFor(
   const over = await librariesOverFreeAllowance(db, row.organizationId, row.endedForNonpaymentAt!);
   const billing = `${webUrl.replace(/\/+$/, "")}/app/settings/billing`;
   const free = `${formatBytes(FREE_TIER.maxStoredBytes)} and ${FREE_TIER.maxLibraries} libraries, synced daily`;
+  // N5 (issue #277 review, L1): names typed by owners and admins stay out of the subject,
+  // and are quoted, labelled and defused in the body.
   const lines = [
-    `The paid plan of ${org.name} ended because the payment failed.`,
+    ...organizationNameLines(org.name),
+    "",
+    "The paid plan of this organization ended because the payment failed.",
     "",
     `The free plan applies now: ${free}.`,
     "",
     ...(over.length
       ? [
-          "These libraries are over the free plan:",
-          ...over.map((l) => `- ${l.name}`),
+          "These libraries are over the free plan (names as typed in the organization):",
+          ...over.map((l) => `- "${neutralizeUntrustedName(l.name)}"`),
           "",
           `They stop being searchable on ${date(schedule.hideAt)} and are deleted on ${date(schedule.deleteAt)}.`,
           `To keep them, upgrade again in Settings, Billing before then: ${billing}`,
@@ -108,7 +118,7 @@ async function noticeFor(
   ];
   return owners.map((o) => ({
     to: o.email,
-    subject: `Shoko: the paid plan of ${org.name} ended because payment failed`,
+    subject: NONPAYMENT_SUBJECT,
     text: lines.join("\n"),
   }));
 }

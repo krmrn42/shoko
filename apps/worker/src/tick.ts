@@ -363,7 +363,10 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
   // 9. Spending-limit emails (issue #277), after step 3's snapshot.
   if (deps.budgetAlerts) {
     try {
-      const alerts = await sendBudgetAlerts({ db, logger: deps.logger, ...deps.budgetAlerts }, at);
+      const alerts = await sendBudgetAlerts(
+        { db, logger: deps.logger, ...deps.budgetAlerts, clock: () => new Date(now()) },
+        at,
+      );
       result.budgetAlertsSent = alerts.sent;
       result.budgetAlertsFailed = alerts.failed;
     } catch (error) {

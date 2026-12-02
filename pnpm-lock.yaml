@@ -442,6 +442,9 @@ importers:
 
   packages/billing:
     dependencies:
+      '@shoko/auth':
+        specifier: workspace:*
+        version: link:../auth
       '@shoko/config':
         specifier: workspace:*
         version: link:../config

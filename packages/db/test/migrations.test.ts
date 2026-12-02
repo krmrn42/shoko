@@ -760,6 +760,21 @@ describe("migration chain", () => {
         );
       await insert();
       await expect(insert()).rejects.toThrow(/budget_alerts_pk/);
+      // A new row is still to send: no key used yet, due at once.
+      const [row] = (
+        await c.query(
+          `SELECT sent_at, attempt, key_used_at, key_maybe_taken, sending, lease_token, next_attempt_at <= now() AS due FROM budget_alerts`,
+        )
+      ).rows;
+      expect(row).toEqual({
+        sent_at: null,
+        attempt: 0,
+        key_used_at: null,
+        key_maybe_taken: false,
+        sending: false,
+        lease_token: null,
+        due: true,
+      });
       // Deleting the person or the organization removes their rows.
       await c.query(`DELETE FROM users WHERE id = 'u-a'`);
       expect((await c.query(`SELECT * FROM budget_alerts`)).rows).toEqual([]);

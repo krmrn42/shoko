@@ -15,6 +15,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
+import { AUTH_ERROR_PATH } from "@shoko/auth";
 import { schema } from "@shoko/db";
 import { allowConsent, setupDashboardTest, WEB } from "./helpers";
 
@@ -178,12 +179,13 @@ describe("(a) path A: one client, two addresses, Allow on the loopback one", () 
     expect(shownAddress(to)).toBe(ELSEWHERE);
   });
 
+  // Before #113 the error went to mallory.example, an address the person never allowed.
   it("answers prompt=none for the other address with an error, never a code", async () => {
     const victim = await h.signUp("Pathanone");
     const clientId = await register([LOOPBACK, ELSEWHERE]);
     await allowAt(victim, clientId, LOOPBACK);
     const { to } = await authorize(victim, clientId, ELSEWHERE, { prompt: "none" });
-    expect(`${to.origin}${to.pathname}`).toBe(ELSEWHERE);
+    expect(`${to.origin}${to.pathname}`).toBe(`${WEB}${AUTH_ERROR_PATH}`);
     expect(to.searchParams.get("code")).toBeNull();
     expect(to.searchParams.get("error")).toBe("interaction_required");
   });

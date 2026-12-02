@@ -7,7 +7,12 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { schema, type Database } from "@shoko/db";
 import { fixtures, setupTestDatabase } from "@shoko/db/testing";
-import { budgetStatus, ceilingMessage, SPENDING_LIMIT_MARK } from "../src/index";
+import {
+  budgetStatus,
+  ceilingMessage,
+  SPENDING_LIMIT_MARK,
+  spendingLimitPhrase,
+} from "../src/index";
 
 let db: Database;
 let close: () => Promise<void>;
@@ -178,8 +183,23 @@ describe("budgetStatus: has the projected bill reached the spending limit (issue
     expect(await budgetStatus(db, org.id, firstDay)).toMatchObject({
       projectedCents: 4_650,
       cappedLibraries: 1,
+      projectionReached: false,
       reached: true,
     });
+    // Review L2: held back under a $40 limit the owner has since raised to today's $50.
+    await db
+      .update(schema.libraries)
+      .set({ lastError: ceilingMessage(4_000, 3) })
+      .where(eq(schema.libraries.id, libs[0]!.id));
+    expect(await budgetStatus(db, org.id, firstDay)).toMatchObject({
+      ceilingCents: 5_000,
+      cappedLibraries: 0,
+      reached: false,
+    });
+    await db
+      .update(schema.libraries)
+      .set({ lastError: capped.lastError })
+      .where(eq(schema.libraries.id, libs[0]!.id));
     // Left out in the previous period, and not synced since: not this period's.
     await db
       .update(schema.libraries)
@@ -225,5 +245,9 @@ describe("budgetStatus: has the projected bill reached the spending limit (issue
 describe("the spending limit's message", () => {
   it("carries the mark the alert looks for", () => {
     expect(ceilingMessage(5_000, 1)).toContain(SPENDING_LIMIT_MARK);
+    // ...and names the limit, so a later, higher limit does not match it (review L2).
+    expect(ceilingMessage(5_000, 1)).toContain(spendingLimitPhrase(5_000));
+    expect(spendingLimitPhrase(5_000)).toBe("monthly spending limit of $50.00");
+    expect(ceilingMessage(5_000, 1)).not.toContain(spendingLimitPhrase(50_000));
   });
 });

@@ -310,6 +310,14 @@ export const SUSPENDED_MESSAGE = `Payment failed more than ${PAST_DUE_GRACE_DAYS
  */
 export const SPENDING_LIMIT_MARK = "monthly spending limit";
 
+/**
+ * The words that name one limit in a sync's message: "monthly spending limit of $50.00".
+ * The budget alert counts a library held back only under the limit in force now.
+ */
+export function spendingLimitPhrase(ceilingCents: number): string {
+  return `${SPENDING_LIMIT_MARK} of $${(ceilingCents / 100).toFixed(2)}`;
+}
+
 export function ceilingMessage(
   ceilingCents: number,
   notAddedCount: number,
@@ -321,7 +329,7 @@ export function ceilingMessage(
     : condition
       ? `A new paid organization's limit is at most $${(ceilingCents / 100).toFixed(0)} ${condition}; then it can be raised in Settings, Billing. Until then, delete a library or narrow this one to index the rest.`
       : "Raise the limit in Settings, Billing, or delete a library or narrow this one, to index the rest.";
-  return `Adding more to this library would take your organization over its ${SPENDING_LIMIT_MARK} of $${(ceilingCents / 100).toFixed(2)}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} ${raise} The next sync adds what fits.`;
+  return `Adding more to this library would take your organization over its ${spendingLimitPhrase(ceilingCents)}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} ${raise} The next sync adds what fits.`;
 }
 
 export async function loadOrgLimits(

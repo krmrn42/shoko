@@ -93,6 +93,37 @@ describe("the codes the installed packages send to the error page", () => {
   });
 });
 
+// Issue #113: an error for a client the person has not approved lands here instead of at
+// the client's address (packages/auth/test/authorize-errors.test.ts sends each one).
+describe("the codes of an application's request sent here before the person approved it", () => {
+  it.each([
+    "invalid_scope",
+    "invalid_request",
+    "login_required",
+    "interaction_required",
+    "consent_required",
+    "unsupported_response_type",
+    "invalid_target",
+    "request_not_supported",
+  ])("%s: says the application could not be connected, what to do, and shows the code", (code) => {
+    const error = authErrorFor(code, "application");
+    expect(error).toMatchObject({ kind: "application", code });
+    if (error.kind !== "application") return;
+    expect(`${error.title} ${error.detail}`).toMatch(
+      /not connected|could not|not valid|not offer|not support|did not say/i,
+    );
+    expect(error.detail).toContain("Go back to the application and connect again.");
+  });
+
+  it("shows no code it does not list: the page never repeats text from the request", () => {
+    for (const code of ["brand_new_code", "<b>x</b>", "a".repeat(500)]) {
+      const error = authErrorFor(code, "application");
+      expect(error).toMatchObject({ kind: "application", code: null });
+      expect(JSON.stringify(error)).not.toContain(code);
+    }
+  });
+});
+
 describe("an application's refused request to connect", () => {
   let h: Awaited<ReturnType<typeof setupDashboardTest>>;
   let clientId: string;
@@ -215,6 +246,24 @@ describe("an application's refused request to connect", () => {
       "account_selection_required",
     ]) {
       expect(authErrorFor(code).kind, code).toBe("application");
+    }
+  });
+
+  it("an unknown scope from a client the person never approved lands here with its code (#113)", async () => {
+    const person = await h.signUp("Unapproved");
+    for (const headers of [{}, { cookie: person.headers.get("cookie")! }] as Record<
+      string,
+      string
+    >[]) {
+      const res = await authorize({ scope: "openid bogus" }, headers);
+      expect(res.status).toBe(302);
+      const to = new URL(res.headers.get("location")!, WEB);
+      expect(`${to.origin}${to.pathname}`).toBe(`${WEB}${AUTH_ERROR_PATH}`);
+      expect(authErrorFor(to.searchParams.get("error"), to.searchParams.get("from"))).toMatchObject(
+        { kind: "application", code: "invalid_scope" },
+      );
+      expect(to.searchParams.has("state")).toBe(false);
+      expect(to.searchParams.has("error_description")).toBe(false);
     }
   });
 
