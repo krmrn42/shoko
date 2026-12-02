@@ -377,6 +377,13 @@ export const DISABLED_PATHS = [
   "/oauth2/get-clients",
   "/oauth2/client/rotate-secret",
   "/oauth2/client/rotate-keys",
+  // Issue #145 (review of PR #267): resuming an authorization by request. With
+  // `postLogin: true` and a consent page's signed query (Better Auth marks the page it sends
+  // when no consent exists in the active organization), it issues a code without asking
+  // `postLogin.shouldRedirect`, so neither the return-address rule nor #99's applies. Nothing
+  // of Shoko's calls it: the consent page answers through `/oauth2/consent`, and sign-in
+  // continues an authorization by itself.
+  "/oauth2/continue",
 ] as const;
 
 /** The token columns of an account row; Shoko never fills them (issue #62). */

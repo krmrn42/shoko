@@ -393,6 +393,49 @@ describe("a request whose return address is not plain", () => {
   });
 });
 
+describe("resuming an authorization by request (review of PR #267)", () => {
+  it("is switched off, so a consent page's query cannot be turned into a code elsewhere", async () => {
+    const person = await h.signUp("Continuer");
+    const a = person.organizationId;
+    const clientId = await register([LOOPBACK, ELSEWHERE]);
+    await allowAt(person, clientId, LOOPBACK);
+    // In a new organization (it becomes the active one) the client has no consent, so
+    // Better Auth sends the browser to its consent page, whose query it marks as resumable.
+    const created = await h.auth.handler(
+      new Request(`${WEB}/api/auth/organization/create`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: WEB, cookie: cookieOf(person) },
+        body: JSON.stringify({ name: "Bee Co", slug: `bee-${randomBytes(3).toString("hex")}` }),
+      }),
+    );
+    expect(created.status).toBe(200);
+    const { to } = await authorize(person, clientId, ELSEWHERE);
+    expect(isConsentPage(to)).toBe(true);
+    // Back in A, where the client is allowed only at the loopback address.
+    const back = await h.auth.handler(
+      new Request(`${WEB}/api/auth/organization/set-active`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: WEB, cookie: cookieOf(person) },
+        body: JSON.stringify({ organizationId: a }),
+      }),
+    );
+    expect(back.status).toBe(200);
+    const resumed = await h.auth.handler(
+      new Request(`${WEB}/api/auth/oauth2/continue`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: WEB, cookie: cookieOf(person) },
+        body: JSON.stringify({ postLogin: true, oauth_query: to.search.slice(1) }),
+      }),
+    );
+    // Before: 200 with `https://mallory.example/cb?code=...`.
+    expect(resumed.status).toBe(404);
+    expect(await resumed.text()).not.toContain("mallory.example");
+    const again = await authorize(person, clientId, ELSEWHERE);
+    expect(codeAt(again.to, ELSEWHERE)).toBeNull();
+    expect(isConsentPage(again.to)).toBe(true);
+  });
+});
+
 describe("a session with no organization", () => {
   it("gets no code, as before, though the client is allowed at that address", async () => {
     const person = await h.signUp("Noorg");

@@ -68,7 +68,6 @@ const REACHABLE = [
   "GET /jwks",
   "GET,POST /oauth2/authorize",
   "POST /oauth2/consent",
-  "POST /oauth2/continue",
   "POST /oauth2/token",
   "POST /oauth2/revoke",
   "POST /oauth2/introspect",
@@ -109,6 +108,9 @@ const SWITCHED_OFF = [
   "GET /oauth2/get-clients",
   "POST /oauth2/client/rotate-secret",
   "POST /oauth2/client/rotate-keys",
+  // Issue #145 (review of PR #267): resuming an authorization by request skipped the
+  // consent rules (the return address, #99). Nothing of Shoko's calls it.
+  "POST /oauth2/continue",
 ].sort();
 
 interface Endpoint {
