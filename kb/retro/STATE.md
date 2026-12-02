@@ -7,7 +7,7 @@ Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 R-023 (`fce9462`) and R-024
 ## Watermark
 
 - Lead `1facb25f` to `2026-12-02T00:44:09` (my own start). Re-read for #158: `5d7a7958` 11-27 18:10 to 18:33, and `release` agent-a04af4475906266de 18:24 to 18:27.
-- R-003: no hand-made copy. Harness worktree `agent-a57f294494cc0dd46`. Refusals: 0.
+- R-003: no hand-made copy. Harness worktree `agent-a57f294494cc0dd46`. Refusals: 2, both a command naming the env variable holding `GITHUB` (as the #146 run), redone as plain `git config` and `gh auth status`.
 
 ## Covered: #158
 
