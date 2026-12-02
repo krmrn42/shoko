@@ -2,7 +2,7 @@
 // it into web with `node --import`; with SHOKO_FAKE_POSTHOG_FILE set, every request web makes
 // to https://eu.i.posthog.com is answered here instead of sent, and written to that file as one
 // JSON line: the URL, the headers and the decoded events, exactly as PostHog would get them.
-// Without the variable it does nothing. It refuses a public URL other than localhost.
+// Without the variable it does nothing. It refuses a web whose public URL is not localhost.
 //
 //   SHOKO_FAKE_POSTHOG_FILE=/tmp/posthog.jsonl POSTHOG_PROJECT_KEY=phc_localtest0000 \
 //     NODE_OPTIONS=--import=$PWD/apps/web/scripts/fake-posthog.mjs pnpm stack up
@@ -12,7 +12,10 @@ import { gunzipSync } from "node:zlib";
 const file = process.env.SHOKO_FAKE_POSTHOG_FILE;
 const HOST = "https://eu.i.posthog.com/";
 
-if (file && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(process.env.WEB_PUBLIC_URL ?? "")) {
+const publicUrl = process.env.WEB_PUBLIC_URL;
+const local = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(publicUrl ?? "");
+// Tools that start web (pnpm, the stack) run with it too and have no public URL of their own.
+if (file && (publicUrl ? !local : process.env.NODE_ENV === "production")) {
   throw new Error("fake-posthog.mjs is for a web on localhost only.");
 }
 
