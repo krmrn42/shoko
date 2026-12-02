@@ -86,7 +86,7 @@ export default function HomePage() {
             </li>
           ))}
         </ol>
-        <div className="mt-10 max-w-text">
+        <div className="mt-10 max-w-wide">
           <p className="mb-2 font-mono text-xs text-muted">Paste this to your agent</p>
           <p className="bg-wash px-4 py-3 font-mono text-sm break-words select-all">{prompt}</p>
         </div>

@@ -30,8 +30,8 @@ export default function ConnectPage() {
         Paste this to your agent. It fetches the page, follows it, and asks you only for what it
         cannot do itself, such as signing in.
       </p>
-      <div className="max-w-text">
-        <CodeBlock code={prompt} label="Prompt" />
+      <div className="max-w-wide">
+        <CodeBlock code={prompt} label="Prompt" wrap />
       </div>
       <p className="mt-6 text-sm">
         The page is plain markdown:{" "}
