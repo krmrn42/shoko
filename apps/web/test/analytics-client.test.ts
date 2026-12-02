@@ -6,7 +6,7 @@
  */
 import { gunzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AnalyticsClient } from "../lib/analytics/client";
+import type { AnalyticsClient, startAnalytics as Start } from "../lib/analytics/client";
 
 const KEY = "phc_TestProjectKey0123456789";
 const LIBRARY = "lib_01JDX4M8Q2W3E4R5T6Y7U8I9O0";
@@ -42,7 +42,7 @@ async function capture(url: string, init: RequestInit): Promise<Response> {
   return new Response(JSON.stringify({ status: 1 }), { status: 200 });
 }
 
-let startAnalytics: typeof import("../lib/analytics/client").startAnalytics;
+let startAnalytics: typeof Start;
 
 beforeAll(async () => {
   // The SDK takes the page's fetch when it loads, as it would in a browser: stub it first.
