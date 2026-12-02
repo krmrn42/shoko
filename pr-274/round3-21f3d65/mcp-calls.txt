@@ -1,0 +1,10 @@
+list_libraries:
+200 {"result":{"content":[{"type":"text","text":"{\n  \"libraries\": [\n    {\n      \"id\": \"3996b36f-e23d-46db-b4e8-442d607b3976\",\n      \"name\": \"handbook\",\n      \"source\": \"github\",\n      \"status\": \"ready\",\n      \"sync_frequency\": \"daily\",\n      \"documents\": 5,\n      \"store
+grep heron:
+200 {"result":{"content":[{"type":"text","text":"2 matching lines in 2 documents:\n<document-text id=\"jZbyw5sO\">\nhandbook:README.md:4:The project codename is heron.\nhandbook:src/billing/invoice.ts:2: 
+search zeppelin (other org, must be empty):
+200 {"result":{"content":[{"type":"text","text":"<document-text id=\"WL4DZiN-\">\n1. handbook:src/billing/invoice.ts:1-4  src/billing/invoice.ts\n   1: export function invoiceTotal(lines: { cents: number }[]): number {\n   2:   // TODO(heron): apply the volume discount\n   3:   return lines.reduce((sum,
+bad key:
+401 {"jsonrpc":"2.0","error":{"code":-32001,"message":"The access token is invalid or expired"},"id":null}
+20 rapid searches:
+200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 

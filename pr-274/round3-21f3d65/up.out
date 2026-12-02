@@ -1,0 +1,15 @@
+fake PostHog: events go to /tmp/shoko-fake-posthog-1796179746504.jsonl
+$ tsx apps/mcp/scripts/stack.ts up
+<claude-code-hint v="1" type="plugin" value="stripe@claude-plugins-official" />
+Stack jt_274_a09188
+  web       http://localhost:22833
+  mcp       http://localhost:22834/mcp
+  worker    http://localhost:22835
+  provider  http://localhost:22836 (fake OAuth provider: revoke or expire its grants here)
+  google    http://localhost:22837 (fake Google: Continue with Google on sign-in leads here)
+  database  postgres://shoko:shoko@localhost:55432/shoko_stack_jt_274_a09188
+  logs      /home/data/repos/github.com/krmrn42/shoko/.claude/worktrees/jt-274/.stack/logs
+  password  shoko-dev-password (every account)
+  accounts  owner@acme.test, admin@acme.test, member@acme.test, owner@other.test
+  sign-up   new@fresh.test (not registered)
+  api key   shk_REDACTED (agent docs-agent, reads Acme's handbook)
