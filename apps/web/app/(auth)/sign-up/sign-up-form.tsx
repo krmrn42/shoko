@@ -70,7 +70,7 @@ export function SignUpForm({
         </Notice>
       ) : null}
       {google ? <GoogleButton next={next} source={source} /> : null}
-      <form onSubmit={onSubmit} className="space-y-5" noValidate>
+      <form method="post" onSubmit={onSubmit} className="space-y-5" noValidate>
         {error ? <Notice tone="error" title={error} /> : null}
         <Field label="Name" htmlFor="name">
           <Input id="name" name="name" autoComplete="name" required />

@@ -86,7 +86,7 @@ export function ChoosePasswordForm({ token, next }: { token: string; next: strin
   }
 
   return (
-    <form onSubmit={onSubmit} className="space-y-5" noValidate>
+    <form method="post" onSubmit={onSubmit} className="space-y-5" noValidate>
       {error ? <Notice tone="error" title={error} /> : null}
       <Field
         label="Password"
