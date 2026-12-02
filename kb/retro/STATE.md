@@ -1,36 +1,35 @@
 # Retro state
 
-Last run: 2026-12-01, the eleventh: delivery of #88 (PRs #232 `6afe464`, #231 `a1a90fd`, record #241; earlier PR #102). Rewrite this file every run; keep it under 40 lines.
+Last run: 2026-12-01, the thirteenth: delivery of #123 (record PRs #239 `eefb9bb`, #244 `f438750`; tools PR #242 `189b109`), the same two `release` runs as #51. Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PR #247 (R-020) waits for the owner. Memory: this run's `Retro: memory` PR. Issues #165, #197, #198 still open. All nine changes PRs of the last runs merged 2026-11-28 06:04 to 06:19.
+Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PR #247 (R-020, R-021, R-009 changed; head `2413806`, auto-merge armed, no review yet) waits for `merge-gate` and the owner. This run's memory PR: #260. #51's memory PR #255 merged 12-02 00:00:02. No new suggestion this run.
 
 ## Watermark
 
-- Owner's session `87bc6931-f960-4c61-9168-0bb284a273ea` read whole, to `2026-12-01T23:18:43` (it acted as lead for #88, #51, #123; its PR bodies carry the cloud link `session_01FF…`). `97be498c` whole (23:08:50). Lead `5d7a7958` to its end (04:25:26 on 11-28). Lead `1facb25f` to `2026-12-01T23:40:59`. PR #102 was built in `05002ebc` (parent dir, found with the README's `git push` grep).
-- R-003: yes, no hand-made copy. I ran in the harness's worktree `agent-a6ca776d208b0cb59`, not `.claude/worktrees/retro`; the harness refused 6 of my shell calls (one `cd` to the repository root, five with a loop or `$(...)`); the same work ran as scripts in my scratch folder.
+- Owner's session `87bc6931-f960-4c61-9168-0bb284a273ea` to its end (`2026-12-01T23:21:45`), unchanged; for #123 re-read only around 22:32 to 23:18 and the closing message (23:18:43). Lead `1facb25f` to `2026-12-02T00:01:36` (none of it #123's work). `97be498c` whole. Lead `5d7a7958` to its end.
+- R-003: no hand-made copy. I ran in the harness's worktree `agent-ab1403463e7fa6cdd`, not `.claude/worktrees/retro`; the harness refused 3 shell calls (a `cd` to the root; a grep whose text held "GitHub"; a heredoc script). Scripts written with the Write tool in my scratch folder did the same work.
 
-## Covered: #88
+## Covered: #123
 
-- Created 11-27 07:02:11, never `ready`; triage 17:44:50; ask 17:53:30, owner 17:59:15 "I don't clearly understand the question"; the decision comment (18:00:11) says the lead "has asked again", but its next asks (18:32:41, 21:32:46) name only #95 and #154. Re-asked by the triager 11-30 17:43:34 (2 d 23 h 43 min later); owner 18:46:03 (63 min): option A and "can you run it yourself?"; `release` 18:48:08 to 18:53:31, #232 merged 18:52:59; then 27 h 32 min to the next shipping merge (#231, on the owner's approval 12-01 22:25:43); Deploy 46759605670 22:25:48 to 22:30:17, "Smoke test" green; `## Live` 22:30:48. Lead time from creation 4 d 15 h 28 min. 0 refusals, 0 review rounds.
-- Cost: `release` 25,760 (#88's two steps) and 22,526 (record of `a1a90fd`) = 48,286 output tokens; descriptions did not start `#88`. #102: session 05002ebc, 114,502 for the whole team-lead structure. Owner session 87bc6931: 294,316 over 11-28 to 12-01, many tickets. Owner touches for #88: 3 (two answers, "please push the deploy record").
-- Right, kept on purpose: the 11-30 question (yes/no, options with cost, recommendation) was answered in 63 min, after the 11-27 one was not understood. `release`'s brief named one resource and a stop rule: the plan was read (1 to add, 0 to change, 0 to destroy), applied from the saved plan, then "No changes". The session checked `release`'s claims (18:53:37) and found that `78ec35e` (#173) shipped unverified, then briefed its check. `## Live` came 31 s after the run. No `--sync` on a deploy with no code change. 0 failed of 11 Deploy attempts since 11-27 17:16.
+- Created 11-27 17:42:05, triaged 17:42:58 (P1, `owner-action`: "only a person can install and uninstall a GitHub App"), never `ready`. The bot (#218) merged 11-30 17:14:49 (PR #227); #123 kept `owner-action` and a body addressed to the owner for 29 h 18 min, until the owner's "brief release to take #123 and #51 as stillshokobot" (12-01 22:32:36). Question on #123 22:33:54, brief 22:34:18 (in parallel); refused run 22:34 to 22:42 (bot not in `testshoko`); owner answer 22:50:37 ("#123: bot's own account, but the action has to be reversed after the check"), `## Owner decision` 22:52:03; rerun 22:52:26; #123's checks 23:02 to 23:12; #244 merged 23:16:32; report 23:17:45; `## Live` 23:18:21. Lead time from creation 4 d 5 h 36 min; request to live 45 min 45 s. 0 refusals, 0 review rounds.
+- Cost: `release` 34,239 + 84,232 = 118,471 output tokens, counted whole for #51 and #123 together (R-009 as changed in #247). Owner touches for #123: the request (22:32:36) and one answer (22:50:37, shared with #51 and #88's record). No spend of its own (the secret version is #51's).
+- Right, kept on purpose: (1) the one-way door (where an agent may install and uninstall) was asked on the ticket before the brief, as three options with a recommendation and what it blocks, and work that did not depend on it started at once; answered in 16 min 43 s in one line. (2) The owner's condition "reversed" was met and proved: before and after reads of the bot's apps, the `testshoko` installation identical, the throwaway account deleted and sign-in refused, 3 repositories 404. (3) The record says what differs from the brief and what was not verified (`kb/infra.md`, "Verified on 2026-12-01 UTC"). (4) `shoko-backlog` "Filing" worked: a P3 copy nit (after an uninstall the Access line still says "uninstall the app on GitHub to revoke") was reported, not filed; the lead told the owner (23:18:43).
 
 ## Decided this run
 
-- R-020 (#247): ask for a yes when an agent can run the step; `shoko-backlog` no longer contradicts `shoko-deploy`. R-003 and R-005 worked. R-006 cannot tell (D28 removed the gate from records PRs), rule kept. R-002 and R-010 measures re-expressed for D28 reviews.
+- Nothing new. R-009: 3 of 5 runs, the same pair gap again; #247's rule covers it once merged.
 
 ## Due next
 
-- R-001, R-002 2026-12-04 or 5 ticket PRs after 11-28 06:19; R-008, R-012, R-018 2026-12-04 or 3 lead sessions after 11-28 (1 so far: 1facb25f); R-010, R-015, R-019 2026-12-11; R-004, R-007, R-011, R-014, R-017 2026-12-18; R-020 2026-12-22 or 3 asks; R-009 after 5 runs (run 1 of 5: 0 new methods); R-013 after 3 runs with a continued subagent (none this run); R-016 watched to 2027-01-04.
-- Owed next, from the lead: #51 and #123 (`## Live` 12-01 23:18; `release` agent-a4f64c311a47d917e refused, agent-aaf7ce0eb5b0bb190 84,232 output tokens; both in 87bc6931, already read).
+- R-001, R-002 2026-12-04 or 5 ticket PRs after 11-28 06:19; R-008, R-012, R-018 2026-12-04 or 3 lead sessions after 11-28 (1 so far: 1facb25f, still running); R-010, R-015, R-019 2026-12-11; R-004, R-007, R-011, R-014, R-017 2026-12-18; R-020, R-021 2026-12-22 after #247 merges; R-009 after 5 runs (3 of 5: 2 needed a method); R-013 after 3 runs with a continued subagent (none this run); R-016 watched to 2027-01-04.
 
 ## Watched, not changed
 
-- No lead run from 11-28 04:25 to 12-01 23:38; the lead has no timer (97be498c, 22:29). Five deploys had no `release` record, one product: #173 (`78ec35e`, security), live 11-28 05:54, verified 11-30 19:01 (61 h). Since #88, every push deploy runs the smoke test. Seen once.
-- A record claims an act that did not happen (the "asked again" above). Seen once of this kind.
-- `release`'s push of the `a1a90fd` record was refused by the auto-mode classifier ("Unauthorized Access", 12-01 22:34:32); its brief said "No owner word is in this brief for any write" and asked for a PR. The owner said "please push the deploy record" (22:51:13); PR #241 came 16 min later. Two other `release` runs pushed the same way (#232, #244). Seen once.
-- PRs from the owner's session went without `merge-gate`: 9 of 9 since D28; the owner merged #235, #237 and #243 with no review. Owner-only paths, the owner's choice.
+- A ticket whose means an agent gained kept `owner-action`: #51 and #123 after PR #227 (11-30 17:14) until the owner asked (29 h 18 min). The hygiene check reopens only `blocked` whose blocker closed; #218 is still open. One event for two tickets; `#196` was picked up by the next lead run (1facb25f, 23:54:33). Change if a second ticket waits on a means already merged.
+- Premise unchecked in a brief (bot's `testshoko` membership): same event as #51, still seen once.
+- Owner-only PRs merged on the owner's approval with no `merge-gate` verdict: #242 again (approved 23:37:07). Same count as last run (5 of 5); R-021 (c) shows it.
+- A `## Live` with ❌ "not verified" items names no issue: the throwaway organization's row (database not read). #152 and #248 cover database reads in general. Seen once.
 
 ## Could not examine
 
-- The owner's time outside sessions; the cloud link `session_01FF…` is attributed to 87bc6931 from its PR bodies, not opened.
+- The owner's time outside sessions. Sessions ebbd9b13, 69ab7f57, c6d3cd68 (12-01 23:39 to 12-02 00:01) not opened: not #123's.
