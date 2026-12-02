@@ -1,0 +1,75 @@
+{
+ "sections": {
+  "A": {
+   "ingest": 6,
+   "ingestPaths": [
+    "POST /ingest/e"
+   ],
+   "statuses": {
+    "200": 3
+   },
+   "origins": [
+    "http://localhost:22833"
+   ],
+   "console": [],
+   "cookies": null,
+   "libraryId": "4e7e034b-dc04-4833-a207-e1ba98a6971f",
+   "cookieNames": [
+    "better-auth.session_token"
+   ],
+   "webStorage": [
+    [],
+    [],
+    ""
+   ]
+  },
+  "B": {
+   "url": "http://localhost:22833/choose-password?token=X&next=%2Fapp",
+   "h": "Choose your password",
+   "secondBrowser": {
+    "ingest": 0,
+    "ingestPaths": [],
+    "statuses": {},
+    "origins": [
+     "http://localhost:22833"
+    ],
+    "console": [],
+    "cookies": null
+   },
+   "signupBrowser": {
+    "ingest": 1,
+    "ingestPaths": [
+     "POST /ingest/e"
+    ],
+    "statuses": {
+     "200": 1
+    },
+    "origins": [
+     "http://localhost:22833"
+    ],
+    "console": [],
+    "cookies": null
+   }
+  },
+  "C_gpc": {
+   "ingest": 0,
+   "ingestPaths": [],
+   "statuses": {},
+   "origins": [
+    "http://localhost:22833"
+   ],
+   "console": [],
+   "cookies": null
+  },
+  "D_dnt": {
+   "ingest": 0,
+   "ingestPaths": [],
+   "statuses": {},
+   "origins": [
+    "http://localhost:22833"
+   ],
+   "console": [],
+   "cookies": null
+  }
+ }
+}
