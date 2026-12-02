@@ -100,14 +100,23 @@ export function afterSend(s: AlertKeyState, outcome: SendOutcome, now: Date): Af
   }
 }
 
-/** Where one owner's row lives: the database, or a test's memory. */
+/**
+ * Where one owner's row lives: the database, or a test's memory. One tick at a time holds
+ * an owner (review NEW-4): `claim` takes the lease, and `save` writes only while it is
+ * still held.
+ */
 export interface AlertRowStore {
   /**
-   * Takes the owner's email for this tick if it is due and not sent, moving its next
-   * attempt CLAIM_LEASE_MS on, so no other tick takes it meanwhile. Its key state, or null.
+   * Takes the owner's email if it is due at `at` and not sent: its next attempt moves to
+   * `at` + CLAIM_LEASE_MS and the lease is this caller's, so no other tick takes it
+   * meanwhile. Its key state, or null.
    */
-  claim(now: Date): Promise<AlertKeyState | null>;
-  save(values: Partial<AlertKeyState> & { sentAt?: Date; nextAttemptAt?: Date }): Promise<void>;
+  claim(at: Date): Promise<AlertKeyState | null>;
+  /**
+   * Writes the row if this caller still holds the lease; false, writing nothing, if another
+   * tick took it over. `keyMaybeTaken` only ever goes from true to false with a new key.
+   */
+  save(values: Partial<AlertKeyState> & { sentAt?: Date; nextAttemptAt?: Date }): Promise<boolean>;
 }
 
 export type OneAlertResult = "not-due" | "sent" | "failed" | "ended";
@@ -119,12 +128,14 @@ export type OneAlertResult = "not-due" | "sent" | "failed" | "ended";
  */
 export async function sendOneAlert(input: {
   store: AlertRowStore;
-  now: Date;
+  /** The time now: the lease is measured from the claim, not from the tick's start. */
+  clock: () => Date;
   send: (attempt: number) => Promise<void>;
   logger: Logger;
   organizationId: string;
 }): Promise<OneAlertResult> {
-  const { store, now, logger, organizationId } = input;
+  const { store, logger, organizationId } = input;
+  const now = input.clock();
   const claimed = await store.claim(now);
   if (!claimed) return "not-due";
   const started = startSend(claimed, now);
@@ -137,8 +148,8 @@ export async function sendOneAlert(input: {
     return "ended";
   }
   // Recorded before the request, so a worker that stops before the answer leaves the key
-  // marked as maybe taken.
-  await store.save(started);
+  // marked as maybe taken. A tick that lost the lease by now sends nothing.
+  if (!(await store.save(started))) return "not-due";
   let outcome: SendOutcome = "taken";
   let error: unknown;
   try {
@@ -148,8 +159,20 @@ export async function sendOneAlert(input: {
     outcome = sendOutcome(e);
   }
   const after = afterSend(started, outcome, now);
-  if (after.done) await store.save({ sentAt: now, sending: false });
-  else await store.save({ ...after.state, nextAttemptAt: after.nextAttemptAt });
+  const held = await store.save(
+    after.done
+      ? { sentAt: now, sending: false }
+      : { ...after.state, nextAttemptAt: after.nextAttemptAt },
+  );
+  if (!held) {
+    // Another tick took the owner over during the send; it reads `sending` and keeps the key.
+    logger.warn(
+      "budget alert: another tick took over during the send; its answer is not recorded",
+      {
+        organizationId,
+      },
+    );
+  }
   if (outcome === "taken") return "sent";
 
   // EmailSendError never names the recipient.

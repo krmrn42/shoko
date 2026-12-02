@@ -8,6 +8,7 @@ CREATE TABLE "budget_alerts" (
 	"key_used_at" timestamp with time zone,
 	"key_maybe_taken" boolean DEFAULT false NOT NULL,
 	"sending" boolean DEFAULT false NOT NULL,
+	"lease_token" text,
 	CONSTRAINT "budget_alerts_pk" PRIMARY KEY("organization_id","period_start","user_id")
 );
 --> statement-breakpoint

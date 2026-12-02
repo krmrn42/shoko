@@ -763,7 +763,7 @@ describe("migration chain", () => {
       // A new row is still to send: no key used yet, due at once.
       const [row] = (
         await c.query(
-          `SELECT sent_at, attempt, key_used_at, key_maybe_taken, sending, next_attempt_at <= now() AS due FROM budget_alerts`,
+          `SELECT sent_at, attempt, key_used_at, key_maybe_taken, sending, lease_token, next_attempt_at <= now() AS due FROM budget_alerts`,
         )
       ).rows;
       expect(row).toEqual({
@@ -772,6 +772,7 @@ describe("migration chain", () => {
         key_used_at: null,
         key_maybe_taken: false,
         sending: false,
+        lease_token: null,
         due: true,
       });
       // Deleting the person or the organization removes their rows.

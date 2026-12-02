@@ -833,6 +833,8 @@ export const billingPaidInvoices = pgTable(
  * - `attempt` numbers the Resend idempotency key, first used at `key_used_at` (Resend keeps
  *   it 24 hours). `key_maybe_taken`: a send under it was not answered "not taken", so the
  *   key is never changed. `sending`: a send under it started and was never answered.
+ * - `lease_token`: the tick holding the row now; every write after its claim must match it,
+ *   so a tick that lost the lease cannot overwrite the one that took it over.
  */
 export const budgetAlerts = pgTable(
   "budget_alerts",
@@ -848,6 +850,7 @@ export const budgetAlerts = pgTable(
     keyUsedAt: timestamp("key_used_at", { withTimezone: true }),
     keyMaybeTaken: boolean("key_maybe_taken").notNull().default(false),
     sending: boolean("sending").notNull().default(false),
+    leaseToken: text("lease_token"),
   },
   (t) => [
     primaryKey({ name: "budget_alerts_pk", columns: [t.organizationId, t.periodStart, t.userId] }),

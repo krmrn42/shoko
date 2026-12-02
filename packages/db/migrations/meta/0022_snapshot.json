@@ -1,5 +1,5 @@
 {
-  "id": "46b64a56-5e1f-4e8b-9c88-b23324b33aa6",
+  "id": "6593632f-9049-4f58-aa0a-170db3592999",
   "prevId": "9a67b71c-6ec3-4367-922c-02a76d22c66f",
   "version": "7",
   "dialect": "postgresql",
@@ -2453,6 +2453,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "lease_token": {
+          "name": "lease_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},

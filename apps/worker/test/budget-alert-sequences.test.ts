@@ -144,6 +144,7 @@ async function run(outcomes: readonly Outcome[]): Promise<Run> {
       // A stopped worker writes nothing after its request.
       if (stopped) throw new WorkerStopped();
       Object.assign(row, values);
+      return true;
     },
   };
 
@@ -158,7 +159,7 @@ async function run(outcomes: readonly Outcome[]): Promise<Run> {
     const before = requests;
     await sendOneAlert({
       store,
-      now: t,
+      clock: () => t,
       logger,
       organizationId: "org",
       send: (attempt) =>

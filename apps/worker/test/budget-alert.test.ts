@@ -19,6 +19,7 @@ import {
   MAX_BUDGET_ALERTS_PER_TICK,
   budgetAlertEmail,
   budgetAlertKey,
+  sendBudgetAlerts,
 } from "../src/budget-alert";
 import { runTick } from "../src/tick";
 
@@ -538,6 +539,113 @@ describe("the spending-limit email (issue #277)", () => {
     for (const o of s.owners) expect(text).not.toContain(o.email);
     expect(text).not.toContain("Zebra Labs");
     expect(text).not.toMatch(/\$\d|62\.00|50\.00|60\.00|cents/i);
+  });
+});
+
+/**
+ * Review NEW-4 (proof at d60f918): two ticks on one owner at once. The first tick's request
+ * hangs (it gets a 503 from in front of Resend in the end); a second tick runs meanwhile,
+ * and Resend takes its request but the answer is lost. Resend keeps keys as its docs say.
+ */
+describe("two ticks on one owner (review NEW-4)", () => {
+  const T = new Date("2026-12-01T10:00:00Z").getTime();
+  const minutes = (m: number) => new Date(T + m * 60_000);
+
+  function overlappingResend() {
+    const keys = new Map<string, string>();
+    const delivered: string[] = [];
+    const requests: string[] = [];
+    let release: (r: Response) => void = () => {};
+    let firstArrived: () => void = () => {};
+    const firstRequest = new Promise<void>((r) => (firstArrived = r));
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+      const key = new Headers(init.headers).get("idempotency-key")!;
+      const body = String(init.body);
+      requests.push(key);
+      if (requests.length === 1) {
+        firstArrived();
+        return new Promise<Response>((r) => (release = r));
+      }
+      if (keys.has(key)) {
+        return Promise.resolve(
+          keys.get(key) === body
+            ? new Response('{"id":"e1"}', { status: 200 })
+            : new Response('{"statusCode":409,"name":"invalid_idempotent_request"}', {
+                status: 409,
+              }),
+        );
+      }
+      keys.set(key, body);
+      delivered.push(key);
+      // The second request's answer is lost.
+      if (requests.length === 2) return Promise.reject(new TypeError("fetch failed"));
+      return Promise.resolve(new Response('{"id":"e1"}', { status: 200 }));
+    });
+    const config = {
+      email: { resendApiKey: "re_fake", from: "Shoko <hello@stillshoko.com>" },
+      emailConsoleFallback: false,
+    } as unknown as Config;
+    return {
+      delivered,
+      requests,
+      firstRequest,
+      release: (r: Response) => release(r),
+      send: (m: EmailMessage) => sendEmail(config, m),
+    };
+  }
+
+  async function ticks() {
+    const s = await setup({ owners: 1 });
+    const resend = overlappingResend();
+    const tick = (now: Date, clock: Date = now) =>
+      sendBudgetAlerts(
+        {
+          db,
+          logger: createLogger("test", "debug", {}, (line) => s.logs.push(line)),
+          send: resend.send,
+          webUrl: WEB,
+          clock: () => clock,
+        },
+        now,
+      );
+    return { s, resend, tick };
+  }
+
+  it("a tick whose lease ran out mid-send cannot overwrite the tick that took over: one email", async () => {
+    const { s, resend, tick } = await ticks();
+    // Tick A takes the owner at T; its request hangs past its 15-minute lease.
+    const a = tick(minutes(0));
+    await resend.firstRequest;
+    // Tick B takes the owner over at T+15, under the same key: Resend takes it, answer lost.
+    await tick(minutes(15));
+    // A's answer finally comes: a 503. A no longer holds the owner and records nothing.
+    resend.release(new Response("{}", { status: 503 }));
+    await a;
+    await tick(minutes(20));
+    await tick(minutes(25));
+    expect(resend.delivered).toHaveLength(1);
+    const key = budgetAlertKey(s.org.id, dec1, s.owners[0]!.id, 0);
+    expect(resend.requests).toEqual([key, key, key]);
+    const [row] = await db.select().from(schema.budgetAlerts);
+    expect(row).toMatchObject({ attempt: 0, keyMaybeTaken: true, sending: false });
+    expect(row!.sentAt).not.toBeNull();
+    expect(s.logText()).toMatch(/"message":"budget alert: another tick took over during the send/);
+  });
+
+  it("the lease runs from when the tick reaches the owner, not from the tick's start: one email", async () => {
+    const { resend, tick } = await ticks();
+    // Tick A started at T but reaches the owner at T+16, so it holds it until T+31.
+    const a = tick(minutes(0), minutes(16));
+    await resend.firstRequest;
+    // Tick B at T+20 finds the owner held, and sends nothing.
+    await tick(minutes(20));
+    expect(resend.requests).toHaveLength(1);
+    // A's 503: nothing reached Resend under its key, so the next attempt uses a new one.
+    resend.release(new Response("{}", { status: 503 }));
+    await a;
+    await tick(minutes(25));
+    await tick(minutes(30));
+    expect(resend.delivered).toHaveLength(1);
   });
 });
 

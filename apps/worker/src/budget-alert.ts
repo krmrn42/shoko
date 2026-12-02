@@ -1,4 +1,5 @@
-import { and, eq, gt, inArray, isNotNull, isNull, lte, or } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import { parseRoles } from "@shoko/access";
 import type { EmailMessage } from "@shoko/auth/email";
 import {
@@ -38,6 +39,8 @@ export interface BudgetAlertDeps {
   send: (message: EmailMessage) => Promise<void>;
   /** The web app's public URL, for the link to Settings, Billing. */
   webUrl: string;
+  /** The time now, read at each owner's claim; the tick's start when not given. */
+  clock?: () => Date;
 }
 
 export const MAX_BUDGET_ALERTS_PER_TICK = 10;
@@ -135,12 +138,15 @@ export async function sendBudgetAlerts(
           nextAttemptAt: now,
         })
         .onConflictDoNothing();
+      let lease: { token: string; attempt: number } | null = null;
       const store: AlertRowStore = {
         claim: async (at) => {
-          // The lease: only one tick moves `next_attempt_at` past now.
+          // The lease: only one tick moves `next_attempt_at` past `at`, and its token is
+          // the one later writes must match.
+          const token = randomUUID();
           const [claimed] = await db
             .update(B)
-            .set({ nextAttemptAt: new Date(at.getTime() + CLAIM_LEASE_MS) })
+            .set({ nextAttemptAt: new Date(at.getTime() + CLAIM_LEASE_MS), leaseToken: token })
             .where(and(row, isNull(B.sentAt), lte(B.nextAttemptAt, at)))
             .returning({
               attempt: B.attempt,
@@ -148,10 +154,25 @@ export async function sendBudgetAlerts(
               keyMaybeTaken: B.keyMaybeTaken,
               sending: B.sending,
             });
-          return claimed ?? null;
+          if (!claimed) return null;
+          lease = { token, attempt: claimed.attempt };
+          return claimed;
         },
         save: async (values) => {
-          await db.update(B).set(values).where(row);
+          const { keyMaybeTaken, ...rest } = values;
+          // `key_maybe_taken` is cleared only together with a new key; otherwise merged.
+          const newKey = values.attempt !== undefined && values.attempt !== lease?.attempt;
+          const written = await db
+            .update(B)
+            .set({
+              ...rest,
+              ...(keyMaybeTaken === undefined
+                ? {}
+                : { keyMaybeTaken: newKey ? false : sql`${B.keyMaybeTaken} or ${keyMaybeTaken}` }),
+            })
+            .where(and(row, eq(B.leaseToken, lease?.token ?? "")))
+            .returning({ userId: B.userId });
+          return written.length > 0;
         },
       };
       const message = budgetAlertEmail({
@@ -162,7 +183,7 @@ export async function sendBudgetAlerts(
       });
       const outcome = await sendOneAlert({
         store,
-        now,
+        clock: deps.clock ?? (() => now),
         logger,
         organizationId,
         send: (attempt) => {
