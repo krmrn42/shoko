@@ -6,7 +6,9 @@ import { DEFAULT_SPEND_CEILING_CENTS } from "./units";
 import {
   billingThresholdCents,
   countPaidUsageInvoices,
+  creditTier,
   isPaidRow,
+  limitStopsGrowth,
   type SubscriptionRow,
 } from "./limits";
 
@@ -204,6 +206,7 @@ export async function syncSubscription(
   if (row?.stripeCustomerId && customerId && row.stripeCustomerId !== customerId) {
     return { outcome: "customer_mismatch", organizationId };
   }
+  const heldBefore = await holdInForce(tx, organizationId, row);
   if (paidInvoiceId && deps.retrieveInvoice && customerId) {
     await recordPaidInvoice(
       tx,
@@ -293,6 +296,20 @@ export async function syncSubscription(
     await tx.insert(S).values({ organizationId, ...values });
   }
 
+  // Review of #345: the N7 hold ended (the first usage invoice is paid, or a failing payment
+  // recovered), so from now the limit no longer stops growth and the email is the owner's
+  // only warning. An email this period was sent under the hold and said the limit stops
+  // growth: the period's emails are due again, each under a new Resend key.
+  const after = { plan: values.plan, state: values.state };
+  if (
+    heldBefore &&
+    periodStart &&
+    isPaidRow(after) &&
+    !(await holdInForce(tx, organizationId, after))
+  ) {
+    await rearmBudgetAlerts(tx, organizationId, periodStart, now);
+  }
+
   // N7: Stripe invoices mid-period once usage reaches the tier's amount. Set when it differs
   // (the update's own `customer.subscription.updated` then finds it equal: no loop). A
   // failure is logged, not thrown: the spending limit already enforces the tier, and the
@@ -341,6 +358,43 @@ export async function syncSubscription(
       );
   }
   return { outcome: "applied", organizationId };
+}
+
+/** Whether the N7 hold stops this organization's growth (`limitStopsGrowth`); off the paid plan, no. */
+async function holdInForce(
+  tx: Tx,
+  organizationId: string,
+  row: Pick<SubscriptionRow, "plan" | "state"> | null | undefined,
+): Promise<boolean> {
+  if (!isPaidRow(row)) return false;
+  return limitStopsGrowth(await creditTier(tx, organizationId, row!));
+}
+
+/**
+ * Make every owner's spending-limit email of the period due again (D32, review of #345):
+ * not sent, not leased, and on the next key number, so Resend does not take the new email
+ * for a repeat of the one sent under the hold. A tick sending under the old key at this
+ * moment loses its lease; at worst both emails arrive, never neither.
+ */
+export async function rearmBudgetAlerts(
+  tx: Tx,
+  organizationId: string,
+  periodStart: Date,
+  now: Date,
+): Promise<void> {
+  const B = schema.budgetAlerts;
+  await tx
+    .update(B)
+    .set({
+      sentAt: null,
+      attempt: sql`${B.attempt} + 1`,
+      nextAttemptAt: now,
+      keyUsedAt: null,
+      keyMaybeTaken: false,
+      sending: false,
+      leaseToken: null,
+    })
+    .where(and(eq(B.organizationId, organizationId), eq(B.periodStart, periodStart)));
 }
 
 /** The usage product's fixed id (setup.ts creates it; `STRIPE_IDS.productId`). */

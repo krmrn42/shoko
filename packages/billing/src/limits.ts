@@ -12,6 +12,7 @@ import {
   SPEND_CEILING_TIERS,
   effectiveFrequency,
   formatBytes,
+  frequencyWeight,
   type SyncFrequency,
 } from "./units";
 import {
@@ -19,6 +20,7 @@ import {
   closedDays,
   dailyUnits,
   holdAllowanceBytes,
+  holdEmbedBytes,
   remainingDays,
   type BillingWindow,
 } from "./pricing";
@@ -301,6 +303,8 @@ export interface OrgLimits {
   capMessage: (notAdded: number) => string;
   /** Null when this library may sync; otherwise why not. */
   blocked: string | null;
+  /** Under the N7 hold only: the period's budget of embedded bytes (`EmbedBudget`). */
+  embedBudget?: EmbedBudget | null;
 }
 
 const notAdded = (n: number) => `${n} new or grown document${n === 1 ? "" : "s"}`;
@@ -348,7 +352,32 @@ export function ceilingMessage(
           ? "Until then, raise the limit in Settings, Billing, or delete a library or narrow this one, to index the rest."
           : "Until then, delete a library or narrow this one to index the rest."
       }`;
-  return `Adding more to this library would take your organization over its ${spendingLimitPhrase(ceilingCents)}, this period or in 30 days at today's size, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} ${hold} The next sync adds what fits.`;
+  const docs = `${notAddedCount} new or changed document${notAddedCount === 1 ? "" : "s"}`;
+  return `Adding more to this library would take your organization over its ${spendingLimitPhrase(ceilingCents)}, this period or in 30 days at today's size, or past the ${formatBytes(holdEmbedBytes(ceilingCents))} of text it may index in a period, changes included, so this sync did not add ${docs}. ${STILL_APPLIED} ${hold} The next sync adds what fits.`;
+}
+
+/**
+ * Review of #345, N7: under the hold, every byte a sync embeds (new, grown or changed text)
+ * is taken from this per-period counter (`holdEmbedBytes`), under the organization's storage
+ * lock, so re-embedding is bounded as growth is.
+ */
+export interface EmbedBudget {
+  key: string;
+  maxBytes: number;
+  /** Longer than the period, so the counter's window never restarts inside it. */
+  windowMs: number;
+}
+
+export function holdEmbedBudget(
+  organizationId: string,
+  window: BillingWindow,
+  ceilingCents: number,
+): EmbedBudget {
+  return {
+    key: `hold-embed:${organizationId}:${window.start.toISOString()}`,
+    maxBytes: holdEmbedBytes(ceilingCents),
+    windowMs: window.end.getTime() - window.start.getTime() + 24 * 60 * 60_000,
+  };
 }
 
 export async function loadOrgLimits(
@@ -356,6 +385,8 @@ export async function loadOrgLimits(
   organizationId: string,
   libraryId: string,
   now: Date = new Date(),
+  /** A sync frequency to judge this library at instead of its own (a change being asked). */
+  frequencyOverride?: SyncFrequency,
 ): Promise<OrgLimits> {
   const billing = await loadBillingState(db, organizationId, now);
 
@@ -416,7 +447,10 @@ export async function loadOrgLimits(
   if (days === 0) days = BILLING_DAYS_PER_MONTH;
   else accrued = await accruedUnits(db, organizationId, window, now);
   const self = libs.find((l) => l.id === libraryId);
-  const frequency: SyncFrequency = effectiveFrequency(true, self?.syncFrequency ?? "daily");
+  const frequency: SyncFrequency = effectiveFrequency(
+    true,
+    frequencyOverride ?? self?.syncFrequency ?? "daily",
+  );
   const allowance = holdAllowanceBytes({
     ceilingCents: ceiling,
     accruedUnits: accrued,
@@ -430,5 +464,35 @@ export async function loadOrgLimits(
     otherLibrariesBytes,
     capMessage,
     blocked,
+    embedBudget: holdEmbedBudget(organizationId, window, ceiling),
   };
+}
+
+/** Why a more frequent sync is refused under the N7 hold (`holdRefusesFrequency`). */
+export const FREQUENCY_HELD_MESSAGE =
+  "Syncing this library more often would take this period's bill, or 30 days at today's size, over the monthly spending limit, which stops growth until the first monthly invoice is paid and while a payment is failing. Raise the limit in Settings, Billing, or keep the current frequency.";
+
+/**
+ * Review of #345, N7: under the hold a more frequent sync is growth too, since it raises
+ * the price of every stored byte. It is refused when this library would no longer fit the
+ * hold's allowance at the new frequency, as a sync's growth would be. Null when it may be
+ * made: always for a less frequent sync, past the hold, and on the free plan.
+ */
+export async function holdRefusesFrequency(
+  db: DbOrTx,
+  organizationId: string,
+  libraryId: string,
+  from: SyncFrequency,
+  to: SyncFrequency,
+  now: Date = new Date(),
+): Promise<string | null> {
+  if (frequencyWeight(to) <= frequencyWeight(from)) return null;
+  const limits = await loadOrgLimits(db, organizationId, libraryId, now, to);
+  if (limits.plan !== "paid" || limits.maxOrgBytes === null) return null;
+  const [self] = await db
+    .select({ storedBytes: schema.libraries.storedBytes })
+    .from(schema.libraries)
+    .where(eq(schema.libraries.id, libraryId));
+  const fits = limits.otherLibrariesBytes + (self?.storedBytes ?? 0) <= limits.maxOrgBytes;
+  return fits ? null : FREQUENCY_HELD_MESSAGE;
 }

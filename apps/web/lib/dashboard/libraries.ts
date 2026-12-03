@@ -5,6 +5,7 @@ import {
   freeIdentityKey,
   freeOwnerOf,
   freePoolKey,
+  holdRefusesFrequency,
   SYNC_INTERVAL_MS,
   type SyncFrequency,
 } from "@shoko/billing";
@@ -715,6 +716,7 @@ async function loadForWrite(ctx: DashboardContext, libraryId: string) {
       sourceConfig: L.sourceConfig,
       hasCredential: libraryColumns.hasCredential,
       lastSyncedAt: L.lastSyncedAt,
+      syncFrequency: L.syncFrequency,
     })
     .from(L)
     .where(inOrg(ctx, libraryId))
@@ -842,6 +844,14 @@ export async function updateLibrary(
     if (!allowedFrequencies(plan).includes(frequency)) {
       throw new ValidationError({ syncFrequency: "The free plan syncs once a day." });
     }
+    const held = await holdRefusesFrequency(
+      ctx.db,
+      ctx.actor.organizationId,
+      libraryId,
+      library.syncFrequency,
+      frequency,
+    );
+    if (held) throw new ValidationError({ syncFrequency: held });
     set.syncFrequency = frequency;
     if (library.lastSyncedAt) {
       set.nextSyncAt = new Date(library.lastSyncedAt.getTime() + SYNC_INTERVAL_MS[frequency]);

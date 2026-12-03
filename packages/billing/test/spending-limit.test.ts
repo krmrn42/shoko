@@ -19,6 +19,7 @@ import {
   ceilingTier,
   dailyUnits,
   holdAllowanceBytes,
+  holdEmbedBytes,
   invoiceCents,
   limitStopsGrowth,
   loadOrgLimits,
@@ -183,5 +184,16 @@ describe("the sync's message under the hold", () => {
     expect(m).toContain("Until then, delete a library or narrow this one to index the rest.");
     // An owner's limit under the tier can still be raised.
     expect(ceilingMessage(2_000, 2)).toContain("raise the limit in Settings, Billing");
+  });
+});
+
+describe("what the hold lets a period embed (review of #345)", () => {
+  it("is what the limit pays to store at daily sync for 30 days, and the message says so", () => {
+    expect(holdEmbedBytes(5_000)).toBe(10 * GB);
+    expect(holdEmbedBytes(500)).toBe(1 * GB);
+    expect(holdEmbedBytes(400)).toBe(0);
+    const m = ceilingMessage(5_000, 1);
+    expect(m).toContain("or past the 10 GB of text it may index in a period, changes included");
+    expect(m).toContain("so this sync did not add 1 new or changed document.");
   });
 });

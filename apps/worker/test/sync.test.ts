@@ -440,7 +440,7 @@ describe("sync engine", () => {
     const l = await library(lib.id);
     expect(l.status).toBe("limit_reached");
     expect(l.lastError).toMatch(/spending limit of \$0\.00/);
-    expect(l.lastError).toMatch(/1 new or grown document\b/);
+    expect(l.lastError).toMatch(/1 new or changed document\b/);
 
     await db
       .update(schema.subscriptions)

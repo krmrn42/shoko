@@ -210,6 +210,17 @@ export function holdAllowanceBytes(input: {
   );
 }
 
+/**
+ * Review of #345, security review N7: while the limit stops growth, the text a paid
+ * organization's syncs may embed in one billing period, re-embedded changes included. It is
+ * what the limit pays to store at daily sync for 30 days, so at the hold's $50 it is 10 GB
+ * (about $55 of embedding), and a library rewritten every hour cannot embed past it while
+ * its stored size, and so its bill, stays small.
+ */
+export function holdEmbedBytes(ceilingCents: number): number {
+  return Math.floor((unitsForCeiling(ceilingCents) / BILLING_DAYS_PER_MONTH) * BYTES_PER_GB);
+}
+
 /** A 30-day period at today's daily units: the "next period" the email and Billing quote. */
 export function nextPeriodUnits(dailyUnits: number): number {
   return dailyUnits * BILLING_DAYS_PER_MONTH;

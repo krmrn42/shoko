@@ -23,6 +23,7 @@ import {
   type SourceType,
 } from "@shoko/connectors";
 import { schema, type Database } from "@shoko/db";
+import { consumeCounter, peekCounter } from "@shoko/db/counters";
 import type { SyncJob } from "@shoko/jobs";
 import {
   contentBytes,
@@ -1273,7 +1274,9 @@ async function markSeenWithVersions(
  * of the same pool syncing at the same moment sees it. Release writes the real total.
  *
  * A new document, or a change that grows one, is left out when it does not fit; changes
- * that keep or shrink the size always go through.
+ * that keep or shrink the size go through, except under the N7 hold, where every document
+ * embedded, changed ones included, also takes its bytes from the period's embedding budget
+ * (`OrgLimits.embedBudget`) and is left out, keeping its indexed version, when that is used.
  */
 async function capToStorage(
   p: PageContext,
@@ -1290,15 +1293,34 @@ async function capToStorage(
     const max = p.limits.maxOrgBytes;
     let projected = p.limits.otherLibrariesBytes + p.libStored;
     let growth = 0;
+    // Under the N7 hold, what is embedded is bounded too, changes included (review of #345):
+    // read under the same lock, so two syncs at once cannot pass the period's counter.
+    const budget = p.limits.embedBudget ?? null;
+    const at = new Date(p.now());
+    let embedRoom = budget
+      ? budget.maxBytes - (await peekCounter(tx, budget.key, budget.windowMs, at)).count
+      : Number.POSITIVE_INFINITY;
+    let embedded = 0;
     for (const item of pending) {
       const delta = item.bytes - (item.previous?.bytes ?? 0);
-      if (max !== null && delta > 0 && projected + delta > max) {
+      if ((max !== null && delta > 0 && projected + delta > max) || item.bytes > embedRoom) {
         capped.push(item);
         continue;
       }
+      embedRoom -= item.bytes;
+      embedded += item.bytes;
       projected += delta;
       if (delta > 0) growth += delta;
       accepted.push(item);
+    }
+    if (budget && embedded > 0) {
+      await consumeCounter(tx, {
+        key: budget.key,
+        windowMs: budget.windowMs,
+        max: budget.maxBytes,
+        amount: embedded,
+        now: at,
+      });
     }
     await tx
       .update(schema.libraries)

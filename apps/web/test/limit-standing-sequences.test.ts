@@ -7,8 +7,12 @@
  *
  * 1. The limit **stops growth** only under the N7 hold: until one invoice that charged for
  *    usage is paid, and while a payment is failing. Past it, a sync indexes everything.
- * 2. Under the hold, a sync grows a library only as far as keeps both this period's
- *    projected bill and a 30-day period at today's size within the limit, and no less.
+ * 2. Under the hold, nothing a member does takes either bill over the limit: a sync grows a
+ *    library only as far as keeps both this period's projected bill and a 30-day period at
+ *    today's size within the limit, and no less; a change to a more frequent sync is
+ *    refused exactly when, at the new price, one of them would pass it (review of #345).
+ *    What the hold lets a period embed, changes included, is walked on the real engine in
+ *    `apps/worker/test/n7-hold.test.ts`, with the email.
  * 3. The limit is **reached** when this period's projection, or a 30-day period at today's
  *    size, leaves no room under it; content was **held back** when, under the hold, a
  *    library's last sync this period left content out at the limit in force. The
@@ -16,8 +20,9 @@
  *    holds, and Billing names which. Under the hold Billing says growth stops; past it, it
  *    never does.
  *
- * The model: "archive" (2 GB, steady) and "docs", which wants 12 GB, at $50 (tier max) or
- * $40, all daily. A sync of "docs" adds what fits, as the engine does: all of it, or up to
+ * The model: "archive" (2 GB, steady, daily) and "docs", which starts at 100 MB, daily,
+ * and wants 12 GB, at $50 (tier max) or $40; "docs" may be moved to hourly sync (1.6 times
+ * the daily price). A sync of "docs" adds what fits, as the engine does: all of it, or up to
  * its allowance less one 10 KB document that did not fit (`limit_reached` with the sync's
  * message). Periods are 30 days from midnight; each starts with three closed days recorded at
  * the sizes then, and "last day" records the rest up to the period's last day. The oracle
@@ -25,10 +30,12 @@
  */
 import { afterAll, describe, expect, it } from "vitest";
 import { and, eq, isNull } from "drizzle-orm";
-import { budgetStatus, loadOrgLimits } from "@shoko/billing";
+import { budgetStatus, FREQUENCY_HELD_MESSAGE, loadOrgLimits } from "@shoko/billing";
 import { parseConfig } from "@shoko/config";
 import { schema } from "@shoko/db";
 import { billingSummary } from "../lib/dashboard/billing";
+import { ValidationError } from "../lib/dashboard/context";
+import { updateLibrary } from "../lib/dashboard/libraries";
 import { setupDashboardTest } from "./helpers";
 
 const h = await setupDashboardTest();
@@ -38,6 +45,8 @@ afterAll(() => h.t.close());
 const DAY = 86_400_000;
 const GB = 1_000_000_000;
 const WANTS = 12 * GB;
+/** Above the hourly 10 MB minimum, so that minimum never decides the walk. */
+const START_DOCS = 100_000_000;
 const LEFT_OUT = 10_000;
 const PERIOD_DAYS = 30;
 const HOLD_REACHED = "The monthly spending limit is reached.";
@@ -57,6 +66,7 @@ const config = parseConfig({
 
 const EVENTS = [
   "sync docs",
+  "docs hourly",
   "delete archive",
   "shrink archive",
   "lower limit",
@@ -132,7 +142,7 @@ async function reset(): Promise<{ model: Model; docs: string; archive: string }>
     return row!.id;
   };
   const archive = await library("archive", 2 * GB);
-  const docs = await library("docs", 0);
+  const docs = await library("docs", START_DOCS);
   const model: Model = {
     period: 0,
     lastDay: false,
@@ -146,14 +156,21 @@ async function reset(): Promise<{ model: Model; docs: string; archive: string }>
   return { model, docs, archive };
 }
 
-/** Today's GB-days: every live library, all daily. */
-async function dailyUnitsNow(): Promise<number> {
+/** The price of a GB at each frequency the model uses, relative to daily ($8 and $5). */
+const WEIGHT: Record<string, number> = { daily: 1, hourly: 1.6 };
+
+/** Today's weighted GB-days: every live library, at its frequency (or `docsAt` for "docs"). */
+async function dailyUnitsNow(docsAt?: string): Promise<number> {
   const L = schema.libraries;
   const libs = await db
-    .select({ storedBytes: L.storedBytes })
+    .select({ name: L.name, storedBytes: L.storedBytes, frequency: L.syncFrequency })
     .from(L)
     .where(and(eq(L.organizationId, orgId), isNull(L.deletionRequestedAt)));
-  return libs.reduce((s, l) => s + l.storedBytes / GB, 0);
+  return libs.reduce(
+    (s, l) =>
+      s + (l.storedBytes / GB) * WEIGHT[l.name === "docs" ? (docsAt ?? l.frequency) : l.frequency]!,
+    0,
+  );
 }
 
 /** Days `from` to `to` (exclusive) of the period, recorded at today's sizes. */
@@ -170,9 +187,12 @@ async function recordClosedDays(m: Model, from: number, to: number): Promise<voi
 }
 
 /** The oracle: this period's and a 30-day period's units, against the limit's. */
-async function bills(m: Model, docsBytes?: { id: string; bytes: number }) {
-  let daily = await dailyUnitsNow();
-  if (docsBytes) daily += (docsBytes.bytes - (await docsRow(docsBytes.id)).storedBytes) / GB;
+async function bills(m: Model, docsBytes?: { id: string; bytes: number }, docsAt?: string) {
+  let daily = await dailyUnitsNow(docsAt);
+  if (docsBytes) {
+    const row = await docsRow(docsBytes.id);
+    daily += ((docsBytes.bytes - row.storedBytes) / GB) * WEIGHT[row.syncFrequency]!;
+  }
   const allowed = unitsFor(m.limitCents);
   const thisPeriod = m.accrued + daily * daysLeft(m);
   const next = daily * PERIOD_DAYS;
@@ -247,6 +267,27 @@ async function apply(
             `${trail}: the hold left room unused`,
           ).toBe(true);
         }
+      }
+      return;
+    }
+    case "docs hourly": {
+      const from = (await docsRow(ids.docs)).syncFrequency;
+      const atHourly = await bills(m, undefined, "hourly");
+      const wouldPass = atHourly.thisPeriod > atHourly.allowed || atHourly.next > atHourly.allowed;
+      let refused: string | null = null;
+      try {
+        await updateLibrary(ctx, ids.docs, { syncFrequency: "hourly" });
+      } catch (error) {
+        if (!(error instanceof ValidationError)) throw error;
+        refused = error.fieldErrors.syncFrequency ?? null;
+      }
+      // (2) Under the hold, more often is refused exactly when a bill would pass the limit.
+      const shouldRefuse = hold(m) && from === "daily" && wouldPass;
+      expect(refused, trail).toBe(shouldRefuse ? FREQUENCY_HELD_MESSAGE : null);
+      if (!refused && hold(m) && from === "daily") {
+        const after = await bills(m);
+        expect(after.thisPeriod, trail).toBeLessThanOrEqual(after.allowed);
+        expect(after.next, trail).toBeLessThanOrEqual(after.allowed);
       }
       return;
     }
@@ -383,8 +424,8 @@ async function walk(seq: readonly Event[]) {
   const { model, docs, archive } = await reset();
   const ids = { docs, archive };
   await check(model, "start");
-  // The closed days count: 3 days of "archive" at 2 GB, about $1.00.
-  expect((await billingSummary(ctx, nowOf(model))).accruedCents).toBeCloseTo(100, 0);
+  // The closed days count: 3 days of "archive" at 2 GB and "docs" at 100 MB, about $1.05.
+  expect((await billingSummary(ctx, nowOf(model))).accruedCents).toBeCloseTo(105, 0);
   const done: Event[] = [];
   for (const e of seq) {
     done.push(e);
@@ -405,6 +446,10 @@ describe("the spending limit's rule and standing, over sequences of events (#277
     await walk(["pay usage invoice", "last day", "sync docs", "next period"]);
   });
 
+  it("the reviewer's PoC C of #345: grown to the hold's allowance, then moved to hourly sync", async () => {
+    await walk(["sync docs", "docs hourly"]);
+  });
+
   it("the hold ends with the first paid usage invoice, and comes back while a payment fails", async () => {
     await walk([
       "sync docs",
@@ -420,6 +465,6 @@ describe("the spending limit's rule and standing, over sequences of events (#277
   it(`every sequence of up to 3 of: ${EVENTS.join(", ")}`, { timeout: 900_000 }, async () => {
     const all = sequences(3);
     for (const seq of all) await walk(seq);
-    expect(all.length).toBe(1 + 10 + 100 + 1000);
+    expect(all.length).toBe(1 + 11 + 121 + 1331);
   });
 });
