@@ -96,19 +96,42 @@ jobs:
           fi
 
           for pr in $prs; do
-            # Everything that runs in the plan job: the plan workflow, any file under infra/
-            # that is not a .tf file, and .tf files that add a block which can fetch or run
-            # code, in either label form. A file whose patch GitHub omits counts.
+            # Everything that runs in the plan job: the plan workflow; infra/versions.tf (the
+            # provider and backend settings, where one added line can send the planner's token to
+            # another host); any file under infra/ that is not a .tf file; a rename out of infra/;
+            # a file whose patch GitHub omits; and .tf files whose added lines open a block that
+            # can fetch or run code, or mention provider, terraform, backend, a custom endpoint
+            # or a comment's end.
             machinery="$(gh api --paginate "repos/$REPO/pulls/$pr/files" --jq '.[] |
               select(
                 (.filename == ".github/workflows/terraform-plan.yml")
+                or (.filename == "infra/versions.tf")
                 or ((.filename | startswith("infra/")) and (
                   (.filename | endswith(".tf") | not)
                   or (.patch == null)
-                  or (.patch | test("(^|\\n)\\+\\s*(data|module|provider|provisioner|terraform)\\b|required_providers|\\bsource\\s*="))
+                  or (.patch | test("(^|\\n)\\+\\s*(data|module|provider|provisioner|terraform)\\b|(^|\\n)\\+[^\\n]*(\\*/|_custom_endpoint|\\b(provider|terraform|backend)\\b|required_providers|\\bsource\\s*=)"))
                 ))
                 or ((.previous_filename // "") | startswith("infra/"))
-              ) | .filename' | sort -u)"
+              ) | .filename')"
+
+            # And any changed .tf file that holds a provider, terraform or backend block at the
+            # head, wherever in it the change is: a line added inside such a block is enough.
+            # Comments are dropped first; a block header is one line in HCL.
+            tf_list="$(gh api --paginate "repos/$REPO/pulls/$pr/files" --jq '.[] |
+              select(.status != "removed" and (.filename | startswith("infra/")) and (.filename | endswith(".tf")))
+              | [.filename, (.filename | split("/") | map(@uri) | join("/"))] | @tsv')"
+            block='(^|[^A-Za-z0-9_."/-])(provider|terraform|backend)[[:space:]]*("|\{|[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*\{)'
+            while IFS=$'\t' read -r name path; do
+              [ -n "$name" ] || continue
+              # A file that cannot be read counts as flagged. grep reads all its input (no -q),
+              # so pipefail cannot turn a match into a miss.
+              if ! content="$(gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$path?ref=$HEAD_SHA")"; then
+                machinery="$machinery"$'\n'"$name"
+              elif printf '%s\n' "$content" | sed -E 's/(^|[[:space:]])(#|\/\/).*$//' | grep -E "$block" >/dev/null; then
+                machinery="$machinery"$'\n'"$name"
+              fi
+            done <<< "$tf_list"
+            machinery="$(printf '%s\n' "$machinery" | sed '/^$/d' | sort -u)"
 
             note="Posted by \`terraform-plan-comment.yml\` from the default branch. The plan text is what this pull request's own run printed."
             if [ -n "$machinery" ]; then

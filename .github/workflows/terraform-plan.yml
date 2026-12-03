@@ -77,11 +77,18 @@ jobs:
 
       # The configuration may use the google provider only. Anything else (`external`, `http`, a
       # provider a module brings) could run code during the plan, so it stops here, before the
-      # plan, whatever the pull request's lock file says.
+      # plan. Two checks: init with -lockfile=readonly installs only what infra/.terraform.lock.hcl
+      # names, with its hashes, and fails if the configuration needs anything else; and the one
+      # installed provider must be hashicorp/google. This checks a name: a pull request that
+      # changes the lock file (to admit another binary) is flagged on the comment, as every
+      # non-.tf file under infra/ is.
       - name: Only the google provider
+        env:
+          TF_CLI_ARGS_init: -lockfile=readonly
         run: |
-          # Providers come from the registry, never from a .terraform directory in the commit.
-          rm -rf infra/.terraform
+          # Providers come from the registry, never from a directory in the commit (.terraform,
+          # or terraform.d/plugins, which Terraform searches as a local mirror).
+          rm -rf infra/.terraform infra/terraform.d
           terraform -chdir=infra init -input=false >/dev/null
           found="$(cd infra/.terraform/providers && find . -mindepth 3 -maxdepth 3 -type d | sed 's|^\./||' | sort)"
           echo "Installed providers: ${found:-none}"
@@ -96,6 +103,7 @@ jobs:
         id: plan
         env:
           TF_IN_AUTOMATION: "1"
+          TF_CLI_ARGS_init: -lockfile=readonly
           TF_CLI_ARGS_plan: -lock=false -no-color -compact-warnings
         run: |
           set +e -o pipefail
