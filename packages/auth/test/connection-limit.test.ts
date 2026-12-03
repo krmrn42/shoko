@@ -178,10 +178,10 @@ interface Connection {
 }
 
 /**
- * The person connects the client: its authorization link in their browser, Allow on the
- * consent page if it is shown, and the code exchanged at the token endpoint.
+ * The client's authorization link, opened in the person's browser (with `prompt`, if given,
+ * as a link someone else planted would). Where the browser goes, and the PKCE verifier.
  */
-async function connect(person: Person, clientId: string, secret?: string): Promise<Connection> {
+async function openLink(person: Person, clientId: string, prompt?: string) {
   const verifier = randomBytes(32).toString("base64url");
   const url = new URL(`${WEB}/api/auth/oauth2/authorize`);
   url.search = new URLSearchParams({
@@ -193,8 +193,9 @@ async function connect(person: Person, clientId: string, secret?: string): Promi
     code_challenge: createHash("sha256").update(verifier).digest("base64url"),
     code_challenge_method: "S256",
     resource: config.mcp.resource,
+    ...(prompt ? { prompt } : {}),
   }).toString();
-  let to = await destination(
+  const to = await destination(
     await auth.handler(
       new Request(url, {
         headers: {
@@ -207,7 +208,23 @@ async function connect(person: Person, clientId: string, secret?: string): Promi
       }),
     ),
   );
-  if (to.origin === WEB && to.pathname === "/consent") {
+  return { to, verifier };
+}
+
+const isConsentPage = (to: URL) => to.origin === WEB && to.pathname === "/consent";
+/** A code at the client's own address: the client is connected without the person's Allow. */
+const codeAtClient = (to: URL) =>
+  to.toString().startsWith(LOOPBACK) ? to.searchParams.get("code") : null;
+
+/**
+ * The person connects the client: its authorization link in their browser, Allow on the
+ * consent page if it is shown, and the code exchanged at the token endpoint.
+ */
+async function connect(person: Person, clientId: string, secret?: string): Promise<Connection> {
+  const opened = await openLink(person, clientId);
+  const { verifier } = opened;
+  let { to } = opened;
+  if (isConsentPage(to)) {
     const session = await auth.api.getSession({
       headers: new Headers({ cookie: person.cookie }),
       query: { disableCookieCache: true },
@@ -460,7 +477,7 @@ describe("a client registered through open registration (DCR)", () => {
     expectSignInAgain(await refresh(connection));
   });
 
-  it("a refresh token presented by another client is left to Better Auth, which refuses it", async () => {
+  it("a refresh token presented by another client is judged by its own connection", async () => {
     const connection = await connect(await signUp("Other"), await registerClient());
     const other = await registerClient();
     setClock(connection.startedAt + LIMIT + SECOND);
@@ -472,9 +489,69 @@ describe("a client registered through open registration (DCR)", () => {
         resource: config.mcp.resource,
       },
     );
-    expect(answer.status).toBe(400);
-    expect(answer.body.error).toBe("invalid_grant");
-    expect(answer.body.error_description).not.toMatch(/Sign in to Shoko again/);
+    expectSignInAgain(answer);
+  });
+
+  it("after the end, connecting again needs the person's Allow: a planted link gets no code", async () => {
+    let person = await signUp("Planted");
+    const clientId = await registerClient();
+    const first = await connect(person, clientId);
+    setClock(first.startedAt + LIMIT + SECOND);
+    expectSignInAgain(await refresh(first));
+
+    // The person still uses Shoko in this browser; someone loads the client's link there.
+    person = await signIn(person);
+    const silent = await openLink(person, clientId, "none");
+    expect(codeAtClient(silent.to), `went to ${silent.to}`).toBeNull();
+    expect(silent.to.origin).toBe(WEB);
+    // Without `prompt` the person is shown the consent page, and only their Allow connects.
+    const asked = await openLink(person, clientId);
+    expect(isConsentPage(asked.to), `went to ${asked.to}`).toBe(true);
+    const second = await connect(person, clientId);
+    expectAccepted(await refresh(second));
+  });
+
+  it("within 7 days of the Allow, connecting again needs no consent page", async () => {
+    const person = await signUp("Within");
+    const clientId = await registerClient();
+    const first = await connect(person, clientId);
+    setClock(first.startedAt + LIMIT - SECOND);
+    expect(codeAtClient((await openLink(person, clientId)).to)).toBeTruthy();
+  });
+
+  it("one Allow, then the client's link loaded again and again: access ends within 14 days", async () => {
+    // Review of PR #342, P1: before, each load after the end started a new 7 days with no
+    // page, so one Allow lasted as long as someone kept loading the link.
+    let person = await signUp("Loop");
+    const clientId = await registerClient();
+    const allowed = await connect(person, clientId);
+    let connection = allowed;
+    for (let round = 0; round < 4; round++) {
+      await refreshDailyUntil(connection, connection.startedAt + LIMIT);
+      setClock(connection.startedAt + LIMIT - SECOND);
+      expectAccepted(await refresh(connection));
+      person = await signIn(person);
+      const silent = await openLink(person, clientId, "none");
+      const code = codeAtClient(silent.to);
+      if (!code) break;
+      const next: Connection = { clientId, refreshToken: "", startedAt: Date.now() };
+      const answer = await token(next, {
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: LOOPBACK,
+        code_verifier: silent.verifier,
+        resource: config.mcp.resource,
+      });
+      expectAccepted(answer);
+      next.refreshToken = answer.body.refresh_token!;
+      connection = next;
+    }
+    // One connection started without the page, just before the Allow's 7 days ran out.
+    expect(connection).not.toBe(allowed);
+    expect(connection.startedAt).toBeLessThan(allowed.startedAt + LIMIT);
+    setClock(connection.startedAt + LIMIT + SECOND);
+    expectSignInAgain(await refresh(connection));
+    expect(clock - allowed.startedAt).toBeLessThanOrEqual(2 * LIMIT);
   });
 
   it("the refusal ends nothing else: another person's connection of the same client still works", async () => {
@@ -536,6 +613,28 @@ describe("(e) a DCR refresh token stored before the change", () => {
     expectSignInAgain(await refresh(connection));
   });
 
+  it("past the end is refused even when the request names its client twice", async () => {
+    // Review of PR #342, P2: with `client_id=<id>&client_id=` the hook read the empty value
+    // and let Better Auth, which reads the first, rotate a token stored before the rule.
+    const person = await signUp("Twice");
+    const connection = await connect(person, await registerClient());
+    await storedBeforeTheChange(connection.refreshToken);
+    setClock(connection.startedAt + LIMIT + DAY);
+    const res = await auth.handler(
+      new Request(`${WEB}/api/auth/oauth2/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: `${new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: connection.refreshToken,
+          resource: config.mcp.resource,
+          client_id: connection.clientId,
+        })}&client_id=`,
+      }),
+    );
+    expectSignInAgain({ status: res.status, body: (await res.json()) as TokenAnswer["body"] });
+  });
+
   it("whose connection is older than the limit is refused at its next refresh", async () => {
     const person = await signUp("Older");
     const connection = await connect(person, await registerClient());
@@ -558,6 +657,14 @@ describe("(d) a client with a Client ID Metadata Document keeps today's rule", (
     await refreshDailyUntil(connection, connection.startedAt + 3 * LIMIT);
     const row = await stored(connection.refreshToken);
     expect(row.expiresAt.getTime()).toBe(clock + THIRTY_DAYS);
+  });
+
+  it("connecting again after 7 days needs no consent page", async () => {
+    let person = await signUp("CimdAgain");
+    const first = await connect(person, CIMD_ID);
+    setClock(first.startedAt + LIMIT + DAY);
+    person = await signIn(person);
+    expect(codeAtClient((await openLink(person, CIMD_ID)).to)).toBeTruthy();
   });
 
   it("idle for 30 days from its last refresh: accepted just before, refused just after", async () => {

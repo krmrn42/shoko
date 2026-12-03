@@ -132,7 +132,7 @@ import {
 } from "./google";
 import { HashGate } from "./hash-gate";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
-import { basicCredentials, revokeToken } from "./revocation";
+import { revokeToken } from "./revocation";
 import {
   capIssuedRefreshToken,
   DCR_CONNECTION_LIMIT_S,
@@ -1383,12 +1383,10 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // Issue #296 (D10): a connection of a client without a metadata document ends
         // DCR_CONNECTION_LIMIT_S after its authorization, however often it refreshed
         // (connection-limit.ts). Refused before Better Auth rotates anything.
+        // The token is judged by its own stored client, whatever client the request names
+        // (review of PR #342: `client_id` sent twice read differently here and in Better Auth).
         if (ctx.path === "/oauth2/token" && ctx.body?.grant_type === "refresh_token") {
-          const body = ctx.body as Record<string, unknown>;
-          const basic = basicCredentials(ctx.headers?.get("authorization") ?? null);
-          const clientId =
-            basic?.id ?? (typeof body.client_id === "string" ? body.client_id : null);
-          if (await refreshPastConnectionEnd(db, body, clientId)) {
+          if (await refreshPastConnectionEnd(db, ctx.body as Record<string, unknown>)) {
             throw new APIError("BAD_REQUEST", {
               error: "invalid_grant",
               error_description: `This connection ended ${DCR_CONNECTION_LIMIT_S / 86400} days after it was authorized, as every connection of a client without a Client ID Metadata Document does. Sign in to Shoko again to reconnect.`,

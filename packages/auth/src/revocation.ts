@@ -52,8 +52,7 @@ function looksLikeJwt(token: string): boolean {
   return /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token);
 }
 
-/** The client of an HTTP Basic `Authorization` header (RFC 6749 2.3.1), or null. */
-export function basicCredentials(header: string | null): { id: string; secret: string } | null {
+function basicCredentials(header: string | null): { id: string; secret: string } | null {
   const match = header && /^Basic\s+(\S+)\s*$/i.exec(header);
   if (!match) return null;
   const decoded = Buffer.from(match[1]!, "base64").toString("utf8");

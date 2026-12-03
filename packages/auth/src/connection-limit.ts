@@ -1,4 +1,4 @@
-import { and, eq, gt, min } from "drizzle-orm";
+import { and, eq, gt, max, min } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
 import { hashStoredToken } from "./revocation";
 
@@ -101,18 +101,18 @@ async function connectionEnd(db: Database, row: RefreshTokenRow): Promise<Date> 
 
 /**
  * Before Better Auth's refresh grant: whether the refresh token presented belongs to a
- * limited connection that has ended, by `now`. False for anything this rule does not
- * decide (no such token, another client's token, a client with a metadata document), which
- * Better Auth then answers as before.
+ * limited connection that has ended, by `now`. Judged by the token's own stored client,
+ * whatever client the request names, so no spelling of the request can read it differently
+ * from Better Auth (review of PR #342). False for anything this rule does not decide (no
+ * such token, a client with a metadata document), which Better Auth then answers as before.
  */
 export async function refreshPastConnectionEnd(
   db: Database,
   body: Record<string, unknown> | undefined,
-  clientId: string | null,
   now: Date = new Date(),
 ): Promise<boolean> {
   const row = await findRefreshToken(db, body?.refresh_token);
-  if (!row || row.clientId !== clientId || !limitedConnection(row.clientId)) return false;
+  if (!row || !limitedConnection(row.clientId)) return false;
   return now.getTime() >= (await connectionEnd(db, row)).getTime();
 }
 
@@ -140,4 +140,40 @@ export async function capIssuedRefreshToken(
     .update(RT)
     .set({ expiresAt: end })
     .where(and(eq(RT.id, row.id), gt(RT.expiresAt, end)));
+}
+
+/**
+ * Whether the person pressed Allow for this client in this organization within the last
+ * `DCR_CONNECTION_LIMIT_S`, as far as the consent page may be skipped for a limited client
+ * (`clientApproved`, client-approval.ts). True for a client with a metadata document.
+ *
+ * Without it, the limit ended nothing (review of PR #342, Medium): once a connection was
+ * refused, the client's link loaded once in the person's signed-in browser (`prompt=none`,
+ * from any page they visit) got a new code with no page and a new 7 days, again and again.
+ * Now a code without the page comes only within 7 days of an Allow, so one Allow gives at
+ * most two connections: the one it started and one started without the page just before
+ * its 7 days ran out, which ends 7 days later. After that the person sees the consent page.
+ * The consent's `updated_at` is the last Allow: Better Auth sets it when the consent is
+ * given and again at each Allow (and at `/oauth2/update-consent`, which only the person's
+ * session can call); nothing else writes it.
+ */
+export async function allowedWithinLimit(
+  db: Database,
+  key: { clientId: string; userId: string; organizationId: string },
+  now: Date = new Date(),
+): Promise<boolean> {
+  if (!limitedConnection(key.clientId)) return true;
+  const C = schema.oauthConsents;
+  const [consent] = await db
+    .select({ lastAllowed: max(C.updatedAt) })
+    .from(C)
+    .where(
+      and(
+        eq(C.clientId, key.clientId),
+        eq(C.userId, key.userId),
+        eq(C.referenceId, key.organizationId),
+      ),
+    );
+  const lastAllowed = consent?.lastAllowed;
+  return !!lastAllowed && now.getTime() < lastAllowed.getTime() + DCR_CONNECTION_LIMIT_S * 1000;
 }
