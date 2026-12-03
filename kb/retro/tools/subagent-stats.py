@@ -16,7 +16,14 @@
   python3 -I kb/retro/tools/subagent-stats.py isolation <session id> [--dir <project dir>]
       per subagent the lead started: whether its Agent call asked for `isolation`, its tool
       errors, and its writes into the lead's own checkout (Write or Edit there; a git command
-      there that commits, merges, resets, stashes or changes branch); totals per kind (R-029)
+      there that commits, merges, resets, stashes or changes branch); totals per kind (R-029).
+      Also its writes into the checkout it started in, when that is its caller's: started
+      without `isolation`, or by another subagent into a directory not named after it (R-030).
+      Text inside a heredoc is not read as a command
+  python3 -I kb/retro/tools/subagent-stats.py skills <session id> [--dir <project dir>]
+      each skill the session and its subagents loaded, against `main`'s copy of it 15 minutes
+      before the load (`git fetch` first): loads that lack a line of that copy, so came from
+      a checkout behind `main` (R-031)
 
 Reads ~/.claude/projects/<project dir>/<session id>.jsonl and <session id>/subagents/agent-*.jsonl. Prints counts,
 agent ids, timestamps, brief descriptions and refusal reasons, never file contents.
@@ -237,31 +244,44 @@ def isolation(sid, pdir):
     if not lead_cwd:
         sys.exit("no cwd in the lead's transcript")
     own = lead_cwd.rstrip("/") + "/"
-    others = own + ".claude/worktrees/"
     # A git command that changes a checkout, with its own -C if it has one.
     mutate = re.compile(r"\bgit (?:-C (\S+) )?(?:switch|checkout|commit|merge|reset|stash|pull|rebase|cherry-pick|restore)(?=\s|$)")
     cds = re.compile(r"(?:^|[;&|(\s])(?:cd|pushd)\s+(\S+)")
+    # Text written through a heredoc (a script, a PR body) is not a command.
+    heredoc = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n.*?\n\s*\1\s*(?=\n|$)", re.S)
 
-    def in_lead(cmd, cwd):
-        """Whether any changing git command in cmd runs in the lead's checkout: its own -C,
+    def git_in(cmd, cwd, roots):
+        """The first of roots that a changing git command in cmd runs in: its own -C,
         else the last cd before it, else the agent's working directory."""
+        cmd = heredoc.sub(" ", cmd)
         for m in mutate.finditer(cmd):
             d = m.group(1)
             if not d:
                 before = cds.findall(cmd[: m.start()])
                 d = before[-1] if before else cwd or ""
-            if d.strip("'\"").rstrip("/") + "/" == own:
-                return True
-        return False
+            d = d.strip("'\"").rstrip("/") + "/"
+            if d in roots:
+                return d
+        return None
+
+    def under(p, root):
+        return p.startswith(root) and not p.startswith(root + ".claude/worktrees/")
 
     print(f"lead's checkout: {lead_cwd}")
     totals = {}
     for f in sorted(glob.glob(os.path.join(base, "subagents", "agent-*.jsonl"))):
         aid = os.path.basename(f)[: -len(".jsonl")]
         ts, typ, iso = agent_of.get(aid, ("?", "?", "?"))
-        cwd, errors, hits, done = None, 0, [], set()
+        cwd, errors, hits, other, done = None, 0, [], [], set()
         for rec in records(f):
-            cwd = cwd or rec.get("cwd")
+            if not cwd and rec.get("cwd"):
+                cwd = rec.get("cwd")
+                # R-030: an agent not given a harness worktree starts in its caller's checkout
+                # (the lead's, or the agent's that started it); that one is not its own either.
+                start = cwd.rstrip("/") + "/"
+                # A harness worktree is named after the agent it was made for: that one is its own.
+                mine = iso == "worktree" or os.path.basename(start.rstrip("/")) == aid
+                roots = [own] + ([start] if not mine and start != own else [])
             c = rec.get("message", {}).get("content")
             if isinstance(c, list):
                 for x in c:
@@ -274,24 +294,69 @@ def isolation(sid, pdir):
                     continue
                 done.add(x.get("id"))
                 inp = x.get("input", {})
+                stamp = rec.get("timestamp", "")[:19]
+                root = None
                 if x.get("name") in ("Write", "Edit", "NotebookEdit"):
                     p = inp.get("file_path", "")
-                    if p.startswith(own) and not p.startswith(others):
-                        hits.append(f"{rec.get('timestamp', '')[:19]} {x.get('name')} {p[len(own):]}")
-                elif x.get("name") == "Bash":
-                    if in_lead(inp.get("command", ""), cwd):
-                        hits.append(f"{rec.get('timestamp', '')[:19]} Bash {inp.get('description', '')[:60]}")
+                    root = next((r for r in roots if under(p, r)), None) if cwd else None
+                    what = f"{x.get('name')} {p[len(root):] if root else ''}"
+                elif x.get("name") == "Bash" and cwd:
+                    root = git_in(inp.get("command", ""), cwd, roots)
+                    what = f"Bash {inp.get('description', '')[:60]}"
+                if root == own:
+                    hits.append(f"{stamp} {what}")
+                elif root:
+                    other.append(f"{stamp} {what} (in {root})")
         kind = "merge-gate" if typ == "merge-gate" else "other"
-        t = totals.setdefault((iso, kind), [0, 0, 0])
+        t = totals.setdefault((iso, kind), [0, 0, 0, 0])
         t[0] += 1
         t[1] += errors
         t[2] += len(hits)
-        print(f"{aid} {ts} {typ} isolation={iso} errors={errors} lead-checkout-writes={len(hits)} :: {description(f)[:50]}")
-        for h in hits:
+        t[3] += len(other)
+        print(f"{aid} {ts} {typ} isolation={iso} errors={errors} lead-checkout-writes={len(hits)} "
+              f"other-checkout-writes={len(other)} :: {description(f)[:50]}")
+        for h in hits + other:
             print(f"    {h}")
-    print("== isolation, kind: subagents, tool errors (per subagent), writes into the lead's checkout")
-    for (iso, kind), (n, e, w) in sorted(totals.items()):
-        print(f"{iso:9} {kind:10} subagents={n} errors={e} ({e / n:.1f}) lead-checkout-writes={w}")
+    print("== isolation, kind: subagents, tool errors (per subagent), writes into the lead's checkout, "
+          "writes into the checkout the agent started in when it was not its own (R-030)")
+    for (iso, kind), (n, e, w, o) in sorted(totals.items()):
+        print(f"{iso:9} {kind:10} subagents={n} errors={e} ({e / n:.1f}) lead-checkout-writes={w} other-checkout-writes={o}")
+
+
+def skills(sid, pdir, grace=15):
+    """R-031: each skill an agent of the session loaded, against `main`'s copy of that skill
+    `grace` minutes before the load. A load whose text lacks a line of that copy came from a
+    checkout behind `main` (skills are read from the files of the lead's checkout)."""
+    import datetime
+    import subprocess
+
+    repo = os.path.dirname(os.path.abspath(__file__))
+    git = lambda *a: subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True).stdout
+    header = re.compile(r"^Base directory for this skill: (\S+)\n\n")
+    lines = lambda s: [l.strip() for l in s.splitlines() if l.strip()]
+    cache, total, stale = {}, 0, []
+    base = session_dir(sid, pdir)
+    for f in [base + ".jsonl"] + sorted(glob.glob(os.path.join(base, "subagents", "agent-*.jsonl"))):
+        who = "session" if f.endswith(sid + ".jsonl") else os.path.basename(f)[: -len(".jsonl")]
+        for rec in records(f):
+            c = rec.get("message", {}).get("content") if rec.get("type") == "user" else None
+            for x in c if isinstance(c, list) else []:
+                m = header.match(x.get("text", "")) if isinstance(x, dict) and x.get("type") == "text" else None
+                if not m:
+                    continue
+                ts, name = rec.get("timestamp", "")[:19], os.path.basename(m.group(1))
+                then = (datetime.datetime.fromisoformat(ts) - datetime.timedelta(minutes=grace)).isoformat()
+                commit = git("rev-list", "-1", "--first-parent", f"--before={then} +0000", "origin/main").strip()
+                if (commit, name) not in cache:
+                    body = git("show", f"{commit}:.claude/skills/{name}/SKILL.md")
+                    cache[commit, name] = lines(body.split("---", 2)[2] if body.startswith("---") else body)
+                got = set(lines(x["text"][m.end():]))
+                missing = [l for l in cache[commit, name] if l not in got]
+                total += 1
+                if missing:
+                    stale.append(f"  {who} {ts} {name}: {len(missing)} line(s) of main {commit[:7]} missing, read from {m.group(1)}")
+    print("\n".join(stale))
+    print(f"skill loads: {total}; older than main {grace} min before the load: {len(stale)}")
 
 
 def main(argv):
@@ -311,6 +376,8 @@ def main(argv):
         lead_work(args[0], pdir)
     elif cmd == "isolation" and len(args) == 1:
         isolation(args[0], pdir)
+    elif cmd == "skills" and len(args) == 1:
+        skills(args[0], pdir)
     else:
         usage()
 
