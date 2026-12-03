@@ -6,17 +6,25 @@
  * when the projection leaves no room under it by the sync's own arithmetic; content was **held
  * back** when a library's last sync this period left content out at the limit in force. The
  * organization is at its limit (the email, an error notice on Billing and the banner) when
- * either holds, and Billing names which. A hold-back is a fact about the last sync; it does
- * not prove there is no room now (what was left out is not stored), so Billing never states
- * that for it.
+ * either holds, and Billing and the email name which. A hold-back is a fact about the last
+ * sync; it does not prove there is no room now (what was left out is not stored), so neither
+ * says that of it. (The email's text in each case is tested in the worker's
+ * `budget-alert.test.ts`, the made-room sequence included.)
  *
  * The model: "archive" (2 GB, steady) and "docs", which wants 12 GB, at $50 (tier max) or $40.
  * A sync of "docs" adds what fits, as the sync does: all of it, or up to its allowance less
- * one 10 KB document that did not fit, marked `limit_reached` with the sync's message. The
- * oracle for "no room" is the sync's own allowance (`loadOrgLimits`), not the code under test.
+ * one 10 KB document that did not fit, marked `limit_reached` with the sync's message. Each
+ * period starts with three closed days recorded at the sizes then, so the projection includes
+ * accrued usage. The oracle for "no room" is the sync's own allowance (`loadOrgLimits`), not
+ * the code under test.
+ *
+ * Not covered: a library at exactly its allowance. There the oracle (`stored >= allowance`,
+ * whole bytes) says no room while the code (`share >= 1`, units) sees a projection a hair
+ * under the limit; the sync model never stores that byte (it stores what it wants, or the
+ * allowance less 10 KB).
  */
 import { afterAll, describe, expect, it } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { budgetStatus, ceilingMessage, loadOrgLimits } from "@shoko/billing";
 import { parseConfig } from "@shoko/config";
 import { schema } from "@shoko/db";
@@ -102,7 +110,28 @@ async function reset(): Promise<{ model: Model; docs: string; archive: string }>
   };
   const archive = await library("archive", 2 * GB);
   const docs = await library("docs", 0);
-  return { model: { period: 0, limitCents: 5_000, held: null }, docs, archive };
+  await db.delete(schema.usageDays).where(eq(schema.usageDays.organizationId, orgId));
+  const model = { period: 0, limitCents: 5_000, held: null };
+  await recordClosedDays(model);
+  return { model, docs, archive };
+}
+
+/** The period's three closed days, recorded at today's sizes (the period starts 3 days ago). */
+async function recordClosedDays(m: Model): Promise<void> {
+  const L = schema.libraries;
+  const libs = await db
+    .select({ storedBytes: L.storedBytes })
+    .from(L)
+    .where(and(eq(L.organizationId, orgId), isNull(L.deletionRequestedAt)));
+  const daily = libs.reduce((s, l) => s + l.storedBytes / GB, 0);
+  const now = nowOf(m);
+  for (const back of [3, 2, 1]) {
+    await db.insert(schema.usageDays).values({
+      organizationId: orgId,
+      day: new Date(now.getTime() - back * DAY).toISOString().slice(0, 10),
+      weightedGbDays: daily.toFixed(6),
+    });
+  }
 }
 
 async function docsRow(id: string) {
@@ -179,6 +208,7 @@ async function apply(
           currentPeriodEnd: new Date(next.getTime() + 27 * DAY),
         })
         .where(eq(S.organizationId, orgId));
+      await recordClosedDays(m);
       return;
     }
   }
@@ -230,6 +260,8 @@ async function walk(seq: readonly Event[]) {
   const { model, docs, archive } = await reset();
   const ids = { docs, archive };
   await check(model, ids, "start");
+  // The closed days count: 3 days of "archive" at 2 GB, about $1.00.
+  expect((await billingSummary(ctx, nowOf(model))).accruedCents).toBeCloseTo(100, 0);
   const done: Event[] = [];
   for (const e of seq) {
     await apply(e, model, ids);

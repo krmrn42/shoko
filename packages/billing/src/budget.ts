@@ -39,9 +39,9 @@ export interface BudgetStatus extends Omit<LimitStanding, "share"> {
  * projection leaves no room under it by the sync's own arithmetic; content was **held back**
  * when a library's last sync this period left content out at the limit in force. The
  * organization is at its limit (`reached`: the email, an error on Billing and the banner)
- * when either holds, and Billing names which. A hold-back is a fact about the last sync, not
- * proof that there is no room now (what was left out is not stored), so Billing does not say
- * that of it.
+ * when either holds, and Billing and the email name which. A hold-back is a fact about the
+ * last sync, not proof that there is no room now (what was left out is not stored), so
+ * neither Billing nor the email says that of it.
  */
 export interface LimitStanding {
   /** How much of the limit the projection takes, by the sync's arithmetic (`ceilingShareUsed`). */

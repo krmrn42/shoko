@@ -220,9 +220,10 @@ const date = (d: Date) =>
   });
 
 /**
- * The email. While the limit stops growth (D5), "what happens now" is that new content
- * waits for the next period or a higher limit. The headline says what the numbers show:
- * the projection reached the limit, or the limit held content back (review L2). It names
+ * The email, in `limitStanding`'s two cases. Reached (the projection leaves no room, D5):
+ * new content waits for the next period or a higher limit. Held back only: it says only
+ * what is known, that the last sync left content out and the next sync adds what fits,
+ * since room may have been made since (owner's decision on #277, review of #307). It names
  * no library, quotes no content, and shows the organization's name only quoted and defused
  * (review L1, N5).
  */
@@ -242,13 +243,15 @@ export function budgetAlertEmail(input: {
     "",
     status.projectionReached
       ? "The projected bill for this billing period has reached the monthly spending limit."
-      : "The monthly spending limit held back new content this billing period: adding it would take the projected bill over the limit.",
+      : "The monthly spending limit held back new content this billing period.",
     "",
     `Spending limit: ${dollars(status.ceilingCents)}`,
     `Projected bill for this period (ends ${ends}): ${dollars(status.projectedCents)}`,
     `Next period, if the indexed text stays at today's size: about ${dollars(status.nextPeriodCents)} for 30 days`,
     "",
-    `What happens now: New and grown documents are not indexed until the next period starts on ${ends}, or until an owner raises the limit. Everything already indexed stays searchable. Deletions and changes that fit are still applied.`,
+    status.projectionReached
+      ? `What happens now: New and grown documents are not indexed until the next period starts on ${ends}, or until an owner raises the limit. Everything already indexed stays searchable. Deletions and changes that fit are still applied.`
+      : "What happens now: The last sync left out new or grown documents that would have taken the projected bill over the limit. The next sync adds what fits. Everything already indexed stays searchable. To make room, raise the limit, or delete or narrow a library.",
     ...(condition
       ? [
           "",

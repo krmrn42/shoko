@@ -188,6 +188,8 @@ describe("the spending-limit email (issue #277)", () => {
     );
     expect(m!.text).toContain("Everything already indexed stays searchable.");
     expect(m!.text).toContain(`Settings, Billing: ${WEB}/app/settings/billing`);
+    // Reached: no room, so nothing about the next sync adding what fits.
+    expect(m!.text).not.toContain("The next sync adds what fits");
     // No library names or content.
     expect(m!.text).not.toContain("secret-roadmap");
   });
@@ -247,11 +249,57 @@ describe("the spending-limit email (issue #277)", () => {
     await s.capLibrary(5_000);
     expect((await s.tick(at("2026-12-01T10:00:00Z"))).budgetAlertsSent).toBe(2);
     const text = s.sent[0]!.text;
-    expect(text).toContain(
-      "The monthly spending limit held back new content this billing period: adding it would take the projected bill over the limit.",
-    );
+    expect(text).toContain("The monthly spending limit held back new content this billing period.");
     expect(text).not.toContain("has reached");
     expect(text).toContain("Projected bill for this period (ends 1 January 2027): $46.50");
+    // Only what is known (owner's decision on #277): the last sync left content out, the next
+    // adds what fits, and how to make room. Never that content waits for a new period.
+    expect(text).toContain(
+      "What happens now: The last sync left out new or grown documents that would have taken the projected bill over the limit. The next sync adds what fits. Everything already indexed stays searchable. To make room, raise the limit, or delete or narrow a library.",
+    );
+    expect(text).not.toContain("not indexed until");
+  });
+
+  it("after the owner makes room, a held-back email says the next sync adds what fits, not that content waits (review of #307)", async () => {
+    // "docs" 9 GB held back while "archive" (2 GB) took the room: $56.83 projected at $50.
+    const s = await setup({ bytes: 9 * GB });
+    const archive = await fixtures(db).library(s.org.id, "archive");
+    await db
+      .update(schema.libraries)
+      .set({ storedBytes: 2 * GB })
+      .where(eq(schema.libraries.id, archive.id));
+    await s.capLibrary(5_000);
+    // The owner deletes "archive" before the first tick, as the sync's message advises.
+    await db
+      .update(schema.libraries)
+      .set({ deletionRequestedAt: at("2026-12-01T09:30:00Z") })
+      .where(eq(schema.libraries.id, archive.id));
+    expect((await s.tick(at("2026-12-01T10:00:00Z"))).budgetAlertsSent).toBe(2);
+    const text = s.sent[0]!.text;
+    expect(text).toContain("Projected bill for this period (ends 1 January 2027): $46.50");
+    expect(text).toContain("The monthly spending limit held back new content this billing period.");
+    expect(text).toContain("The next sync adds what fits.");
+    expect(text).not.toContain("not indexed until");
+  });
+
+  it("without room made, the same organization gets the reached email: content waits", async () => {
+    const s = await setup({ bytes: 9 * GB });
+    const archive = await fixtures(db).library(s.org.id, "archive");
+    await db
+      .update(schema.libraries)
+      .set({ storedBytes: 2 * GB })
+      .where(eq(schema.libraries.id, archive.id));
+    await s.capLibrary(5_000);
+    expect((await s.tick(at("2026-12-01T10:00:00Z"))).budgetAlertsSent).toBe(2);
+    const text = s.sent[0]!.text;
+    expect(text).toContain("Projected bill for this period (ends 1 January 2027): $56.83");
+    expect(text).toContain(
+      "The projected bill for this billing period has reached the monthly spending limit.",
+    );
+    expect(text).toContain(
+      "What happens now: New and grown documents are not indexed until the next period starts on 1 January 2027, or until an owner raises the limit.",
+    );
+    expect(text).not.toContain("The next sync adds what fits");
   });
 
   // Review L2 (POC-3): a library held back under $40 before the owner raised the limit to $50.
