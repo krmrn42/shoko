@@ -1,7 +1,7 @@
 /** Security review I7: what errors may say in a production log. */
 import { describe, expect, it } from "vitest";
 import { createLogger } from "../src/logger";
-import { redactText, sanitizeError } from "../src/log-sanitizer";
+import { REDACT_WINDOW, redactText, sanitizeError, stripQueryParams } from "../src/log-sanitizer";
 
 function capture(redact: boolean) {
   const lines: string[] = [];
@@ -238,5 +238,190 @@ describe("source credentials (D25, issue #30)", () => {
   it("leaves ordinary text alone", () => {
     const plain = "sync of library 42 finished: 3 documents, status ready, code path ok";
     expect(redactText(plain)).toBe(plain);
+  });
+});
+
+// Issue #343: anyone could make Better Auth log a `callbackURL` of any length, and the
+// redaction of it took time in the square of its length (5 s at 60 KB) on `web`.
+describe("long input (issue #343)", () => {
+  const fill = (unit: string, length: number) =>
+    unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+  const elapsed = (run: () => unknown) => {
+    const start = performance.now();
+    run();
+    return performance.now() - start;
+  };
+  // The slowest the window can be: whitespace at its very end keeps the whole of it.
+  const fullWindow = (unit: string, length: number) =>
+    fill(unit, REDACT_WINDOW - 1) + " " + fill(unit, length - REDACT_WINDOW);
+
+  it.each([1_000_000, 10_000_000])("redactText takes under 50 ms at %i characters", (length) => {
+    const inputs = ["a", "a.", "eyJ-", "_eyJ", "Bearer "].flatMap((unit) => [
+      fill(unit, length),
+      fullWindow(unit, length),
+    ]);
+    inputs.push("https://evil.example/" + fill("a", length));
+    inputs.push("https://evil.example/" + fullWindow("a", length));
+    for (const input of inputs) {
+      expect(input.length).toBeGreaterThanOrEqual(length);
+      expect(elapsed(() => redactText(input))).toBeLessThan(50);
+    }
+  });
+
+  it("stripQueryParams takes under 50 ms at 1 MB", () => {
+    const units = ["Key (", "Failing row contains (", "Failed query: ", "Key (a)=(", "Key (a)"];
+    // Many short lines (review of #349, Low 2): only a line that can hold a detail is read.
+    units.push("\n", "a)\n", "Key (\n", "Key ()\n", ")\n", "Failing row contains (\n");
+    for (const unit of units) {
+      for (const input of [fill(unit, 1_000_000), fill(unit, 1_000_000) + ") already exists"]) {
+        expect(elapsed(() => stripQueryParams(input))).toBeLessThan(50);
+      }
+    }
+  });
+
+  // A detail on every line is read line by line: linear, with room for a slow runner.
+  it("stripQueryParams takes under 100 ms at 1 MB of lines that each hold a detail", () => {
+    for (const unit of ["Key (a)=(b) already exists\n", "Failing row contains (a)\n"]) {
+      expect(elapsed(() => stripQueryParams(fill(unit, 1_000_000)))).toBeLessThan(100);
+    }
+  });
+
+  it("writes Better Auth's two origin-check lines for a 1 MB callbackURL in under 100 ms", () => {
+    const lines: string[] = [];
+    const logger = createLogger("auth", "info", {}, (l) => lines.push(l), { redact: true });
+    const url = "https://evil.example/" + fill("a", 1_000_000);
+    const took = elapsed(() => {
+      // better-auth 1.7.27, dist/api/middlewares/origin-check.mjs:56-57.
+      logger.error(`Invalid callbackURL: ${url}`);
+      logger.info(`If it's a valid URL, please add ${url} to trustedOrigins in your auth config\n`);
+    });
+    expect(took).toBeLessThan(100);
+    expect(lines).toHaveLength(2);
+    const messages = lines.map((l) => (JSON.parse(l) as { message: string }).message);
+    expect(messages[0]).toBe("Invalid callbackURL: [cut]");
+    expect(messages[1]).toBe("If it's a valid URL, please add [cut]");
+  });
+
+  // Every secret's own characters are Z, which nothing else in these inputs holds.
+  const SECRETS = [
+    ...["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "ntn_", "secret_"].map(
+      (prefix) => prefix + "Z".repeat(40),
+    ),
+    ...["lin_api_", "lin_oauth_", "shk_", "fko_", "fkr_", "fkc_"].map((p) => p + "Z".repeat(43)),
+    "eyJZZZZZZZZZZZ.ZZZZZZZZZZZZZZ.ZZZZZZZZZZZZZZ",
+    "ZZZZZZZZ.ZZZZ@ZZZZZZZZ.example",
+    "Bearer ZZZZZZZZZZZZZZZZZZZZ",
+    "Authorization: Basic ZZZZZZZZZZZZZZZZ",
+    "access_token=ZZZZZZZZZZZZ&state=ZZZZZZZZ",
+    "?code=ZZZZZZZZZZ",
+    '{"refresh_token": "ZZZZ ZZZZ ZZZZ ZZZZ"}',
+    '{"client_secret":"ZZ\\"ZZZZ ZZ\\\\"}',
+    "https://stillshoko.com/accept-invitation/ZZZZZZZZZZZZ?token=ZZZZZZ",
+    "Failed query: select 1\nparams: ZZZZ, ZZZZ ZZZZ, ZZZZ",
+  ];
+  // Whole addresses that redact to an eighth of their length, then spaces, then "edge ", to
+  // `length` characters: the text near the cut reaches the output.
+  const ADDRESS = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@bbbbbbbbbbbbbbbbbbbbbbbb.example ";
+  const shrinking = (length: number) => {
+    const addresses = Math.floor((length - 5) / ADDRESS.length);
+    return (
+      ADDRESS.repeat(addresses) + " ".repeat(length - 5 - addresses * ADDRESS.length) + "edge "
+    );
+  };
+
+  it.each(SECRETS)("does not let %s survive by straddling the cut", (secret) => {
+    for (let inside = 0; inside <= secret.length; inside++) {
+      const before = shrinking(REDACT_WINDOW - inside);
+      const text = before + secret + " " + fill("x ", 100_000);
+      expect(text.slice(0, REDACT_WINDOW)).toBe(before + secret.slice(0, inside));
+      const out = redactText(text);
+      // What is right before the cut is in the output, so the test reads the cut itself.
+      expect(out).toContain("edge");
+      expect(out).not.toContain("Z");
+    }
+  });
+
+  it.each(SECRETS)("redacts %s early in a long input as it does in a short one", (secret) => {
+    const out = redactText(secret + " " + fill("x ", 1_000_000));
+    expect(out).not.toContain("Z");
+    expect(out.startsWith(redactText(secret))).toBe(true);
+  });
+
+  // Review of #349, Low 4 (on main before #343 too): an escaped quote ended the value.
+  it("redacts a JSON OAuth value past its escaped quotes", () => {
+    expect(redactText('{"client_secret":"ab\\"cdZZZ ef","x":1}')).toBe(
+      '{"client_secret":"[redacted]","x":1}',
+    );
+    expect(redactText('{"access_token":"ZZ\\\\","x":"kept"}')).toBe(
+      '{"access_token":"[redacted]","x":"kept"}',
+    );
+  });
+
+  it("redacts text no longer than the window as before, and says when it cut", () => {
+    const text = `mail bob@x.example ${fill("word ", REDACT_WINDOW - 19)}`;
+    expect(text).toHaveLength(REDACT_WINDOW);
+    expect(redactText(text)).toBe(`mail [email] ${text.slice(19)}`.slice(0, 500));
+    expect(redactText(text + "more")).toMatch(/^mail \[email\] word/);
+    expect(redactText(fill("word ", 3 * REDACT_WINDOW) + "x")).not.toContain("[cut]"); // past 500
+    expect(redactText("short " + fill("Z", 3 * REDACT_WINDOW))).toBe("short [cut]");
+  });
+
+  // The rules as regular expressions, as they were before #343: the rewrite must give the
+  // same result on every text, short ones included.
+  const before = (text: string) =>
+    text
+      .replace(/(\bFailed query:[\s\S]*?\bparams:)[\s\S]*$/, "$1 [redacted]")
+      .replace(
+        /(\bKey \([^)\n]*\)=)\([^\n]*\)( already exists| is not present in table| is still referenced)/g,
+        "$1([redacted])$2",
+      )
+      .replace(/(\bFailing row contains )\([^\n]*\)/g, "$1([redacted])");
+
+  it.each([
+    "Key (a)Key (b)=(c) already exists.",
+    "Key (a)=Key (b)=(c) is not present in table",
+    "Key (Key (a)=(b) already exists",
+    "Key (a)=(b) already exists, Key (c)=(d) is still referenced.",
+    "Key (a)=() already exists",
+    "Key (a)=) already exists",
+    "xKey (a)=(b) already exists",
+    "one\nKey (a)=(b) already exists\nKey (c)=(d\ne) already exists",
+    "Failing row contains (a) and (b) c",
+    "Failing row contains ( no close",
+    "params: x Failed query: y paramsparams: z\nparams: w",
+    "Failed query:params:",
+  ])("stripQueryParams gives what its regular expressions gave for %j", (text) => {
+    expect(stripQueryParams(text)).toBe(before(text));
+  });
+
+  it("stripQueryParams gives what its regular expressions gave, on 20,000 made-up texts", () => {
+    const pieces = [
+      "Key (",
+      "xKey (",
+      ")",
+      "=(",
+      "(",
+      ") already exists",
+      " is not present in table",
+      ") is still referenced",
+      "Failing row contains (",
+      "Failed query:",
+      "params:",
+      "xparams:",
+      "\n",
+      "a",
+      " ",
+      "email",
+      ".",
+      "Key (email)=(a@b.c) already exists.",
+    ];
+    let seed = 343;
+    const random = () => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648;
+    for (let i = 0; i < 20_000; i++) {
+      let text = "";
+      const count = 1 + Math.floor(random() * 14);
+      for (let j = 0; j < count; j++) text += pieces[Math.floor(random() * pieces.length)];
+      expect(stripQueryParams(text), JSON.stringify(text)).toBe(before(text));
+    }
   });
 });
