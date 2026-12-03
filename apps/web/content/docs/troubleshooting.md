@@ -88,6 +88,12 @@ Fix the cause, then press **Sync now** on the library's page (once an hour per l
 
 `Rate limit reached. Retry in N s.` Each person or agent gets about 60 tool calls in a burst, then one per second. An organization as a whole gets about 300 calls in a burst, then five per second, and runs at most two `grep` calls at a time (`Too many grep calls are running for your organization`). Wait and retry.
 
+## Search says keyword results shown, or semantic search allowance used
+
+- `...keyword results shown. Your organization has used today's semantic search allowance (10,000,000 query tokens a UTC day); it resets at 00:00 UTC.` Your organization's `semantic` and `hybrid` searches together used today's 10,000,000 query tokens (a query counts its length in bytes plus 64, so about 80,000 typical questions). `hybrid` still answers, ranked by keyword only; `semantic` returns `Use mode keyword or hybrid, or wait until 00:00 UTC.` Use `keyword` or `grep` until 00:00 UTC, when the allowance starts again. It is the same on every plan.
+- `...keyword results shown. Semantic search is busy across Shoko right now; retry in a minute.` (or, in `semantic` mode, `Semantic search is busy across Shoko right now.`) Many searches arrived at once. Retry in a minute, or use `keyword`.
+- `semantic ranking was unavailable for <library>; keyword results shown.` with nothing after it: turning the query into a vector failed for a moment. Retry, or use `keyword`.
+
 ## I cannot add a library
 
 On the free plan, one person can add up to {{freeAddsPerDay}} libraries a day (UTC), counting libraries deleted since. The limit resets at 00:00 UTC.

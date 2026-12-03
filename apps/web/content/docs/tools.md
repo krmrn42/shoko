@@ -192,7 +192,7 @@ Each hit gives the document, the line range of the passage, the link to the sour
 
 Across several libraries, results take turns: each library's best hit, then each library's second, and so on. Scores from different libraries are not compared.
 
-If semantic ranking is unavailable for a library, `hybrid` falls back to keyword results and adds a line saying so. `semantic` reports that it could not search that library; use `keyword` or `grep` instead.
+If semantic ranking is unavailable for a library, `hybrid` falls back to keyword results and adds a line saying so. `semantic` reports that it could not search that library; use `keyword` or `grep` instead. The same happens past the semantic search limits below; the line then says why and when ranking returns.
 
 ## read
 
@@ -266,3 +266,8 @@ Everything that comes from documents (paths, titles, links and text) is printed 
 ## Limits
 
 Searches are not metered. Each person or agent can make about 60 tool calls in a burst, then one per second; an organization as a whole about 300 in a burst, then five per second, with at most two `grep` calls running at once. Past that a call returns `Rate limit reached. Retry in N s.` (or asks you to wait for running greps, or to retry in a few seconds when the server is busy with other greps). See [Sync and limits](/docs/sync-and-limits).
+
+`semantic` and `hybrid` search also turn the query into a vector, and that has two more limits:
+
+- **10,000,000 query tokens a day per organization**, on every plan, days in UTC. A query counts its length in bytes plus 64: a typical question of 60 characters counts 124 (about 80,000 searches a day), the longest query of 1,000 characters at least 1,064 (about 9,400). Past it, `hybrid` returns keyword results with `Note: semantic ranking was unavailable for <libraries>; keyword results shown. Your organization has used today's semantic search allowance (10,000,000 query tokens a UTC day); it resets at 00:00 UTC.`, and `semantic` returns the error `Your organization has used today's semantic search allowance (10,000,000 query tokens a UTC day). Use mode keyword or hybrid, or wait until 00:00 UTC.` `keyword`, `grep`, `glob` and `read` are not affected.
+- **A shared rate for all of Shoko.** When many searches arrive at once, or the embedding provider is at its own limit, `hybrid` returns keyword results with a note ending `Semantic search is busy across Shoko right now; retry in a minute.`, and `semantic` returns `Semantic search is busy across Shoko right now. Use mode keyword or hybrid, or retry in a minute.`
