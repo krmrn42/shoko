@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Facts, Meter, Notice, Section, TBody, THead, Table, Td, Th, Tr } from "@shoko/ui";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { billingSummary, confirmCheckout } from "@/lib/dashboard/billing";
-import { MIN_BILLABLE_BYTES } from "@shoko/billing";
+import { holdEmbedBytes, MIN_BILLABLE_BYTES } from "@shoko/billing";
 import { FREE_LIBRARY_CREATIONS_PER_DAY } from "@shoko/billing/units";
 import { FREE_PERSON_DAILY_EMBED_BYTES } from "@shoko/config/free-embedding";
 import { FREQUENCY_LABEL, formatBytes, formatCents, formatDate } from "@/lib/format";
@@ -165,14 +165,36 @@ export default async function BillingPage({
           <Section
             id="limit"
             title="Spending limit"
-            description={`${
+            description={
               !b.limitStopsGrowth
-                ? "The limit does not stop indexing: what is indexed is billed."
-                : b.ceilingTier.pastDue
-                  ? "While a payment is failing, the limit stops growth: new content is not indexed when it would take this period's bill, or 30 days at today's size, over it. Search keeps working."
-                  : "Until the first monthly invoice is paid, the limit stops growth: new content is not indexed when it would take this period's bill, or 30 days at today's size, over it. Search keeps working. After that, the limit does not stop indexing: what is indexed is billed."
-            } Each owner gets one email a period when this period's projected bill, or 30 days at today's size, reaches the limit. Content added late in a period is billed in full from the next one: a daily library that grows to 60 GB with 5 days left costs about $${(60 * b.prices.daily) / 100} for the next 30 days. The $${b.minimumCents / 100} minimum includes what 1 GB at daily sync uses in 30 days, so a projected bill of $${b.minimumCents / 100}.00 alone does not mean the limit is reached.`}
+                ? "A budget, not a cap: Shoko keeps indexing past it and bills what is indexed."
+                : `${
+                    b.ceilingTier.pastDue
+                      ? "While a payment is failing, the limit stops growth"
+                      : "Until the first monthly invoice is paid, the limit stops growth"
+                  }: new or changed content is not indexed when it would take this period's bill, or 30 days at today's size, over it, or past ${formatBytes(holdEmbedBytes(b.ceilingCents ?? b.ceilingTier.maxCents))} of text indexed in the period. Search keeps working.${
+                    b.ceilingTier.pastDue
+                      ? ""
+                      : " After that it is a budget, not a cap: Shoko keeps indexing past it and bills what is indexed."
+                  }`
+            }
           >
+            <div className="mb-4 max-w-prose space-y-2 text-sm text-muted">
+              <p>
+                Each owner gets one email a period when this period&apos;s projected bill, or 30
+                days at today&apos;s size, reaches the limit.
+              </p>
+              <p>
+                Content added late in a period is billed in full from the next one: a daily library
+                that grows to 60 GB with 5 days left costs about {formatCents(60 * b.prices.daily)}{" "}
+                for the next 30 days.
+              </p>
+              <p>
+                The {formatCents(b.minimumCents)} minimum includes what 1 GB at daily sync uses in
+                30 days, so a projected bill of {formatCents(b.minimumCents)} alone does not mean
+                the limit is reached.
+              </p>
+            </div>
             {b.ceilingTier.condition ? (
               <p className="mb-4 max-w-prose text-sm text-muted">
                 The limit can be at most {formatCents(b.ceilingTier.maxCents)}{" "}

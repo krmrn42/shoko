@@ -95,7 +95,7 @@ If the free organizations you created hold more than {{freeMb}} MB, which can on
 
 There is no size limit. The monthly spending limit the owner sets in **Settings**, **Billing** ($50 to start) does not stop syncs: content past it is indexed and billed, and each owner gets an email when the projected bill for the month, or for 30 days at today's size, reaches it. Content added late in a month is billed in full from the next one.
 
-The exception is a new paid organization until its first monthly invoice is paid, and any paid organization while a payment is failing. Then the limit (at most $50) stops growth: a sync adds only what keeps this month's projected bill and 30 days at today's size within it, and the library shows **Limit reached**, the same way as at the free plan's {{freeMb}} MB. Delete or narrow a library to index the rest. See [Billing](/docs/billing#spending-limit).
+The exception is a new paid organization until its first monthly invoice is paid, and any paid organization while a payment is failing. Then the limit (at most $50) stops growth: a sync adds only what keeps this month's projected bill and 30 days at today's size within it, and indexes at most 10 GB of text a month at $50, changed documents included, and the library shows **Limit reached**, the same way as at the free plan's {{freeMb}} MB. Delete or narrow a library to index the rest. See [Billing](/docs/billing#spending-limit).
 
 Hourly libraries are billed as at least {{minHourlyMb}} MB and every-5-minutes libraries as at least {{minLiveMb}} MB, whatever they hold. See [Billing](/docs/billing).
 

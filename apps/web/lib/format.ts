@@ -3,9 +3,12 @@
 /** Decimal units, the same ones billing uses: 1 GB = 1,000,000,000 bytes. */
 export { formatBytes } from "@shoko/billing/units";
 
-/** US dollars from cents: $5.00, $12.34. */
+/** US dollars from cents: $5.00, $12.34, $100,000.00. */
 export function formatCents(cents: number): string {
-  return `$${(Math.round(cents) / 100).toFixed(2)}`;
+  return `$${(Math.round(cents) / 100).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 const rtf = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
