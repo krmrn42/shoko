@@ -19,6 +19,7 @@ import {
   formatBytes,
   freePoolUsage,
   librariesOverFreeAllowance,
+  limitStanding,
   loadBillingState,
   projectWindow,
   remainingDays,
@@ -26,6 +27,7 @@ import {
   usageCents,
   windowFor,
   type BillingState,
+  type LimitStanding,
   type SyncFrequency,
 } from "@shoko/billing";
 import { billingAvailable } from "@shoko/config";
@@ -149,6 +151,15 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
   const tier = await creditTier(ctx.db, orgId, row);
   const ownerCeilingCents = row?.spendCeilingCents ?? null;
   const ceilingCents = paid ? effectiveCeilingCents(ownerCeilingCents, tier) : null;
+  // Issue #277: the same rule as the spending-limit email, so the page it links to agrees.
+  const limit =
+    ceilingCents === null
+      ? null
+      : await limitStanding(ctx.db, orgId, {
+          ceilingCents,
+          periodStart: window.start,
+          projectedUnits: projection.units,
+        });
   // N7: after an ending for non-payment, which libraries are over the free plan (names
   // only of those this viewer may see, L4).
   const nonPaymentOver =
@@ -179,8 +190,7 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     notices: billingNotices({
       state,
       storedBytes: pool?.storedBytes ?? storedBytes,
-      projectedCents: projection.cents,
-      ceilingCents,
+      limit,
       now,
       ...(nonPaymentOver
         ? {
@@ -198,8 +208,8 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
 export function billingNotices(input: {
   state: BillingState;
   storedBytes: number;
-  projectedCents: number;
-  ceilingCents: number | null;
+  /** Where the projection stands against the limit in force (`limitStanding`); null on the free plan. */
+  limit: Pick<LimitStanding, "projectionReached" | "cappedLibraries" | "share"> | null;
   now?: Date;
   /** N7: after an ending for non-payment, the libraries over the free plan. */
   overFreePlan?: { count: number; names: string[] };
@@ -251,18 +261,25 @@ export function billingNotices(input: {
       body: `Update the card in Manage billing by ${date(state.graceEndsAt)}, or syncing stops. Search keeps working.${unpaidSteps()}`,
     });
   }
-  if (input.ceilingCents !== null) {
-    if (input.projectedCents >= input.ceilingCents) {
+  if (input.limit) {
+    // `limitStanding`'s invariant: say which holds, and of a hold-back only what is known.
+    if (input.limit.projectionReached) {
       notices.push({
         tone: "error",
         title: "The monthly spending limit is reached.",
-        body: "New and changed content is not indexed this period. Search keeps working. Raise the limit to index the rest.",
+        body: "New and grown documents are not indexed this period. Deletions and changes that fit are still applied, and search keeps working. Raise the limit to index the rest.",
       });
-    } else if (input.projectedCents >= input.ceilingCents * PERCENT_WARN) {
+    } else if (input.limit.cappedLibraries > 0) {
+      notices.push({
+        tone: "error",
+        title: "The monthly spending limit held back new content.",
+        body: "The last sync left out new or grown documents that would have taken the projected bill over the limit. The next sync adds what fits; deletions and changes that fit are still applied, and search keeps working. Raise the limit if the rest still does not fit.",
+      });
+    } else if (input.limit.share >= PERCENT_WARN) {
       notices.push({
         tone: "info",
         title: "Close to the monthly spending limit.",
-        body: "When the projected bill reaches it, new content stops being indexed.",
+        body: "New content stops being indexed when adding it would take the projected bill over the limit.",
       });
     }
   }

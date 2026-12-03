@@ -380,12 +380,12 @@ describe("infra/services.tf", () => {
     expect(secrets("web")).not.toContain("GITHUB_APP_PRIVATE_KEY");
     expect(secrets("mcp")).not.toContain("GITHUB_APP_PRIVATE_KEY");
     // Issue #277: the worker links to Settings, Billing in the spending-limit email, and
-    // mounts the Resend key only once the variable `worker_budget_email` is on.
+    // mounts the Resend key while the variable `worker_budget_email` is on (it is).
     expect(plain("worker")).toEqual(expect.arrayContaining(["WEB_PUBLIC_URL", "EMAIL_FROM"]));
     expect(plain("worker")).not.toContain("MCP_PUBLIC_URL");
     expect(secrets("worker")).toContain("RESEND_API_KEY");
     expect(tf).toMatch(/svc == "worker" && name == "RESEND_API_KEY" && !var\.worker_budget_email/);
-    expect(tf).toMatch(/variable "worker_budget_email" \{[^}]*default\s*=\s*false/);
+    expect(tf).toMatch(/variable "worker_budget_email" \{[^}]*default\s*=\s*true/);
     // D31: the PostHog project token is plain (public by design), web's only, and mounted
     // only when the Terraform variable is set.
     expect(plain("web")).toContain("POSTHOG_PROJECT_KEY");
