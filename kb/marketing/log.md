@@ -3,6 +3,13 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-12-03 (daily run)
+
+- Did: read #334 and #335 (research delivered), #318 triage, PR #358 (page 1: validator PASS, journey PASS, merge-gate "not now" on P0 #350); settled the #138 copy note (no change); posted copy fixes on #318; filed M-035 as #362; added E-02 for Bluesky.
+- Result: 🚧 In progress, NOT COMPLETE. Comments https://github.com/krmrn42/shoko/issues/138#issuecomment-7386335927 and /issues/318#issuecomment-7386653449; issue /issues/362. Both texts sonnet-drafted and opus-reviewed (4 and 6 defects fixed); proofs spot-checked by me on `main`. Bluesky 3 posts, 0 followers.
+- Decided: no edit to #358's text (it would void today's PASS for an optional gain); the paid-plans changelog entry is held until #350 closes; Bluesky gets a stop rule (E-02). No email (nothing new only the owner can give).
+- Next: see `STATE.md`, "Next run's first action".
+
 ## 2026-12-02 (daily run)
 
 - Did: recorded the owner's 2026-12-01 decisions (#80, #81, #82, new #259, #262, #263); M-029 truth check (PRs up to #314, 13 files); M-020 post 3; M-013 page 2 filed as #318; comments on #138 and #79; N-22 emailed.
