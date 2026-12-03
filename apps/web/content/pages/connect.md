@@ -5,7 +5,7 @@ description: Instructions an AI agent can follow to connect itself to Shoko.
 
 # Connect to Shoko
 
-This page is written for an AI agent. Follow it to connect yourself to Shoko, a read-only search service over a team's GitHub, Confluence, Jira, Notion and Linear content. Last updated 2026-11-22.
+This page is written for an AI agent. Follow it to connect yourself to Shoko, a read-only search service over a team's GitHub, Confluence, Jira, Notion and Linear content. Last updated 2026-12-02.
 
 ## What you are connecting to
 
@@ -97,6 +97,8 @@ A human adds it on the web: plugins page, plus button, Add custom MCP server, UR
 
 Endpoint `{{mcp}}`, Streamable HTTP. For an API key, send `Authorization: Bearer shk_...` on every request.
 
+OAuth registers your client only if its client ID is a Client ID Metadata Document, or every `redirect_uris` entry is loopback `http` (`127.0.0.1`, `[::1]` or `localhost`, any port), an app's own scheme, or the sign-in callback of Cursor, Claude, ChatGPT or VS Code. Otherwise registration answers `400 invalid_redirect_uri`: use an API key.
+
 Full human-readable instructions are at `{{web}}/docs/connect/other.md`.
 
 ## Use the tools
@@ -127,6 +129,7 @@ Call `list_libraries`. Expect at least one library. Then run one `search` and on
 ## Problems
 
 - 401 or a sign-in loop: the token or key is missing, expired or revoked. Re-authenticate, or ask for a new key.
+- `invalid_redirect_uri` when your client registers: Shoko does not accept its return address (see "Any other MCP client"). Ask the human for an API key.
 - Empty library list: no library has been granted. Ask an admin.
 - `Library not found or not accessible`: the id or name does not exist or you may not read it. The message is the same for both.
 - `Rate limit reached. Retry in N s.`: wait that long. Each caller gets about 60 calls in a burst, then one per second.

@@ -15,7 +15,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { AUTH_ERROR_PATH } from "@shoko/auth";
+import { AUTH_ERROR_PATH, registrationRedirectAllowed } from "@shoko/auth";
 import { schema } from "@shoko/db";
 import { allowConsent, setupDashboardTest, WEB } from "./helpers";
 
@@ -31,15 +31,21 @@ let h: Harness;
 
 const cookieOf = (person: Person) => person.headers.get("cookie")!;
 
-/** `POST /oauth2/register` with no session, as the reviewer's `two-uris.mjs` does. */
+/**
+ * A dynamically registered client holding `redirectUris`: `POST /oauth2/register` with no
+ * session, as the reviewer's `two-uris.mjs` does, with the addresses open registration
+ * accepts. Since #295 it refuses `ELSEWHERE`, so the rest are written to the stored row, as
+ * a client registered before that rule still holds them.
+ */
 async function register(redirectUris: string[]): Promise<string> {
+  const accepted = redirectUris.filter(registrationRedirectAllowed);
   const res = await h.auth.handler(
     new Request(`${WEB}/api/auth/oauth2/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         client_name: "Local docs helper",
-        redirect_uris: redirectUris,
+        redirect_uris: accepted,
         token_endpoint_auth_method: "none",
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
@@ -47,7 +53,9 @@ async function register(redirectUris: string[]): Promise<string> {
     }),
   );
   expect(res.status).toBe(201);
-  return ((await res.json()) as { client_id: string }).client_id;
+  const clientId = ((await res.json()) as { client_id: string }).client_id;
+  if (accepted.length !== redirectUris.length) await reregister(clientId, redirectUris);
+  return clientId;
 }
 
 /** Where an answer sends the browser: its Location, or the `url` of a JSON answer. */

@@ -119,11 +119,20 @@ export default async function ConnectPage() {
       label: "Other",
       content: (
         <div className="space-y-4">
-          <p className="text-sm">
-            Any client that supports remote MCP servers over HTTP with OAuth: add the URL above.
-            Many accept this JSON.
-          </p>
+          <p className="text-sm">Add the URL above. Many clients accept this JSON.</p>
           <CodeBlock label="json" code={genericJson(mcpUrl)} />
+          <p className="text-sm">
+            Sign-in works for a client that returns to a program on your computer or to an app on
+            your device. If yours stops with <code className="font-mono">invalid_redirect_uri</code>
+            ,{" "}
+            {me.isAdmin
+              ? "connect it with an agent key instead"
+              : "ask an owner or admin of this organization for an agent key, and connect it with that instead"}
+            : see <a href="#headless">Agents without a browser</a> below.
+          </p>
+          <p className="text-sm">
+            <Link href="/docs/connect/other">Which clients can sign in</Link>
+          </p>
         </div>
       ),
     },

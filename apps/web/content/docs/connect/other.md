@@ -19,6 +19,20 @@ Shoko is a standard remote MCP server. Any client that supports Streamable HTTP 
 
 Give the client the endpoint. It receives a 401 that points at Shoko's protected resource metadata, discovers the sign-in server, registers itself, and opens a browser for you to sign in and allow access. The client then acts as you: it can read the libraries you can read, and nothing else.
 
+A client can register itself when it does one of these:
+
+- It has a Client ID Metadata Document: its client ID is an `https` address.
+- It returns to a program on your computer (`http://127.0.0.1`, `http://[::1]` or `http://localhost`, any port) or to an app on your device (an address with the app's own scheme, such as `com.example.app:/callback`).
+- It is Cursor, Claude, ChatGPT or VS Code. These return to their own sign-in page.
+
+Shoko refuses any other return address. A client with another address stops with this error when it registers:
+
+```
+invalid_redirect_uri: Shoko does not accept the return address … in an open registration.
+```
+
+Connect it with an API key instead, as the next section describes. The client then acts as an agent identity and reads the libraries granted to that identity's groups.
+
 ## Headless agents: API keys
 
 An unattended agent cannot open a browser, so it uses an API key.
