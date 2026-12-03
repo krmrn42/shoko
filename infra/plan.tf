@@ -60,7 +60,9 @@ locals {
   # resource that holds data rather than configuration (objects, secret versions, service
   # account keys, log entries and views, queued tasks, builds).
   planner_reads = ["serviceusage.services.list", "serviceusage.services.use", "cloudscheduler.jobs.fullView"]
-  planner_data  = "^(storage\\.objects|secretmanager\\.versions|iam\\.serviceAccountKeys|logging\\.(logEntries|privateLogEntries|views|buckets|links)|cloudtasks\\.tasks|cloudbuild\\.)"
+  # Only the services infra/ manages: a permission of any other service needs this list changed.
+  planner_services = "^(resourcemanager|serviceusage|iam|artifactregistry|cloudtasks|cloudscheduler|secretmanager|storage|logging)\\."
+  planner_data     = "^(storage\\.objects|secretmanager\\.versions|iam\\.serviceAccountKeys|logging\\.(logEntries|privateLogEntries|views|buckets|links)|cloudtasks\\.tasks|cloudbuild\\.)"
 
   # The only predefined roles the planner may hold, each read from `gcloud iam roles describe`
   # on 2026-12-03: get, list and getIamPolicy only, no secret version, no log entry.
@@ -88,9 +90,10 @@ resource "google_project_iam_custom_role" "planner" {
       condition = alltrue([
         for p in local.planner_permissions :
         (can(regex("\\.(get|getIamPolicy)$", p)) || contains(local.planner_reads, p))
+        && can(regex(local.planner_services, p))
         && !can(regex(local.planner_data, p))
       ])
-      error_message = "Each permission of terraform-planner's custom role must end in .get or .getIamPolicy, or be listed in local.planner_reads, and none may match local.planner_data (object data, secret versions, service account keys, log entries, queued tasks, builds). Issue #330."
+      error_message = "Each permission of terraform-planner's custom role must end in .get or .getIamPolicy, or be listed in local.planner_reads; belong to a service in local.planner_services; and none may match local.planner_data (object data, secret versions, service account keys, log entries, queued tasks, builds). Issue #330."
     }
     precondition {
       condition = alltrue(concat(
