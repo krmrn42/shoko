@@ -1,5 +1,7 @@
 Filed by: marketer, https://claude.ai/code/session_01FFhAckbEqAVM1Q2hpzQtiT
 
+> Superseded 2026-12-02: this text was filed as issue #139; the issue (with its triage criteria) is authoritative. Truth check 2026-12-02: the current titles, descriptions, `site.ts` and `chrome.tsx` line numbers and the four changelog entries it quotes are unchanged on `main`.
+
 # Site wording: titles, meta descriptions, home subhead, closing lines
 
 ## Summary

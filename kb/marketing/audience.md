@@ -1,7 +1,7 @@
 # Audience
 
 Purpose: who Shoko is for, who it is not for, and how to tell them apart online. Read before choosing a channel or writing copy.
-Last reviewed: 2026-11-27
+Last reviewed: 2026-12-02
 
 Builds on `kb/research/market-and-pricing.md` 2.2 (segments) and 1.3 (vendor MCP servers). Where this file disagrees, the reason is in "Changes from the research" at the end.
 
@@ -62,7 +62,7 @@ Consequence (inference): a team with 3 or fewer repositories and daily sync can 
 |---|---|---|---|---|
 | A1 | Multi-repo teams feel cross-repo blindness enough to try a hosted index | Count sign-ups that add 2+ GitHub libraries | ≥ 30% of activated orgs have 2+ repos | Most add one repo, or only docs |
 | A2 | The free cap (3 libraries) is where they convert | Orgs that reach 3 libraries or `limit_reached`, then upgrade | At least 1 upgrade among orgs at the cap | Orgs at the cap delete or leave |
-| A3 | Claude Code users find connectors through the Claude directory and the MCP registry | Which OAuth clients connect (client names in `oauth_consents`), "how did you find us" in support replies | Directory or registry named by ≥ 1/3 of activated orgs | All sign-ups come from the owner's network |
+| A3 | Claude Code users find connectors through the Claude directory and the MCP registry | Which OAuth clients connect (`client_id` in `oauth_consents`; Claude Code's is `https://claude.ai/oauth/claude-code-client-metadata`, `kb/infra.md`, "Verified on 2026-12-02 UTC"), "how did you find us" in support replies | Directory or registry named by ≥ 1/3 of activated orgs | All sign-ups come from the owner's network |
 | A4 | A small team will hand private repos to a one-person vendor without SOC 2 | Ratio verified sign-up → library added; objections in mail | ≥ 50% add a library | Repeated "security review" objections |
 | A5 | Pasted-token connectors work on real customer data | `libraries.last_error` by `source_type` for non-GitHub libraries | Ready on first try for most | Repeated errors on one source: stop promoting it |
 | A6 | Agent identities matter to segment 2 | Count of agent identities with a used API key | ≥ 2 orgs use an API key | Zero: drop segment 2 hooks |

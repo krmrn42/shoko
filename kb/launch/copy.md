@@ -1,6 +1,6 @@
 # Launch copy
 
-Ready to paste, except the Show HN section, which is a facts sheet to write from. Voice: plain, no hype, no exclamation marks. Every claim below was re-checked against `kb/` and the code on 2026-11-26, and the sign-up and sign-in claims again on 2026-11-27 (after Google sign-in went live); the source is in the claims table at the end. Where a claim could not be checked it is left out. The promise and vocabulary follow `kb/marketing/messaging.md`.
+Ready to paste, except the Show HN section, which is a facts sheet to write from. Voice: plain, no hype, no exclamation marks. Every claim below was re-checked against `kb/` and the code on 2026-11-26, and the sign-up and sign-in claims again on 2026-11-27 (after Google sign-in went live); the whole file against the merged changes up to PR #314 on 2026-12-02 (webhooks, Claude Code, analytics); the source is in the claims table at the end. Where a claim could not be checked it is left out. The promise and vocabulary follow `kb/marketing/messaging.md`.
 
 Before pasting, two facts decide the wording. Check them on the day:
 
@@ -60,7 +60,7 @@ What it is
 
 Limits to state plainly
 - No per-page permissions. Access is per library, through groups; anyone granted a library can search all of it.
-- GitHub goes only through the Shoko GitHub App (Contents read and Metadata read, nothing else, no token). It has run in production: a repository added through the app, synced, and searched by an agent with all five tools (2026-11-23). GitHub's webhooks for a repository added or removed and for an uninstall have never been delivered in production (issue #51); the check at each sync is what decides.
+- GitHub goes only through the Shoko GitHub App (Contents read and Metadata read, nothing else, no token). It has run in production: a repository added through the app, synced, and searched by an agent with all five tools (2026-11-23). GitHub's webhooks for a repository added or removed and for an uninstall were delivered and answered 200 in production on 2026-12-01 (issues #51 and #123, `kb/launch-checklist.md` step 5); the check at each sync still decides (`apps/web/content/docs/sources/github.md:37`).
 - Linear, Notion, Jira and Confluence take a pasted token, encrypted at rest, used only to sync. They have been tested only against recorded HTTP, never against the real services. OAuth for them is planned (issues #32 to #35), no date.
 - It is an index, not a live query. Free plan: a library syncs daily, so results can be up to a day behind and a deletion at the source can take up to a day to leave search. Paid plans sync hourly or every five minutes. `list_libraries` shows `last_synced_at`.
 - One person: no SOC 2, no SSO, no uptime guarantee.
@@ -112,13 +112,13 @@ Shoko is an index, so it lags the source by up to the sync interval: a day on th
 | Deleting a library removes index, records, token within minutes | `security.md`, "Deletion" |
 | turbopuffer, Voyage AI, Google Cloud US | `security.md`, "Where your data lives" |
 | No training on your data, Voyage opt-out | `security.md` (the opt-out is the owner's statement, `kb/launch-checklist.md` step 9) |
-| GitHub through the app run in production (library added, synced, five tools); linking webhooks for repository add/remove and uninstall not yet delivered | `kb/launch-checklist.md` step 5, `kb/plan.md` rows 2 and "Definition of ready" 1, issue #51 |
+| GitHub through the app run in production (library added, synced, five tools); webhooks for repository add/remove and uninstall delivered and answered 200 in production on 2026-12-01 (checked as the bot account `stillshokobot`, PR #244) | `kb/launch-checklist.md` step 5, `kb/plan.md` rows 2 and "Definition of ready" 1, issues #51 (closed) and #123 |
 | Linear, Notion, Jira, Confluence tested only against recorded HTTP | `kb/plan.md` phase 3a, `kb/marketing/audience.md` |
-| Claude Code tested as a real client in production | `kb/plan.md` phase 3b, `kb/infra.md` (Claude Code 2.1.330) |
+| Claude Code tested as a real client in production | `kb/plan.md` phase 3b, `kb/infra.md` (Claude Code 2.1.330 on 2026-11-22; again 2.1.334 on 2026-12-02: sign-in, the consent page and `list_libraries`, "Verified on 2026-12-02 UTC", deploys `60aa253` and `6b91bea`) |
 | Other clients documented from their docs, not run | `docs/connect/claude.md:18` and `chatgpt.md:18` say the steps follow the vendor's documentation; no kb record of running them |
 | One full sync a day, deletions at the source can take up to a day | D14a, `pricing.md` |
 | Hourly and five-minute sync on paid plans | D5, `pricing.md` |
 | No SOC 2, no SSO, no uptime guarantee | `security.md`, "What we do not have" (no SAML or enforced single sign-on; sign-in with Google is each person's own choice) |
 | Sign-up by email and password or Continue with Google (Gmail and Workspace addresses; no password, no verification email); Google sees only name, email, picture | `apps/web/content/docs/quickstart.md:14-17`, `security.md:27-29`; live on stillshoko.com/sign-in since 2026-11-27 (PR #93 mounted the secrets; web revision `web-00022-gzp`, PR #107's record; page read 2026-11-27) |
 
-Left out because it could not be checked: any speed claim ("in minutes", "fast"), any user or customer count, any comparison number against a vendor server, uptime, and any claim about ChatGPT, Cursor or VS Code working in production.
+Left out because it could not be checked: any speed claim ("in minutes", "fast"), any user or customer count, any comparison number against a vendor server, uptime, and any claim about ChatGPT, Cursor or VS Code working in production. Also left out, because they are switched off or not live: the spending-limit email to owners (D32, PR #306, off until `release` mounts the key), and any statement about analytics other than "none today" (PostHog, D31, PR #274, is off in production; it goes live only after the privacy and subprocessor pages say so, issue #262; `kb/infra.md`, "Verified on 2026-12-02 UTC").
