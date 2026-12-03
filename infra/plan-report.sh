@@ -7,9 +7,10 @@
 #
 # OUTPUT is the run's combined output; EXIT_CODE is its exit code (terraform plan
 # -detailed-exitcode: 0 no changes, 2 changes, anything else failed; empty: it did not run).
-# Both come from the pull request's own run, so they are treated as text: backticks in them
-# become apostrophes (nothing can close the code block early), and an exit code that is not a
-# number is reported as such. NOTE, if given, is Markdown placed under the summary line.
+# Both come from the pull request's own run, so they are treated as text: OUTPUT is read only
+# if it is a regular file, backticks in it become apostrophes (nothing can close the code block
+# early), and an exit code that is not a number is reported as such. Run the default branch's
+# or the base commit's copy of this script, never the pull request's. NOTE, if given, is Markdown placed under the summary line.
 # The report opens with a marker line, so the workflow finds its own comment again. The plan
 # is quoted in full without Terraform's progress lines (Refreshing, Reading, Read complete),
 # which stay in the run's log. If the report would pass MAX_CHARS (default 60000; GitHub
@@ -20,7 +21,10 @@ out="$1" rc="$2" sha="$3" run_url="$4" max="${5:-60000}" note="${6:-}"
 marker='<!-- terraform-plan -->'
 
 plan=""
-if [[ -f $out ]]; then
+if [[ -L $out || (-e $out && ! -f $out) ]]; then
+  # Never follow a link: it could point the report at something on the runner.
+  plan="(the output is not a regular file, so it is not shown)"
+elif [[ -f $out ]]; then
   plan="$(grep -Ev ': (Refreshing state\.\.\.|Reading\.\.\.|Read complete after )' "$out" | tr '`' "'" || true)"
 fi
 [[ $rc =~ ^[0-9]*$ ]] || rc="not a number"

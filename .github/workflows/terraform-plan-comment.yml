@@ -11,9 +11,14 @@ name: Terraform plan comment
 # quotes it in a code block it cannot close.
 #
 # What this cannot vouch for: the plan text comes from the pull request's code. When the pull
-# request changes what produces it (the plan workflow, deploy.sh, Terraform's providers or lock
-# file, or adds an external data source, a provisioner or a module), the comment says so and
-# names the files, so a reader checks those first.
+# request changes anything that runs in the plan job (the plan workflow, any file under infra/
+# that is not a .tf file, which takes in deploy.sh, *.tf.json and the lock file, or a .tf file
+# that adds a data, module, provider, provisioner or terraform block in either label form), the
+# comment says so and names the files, so a reader checks those first. terraform-plan.yml
+# refuses every provider but google, so an `external` data source cannot run at all.
+#
+# The comment goes only to the run's own pull request: one GitHub lists for the run, from this
+# repository, still open, on the run's branch and with the run's commit as its head.
 on:
   workflow_run:
     workflows: ["Terraform plan"]
@@ -53,16 +58,25 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
         run: |
           set -euo pipefail
           marker='<!-- terraform-plan -->'
 
-          # The open pull requests whose head is still this run's commit. A run of an older
-          # commit that finishes late changes nothing.
-          prs="$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" \
-            --jq ".[] | select(.state == \"open\" and .head.sha == \"$HEAD_SHA\") | .number")"
+          # The run's own pull request: one GitHub lists for this run, still open, from this
+          # repository, on the run's branch, and with the run's commit as its head. Another
+          # pull request at the same commit gets nothing; a run of an older commit that
+          # finishes late changes nothing.
+          prs=""
+          for pr in $(printf '%s' "$RUN_PRS" | jq -r '.[].number'); do
+            ok="$(gh api "repos/$REPO/pulls/$pr" | jq -r \
+              --arg sha "$HEAD_SHA" --arg branch "$HEAD_BRANCH" --arg repo "$REPO" \
+              '.state == "open" and .head.sha == $sha and .head.ref == $branch and .head.repo.full_name == $repo')" || ok=false
+            if [ "$ok" = true ]; then prs="$prs $pr"; fi
+          done
           if [ -z "$prs" ]; then
-            echo "No open pull request has $HEAD_SHA as its head; nothing to post."
+            echo "No open pull request of this run has $HEAD_SHA as its head; nothing to post."
             exit 0
           fi
 
@@ -82,14 +96,18 @@ jobs:
           fi
 
           for pr in $prs; do
-            # Files that decide what the plan run prints, and added lines that run or fetch code.
+            # Everything that runs in the plan job: the plan workflow, any file under infra/
+            # that is not a .tf file, and .tf files that add a block which can fetch or run
+            # code, in either label form. A file whose patch GitHub omits counts.
             machinery="$(gh api --paginate "repos/$REPO/pulls/$pr/files" --jq '.[] |
               select(
-                (.filename | test("^(\\.github/workflows/terraform-plan\\.yml|infra/deploy\\.sh|infra/versions\\.tf|infra/\\.terraform\\.lock\\.hcl)$"))
+                (.filename == ".github/workflows/terraform-plan.yml")
                 or ((.filename | startswith("infra/")) and (
-                  (.patch == null)
-                  or (.patch | test("(^|\\n)\\+[^\\n]*(data\\s+\"(external|http)\"|provisioner\\s+\"|module\\s+\"|provider\\s+\"|required_providers)"))
+                  (.filename | endswith(".tf") | not)
+                  or (.patch == null)
+                  or (.patch | test("(^|\\n)\\+\\s*(data|module|provider|provisioner|terraform)\\b|required_providers|\\bsource\\s*="))
                 ))
+                or ((.previous_filename // "") | startswith("infra/"))
               ) | .filename' | sort -u)"
 
             note="Posted by \`terraform-plan-comment.yml\` from the default branch. The plan text is what this pull request's own run printed."
