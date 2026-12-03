@@ -18,7 +18,9 @@ import {
   ceilingMessage,
   ceilingTier,
   dailyUnits,
+  embedBudgetPeriod,
   holdAllowanceBytes,
+  holdEmbedBudget,
   holdEmbedBytes,
   invoiceCents,
   limitStopsGrowth,
@@ -193,7 +195,33 @@ describe("what the hold lets a period embed (review of #345)", () => {
     expect(holdEmbedBytes(500)).toBe(1 * GB);
     expect(holdEmbedBytes(400)).toBe(0);
     const m = ceilingMessage(5_000, 1);
-    expect(m).toContain("or past the 10 GB of text it may index in a period, changes included");
+    expect(m).toContain(
+      "or past the 10 GB of text it may send for indexing in a period (changed documents, titles and paths included)",
+    );
     expect(m).toContain("so this sync did not add 1 new or changed document.");
+  });
+
+  it("is counted per Stripe period, and never by a calendar month before the renewal arrives", () => {
+    const start = new Date("2026-12-15T10:00:00Z");
+    const end = new Date("2027-01-15T10:00:00Z");
+    const row = { currentPeriodStart: start, currentPeriodEnd: end };
+    const at = (iso: string) => embedBudgetPeriod(row, new Date(iso));
+    // Inside the period: the period, whatever the calendar month.
+    for (const iso of ["2026-12-15T10:00:00Z", "2026-12-31T23:59:59Z", "2027-01-15T09:59:59Z"])
+      expect(at(iso), iso).toEqual({ start, end });
+    // Past its end, before the renewal's webhook: the next period, from where this one ended.
+    const next = at("2027-01-15T10:00:00Z");
+    expect(next.start).toEqual(end);
+    expect(next.end.getTime() - next.start.getTime()).toBe(end.getTime() - start.getTime());
+    expect(at("2027-01-16T00:00:00Z")).toEqual(next);
+    // Its key is the one the renewal's period will have, so the budget does not restart.
+    const org = "00000000-0000-0000-0000-000000000001";
+    expect(holdEmbedBudget(org, next, 5_000).key).toBe(
+      holdEmbedBudget(org, { start: end, end: new Date("2027-02-15T10:00:00Z") }, 5_000).key,
+    );
+    // No period at all (no subscription row): the calendar month.
+    expect(embedBudgetPeriod(null, new Date("2027-01-20T00:00:00Z")).start).toEqual(
+      new Date("2027-01-01T00:00:00Z"),
+    );
   });
 });

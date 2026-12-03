@@ -71,6 +71,7 @@ function realIndex() {
       results.push(...out);
       return out;
     },
+    embeddingBytes: (d) => inner.embeddingBytes(d),
     deleteDocuments: (l, ids) => inner.deleteDocuments(l, ids),
     deleteLibrary: (l) => inner.deleteLibrary(l),
     libraryExists: (l) => inner.libraryExists(l),

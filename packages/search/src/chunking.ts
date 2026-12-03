@@ -149,3 +149,29 @@ export function embeddingText(
   }
   return `${header}\n\n${overlap}${chunk.content}`;
 }
+
+/**
+ * A document chunked, and every text the embedding model is sent for it, in order. The one
+ * place those texts are built: `LibraryIndex.upsertDocuments` embeds exactly `texts`, and
+ * `LibraryIndex.embeddingBytes` measures exactly them, so a budget charged with the second
+ * is charged with what the first sends, whatever the title, path or chunking (review of
+ * #345). `title` and `path` must already be well-formed (`toWellFormed`).
+ */
+export function embeddingInputs(
+  doc: { path: string; title?: string | undefined; content: string },
+  chunking?: Partial<ChunkOptions>,
+): { chunked: ChunkedDocument; texts: string[] } {
+  const chunked = chunkText(doc.content, chunking);
+  const texts = chunked.chunks.map((_, i) =>
+    embeddingText({ path: doc.path, title: doc.title }, chunked.chunks, i, chunking?.overlapChars),
+  );
+  return { chunked, texts };
+}
+
+/** UTF-8 bytes of what the embedding model is sent for one document (`embeddingInputs`). */
+export function embeddingInputBytes(
+  doc: { path: string; title?: string | undefined; content: string },
+  chunking?: Partial<ChunkOptions>,
+): number {
+  return embeddingInputs(doc, chunking).texts.reduce((n, t) => n + Buffer.byteLength(t, "utf8"), 0);
+}

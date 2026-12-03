@@ -6,6 +6,8 @@ import {
   freeOwnerOf,
   freePoolKey,
   holdRefusesFrequency,
+  lockStorage,
+  paidStorageKey,
   SYNC_INTERVAL_MS,
   type SyncFrequency,
 } from "@shoko/billing";
@@ -596,6 +598,14 @@ export async function insertLibraries(ctx: DashboardContext, input: NewLibraries
           embeddingDimensions: ctx.config.embedding.dimensions,
           createdByUserId: ctx.actor.userId,
         });
+        if (plan !== "free" && frequency !== "daily") {
+          // N7 (review of #345): under the hold, an hourly or every-5-minutes library is
+          // billed at its floor even when empty, so it is added only when that fits, under
+          // the lock syncs and frequency changes take. All or nothing, like the rest.
+          await lockStorage(tx, paidStorageKey(orgId));
+          const held = await holdRefusesFrequency(tx, orgId, id, null, frequency);
+          if (held) throw new ActionError(held);
+        }
         if (unique.length > 0) {
           await tx.insert(schema.libraryGrants).values(
             unique.map((groupId) => ({
@@ -844,14 +854,6 @@ export async function updateLibrary(
     if (!allowedFrequencies(plan).includes(frequency)) {
       throw new ValidationError({ syncFrequency: "The free plan syncs once a day." });
     }
-    const held = await holdRefusesFrequency(
-      ctx.db,
-      ctx.actor.organizationId,
-      libraryId,
-      library.syncFrequency,
-      frequency,
-    );
-    if (held) throw new ValidationError({ syncFrequency: held });
     set.syncFrequency = frequency;
     if (library.lastSyncedAt) {
       set.nextSyncAt = new Date(library.lastSyncedAt.getTime() + SYNC_INTERVAL_MS[frequency]);
@@ -860,6 +862,20 @@ export async function updateLibrary(
   if (Object.keys(set).length === 0) return;
   try {
     await ctx.db.transaction(async (tx) => {
+      if (set.syncFrequency) {
+        // N7 (review of #345): under the hold a more frequent sync is refused when it would
+        // take a bill over the limit, decided under the lock syncs take, one at a time.
+        const org = ctx.actor.organizationId;
+        await lockStorage(tx, paidStorageKey(org));
+        const held = await holdRefusesFrequency(
+          tx,
+          org,
+          libraryId,
+          library.syncFrequency,
+          set.syncFrequency,
+        );
+        if (held) throw new ValidationError({ syncFrequency: held });
+      }
       await tx.update(L).set(set).where(inOrg(ctx, libraryId));
       await audit(
         tx,

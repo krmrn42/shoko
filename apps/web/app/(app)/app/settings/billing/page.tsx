@@ -172,7 +172,7 @@ export default async function BillingPage({
                     b.ceilingTier.pastDue
                       ? "While a payment is failing, the limit stops growth"
                       : "Until the first monthly invoice is paid, the limit stops growth"
-                  }: new or changed content is not indexed when it would take this period's bill, or 30 days at today's size, over it, or past ${formatBytes(holdEmbedBytes(b.ceilingCents ?? b.ceilingTier.maxCents))} of text indexed in the period. Search keeps working.${
+                  }: new or changed content, a new library or a faster sync is refused when it would take this period's bill, or 30 days at today's size, over it, and so is sending more than ${formatBytes(holdEmbedBytes(b.ceilingCents ?? b.ceilingTier.maxCents))} of text to be indexed in the period (every part of a document with its title and path). Search keeps working.${
                     b.ceilingTier.pastDue
                       ? ""
                       : " After that it is a budget, not a cap: Shoko keeps indexing past it and bills what is indexed."

@@ -13,6 +13,7 @@ import {
   effectiveFrequency,
   formatBytes,
   frequencyWeight,
+  billableBytes,
   type SyncFrequency,
 } from "./units";
 import {
@@ -353,13 +354,16 @@ export function ceilingMessage(
           : "Until then, delete a library or narrow this one to index the rest."
       }`;
   const docs = `${notAddedCount} new or changed document${notAddedCount === 1 ? "" : "s"}`;
-  return `Adding more to this library would take your organization over its ${spendingLimitPhrase(ceilingCents)}, this period or in 30 days at today's size, or past the ${formatBytes(holdEmbedBytes(ceilingCents))} of text it may index in a period, changes included, so this sync did not add ${docs}. ${STILL_APPLIED} ${hold} The next sync adds what fits.`;
+  return `Adding more to this library would take your organization over its ${spendingLimitPhrase(ceilingCents)}, this period or in 30 days at today's size, or past the ${formatBytes(holdEmbedBytes(ceilingCents))} of text it may send for indexing in a period (changed documents, titles and paths included), so this sync did not add ${docs}. ${STILL_APPLIED} ${hold} The next sync adds what fits.`;
 }
 
 /**
- * Review of #345, N7: under the hold, every byte a sync embeds (new, grown or changed text)
- * is taken from this per-period counter (`holdEmbedBytes`), under the organization's storage
- * lock, so re-embedding is bounded as growth is.
+ * A per-period budget of what the embedding model is sent for one organization, in UTF-8
+ * bytes of the texts it is sent (`LibraryIndex.embeddingBytes`: every chunk with its title,
+ * path and overlap), new, grown and changed documents alike. The engine takes each batch's
+ * cost from it under the organization's storage lock (`lockStorage`) before embedding, and
+ * leaves out what does not fit. Under the N7 hold it is `holdEmbedBytes(limit)` (review of
+ * #345); it is built so a budget past the hold (#350) is another `maxBytes` and `scope`.
  */
 export interface EmbedBudget {
   key: string;
@@ -368,16 +372,56 @@ export interface EmbedBudget {
   windowMs: number;
 }
 
-export function holdEmbedBudget(
+/**
+ * The Stripe period a budget is counted in. Past the period's end, before the renewal's
+ * webhook brings the next one, the next period starts where this one ended (as Stripe's
+ * does), so the budget is never keyed by a calendar month in between.
+ */
+export function embedBudgetPeriod(
+  row: Pick<SubscriptionRow, "currentPeriodStart" | "currentPeriodEnd"> | null,
+  now: Date,
+): BillingWindow {
+  const start = row?.currentPeriodStart;
+  const end = row?.currentPeriodEnd;
+  if (!start || !end || end <= start) return windowFor(null, now);
+  if (now < end) return { start, end };
+  return { start: end, end: new Date(end.getTime() + (end.getTime() - start.getTime())) };
+}
+
+export function embedBudget(
+  scope: string,
   organizationId: string,
-  window: BillingWindow,
-  ceilingCents: number,
+  period: BillingWindow,
+  maxBytes: number,
 ): EmbedBudget {
   return {
-    key: `hold-embed:${organizationId}:${window.start.toISOString()}`,
-    maxBytes: holdEmbedBytes(ceilingCents),
-    windowMs: window.end.getTime() - window.start.getTime() + 24 * 60 * 60_000,
+    key: `${scope}:${organizationId}:${period.start.toISOString()}`,
+    maxBytes,
+    windowMs: period.end.getTime() - period.start.getTime() + 24 * 60 * 60_000,
   };
+}
+
+/** The N7 hold's budget: `holdEmbedBytes(limit)` a period. */
+export function holdEmbedBudget(
+  organizationId: string,
+  period: BillingWindow,
+  ceilingCents: number,
+): EmbedBudget {
+  return embedBudget("hold-embed", organizationId, period, holdEmbedBytes(ceilingCents));
+}
+
+/** The storage lock's key for a paid organization (a free pool's is `freePoolKey`). */
+export function paidStorageKey(organizationId: string): string {
+  return `org:${organizationId}`;
+}
+
+/**
+ * The lock under which an organization's (or free pool's) stored bytes, its embedding
+ * budget and its libraries' frequencies are decided (second security review N10): held
+ * until the transaction ends.
+ */
+export async function lockStorage(tx: DbOrTx, key: string): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`storage:${key}`}))`);
 }
 
 export async function loadOrgLimits(
@@ -464,35 +508,54 @@ export async function loadOrgLimits(
     otherLibrariesBytes,
     capMessage,
     blocked,
-    embedBudget: holdEmbedBudget(organizationId, window, ceiling),
+    embedBudget: holdEmbedBudget(organizationId, embedBudgetPeriod(billing.row, now), ceiling),
   };
 }
 
-/** Why a more frequent sync is refused under the N7 hold (`holdRefusesFrequency`). */
-export const FREQUENCY_HELD_MESSAGE =
-  "Syncing this library more often would take this period's bill, or 30 days at today's size, over the monthly spending limit, which stops growth until the first monthly invoice is paid and while a payment is failing. Raise the limit in Settings, Billing, or keep the current frequency.";
+const FREQUENCY_WORDS: Record<SyncFrequency, string> = {
+  daily: "daily",
+  hourly: "hourly",
+  live: "every 5 minutes",
+};
+
+/**
+ * Why a more frequent sync is refused under the N7 hold (`holdRefusesFrequency`), naming
+ * the frequency the library keeps (journey-tester G1 on #345); `null` for a new library,
+ * which can still be added with a daily sync.
+ */
+export function frequencyHeldMessage(kept: SyncFrequency | null): string {
+  const what = kept ? "Syncing this library more often" : "Adding a library with this sync";
+  const instead = kept ? `keep it syncing ${FREQUENCY_WORDS[kept]}` : "add it with a daily sync";
+  return `${what} would take this period's bill, or 30 days at today's size, over the monthly spending limit, which stops growth until the first monthly invoice is paid and while a payment is failing. Raise the limit in Settings, Billing, or ${instead}.`;
+}
 
 /**
  * Review of #345, N7: under the hold a more frequent sync is growth too, since it raises
  * the price of every stored byte. It is refused when this library would no longer fit the
  * hold's allowance at the new frequency, as a sync's growth would be. Null when it may be
- * made: always for a less frequent sync, past the hold, and on the free plan.
+ * made: always for a less frequent sync, past the hold, and on the free plan. `from` is
+ * null for a library just inserted in this transaction (it is compared as daily). Call it
+ * in the transaction that makes the change, after `lockStorage(tx, paidStorageKey(org))`,
+ * so two changes, or a change and a sync, are decided one after the other.
  */
 export async function holdRefusesFrequency(
   db: DbOrTx,
   organizationId: string,
   libraryId: string,
-  from: SyncFrequency,
+  from: SyncFrequency | null,
   to: SyncFrequency,
   now: Date = new Date(),
 ): Promise<string | null> {
-  if (frequencyWeight(to) <= frequencyWeight(from)) return null;
+  if (frequencyWeight(to) <= frequencyWeight(from ?? "daily")) return null;
   const limits = await loadOrgLimits(db, organizationId, libraryId, now, to);
   if (limits.plan !== "paid" || limits.maxOrgBytes === null) return null;
   const [self] = await db
     .select({ storedBytes: schema.libraries.storedBytes })
     .from(schema.libraries)
     .where(eq(schema.libraries.id, libraryId));
-  const fits = limits.otherLibrariesBytes + (self?.storedBytes ?? 0) <= limits.maxOrgBytes;
-  return fits ? null : FREQUENCY_HELD_MESSAGE;
+  // At its billed size: an empty hourly or every-5-minutes library is billed at its floor
+  // (MIN_BILLABLE_BYTES), so many empty ones could pass the limit (review of #345).
+  const billed = billableBytes(self?.storedBytes ?? 0, to);
+  const fits = limits.otherLibrariesBytes + billed <= limits.maxOrgBytes;
+  return fits ? null : frequencyHeldMessage(from);
 }

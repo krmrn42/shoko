@@ -3,6 +3,8 @@ import { and, count, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import {
   formatBytes,
   freePoolKey,
+  lockStorage,
+  paidStorageKey,
   type FreeOwner,
   MAX_FILE_BYTES,
   recordIngestedBytes,
@@ -1265,6 +1267,18 @@ async function markSeenWithVersions(
   );
 }
 
+/** The document as the index gets it: what is embedded, and what `embeddingBytes` measures. */
+function indexable(doc: Pending["doc"]): IndexableDocument {
+  return {
+    sourceId: doc.sourceId,
+    path: doc.path,
+    content: doc.content,
+    ...(doc.title === undefined ? {} : { title: doc.title }),
+    ...(doc.url === undefined ? {} : { url: doc.url }),
+    ...(doc.updatedAt === undefined ? {} : { updatedAt: doc.updatedAt }),
+  };
+}
+
 /**
  * Storage cap, decided atomically per free pool or paid organization (second security
  * review N10): under a transaction-scoped advisory lock on the pool, the limits are read
@@ -1285,16 +1299,20 @@ async function capToStorage(
   const { db } = p.deps;
   const orgId = p.library.organizationId;
   return db.transaction(async (tx) => {
-    const key = p.limits.plan === "free" ? await freePoolKey(tx, orgId) : `org:${orgId}`;
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`storage:${key}`}))`);
+    await lockStorage(
+      tx,
+      p.limits.plan === "free" ? await freePoolKey(tx, orgId) : paidStorageKey(orgId),
+    );
     p.limits = await loadLimits(tx, orgId, p.library.id, new Date(p.now()));
     const accepted: Pending[] = [];
     const capped: Pending[] = [];
     const max = p.limits.maxOrgBytes;
     let projected = p.limits.otherLibrariesBytes + p.libStored;
     let growth = 0;
-    // Under the N7 hold, what is embedded is bounded too, changes included (review of #345):
-    // read under the same lock, so two syncs at once cannot pass the period's counter.
+    // An embedding budget (under the N7 hold) is charged with what the embedding model will
+    // be sent, measured by the index that sends it (`embeddingBytes`: every chunk with its
+    // title, path and overlap), changes included (review of #345). Read and taken under the
+    // same lock, so two syncs at once cannot pass it.
     const budget = p.limits.embedBudget ?? null;
     const at = new Date(p.now());
     let embedRoom = budget
@@ -1303,12 +1321,13 @@ async function capToStorage(
     let embedded = 0;
     for (const item of pending) {
       const delta = item.bytes - (item.previous?.bytes ?? 0);
-      if ((max !== null && delta > 0 && projected + delta > max) || item.bytes > embedRoom) {
+      const cost = budget ? p.deps.index.embeddingBytes(indexable(item.doc)) : 0;
+      if ((max !== null && delta > 0 && projected + delta > max) || cost > embedRoom) {
         capped.push(item);
         continue;
       }
-      embedRoom -= item.bytes;
-      embedded += item.bytes;
+      embedRoom -= cost;
+      embedded += cost;
       projected += delta;
       if (delta > 0) growth += delta;
       accepted.push(item);
@@ -1371,14 +1390,7 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
   }
 
   if (accepted.length) {
-    const docs: IndexableDocument[] = accepted.map(({ doc }) => ({
-      sourceId: doc.sourceId,
-      path: doc.path,
-      content: doc.content,
-      ...(doc.title === undefined ? {} : { title: doc.title }),
-      ...(doc.url === undefined ? {} : { url: doc.url }),
-      ...(doc.updatedAt === undefined ? {} : { updatedAt: doc.updatedAt }),
-    }));
+    const docs: IndexableDocument[] = accepted.map(({ doc }) => indexable(doc));
     let indexed;
     // Still the lease holder, and nobody asked for deletion: only then write (N2, I-5).
     await p.heartbeat();

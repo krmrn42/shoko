@@ -10,7 +10,8 @@
  * 2. Under the hold, nothing a member does takes either bill over the limit: a sync grows a
  *    library only as far as keeps both this period's projected bill and a 30-day period at
  *    today's size within the limit, and no less; a change to a more frequent sync is
- *    refused exactly when, at the new price, one of them would pass it (review of #345).
+ *    refused exactly when, at the new price, one of them would pass it, and so is a new
+ *    every-5-minutes library, billed at its 20 MB floor even when empty (review of #345).
  *    What the hold lets a period embed, changes included, is walked on the real engine in
  *    `apps/worker/test/n7-hold.test.ts`, with the email.
  * 3. The limit is **reached** when this period's projection, or a 30-day period at today's
@@ -22,25 +23,34 @@
  *
  * The model: "archive" (2 GB, steady, daily) and "docs", which starts at 100 MB, daily,
  * and wants 12 GB, at $50 (tier max) or $40; "docs" may be moved to hourly sync (1.6 times
- * the daily price). A sync of "docs" adds what fits, as the engine does: all of it, or up to
+ * the daily price), and empty every-5-minutes libraries may be added (each billed as 20 MB
+ * at 2.4 times the daily price). A sync of "docs" adds what fits, as the engine does: all of it, or up to
  * its allowance less one 10 KB document that did not fit (`limit_reached` with the sync's
  * message). Periods are 30 days from midnight; each starts with three closed days recorded at
  * the sizes then, and "last day" records the rest up to the period's last day. The oracle
  * for the bills is the model's own arithmetic, not the code under test.
  */
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { and, eq, isNull } from "drizzle-orm";
-import { budgetStatus, FREQUENCY_HELD_MESSAGE, loadOrgLimits } from "@shoko/billing";
+import {
+  budgetStatus,
+  frequencyHeldMessage,
+  loadOrgLimits,
+  lockStorage,
+  MIN_BILLABLE_BYTES,
+  paidStorageKey,
+} from "@shoko/billing";
 import { parseConfig } from "@shoko/config";
 import { schema } from "@shoko/db";
 import { billingSummary } from "../lib/dashboard/billing";
-import { ValidationError } from "../lib/dashboard/context";
-import { updateLibrary } from "../lib/dashboard/libraries";
+import { ActionError, ValidationError } from "../lib/dashboard/context";
+import { insertLibraries, updateLibrary } from "../lib/dashboard/libraries";
 import { setupDashboardTest } from "./helpers";
 
 const h = await setupDashboardTest();
 const { db, signUp, ctxFor } = h;
 afterAll(() => h.t.close());
+afterEach(() => vi.useRealTimers());
 
 const DAY = 86_400_000;
 const GB = 1_000_000_000;
@@ -67,6 +77,7 @@ const config = parseConfig({
 const EVENTS = [
   "sync docs",
   "docs hourly",
+  "add live library",
   "delete archive",
   "shrink archive",
   "lower limit",
@@ -156,8 +167,11 @@ async function reset(): Promise<{ model: Model; docs: string; archive: string }>
   return { model, docs, archive };
 }
 
-/** The price of a GB at each frequency the model uses, relative to daily ($8 and $5). */
-const WEIGHT: Record<string, number> = { daily: 1, hourly: 1.6 };
+/** The price of a GB at each frequency, relative to daily ($5, $8, $12). */
+const WEIGHT: Record<string, number> = { daily: 1, hourly: 1.6, live: 2.4 };
+/** What a library is billed as: its size, or its frequency's floor if that is more. */
+const billed = (bytes: number, frequency: string) =>
+  Math.max(bytes, MIN_BILLABLE_BYTES[frequency as keyof typeof MIN_BILLABLE_BYTES]);
 
 /** Today's weighted GB-days: every live library, at its frequency (or `docsAt` for "docs"). */
 async function dailyUnitsNow(docsAt?: string): Promise<number> {
@@ -166,11 +180,10 @@ async function dailyUnitsNow(docsAt?: string): Promise<number> {
     .select({ name: L.name, storedBytes: L.storedBytes, frequency: L.syncFrequency })
     .from(L)
     .where(and(eq(L.organizationId, orgId), isNull(L.deletionRequestedAt)));
-  return libs.reduce(
-    (s, l) =>
-      s + (l.storedBytes / GB) * WEIGHT[l.name === "docs" ? (docsAt ?? l.frequency) : l.frequency]!,
-    0,
-  );
+  return libs.reduce((s, l) => {
+    const frequency = l.name === "docs" ? (docsAt ?? l.frequency) : l.frequency;
+    return s + (billed(l.storedBytes, frequency) / GB) * WEIGHT[frequency]!;
+  }, 0);
 }
 
 /** Days `from` to `to` (exclusive) of the period, recorded at today's sizes. */
@@ -275,16 +288,56 @@ async function apply(
       const atHourly = await bills(m, undefined, "hourly");
       const wouldPass = atHourly.thisPeriod > atHourly.allowed || atHourly.next > atHourly.allowed;
       let refused: string | null = null;
+      vi.useFakeTimers({ toFake: ["Date"], now });
       try {
         await updateLibrary(ctx, ids.docs, { syncFrequency: "hourly" });
       } catch (error) {
         if (!(error instanceof ValidationError)) throw error;
         refused = error.fieldErrors.syncFrequency ?? null;
+      } finally {
+        vi.useRealTimers();
       }
       // (2) Under the hold, more often is refused exactly when a bill would pass the limit.
       const shouldRefuse = hold(m) && from === "daily" && wouldPass;
-      expect(refused, trail).toBe(shouldRefuse ? FREQUENCY_HELD_MESSAGE : null);
+      expect(refused, trail).toBe(shouldRefuse ? frequencyHeldMessage("daily") : null);
       if (!refused && hold(m) && from === "daily") {
+        const after = await bills(m);
+        expect(after.thisPeriod, trail).toBeLessThanOrEqual(after.allowed);
+        expect(after.next, trail).toBeLessThanOrEqual(after.allowed);
+      }
+      return;
+    }
+    case "add live library": {
+      const before = await bills(m);
+      const floor = (MIN_BILLABLE_BYTES.live / GB) * WEIGHT.live!;
+      const wouldPass =
+        before.thisPeriod + floor * daysLeft(m) > before.allowed ||
+        before.next + floor * PERIOD_DAYS > before.allowed;
+      const name = `live-${crypto.randomUUID().slice(0, 8)}`;
+      let refused: string | null = null;
+      vi.useFakeTimers({ toFake: ["Date"], now });
+      try {
+        await insertLibraries(ctx, {
+          plan: "paid",
+          frequency: "live",
+          groupIds: [],
+          everyone: false,
+          libraries: [
+            { name, sourceType: "github", sourceConfig: { repo: `a/${name}` }, credential: null },
+          ],
+        });
+      } catch (error) {
+        if (!(error instanceof ActionError)) throw error;
+        refused = error.message;
+      } finally {
+        vi.useRealTimers();
+      }
+      // (2) Under the hold, an empty library's floor is growth: refused exactly when it
+      // would take a bill over the limit, and then nothing is added.
+      expect(refused, trail).toBe(hold(m) && wouldPass ? frequencyHeldMessage(null) : null);
+      const added = await db.select({ id: L.id }).from(L).where(eq(L.name, name));
+      expect(added.length, trail).toBe(refused ? 0 : 1);
+      if (!refused && hold(m)) {
         const after = await bills(m);
         expect(after.thisPeriod, trail).toBeLessThanOrEqual(after.allowed);
         expect(after.next, trail).toBeLessThanOrEqual(after.allowed);
@@ -450,6 +503,45 @@ describe("the spending limit's rule and standing, over sequences of events (#277
     await walk(["sync docs", "docs hourly"]);
   });
 
+  it("review of #345: two libraries moved to hourly at once, with room for one, are decided one at a time", async () => {
+    const { model, docs, archive } = await reset();
+    const L = schema.libraries;
+    // 3.5 GB each at $50 (10 weighted GB-days a day): one at hourly is 9.1 a day, both 11.2.
+    await db
+      .update(L)
+      .set({ storedBytes: 3.5 * GB })
+      .where(eq(L.organizationId, orgId));
+    vi.useFakeTimers({ toFake: ["Date"], now: nowOf(model) });
+    // A change to "docs" has passed its check and is not committed yet when "archive"'s
+    // is asked for: the second must wait for it, then see it, and be refused.
+    let commit = () => {};
+    const gate = new Promise<void>((resolve) => (commit = resolve));
+    let locked = () => {};
+    const holding = new Promise<void>((resolve) => (locked = resolve));
+    const first = db.transaction(async (tx) => {
+      await lockStorage(tx, paidStorageKey(orgId));
+      await tx.update(L).set({ syncFrequency: "hourly" }).where(eq(L.id, docs));
+      locked();
+      await gate;
+    });
+    await holding;
+    const second = updateLibrary(ctx, archive, { syncFrequency: "hourly" }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    commit();
+    await first;
+    const error = await second;
+    vi.useRealTimers();
+    expect(error).toBeInstanceOf(ValidationError);
+    expect((error as ValidationError).fieldErrors.syncFrequency).toBe(
+      frequencyHeldMessage("daily"),
+    );
+    const after = await bills(model);
+    expect(after.next).toBeLessThanOrEqual(after.allowed);
+  });
+
   it("the hold ends with the first paid usage invoice, and comes back while a payment fails", async () => {
     await walk([
       "sync docs",
@@ -465,6 +557,6 @@ describe("the spending limit's rule and standing, over sequences of events (#277
   it(`every sequence of up to 3 of: ${EVENTS.join(", ")}`, { timeout: 900_000 }, async () => {
     const all = sequences(3);
     for (const seq of all) await walk(seq);
-    expect(all.length).toBe(1 + 11 + 121 + 1331);
+    expect(all.length).toBe(1 + 12 + 144 + 1728);
   });
 });

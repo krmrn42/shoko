@@ -3,10 +3,13 @@
  * once it ends, as two properties checked over every sequence of the events that move them,
  * on the real engine, Stripe webhook handling and tick.
  *
- * 1. **Embedding.** Under the hold, what a period's syncs embed (new, grown and changed
- *    text alike) never passes `holdEmbedBytes(limit)`: a document that does not fit is left
- *    out with its indexed version kept, the library ends `limit_reached`, and something left
- *    out did not fit the room left. Past the hold every change is embedded.
+ * 1. **Embedding.** Under the hold, what a period's syncs send the embedding model, in
+ *    UTF-8 bytes of the texts it is sent (every chunk with its title, path and overlap),
+ *    measured at the embedder itself, never passes `holdEmbedBytes(limit)`, whatever the
+ *    shape of the documents (PoC E of the review of #345: 3,800-byte paths and lines just
+ *    past the chunk size): a document that does not fit is left out with its indexed
+ *    version kept, the library ends `limit_reached`, and something left out did not fit the
+ *    room left. Past the hold every change is embedded.
  * 2. **The email.** After every tick, an owner whose organization's bill has reached the
  *    limit has an email sent this period since the hold last ended; between two emails to an
  *    owner a period started or the hold ended (one per stretch); and each email says what
@@ -22,7 +25,13 @@ import { handleStripeEvent, holdEmbedBudget, type BillingWindow } from "@shoko/b
 import { schema, type Database } from "@shoko/db";
 import { consumeCounter, peekCounter } from "@shoko/db/counters";
 import { fixtures, setupTestDatabase } from "@shoko/db/testing";
-import type { IndexableDocument } from "@shoko/search";
+import {
+  createFakeEmbedder,
+  createLibraryIndex,
+  type Embedder,
+  type IndexableDocument,
+} from "@shoko/search";
+import { createMemoryTurbopuffer } from "@shoko/search/testing";
 import {
   checkoutCompleted,
   fakeEvent,
@@ -71,11 +80,31 @@ const windowOf = (start: number): BillingWindow => ({
 // 1. Embedding under the hold
 // ---------------------------------------------------------------------------------------
 
-/** The index, counting every byte sent to be embedded. */
+/**
+ * The real index (over an in-memory turbopuffer) sends every write; its embedder counts the
+ * UTF-8 bytes of each text it is sent. The memory index keeps what is indexed, to read back.
+ */
 class CountingIndex extends MemoryLibraryIndex {
   embedded = 0;
+  private readonly fake = createFakeEmbedder();
+  private readonly counting: Embedder = {
+    provider: "fake",
+    model: "fake",
+    dimensions: this.fake.dimensions,
+    embed: async (texts, kind) => {
+      for (const t of texts) this.embedded += Buffer.byteLength(t, "utf8");
+      return this.fake.embed(texts, kind);
+    },
+  };
+  private readonly sender = createLibraryIndex({
+    client: createMemoryTurbopuffer(),
+    embedder: this.counting,
+  });
+  override embeddingBytes(document: IndexableDocument): number {
+    return this.sender.embeddingBytes(document);
+  }
   override async upsertDocuments(libraryId: string, documents: IndexableDocument[]) {
-    for (const d of documents) this.embedded += Buffer.byteLength(d.content, "utf8");
+    await this.sender.upsertDocuments(libraryId, documents);
     return super.upsertDocuments(libraryId, documents);
   }
 }
@@ -85,7 +114,22 @@ const DOC = 20_000;
  * The room left in each period's budget when the walk reaches it: the period has already
  * embedded all but this much (the budget is 10 GB at $50; a test cannot embed that).
  */
-const ROOM = 150_000;
+const ROOM = 400_000;
+/** PoC E: a path near the 4,000-byte key limit, sent with every chunk. */
+const LONG_PATH = `${"p".repeat(3_790)}/`;
+/**
+ * Even documents are plain text; odd ones are PoC E's shape: a long path, and lines of one
+ * character between lines one past the chunk size, so each 2 KB of content is three chunks.
+ */
+function shaped(id: string, round: number, bytes: number): { path: string; content: string } {
+  const stamp = String(round).padStart(6, "0");
+  if (Number(id.slice(1)) % 2 === 0) {
+    return { path: `${id}.md`, content: `${stamp}${"x".repeat(bytes - 6)}` };
+  }
+  let content = `${stamp}\n`;
+  while (content.length < bytes) content += `a\n${"y".repeat(2_001)}\n`;
+  return { path: `${LONG_PATH}${id}.md`, content: content.slice(0, bytes) };
+}
 const EMBED_EVENTS = [
   "add a document",
   "grow a document",
@@ -125,8 +169,11 @@ async function embedWalk(seq: readonly EmbedEvent[]) {
   const lib = await makeLibrary(db, org, { status: "pending", syncFrequency: "daily" });
   const source = new FakeSource();
   let round = 0;
-  const body = (bytes: number) => `${String(round).padStart(6, "0")}${"x".repeat(bytes - 6)}`;
-  for (let i = 0; i < 4; i++) source.put(`d${i}`, body(DOC), `v${round}`);
+  const put = (id: string, bytes: number) => {
+    const d = shaped(id, round, bytes);
+    source.put(id, d.content, `v${round}`, d.path);
+  };
+  for (let i = 0; i < 4; i++) put(`d${i}`, DOC);
   let nextId = 4;
   const index = new CountingIndex();
   const deps = engineDeps(db, source, { index });
@@ -159,11 +206,14 @@ async function embedWalk(seq: readonly EmbedEvent[]) {
     expect(used, trail).toBe(b.maxBytes - ROOM + heldEmbedded);
     expect(row!.status, trail).toBe(leftOut.length ? "limit_reached" : "ready");
     if (leftOut.length) {
-      expect(row!.lastError, trail).toContain("changes included");
-      // Not left out while it fitted: something left out is larger than the room left.
+      expect(row!.lastError, trail).toContain("titles and paths included");
+      // Not left out while it fitted: something left out costs more than the room left.
       const roomLeft = b.maxBytes - used;
       expect(
-        leftOut.some(([, d]) => Buffer.byteLength(d.content) > roomLeft),
+        leftOut.some(
+          ([sourceId, d]) =>
+            index.embeddingBytes({ sourceId, path: d.path, content: d.content }) > roomLeft,
+        ),
         `${trail}: left out with room for it`,
       ).toBe(true);
     }
@@ -178,16 +228,15 @@ async function embedWalk(seq: readonly EmbedEvent[]) {
     now += HOUR;
     switch (e) {
       case "add a document":
-        source.put(`d${nextId++}`, body(DOC), `v${round}`);
+        put(`d${nextId++}`, DOC);
         break;
       case "grow a document": {
         const first = [...source.docs.keys()][0];
-        if (first) source.put(first, body(DOC + 10_000), `v${round}`);
+        if (first) put(first, Buffer.byteLength(source.docs.get(first)!.content) + 10_000);
         break;
       }
       case "rewrite every document":
-        for (const [id, d] of [...source.docs])
-          source.put(id, body(Buffer.byteLength(d.content)), `v${round}`, d.path);
+        for (const [id, d] of [...source.docs]) put(id, Buffer.byteLength(d.content));
         break;
       case "delete a document": {
         const first = [...source.docs.keys()][0];

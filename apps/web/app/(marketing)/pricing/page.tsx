@@ -30,7 +30,7 @@ const faqs: { q: string; a: string }[] = [
   },
   {
     q: "Is there a spending limit?",
-    a: `Yes, a monthly one you set in Settings, Billing ($50 to start). It is a budget, not a cap: Shoko keeps indexing past it and bills what is stored each day. Each owner gets an email when the projected bill for the month, or for 30 days at today's size, reaches it. Content added late in a month is billed in full from the next one: a daily library that grows to 60 GB with 5 days left costs about $${monthlyPrice(60, "daily").total} for the next 30 days. Until a new organization's first monthly invoice that charges for usage is paid, and while a payment is failing, the limit (at most $50) does stop new content.`,
+    a: `Yes, a monthly one you set in Settings, Billing ($50 to start). It is a budget, not a cap: Shoko keeps indexing past it and bills what is stored each day. Each owner gets an email when the projected bill for the month, or for 30 days at today's size, reaches it. Content added late in a month is billed in full from the next one: a daily library that grows to 60 GB with 5 days left costs about $${monthlyPrice(60, "daily").total} for the next 30 days. Until a new organization's first monthly invoice that charges for usage is paid, and while a payment is failing, the limit (at most $50) is a cap instead: new or changed content, a new library or a faster sync that would take the bill over it is refused, and so is indexing more than 10 GB of text in a month at $50 (1 GB per $5 of limit).`,
   },
   {
     q: "Is there a smallest size for fast syncs?",

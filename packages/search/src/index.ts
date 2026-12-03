@@ -36,6 +36,8 @@ export {
 } from "./library-index-impl";
 export {
   chunkText,
+  embeddingInputBytes,
+  embeddingInputs,
   embeddingText,
   DEFAULT_CHUNK_OPTIONS,
   type Chunk,

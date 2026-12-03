@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import type { IndexableDocument, IndexedDocumentResult, LibraryIndex } from "@shoko/search";
+import {
+  embeddingInputBytes,
+  type IndexableDocument,
+  type IndexedDocumentResult,
+  type LibraryIndex,
+} from "@shoko/search";
 
 /**
  * An in-memory `LibraryIndex` for tests and for local development without turbopuffer.
@@ -15,6 +20,15 @@ export class MemoryLibraryIndex implements LibraryIndex {
   }> = [];
   /** Throw on the next N upserts (tests of retry behaviour). */
   failUpserts = 0;
+
+  /** What the real index would send the embedding model (default chunking). */
+  embeddingBytes(document: IndexableDocument): number {
+    return embeddingInputBytes({
+      path: document.path.toWellFormed(),
+      title: document.title?.toWellFormed(),
+      content: document.content,
+    });
+  }
 
   async upsertDocuments(
     libraryId: string,

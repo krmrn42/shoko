@@ -14,7 +14,7 @@
  * - A document's rows always travel in one request; requests are cut between documents.
  */
 import type { Logger } from "@shoko/config/logger";
-import { chunkText, embeddingText, type ChunkOptions } from "./chunking";
+import { embeddingInputBytes, embeddingInputs, type ChunkOptions } from "./chunking";
 import type { Embedder } from "./embedder";
 import { namespaceForLibrary, PRODUCTION_NAMESPACE_PREFIX } from "./namespace";
 import type { IndexableDocument, IndexedDocumentResult, LibraryIndex } from "./library-index";
@@ -77,9 +77,9 @@ function prepare(doc: IndexableDocument, chunking?: Partial<ChunkOptions>): Prep
   if (Buffer.byteLength(doc.path) > MAX_KEY_BYTES)
     throw new Error(`IndexableDocument.path is longer than 4000 bytes (sourceId ${doc.sourceId})`);
   const hash = contentHash(doc.content);
-  const chunked = chunkText(doc.content, chunking);
   const title = doc.title?.toWellFormed();
   const path = doc.path.toWellFormed();
+  const { chunked, texts } = embeddingInputs({ path, title, content: doc.content }, chunking);
   const rows = chunked.chunks.map((c) => ({
     id: rowId(doc.sourceId, c.index),
     doc_id: doc.sourceId,
@@ -94,9 +94,6 @@ function prepare(doc: IndexableDocument, chunking?: Partial<ChunkOptions>): Prep
     content_hash: hash,
     ...(doc.updatedAt ? { updated_at: doc.updatedAt.toISOString() } : {}),
   }));
-  const texts = chunked.chunks.map((_, i) =>
-    embeddingText({ path, title }, chunked.chunks, i, chunking?.overlapChars),
-  );
   const estimatedBytes = rows.reduce(
     (n, r) => n + Buffer.byteLength(r.content) * 1.2 + 512 * 22 + 400 + path.length,
     0,
@@ -158,6 +155,16 @@ export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
   }
 
   return {
+    embeddingBytes(document) {
+      return embeddingInputBytes(
+        {
+          path: document.path.toWellFormed(),
+          title: document.title?.toWellFormed(),
+          content: document.content,
+        },
+        options.chunking,
+      );
+    },
     async upsertDocuments(libraryId, documents) {
       const ns = namespaceForLibrary(libraryId, prefix);
       // Last version of a sourceId wins; one id twice in one write is a 400.

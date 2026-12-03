@@ -33,6 +33,12 @@ export interface LibraryIndex {
     libraryId: string,
     documents: IndexableDocument[],
   ): Promise<IndexedDocumentResult[]>;
+  /**
+   * The UTF-8 bytes `upsertDocuments` would send the embedding model for this document:
+   * every chunk with its title, path and overlap (`embeddingInputs`). What an embedding
+   * budget is charged with (N7, review of #345).
+   */
+  embeddingBytes(document: IndexableDocument): number;
   /** Remove every chunk of the given documents. Unknown ids are ignored. */
   deleteDocuments(libraryId: string, sourceIds: string[]): Promise<void>;
   /** Delete the whole namespace. Safe when it does not exist. */
