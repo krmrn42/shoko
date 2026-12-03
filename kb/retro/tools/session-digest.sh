@@ -24,7 +24,8 @@
 # These subcommands exist so a run never needs a loop or pipe over the transcript paths: the
 # harness refuses such a command, because the paths contain "github".
 #
-# Lines: OWNER (typed by the owner), REPORT (a subagent's report coming back), SESSION (what
+# Lines: OWNER (typed by the owner; "(typed during a turn)" when it reached the session as a
+# queued message while a turn ran, which no user record holds: R-038), REPORT (a subagent's report coming back), SESSION (what
 # the session said), TOOL, AGENT (a subagent started), ERROR (a failed tool call), TURN, COMPACT.
 # Default project dirs, both read: the lead's worktree (a session started by kb/lead/tools/start.sh)
 # and the repository root (one started there with `claude --agent team-lead`):
@@ -116,6 +117,10 @@ show)
           elif .type == "tool_use" then
             "\($ts) TOOL    \(.name) \((.input.description // .input.command // .input.file_path // .input.query // (.input | tostring)) | cut(200))"
           else empty end
+      elif .type == "attachment" and .attachment.type == "queued_command" and .attachment.commandMode == "prompt"
+           and $sub == "" and (.attachment.prompt | type) == "string"
+           and (.attachment.prompt | ltrimstr(" ") | test("^<(agent-message|task-notification)") | not) then
+        "\($ts) OWNER   (typed during a turn) \(.attachment.prompt | cut(700))"
       elif .type == "system" and .subtype == "turn_duration" then
         "\($ts) TURN    \((.durationMs / 1000) | floor) s, \(.messageCount // "?") messages"
       else empty end')"
