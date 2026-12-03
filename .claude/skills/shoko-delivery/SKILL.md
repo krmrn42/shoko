@@ -36,9 +36,9 @@ flowchart LR
 - **Deliver as soon as it is ready.** A merge is a deploy (`shoko-deploy`): what passed the gate goes out now, so users have what we already built. Nothing waits for a batch.
 - **Small PRs against `main`.** Never base a PR on another PR, never deploy a branch: a branch deploy silently reverts whatever `main` gained since.
 - **One agent, one worktree, one scratch folder, one database.** Shared ones were overwritten.
-- **One job per agent.** Another deploy, ticket or PR gets a fresh agent; `SendMessage` continues an agent only on its own job: an interruption, a fix or re-check of its own PR or verdict. A `release` agent given five deploys in turn re-read 411k tokens of earlier jobs on every call of the fifth.
+- **One job per agent.** Another deploy, ticket or PR gets a fresh agent; `SendMessage` continues an agent only on its own job: an interruption, a fix or re-check of its own PR or verdict.
 - **Parallel work must not share files.** Migrations, `packages/config`, `infra/` and kb status files are single-writer: sequence the agents that need them.
-- **Learn from every delivery.** The lead starts `retro` for each delivered ticket and each failed deploy; how we work changes through its measured suggestions (`kb/retro/README.md`).
+- **Learn from the deliveries.** A daily `retro` run looks across them; how we work changes through its measured suggestions (`kb/retro/README.md`).
 - **Independent eyes.** The author never reviews or merges its own change. Give a reviewer the code and the goal, not your conclusion.
 - **Verify, do not assume**, including what the owner reports as finished and what an agent reports as passing. Ask for the evidence.
 - **Owner actions come last and complete.** Code that needs one ships switched off; ask only once it is deployed, with exact values and where to click, and batch them.
@@ -67,7 +67,6 @@ A brief that ends in a PR names at most one issue and asks for nothing beyond it
 | The owner paid real money to verify what Stripe test mode can show | Test mode by script first; live mode only for what differs there (keys, endpoint, Dashboard settings) |
 | "Secret updated" was reported, but no new version existed | Check the version list before relying on it |
 | Reviewer and journey-tester findings sent to the author one at a time; the slower test then reported on a head already gone | Run both on the same commit; once both have reported, send one combined list; re-examine the new commit |
-| A reviewer's "do not push" copied into two `journey-tester` briefs: the classifier refused their evidence pushes, and the gate refused #315 for the missing screenshots (R-033) | Brief only what the agent's definition leaves open; a `journey-tester` pushes its `evidence/pr-<n>` branch |
 | Every review finding, Lows included, was filed as an issue: 34 of 91 open issues were review leftovers (#214) | The author settles each finding in the PR: fix it, or answer `Out of scope`; file only a defect that cannot wait (`shoko-backlog`, "Review findings") |
 | Policy questions answered only when an agent ran into them mid-build (#201, #43, #149) | Two-way doors are decided by the agent from what is written; a one-way door is asked on the ticket, which is held only if it blocks the core behaviour; reported first (`shoko-backlog`, "Decisions while building") |
 | Parallel agents ran tests in the shared `shoko_test` and wiped each other | Own test database per worktree |
