@@ -270,10 +270,19 @@ describe("long input (issue #343)", () => {
 
   it("stripQueryParams takes under 50 ms at 1 MB", () => {
     const units = ["Key (", "Failing row contains (", "Failed query: ", "Key (a)=(", "Key (a)"];
+    // Many short lines (review of #349, Low 2): only a line that can hold a detail is read.
+    units.push("\n", "a)\n", "Key (\n", "Key ()\n", ")\n", "Failing row contains (\n");
     for (const unit of units) {
       for (const input of [fill(unit, 1_000_000), fill(unit, 1_000_000) + ") already exists"]) {
         expect(elapsed(() => stripQueryParams(input))).toBeLessThan(50);
       }
+    }
+  });
+
+  // A detail on every line is read line by line: linear, with room for a slow runner.
+  it("stripQueryParams takes under 100 ms at 1 MB of lines that each hold a detail", () => {
+    for (const unit of ["Key (a)=(b) already exists\n", "Failing row contains (a)\n"]) {
+      expect(elapsed(() => stripQueryParams(fill(unit, 1_000_000)))).toBeLessThan(100);
     }
   });
 
@@ -306,6 +315,7 @@ describe("long input (issue #343)", () => {
     "access_token=ZZZZZZZZZZZZ&state=ZZZZZZZZ",
     "?code=ZZZZZZZZZZ",
     '{"refresh_token": "ZZZZ ZZZZ ZZZZ ZZZZ"}',
+    '{"client_secret":"ZZ\\"ZZZZ ZZ\\\\"}',
     "https://stillshoko.com/accept-invitation/ZZZZZZZZZZZZ?token=ZZZZZZ",
     "Failed query: select 1\nparams: ZZZZ, ZZZZ ZZZZ, ZZZZ",
   ];
@@ -335,6 +345,16 @@ describe("long input (issue #343)", () => {
     const out = redactText(secret + " " + fill("x ", 1_000_000));
     expect(out).not.toContain("Z");
     expect(out.startsWith(redactText(secret))).toBe(true);
+  });
+
+  // Review of #349, Low 4 (on main before #343 too): an escaped quote ended the value.
+  it("redacts a JSON OAuth value past its escaped quotes", () => {
+    expect(redactText('{"client_secret":"ab\\"cdZZZ ef","x":1}')).toBe(
+      '{"client_secret":"[redacted]","x":1}',
+    );
+    expect(redactText('{"access_token":"ZZ\\\\","x":"kept"}')).toBe(
+      '{"access_token":"[redacted]","x":"kept"}',
+    );
   });
 
   it("redacts text no longer than the window as before, and says when it cut", () => {

@@ -24,9 +24,12 @@ const QUERY_PARAMS = /(\bparams:)[\s\S]*$/i;
 const AUTHORIZATION = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const OAUTH_PARAMETER =
   /\b(access_token|refresh_token|id_token|client_secret|code_verifier|code|state|token|assertion)=[^&\s"'<>]+/gi;
-/** A value cut short by REDACT_WINDOW has no closing quote: it is redacted to the end. */
+/**
+ * The value runs to its closing quote, past escaped ones (`\"`). A value cut short by
+ * REDACT_WINDOW has no closing quote: it is redacted to the end.
+ */
 const OAUTH_JSON_FIELD =
-  /"(access_token|refresh_token|id_token|client_secret|code_verifier)"\s*:\s*"[^"]*(?:"|$)/gi;
+  /"(access_token|refresh_token|id_token|client_secret|code_verifier)"\s*:\s*"(?:[^"\\]|\\[\s\S]?)*(?:"|$)/gi;
 const TOKEN_SHAPE =
   /\b(?:gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|shk_[A-Za-z0-9_-]{20,}|fk[ocr]_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/g;
 /** Field names whose string value is a secret whatever it looks like. */
@@ -53,19 +56,33 @@ export const REDACT_WINDOW = 2_000;
 /**
  * The bound parameters of a failed query, removed. This one is not a production-only rule
  * (third review of issue #62, R1): a failed `insert into "users"` carries a person's name
- * and address, and a development or staging log is a log too. Every logger applies it to
- * every message and error, whatever its `redact` setting, and to the whole text, so it is
- * written to take time in proportion to the text (issue #343), not as regular expressions
- * that scan from every start: after Drizzle's "Failed query:" only, so an ordinary message
+ * and address, and a development or staging log is a log too. A logger with `redact` off
+ * applies it to every message and error (with `redact` on, `redactText` removes the same
+ * and more), and to the whole text, so it is written to take time in proportion to the
+ * text (issue #343), not as regular expressions that scan from every start, and it reads
+ * only the lines that can hold a Postgres detail: after Drizzle's "Failed query:" only, so an ordinary message
  * that happens to say "params:" keeps its text; and Postgres's own account of the
  * offending values, which arrives as the `detail` of its error:
  * `Key (email)=(a@b.c) already exists.`, `Failing row contains (…)`.
  */
 export function stripQueryParams(text: string): string {
-  return stripFailedQueryParams(text)
-    .split("\n")
-    .map((line) => stripRowDetail(stripKeyDetail(line)))
-    .join("\n");
+  const keys = onLinesWith(stripFailedQueryParams(text), KEY_ENDING, stripKeyDetail);
+  return onLinesWith(keys, /\bFailing row contains \(/g, stripRowDetail);
+}
+
+/** `change` applied to each line on which `marker` (global) matches; other lines as they are. */
+function onLinesWith(text: string, marker: RegExp, change: (line: string) => string): string {
+  let out = "";
+  let done = 0;
+  for (let found = marker.exec(text); found; found = marker.exec(text)) {
+    const start = text.lastIndexOf("\n", found.index) + 1;
+    const end = text.indexOf("\n", found.index);
+    const stop = end < 0 ? text.length : end;
+    out += text.slice(done, start) + change(text.slice(start, stop));
+    done = stop;
+    marker.lastIndex = stop;
+  }
+  return out + text.slice(done);
 }
 
 /** `/(\bFailed query:[\s\S]*?\bparams:)[\s\S]*$/` → `$1 [redacted]`. */
@@ -78,7 +95,9 @@ function stripFailedQueryParams(text: string): string {
   return found ? `${text.slice(0, found.index + found[0].length)} [redacted]` : text;
 }
 
-const KEY_ENDINGS = [" already exists", " is not present in table", " is still referenced"];
+const KEY_ENDINGS = [") already exists", ") is not present in table", ") is still referenced"];
+const KEY_ENDING = /\) (?:already exists|is not present in table|is still referenced)/g;
+const KEY_START = /\bKey \(/g;
 
 /**
  * One line, `/(\bKey \([^)\n]*\)=)\([^\n]*\)(<ending>)/g` → `$1([redacted])$2`. The values
@@ -87,20 +106,16 @@ const KEY_ENDINGS = [" already exists", " is not present in table", " is still r
  */
 function stripKeyDetail(line: string): string {
   let end = -1;
-  let ending = "";
-  for (const candidate of KEY_ENDINGS) {
-    const at = line.lastIndexOf(`)${candidate}`);
-    if (at > end) [end, ending] = [at, candidate];
-  }
+  for (const ending of KEY_ENDINGS) end = Math.max(end, line.lastIndexOf(ending));
   if (end < 0) return line;
-  const starts = /\bKey \(/g;
-  for (let start = starts.exec(line); start; start = starts.exec(line)) {
+  KEY_START.lastIndex = 0;
+  for (let start = KEY_START.exec(line); start; start = KEY_START.exec(line)) {
     const close = line.indexOf(")", start.index + start[0].length);
     if (close < 0 || close + 3 > end) return line;
     if (line.startsWith("=(", close + 1))
-      return `${line.slice(0, close + 2)}([redacted])${ending}${line.slice(end + 1 + ending.length)}`;
+      return `${line.slice(0, close + 2)}([redacted])${line.slice(end + 1)}`;
     // Every `Key (` before this `)` has the same first `)`, and fails the same way.
-    starts.lastIndex = close + 1;
+    KEY_START.lastIndex = close + 1;
   }
   return line;
 }
