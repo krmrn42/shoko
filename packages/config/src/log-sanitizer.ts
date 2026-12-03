@@ -11,16 +11,6 @@ const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const URL_WITH_PATH = /\b(https?:\/\/[^\s/"'<>]+)(\/[^\s"'<>]*)?/g;
 /** Drizzle: `Failed query: <sql>\nparams: <values>`. */
 const QUERY_PARAMS = /(\bparams:)[\s\S]*$/i;
-/**
- * The same block, for logs that are otherwise left as they are (redaction off): only after
- * Drizzle's "Failed query:", so an ordinary message that happens to say "params:" keeps
- * its text. And Postgres's own account of the offending values, which arrives as the
- * `detail` of its error: `Key (email)=(a@b.c) already exists.`, `Failing row contains (…)`.
- */
-const FAILED_QUERY_PARAMS = /(\bFailed query:[\s\S]*?\bparams:)[\s\S]*$/;
-const PG_KEY_DETAIL =
-  /(\bKey \([^)\n]*\)=)\([^\n]*\)( already exists| is not present in table| is still referenced)/g;
-const PG_ROW_DETAIL = /(\bFailing row contains )\([^\n]*\)/g;
 
 /**
  * D25, issue #30: credentials of the sources Shoko connects to. Three nets, because an
@@ -34,8 +24,9 @@ const PG_ROW_DETAIL = /(\bFailing row contains )\([^\n]*\)/g;
 const AUTHORIZATION = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const OAUTH_PARAMETER =
   /\b(access_token|refresh_token|id_token|client_secret|code_verifier|code|state|token|assertion)=[^&\s"'<>]+/gi;
+/** A value cut short by REDACT_WINDOW has no closing quote: it is redacted to the end. */
 const OAUTH_JSON_FIELD =
-  /"(access_token|refresh_token|id_token|client_secret|code_verifier)"\s*:\s*"[^"]*"/gi;
+  /"(access_token|refresh_token|id_token|client_secret|code_verifier)"\s*:\s*"[^"]*(?:"|$)/gi;
 const TOKEN_SHAPE =
   /\b(?:gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|shk_[A-Za-z0-9_-]{20,}|fk[ocr]_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/g;
 /** Field names whose string value is a secret whatever it looks like. */
@@ -44,23 +35,96 @@ const MAX_MESSAGE = 500;
 const MAX_DEPTH = 3;
 
 /**
+ * Issue #343: the patterns of `redactText` can each be tried at every position of a long
+ * run (`aaaa…`, `eyJ-eyJ-…`, a long URL) and scan to its end, so their cost grows with the
+ * square of the input: 5 s for a 60 KB `callbackURL` that anyone can make Better Auth log.
+ * They are run on the first REDACT_WINDOW characters only, which bounds the time whatever
+ * the input; the output keeps MAX_MESSAGE of them anyway.
+ *
+ * A value cut in two at the window's end could be missed by a pattern that needs it whole
+ * (a token's 20 characters, an email's domain, a Bearer value's 8): so the window also
+ * drops everything after its last whitespace. Every pattern but two matches no
+ * whitespace, so whatever it would have matched across the cut is gone whole; `Bearer`
+ * keeps only its keyword; a JSON OAuth field's value may hold spaces, and OAUTH_JSON_FIELD
+ * redacts an unclosed one to the end.
+ */
+export const REDACT_WINDOW = 2_000;
+
+/**
  * The bound parameters of a failed query, removed. This one is not a production-only rule
  * (third review of issue #62, R1): a failed `insert into "users"` carries a person's name
  * and address, and a development or staging log is a log too. Every logger applies it to
- * every message and error, whatever its `redact` setting.
+ * every message and error, whatever its `redact` setting, and to the whole text, so it is
+ * written to take time in proportion to the text (issue #343), not as regular expressions
+ * that scan from every start: after Drizzle's "Failed query:" only, so an ordinary message
+ * that happens to say "params:" keeps its text; and Postgres's own account of the
+ * offending values, which arrives as the `detail` of its error:
+ * `Key (email)=(a@b.c) already exists.`, `Failing row contains (…)`.
  */
 export function stripQueryParams(text: string): string {
-  return text
-    .replace(FAILED_QUERY_PARAMS, "$1 [redacted]")
-    .replace(PG_KEY_DETAIL, "$1([redacted])$2")
-    .replace(PG_ROW_DETAIL, "$1([redacted])");
+  return stripFailedQueryParams(text)
+    .split("\n")
+    .map((line) => stripRowDetail(stripKeyDetail(line)))
+    .join("\n");
+}
+
+/** `/(\bFailed query:[\s\S]*?\bparams:)[\s\S]*$/` → `$1 [redacted]`. */
+function stripFailedQueryParams(text: string): string {
+  const failed = /\bFailed query:/.exec(text);
+  if (!failed) return text;
+  const params = /\bparams:/g;
+  params.lastIndex = failed.index + failed[0].length;
+  const found = params.exec(text);
+  return found ? `${text.slice(0, found.index + found[0].length)} [redacted]` : text;
+}
+
+const KEY_ENDINGS = [" already exists", " is not present in table", " is still referenced"];
+
+/**
+ * One line, `/(\bKey \([^)\n]*\)=)\([^\n]*\)(<ending>)/g` → `$1([redacted])$2`. The values
+ * run greedily to the line's last `)<ending>`, so a line has at most one match: the first
+ * `Key (` whose first `)` is followed by `=(` and comes before that ending.
+ */
+function stripKeyDetail(line: string): string {
+  let end = -1;
+  let ending = "";
+  for (const candidate of KEY_ENDINGS) {
+    const at = line.lastIndexOf(`)${candidate}`);
+    if (at > end) [end, ending] = [at, candidate];
+  }
+  if (end < 0) return line;
+  const starts = /\bKey \(/g;
+  for (let start = starts.exec(line); start; start = starts.exec(line)) {
+    const close = line.indexOf(")", start.index + start[0].length);
+    if (close < 0 || close + 3 > end) return line;
+    if (line.startsWith("=(", close + 1))
+      return `${line.slice(0, close + 2)}([redacted])${ending}${line.slice(end + 1 + ending.length)}`;
+    // Every `Key (` before this `)` has the same first `)`, and fails the same way.
+    starts.lastIndex = close + 1;
+  }
+  return line;
+}
+
+/** One line, `/(\bFailing row contains )\([^\n]*\)/g` → `$1([redacted])`: to its last `)`. */
+function stripRowDetail(line: string): string {
+  const start = /\bFailing row contains \(/.exec(line);
+  if (!start) return line;
+  const open = start.index + start[0].length - 1;
+  const close = line.lastIndexOf(")");
+  return close > open ? `${line.slice(0, open)}([redacted])${line.slice(close + 1)}` : line;
 }
 
 /**
  * Remove bound parameters, source credentials (see above), email addresses, and the path
- * and query of every URL.
+ * and query of every URL. Only the first REDACT_WINDOW characters are read (see there).
  */
 export function redactText(text: string): string {
+  const cut = text.length > REDACT_WINDOW;
+  const redacted = redactWhole(cut ? beforeLastWhitespace(text.slice(0, REDACT_WINDOW)) : text);
+  return (cut ? `${redacted} [cut]` : redacted).slice(0, MAX_MESSAGE);
+}
+
+function redactWhole(text: string): string {
   return text
     .replace(QUERY_PARAMS, "$1 [redacted]")
     .replace(AUTHORIZATION, "$1 [redacted]")
@@ -70,8 +134,13 @@ export function redactText(text: string): string {
     .replace(EMAIL, "[email]")
     .replace(URL_WITH_PATH, (_m, origin: string, path?: string) =>
       path && path !== "/" ? `${origin}/[redacted]` : origin,
-    )
-    .slice(0, MAX_MESSAGE);
+    );
+}
+
+/** The text before its last whitespace (the same `\s` the patterns use), or nothing. */
+function beforeLastWhitespace(text: string): string {
+  for (let i = text.length - 1; i >= 0; i--) if (/\s/.test(text[i]!)) return text.slice(0, i);
+  return "";
 }
 
 export interface SanitizedError {

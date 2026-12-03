@@ -187,6 +187,28 @@ The third reviewer re-checked N1, N3, N4 and member removal; the re-check (revie
 - **N4, pool size** `min(4, CPUs − 1)`: one CPU stays for the event loop. (Third review F3: the queue is now per organization with time slices and worker-time budgets; see above.)
 - **I-4, worker ingress internal.** Google's documentation (docs.cloud.google.com/run/docs/securing/ingress, read 2026-11-22) lists Cloud Tasks and Cloud Scheduler as internal sources when they are in the same project and call the default run.app URL, which is what Terraform configures. Confirmed in production after the apply: the forced and the scheduled ticks and Cloud Tasks syncs and deletions answered 200; the internet gets 404. Kept `internal`.
 
+## Log redaction took time in the square of its input (issue #343)
+
+- **Found** 2026-12-03, triaged `P0` (High: no account needed, nothing bounds it). Reproduced on a local stack and with made-up inputs; not tried against production, and its logs were not read. The fix is not yet checked there.
+- **What.** Better Auth's origin check runs on every POST under `/api/auth/**` and logs an untrusted `callbackURL` (also `redirectTo`, `errorCallbackURL`, `newUserCallbackURL`, `?callbackURL=`) twice, whole, before Shoko's own `sitePath` hook refuses it. In production the logger passes each message through `redactText`, whose patterns (`EMAIL`, `URL_WITH_PATH`, `OAUTH_PARAMETER`, `TOKEN_SHAPE`) can each start at every position of a long run and scan to its end, and which cut to 500 characters only at the end. The two lines for a 60 KB value took 4.9 s, for 120 KB 19.6 s, all on the event loop; `web` runs at most three instances, so three requests with no cookie stopped sign-up, sign-in, the dashboard and the OAuth server MCP clients use. `stripQueryParams`, which every logger runs on every message whatever its `redact` setting, had a smaller case of the same class (`"Key ("` × 12,000: 0.4 s).
+- **Fix.** `packages/config/src/log-sanitizer.ts`. `redactText` reads only the first `REDACT_WINDOW` (2,000) characters, then drops everything after the window's last whitespace, so a value cut in two at the window's end is gone whole instead of half-matched; a JSON OAuth field whose value is left without its closing quote is redacted to the end; a cut text ends with `[cut]`. `stripQueryParams` is rewritten to scan each line once, with the same result as its regular expressions. The Better Auth log hook in `packages/auth/src/server.ts` is unchanged: the fix is in the sanitizer, so it also covers `mcp`'s request lines and provider errors.
+- **Timings** (Node 24.20, one call each, made-up inputs; before is `main` at `ada5835`):
+
+  | Input | Before | After |
+  |---|---|---|
+  | `redactText`, `"a"` × 60,000 | 2,568 ms | 0.5 ms |
+  | `redactText`, `"eyJ-"` × 60,000 | 4,355 ms | 0.6 ms |
+  | `redactText`, `"https://evil.example/"` + `"a"` × 60,000 | 2,589 ms | 0.1 ms |
+  | `redactText`, each input of the issue at 10 MB | not run | 1 to 2 ms |
+  | `stripQueryParams`, `"Key ("` × 12,000 (60 KB) | 433 ms | 0.3 ms |
+  | `stripQueryParams`, `"Key ("`, `"Failing row contains ("`, `"Failed query: "` at 10 MB | not run | 15 to 20 ms |
+  | Better Auth's two lines through the production logger, 60 KB `callbackURL` | 4,994 ms | 0.4 ms |
+  | `POST /api/auth/sign-in/email` through the real handler, origin check and production logger on, 60 KB `callbackURL` | see below | 3 to 45 ms |
+  | The same, 1 MB, in each of the five fields | | 403 in 14 to 30 ms |
+
+- **Proof.** `packages/config/test/log-sanitizer.test.ts`, "long input (issue #343)": each input of the issue at 1 MB and 10 MB, also with whitespace at the window's end so the whole window is read, under 50 ms; `stripQueryParams` at 1 MB under 50 ms; Better Auth's two lines for a 1 MB `callbackURL` through `createLogger(…, { redact: true })` under 100 ms; a token of each shape in `TOKEN_SHAPE`, an email address, a `Bearer` and a `Basic` value, OAuth parameters, a JSON OAuth field with spaces in its value, a URL path and query, and a failed query's parameters, each placed so the cut falls at every one of its characters, behind text that redaction shrinks so the cut reaches the output: none of its characters survives; the same values early in a 1 MB input are redacted as in a short one; `stripQueryParams` against its old regular expressions on hand-picked and 20,000 generated texts. Without the drop to the last whitespace 18 of the straddling rows fail; without the JSON field's end rule, its row fails.
+- **Left as it is.** A message longer than 2,000 characters loses what is past the window, and a window with no whitespace loses all of it (a 1 MB URL logs as `Invalid callbackURL: [cut]`). `web` accepts request bodies of any size: Better Auth parsing a 10 MB body took about 130 ms, linear (a separate defence, out of this issue's scope).
+
 ## Open redirect through Better Auth's redirect fields (issue #67)
 
 - **Found** 2026-11-26 by the reviewer of PR #64, on `main` at `250b8ed`. Not confirmed against production, and the fix is not checked there.
