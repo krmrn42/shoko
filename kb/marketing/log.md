@@ -3,6 +3,14 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-12-02 (daily run)
+
+- Did: recorded the owner's 2026-12-01 decisions (#80, #81, #82, new #259, #262, #263); M-029 truth check (PRs up to #314, 13 files); M-020 post 3; M-013 page 2 filed as #318; comments on #138 and #79; N-22 emailed.
+- Result: 🚧 In progress, NOT COMPLETE. Post live: https://bsky.app/profile/stillshoko.com/post/3n3pbrkt6kk2j (validator PASS; rules read and quoted: Bluesky community guidelines 2025-09-19, terms 2025-08-14, atproto bot guide). PR https://github.com/krmrn42/shoko/pull/317; issue /issues/318; push and `gh` work as `shoko-marketer` (N-21 ✅).
+- Decided: two PRs per run (material, memory); opus review stays mandatory (17 defects in the page 2 draft); recommended dev.to option (c); changelog entries as M-035, not filed today.
+- Note: runs 2026-11-29 to 2026-12-01 failed on the usage limit (#234), so the 2026-11-30 truth check was missed.
+- Next: see `STATE.md`, "Next run's first action".
+
 ## 2026-11-28 (daily run, unattended)
 
 - Did: M-020 (Bluesky post 2, after `post-validator` PASS); M-028 (dev.to article 1 drafted, opus review fixed 14 defects, validator FAIL); #188 fixed in `kb/launch/first-week.md`; triage of #138, #139, #188 read; memory updated.
