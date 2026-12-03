@@ -104,7 +104,7 @@ State lives on the issue, so anyone can read the queue with one query.
 
 A security finding maps from the reviewer's rating: High and exploitable in production is `P0`, Medium is `P1`, Low is `P3`. A Low found in a pull request's review is not filed at all ("Review findings"). Priority is judged by what a customer or the owner loses if it waits, not by who asked or how loudly.
 
-**Work no service runs** (kb, decisions, agent text, a settings file kept in the repository) is at most `P2` and takes the short path: one agent, one PR, no `reviewer`, no re-triage; the merged PR is its record. An owner step it needs is asked once, as one line with the command, and nothing is built on what that step has yet to show.
+**Work no service runs** (kb, decisions, agent text, a settings file kept in the repository) is at most `P2`, unless a security finding's rating says otherwise, and takes the short path: one agent, one PR, no `reviewer`, no re-triage; the merged PR is its record. An owner step it needs is asked once, as one line, and nothing is built on what that step has yet to show.
 
 ## Triage
 
