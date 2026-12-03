@@ -326,7 +326,7 @@ describe("search", () => {
       embedding: { provider: "voyage" as const, model: "voyage-4-lite", dimensions: 512 },
     };
     const res = await searchLibraries(svc, [lib], "pnpm", { mode: "hybrid" });
-    expect(res.keywordOnly).toEqual([lib]);
+    expect(res.keywordOnly).toEqual([{ library: lib, error: expect.any(SearchUnavailableError) }]);
     expect(res.hits[0]!.path).toBe("docs/setup.md");
     const sem = await searchLibraries(svc, [lib], "pnpm", { mode: "semantic" });
     expect(sem.failures[0]!.error).toBeInstanceOf(SearchUnavailableError);

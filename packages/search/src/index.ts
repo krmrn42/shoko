@@ -4,7 +4,13 @@
  */
 import type { Config } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
-import { embedderResolver, type EmbeddingSpec, type RateLimitOptions } from "./embedders";
+import type { Embedder } from "./embedder";
+import {
+  embedderResolver,
+  type EmbeddingSpec,
+  type RateLimitOptions,
+  type RetryOptions,
+} from "./embedders";
 import { createLibraryIndex, type LibraryIndexOptions } from "./library-index-impl";
 import type { LibraryIndex } from "./library-index";
 import { createSearchService, type SearchService } from "./search-service";
@@ -24,6 +30,7 @@ export {
   RateWindow,
   type EmbeddingSpec,
   type RateLimitOptions,
+  type RetryOptions,
   type VertexOptions,
   type VoyageOptions,
 } from "./embedders";
@@ -70,7 +77,7 @@ export {
   type MatchLinesInput,
   type MatchResult,
 } from "./line-matcher";
-export { SearchError, SearchUnavailableError } from "./errors";
+export { QueryEmbeddingLimitError, SearchError, SearchUnavailableError } from "./errors";
 export * from "./search-service";
 export {
   CHUNK_SCHEMA,
@@ -81,6 +88,22 @@ export {
 } from "./turbopuffer";
 
 /**
+ * Retries for embedding a search query: none (issue #354). One query embedding is exactly
+ * one request, so the MCP server's per-minute cap counts requests, and a 429 (the
+ * provider's request limit, shared with every tenant's syncs) or any other failure makes
+ * hybrid fall back to keyword at once instead of taking more of that limit.
+ */
+export const QUERY_EMBED_RETRY: Partial<RetryOptions> = { maxRetries: 0 };
+
+/** The embedders the MCP server embeds queries with, per library's recorded spec. */
+export function queryEmbedderResolver(
+  embedding: Config["embedding"],
+  extra: { fetch?: (url: string, init?: RequestInit) => Promise<Response> } = {},
+): (spec: EmbeddingSpec) => Embedder {
+  return embedderResolver(embedding, { retry: QUERY_EMBED_RETRY, ...extra });
+}
+
+/**
  * The search service for the MCP server, or `null` when turbopuffer is not configured
  * (tools then answer with a clear tool error instead of failing at startup).
  */
@@ -89,11 +112,7 @@ export function createSearchServiceFromConfig(config: Config): SearchService | n
   return createSearchService({
     client: createTurbopufferClient(config.turbopuffer),
     namespacePrefix: config.turbopuffer.namespacePrefix,
-    // A query waits at most a few seconds for the embedding API; hybrid then falls back
-    // to keyword (searchLibraries) instead of holding the agent for minutes.
-    embedderFor: embedderResolver(config.embedding, {
-      retry: { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 },
-    }),
+    embedderFor: queryEmbedderResolver(config.embedding),
   });
 }
 

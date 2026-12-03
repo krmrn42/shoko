@@ -11,3 +11,13 @@ export {
   type RateLimiter,
 } from "./rate-limit";
 export { resolveLibraries, type LibraryTarget } from "./libraries";
+export {
+  createQueryEmbeddingLimiter,
+  MCP_MAX_INSTANCES,
+  QUERY_EMBED_DAILY_TOKENS,
+  QUERY_EMBED_REQUESTS_PER_MINUTE,
+  QUERY_EMBED_REQUESTS_PER_MINUTE_ALL_INSTANCES,
+  queryTokenCount,
+  type QueryEmbeddingLimiter,
+  type QueryEmbeddingLimiterOptions,
+} from "./query-embeddings";

@@ -671,9 +671,18 @@ export interface SearchTarget {
 export interface MultiSearchResult<L extends SearchTarget> {
   hits: Array<SearchHit & { library: L }>;
   failures: Array<{ library: L; error: unknown }>;
-  /** Libraries where hybrid fell back to keyword because embedding the query failed. */
-  keywordOnly: L[];
+  /**
+   * Libraries where hybrid fell back to keyword because embedding the query failed or was
+   * refused, each with that error (a `QueryEmbeddingLimitError` says why).
+   */
+  keywordOnly: Array<{ library: L; error: unknown }>;
 }
+
+/**
+ * Embeds one query for libraries embedded with `spec`. The MCP server passes its own,
+ * which bounds query embeddings per organization and per instance (issue #354).
+ */
+export type QueryEmbed = (spec: EmbeddingSpec, query: string) => Promise<number[]>;
 
 /**
  * Search several libraries and merge. The query is embedded once per embedding model.
@@ -685,11 +694,14 @@ export async function searchLibraries<L extends SearchTarget>(
   service: SearchService,
   libraries: L[],
   query: string,
-  options: { mode: SearchMode; glob?: string; limit?: number },
+  options: { mode: SearchMode; glob?: string; limit?: number; embedQuery?: QueryEmbed },
 ): Promise<MultiSearchResult<L>> {
   const limit = clampInt(options.limit, 1, service.limits.searchMax, 10);
   const vectors = new Map<string, number[] | Error>();
-  const keywordOnly: L[] = [];
+  const keywordOnly: MultiSearchResult<L>["keywordOnly"] = [];
+  const embedQuery: QueryEmbed =
+    options.embedQuery ??
+    (async (spec, text) => (await service.embedderFor(spec).embed([text], "query"))[0]!);
   const failures: MultiSearchResult<L>["failures"] = [];
   if (options.mode !== "keyword") {
     const specs = new Map(
@@ -701,8 +713,7 @@ export async function searchLibraries<L extends SearchTarget>(
     await Promise.all(
       [...specs].map(async ([key, spec]) => {
         try {
-          const [v] = await service.embedderFor(spec).embed([query], "query");
-          vectors.set(key, v!);
+          vectors.set(key, await embedQuery(spec, query));
         } catch (error) {
           vectors.set(key, error as Error);
         }
@@ -718,7 +729,7 @@ export async function searchLibraries<L extends SearchTarget>(
       if (v instanceof Error) {
         // Hybrid degrades to keyword when the embedding API is unavailable or rate-limited.
         if (mode === "hybrid") {
-          keywordOnly.push(library);
+          keywordOnly.push({ library, error: v });
           mode = "keyword";
         } else throw v;
       } else queryVector = v;
