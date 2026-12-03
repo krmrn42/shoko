@@ -1,36 +1,38 @@
 # Retro state
 
-Last run: 2026-12-03 (UTC), the twenty-sixth: #277 (P1: the spending-limit email to owners of paid organizations). PR #306 built it switched off (`5e4c236`, live 12-02 15:29, record #313); PR #307 switched it on (`353f0d5`, merged 12-03 07:16:52; Deploy 47056654232 attempt 1 failed, #327; attempt 2 green 07:39:19; records #328, #329); `## Live` 07:52:13. Rewrite this file every run; keep it under 40 lines.
+Last run: 2026-12-03 (UTC), the twenty-ninth: #343 (P0, log redaction quadratic time; PR #349, `7b4047e`, `## Live` issuecomment-7374505107). Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PR #331 (R-036, R-037; auto-merge armed) needs `merge-gate`, then the owner. Memory PR: the one carrying this file.
+Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PR #347 (R-040 to R-042, now with `d33dd41`): the push dismissed `merge-gate`'s approval (pullrequestreview-6167459122), so it needs the gate again, then the owner. Memory PR: the one carrying this file. Once #347 merges, the next run is the lead's daily one (R-041).
 
 ## Watermark
 
-- Lead `1facb25f` to `2026-12-03T07:52:49` (its last record), read for #277 from 07:24:52 on 12-02; its #277 implementer, `reviewer`, `journey-tester`, gate and `release` agents from the subagent list, the implementer's transcript in full. No other session since `1596e40d`.
-- The #327 failure itself is the next run's (its own retro): this run took only what belongs to #277.
+- Lead `1facb25f-ff8e-425d-b710-7d7c2e23b331` to `2026-12-03T09:58:17`, read from 08:46:12; #343's lines from 08:41:16. `show` needs the full session id.
 
-## Covered: #277
+## Covered: #343
 
-- Timeline: `ready` 12-02 00:58:13 (split of #201); the lead's 04:48:50 report said "everything an agent could move is done" and put #277 in the next run; brief 07:25:24; #306 07:46:01; `reviewer` 08:07 to 10:10 (5 heads); gate refused 10:08:15 (gate 5, reviewer skipped on the last head; #308 first); owner approved 14:58:57; merged 15:18:27. #307 ready 15:51:12; `reviewer` 16:02 to 00:45 (7 heads); Actions outage, CI 19:16 after close and reopen at 19:13; owner wording decision 23:40:32 to 00:09:26; gate `OWNER ONLY` 00:52:01; count of recipients 00:54:44 (0); ask 00:54:53; owner approved 07:16:49, merged 07:16:52 before the IAM step; apply 07:33:31; verified 07:51:45.
-- Lead time 30 h 54 min 0 s from `ready`: 6 h 27 min before the brief, 6 h 22 min waiting for the owner's approval overnight, about 2 h 20 min of outage. Round trips: #306 5 `reviewer` rounds (findings on 4) and 1 refusal; #307 7 rounds (findings on 5), 4 `journey-tester` runs. Commits after the first review: 4 and 8. Owner touches: 1 wording decision, 2 approvals, 1 settings edit (shared with #295), 1 "go" (#327's). Failed deploys 1 of 3 attempts. Escaped defects 0.
-- Cost: 934,679 subagent output tokens for #277 (implementer 437,745, of which fix rounds 324,053; `reviewer` 107,332 and 132,854; `journey-tester` 13,271 and 73,953; gate 45,125 and 29,820; `release` 39,038, 40,524 and the count 10,495; the implementer's `web-fetch` 4,522, apart). #327's `release` agents (47,198) left to its retro. Lead apart: 1facb25f 374,169 for the whole session.
-- Brief's facts checked: all true. Added: #307's gate review set the order as steps 1 to 4 with auto-merge armed; the lead's ask nested the approval under "go #307"; #307's 19:31 brief is R-033's baseline, not a repeat after it; three summaries during the delivery (11:06, 18:05, 01:49), the lead re-read `team-lead.md` after the third.
-- Right, kept: (1) shipping it switched off first: criteria 1 to 5 and 7 in production 16 h before the switch, verified; (2) the invariant and the sequence test once asked (D32, 259 sequences), which ended the rounds: R-036 moves it to the start; (3) the gate refused the unreviewed head and named the exact order and failure mode, which failed closed as it said; (4) a read-only count of recipients (0) before an email that cannot be taken back; (5) one combined list of `reviewer` and `journey-tester` each round; (6) the Stripe test-mode run passed on both merged heads (R-007); (7) close and reopen to restart dropped push events, found on #314 and reused within 3 min.
-- Wrong, by cost: (1) review rounds patching one case at a time, about half of the ticket's tokens: R-036. (2) #307 merged before its pre-merge step: R-037; R-004 did not hold, and #326 replaces it for IAM. (3) A ready P1 deferred "to the next run" while nothing ran (04:48 to 07:25, 2 h 37 min): once, watched. (4) `reviewer` skipped on #306's last head: once, the gate caught it in 5 min.
+- Filed 08:24:40 by the #338 implementer (found while fixing #338, not built into it); triaged P0 with a production timing 08:46:24; implementer and `watch` started 08:47:16 and 08:47:20; PR 09:03:42; review 09:19:07 (no High or Medium, 4 Lows); one settling push 09:21:43; gate refused 09:37:00 (gates 5, 10); re-check 09:40:40; approved 09:41:40; merged 09:41:43; deployed 09:46:37; `## Live` 09:56:40.
+- Lead time `ready` to `## Live` 70 min 14 s (filed to live 92 min). Round trips: 1 DO NOT MERGE, 2 `reviewer` heads. Commits after the first review: 1. Owner touches: 0 (one notification, "no action needed", 08:47:29).
+- Cost, output tokens of `#343` subagents: 251,159 (triager 24,834, `watch` 9,005, implementer 82,588, `reviewer` 62,239, `merge-gate` 27,324, `release` 45,169), this run not counted. Lead session total at 09:58: 462,187.
+- Brief's facts checked on GitHub and in the digest: all true. The implementer's worktree move: 08:47:24 to 08:47:35, before any edit. The 0.98 s and the DCR client row are `release`'s statements; the row is #352.
+- Right, kept: the finder filed instead of widening #338; triage reproduced and timed before rating; `watch` ran in parallel and answered in 2 min; #344 waited behind #349 (`packages/config` single-writer); the reviewer proved its verdict (400,000-case cut fuzz, 1,000,000-text differential); the fix tested every secret shape at every cut position before the first review (R-036/R-040's property shape); the lead re-read its rules after the 08:56 summary before the next brief (R-034); the gate wrote `release`'s five checks and `release` ran them; `## Live` 10 min after the deploy.
+- Wrong, by cost: (1) Gate 5 refusal: the lead sent the Lows' push straight to the gate (09:19:32), as unmerged R-040 says; the push changed the sanitizer, no `reviewer` had seen it. About 8 min on a P0, a second gate run (4,609) and the re-check (13,817). Seen on #306 too: R-040 changed. (2) Gate 10: the `[cut]` marker named no written rule; fixed by a PR-body sentence, no extra cost here. Once: watched.
 
 ## Decided this run
 
-- R-036 (`shoko-testing`), R-037 (`shoko-deploy` item 4), both in #331. R-004: did not (1 failed attempt), changed by R-037, superseded for IAM by #326. R-033 to R-035 merged 07:15:00 (#321). Progress: R-001, R-002 (outside the five), R-007 (2 of 3), R-023, R-024, R-033, R-034.
+- R-040 changed before merge (`d33dd41` on #347): the push that settles a review gets the reviewer's diff check, started with its CI. #347 stays 9 words shorter than `main` (21,799 to 21,790). No new suggestion. No issue filed.
+- No measure was due (R-001, R-002 due 2026-12-04).
 
 ## Due next
 
-- R-001, R-002 2026-12-04; R-008, R-012, R-018 2026-12-04 or 3 lead sessions; R-010, R-015, R-019 2026-12-11; R-004, R-007, R-011, R-014, R-017 2026-12-18; R-020 to R-032 2026-12-22; R-033 to R-035 2026-12-24 (merged 12-03); R-036, R-037 2026-12-31 after #331; R-009 after 3 more runs; R-016 to 2027-01-04.
+- R-001, R-002 2026-12-04; R-008, R-012, R-018 2026-12-04 or 3 lead sessions; R-010, R-015, R-019 2026-12-11; R-041 2026-12-17; R-004, R-007, R-011, R-014, R-017 2026-12-18; R-020 to R-032 2026-12-22; R-033 to R-035 2026-12-24; R-036 to R-038, R-040, R-042 2026-12-31; R-039 when #326 part 2 merges; R-009 after 3 more runs; R-016 to 2027-01-04.
+- R-041: each Result cell keeps only its latest measurement; trim rows when next touched.
 
 ## Watched, not changed
 
-- Owner-login merges with no approval: #173, #213, #219, #235, #237, #243, #261, #287. Owner waits: #196, #113 6 h 35 min; #295 3 h 42 min; #277 6 h 22 min overnight.
-- Once each: a ready ticket deferred while idle (#277); the lead skipping `reviewer` on a last head (#306); in-app copy missing from the words lists (#295); a criterion contradicting a kb record (#145). Twice: smoke-account sessions left open (#279, #113); dropped push events restarted by close and reopen (#314, #307; cheap, not written down). The registry keeps every tagged image (record #329, about $0.09 a month and growing; no issue filed).
+- Worktrees added inside another checkout (a relative `.claude/worktrees/` from the caller's directory): 5 seen (`lead/.claude/worktrees/release-307`, `research-335`, `agent-a2758d06b303da42d/.../ev315`, `agent-a3dc545f4442ccfd8/.../jt281-main`, #343's, moved in 11 s). No loss yet; a rule costs every agent words.
+- `release` checks with little margin for a cold start (0.98 s against 1 s). Production residue from `release`'s OAuth check (#352).
+- The lead's report restates every open owner ask (39 of 274 reports). Owner-login merges with no approval (#173 to #287, 8).
 
 ## Could not examine
 
-- When GitHub declared the outage over against the lead's 19:13 restart. Why the owner approved when he did. The owner's time outside sessions. Whether a draft would have changed what the owner clicked.
+- Whether the DCR client row is removed by the cleanup (#352; needs a database read). The #338 implementer's share of finding #343 (counted to #338). #340's 4th round: no findings at `3af87fd` (pullrequestreview-6166373996), 4 heads in all.

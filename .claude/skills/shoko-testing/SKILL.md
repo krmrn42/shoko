@@ -13,6 +13,7 @@ Goal: a reviewer who reads only the tests learns what the change promises, and a
 |---|---|
 | Any logic | Vitest tests of behaviour through the public function or HTTP route, against real Postgres (`setupTestDatabase`, `fixtures`) |
 | A rule (limit, plan state, permission) | One test per row of the rule, including the boundary. A rule that depends on the date (a billing period, a month, a grace period, an expiry) fixes the clock (`vi.useFakeTimers({ toFake: ["Date"] })`, `vi.setSystemTime`) and has a row on a period's last day and its first |
+| A rule over a sequence of events (at most once, retried until sent, one worker at a time, a limit several inputs move) | Before the first review: the rule as one invariant in the PR body, and a test that walks every sequence of up to 3 or 4 of the events and checks it after each step; the reviewer judges the code against that invariant. Patched case by case, #306 and #307 had a new finding in 4 of 5 and 5 of 7 review rounds |
 | Anything that reads libraries or organization data | A test that a member without a grant and a member of another organization get nothing |
 | A bug fix | A regression test that fails on the base commit |
 | A security finding | The proof of concept turned into a test |
