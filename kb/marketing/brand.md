@@ -1,7 +1,7 @@
 # Brand culture
 
 Purpose: what Shoko believes, how it behaves in public and how it sounds. Every public word, by the persona or drafted for the owner, is judged against this file.
-Last reviewed: 2026-11-26
+Last reviewed: 2026-12-02 (checked against the product-name rule, #91; nothing to change)
 
 ## What we believe (the owner's words, the source of truth)
 

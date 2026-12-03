@@ -1,5 +1,7 @@
 Filed by: marketer, https://claude.ai/code/session_01FFhAckbEqAVM1Q2hpzQtiT
 
+> Superseded 2026-12-02: this text was filed as issue #138; the issue (with its triage criteria) is authoritative. Truth check 2026-12-02: the Shoko claims and their file:line proofs below still hold; the stale words are in the triage criteria on #138 ("black and white only"; the look is warm paper and ink since PR #261) and the `kb/infra.md:767` and `:815` references (that file has grown: the Claude Code runs are now under "Verified on 2026-11-22" near lines 1150 and 1237, and again with 2.1.334 under "Verified on 2026-12-02 UTC").
+
 # New problem page: "Claude Code across many repos: three ways"
 
 Label: `marketing`. Drafted 2026-11-27. Nothing on the site has been changed; this issue holds the full copy for an implementer to build.

@@ -2,6 +2,7 @@
 
 Measured: 2026-11-26 (live GETs at 2026-11-27 01:3x UTC; code from branch `marketing/bootstrap`)
 
+Update 2026-12-02 (code read on `main` at `4079560`; live pages not re-fetched). What changed since the measurement above: (1) Analytics is now decided, not absent: D31 (PR #264) picks PostHog Cloud EU, cookieless and first-party, and PR #274 ships the code, but production has it switched off (no `POSTHOG_PROJECT_KEY`; no analytics code or request on any page, `kb/infra.md`, "Verified on 2026-12-02 UTC"). So section 3's "no analytics exists" and the privacy page's "no analytics scripts" are both still true today; section 3's "no analytics decision in `kb/decisions.md`" is not (D31). Go-live waits on the policy pages and a 30-day notice (issue #262). Gaps 2 and 3 are 🚧: the funnel events and the marketer's read key are issue #78 (open). Gap 4 is 🚧: D31 chooses a keyless Search Console reader (issue #263, open) and the owner's sitemap and Bing step is #82 (open). (2) The look changed (PR #261): warm paper and ink, not black and white; page text is unchanged, and `og.png` still shows the tagline and the sources line on a dark ground (`og.png/route.tsx:24,40,51`). (3) Gaps 5 to 7 and 9 are unchanged in code (no `lastmod`, JSON-LD, `noindex` or `/index.md` anywhere under `apps/web`; issues #79, #138, #139 open).
 Status labels: ✅ Done, 🚧 In progress, ❌ Not started. "V" = verified by me (file or URL); "I" = inferred.
 
 ## 1. Public pages

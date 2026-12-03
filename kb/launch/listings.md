@@ -41,7 +41,7 @@ Skipped as not $0 or not applicable: mcp.so paid publishing ($39), Glama boosted
 
 Read on 2026-11-27 from each place's own page, file or API (GitHub repository metadata from `api.github.com`). Quotes are verbatim and short. "Not verified" means the primary page could not be read or did not say. Nothing was submitted.
 
-Classes: **(a)** agent now: `gh pr` or `gh issue` in the brand's own org, no browser, no new account. **(b)** after token: needs `stillshokobot` with a classic `public_repo` token. **(c)** after #76: follows from the Official MCP Registry listing. **(d)** needs browser or owner. **(e)** not eligible or skip.
+Classes: **(a)** agent now: `gh pr` or `gh issue` in the brand's own org, no browser, no new account. **(b)** after token: needs `stillshokobot` with a classic `public_repo` token (N-17). The classic `repo` token the test-accounts README describes for that account (PR #227) is the agents' test token for `testshoko`, held for `release` and `journey-tester` only (`.claude/tools/test-accounts/README.md`, PRs #227 and #242), so it does not satisfy (b). **(c)** after #76: follows from the Official MCP Registry listing. **(d)** needs browser or owner. **(e)** not eligible or skip.
 
 **No place is class (a).** Every PR or issue route is in someone else's repository, so it needs (b). The only own-org repository is `.github` (`channels.md`).
 
