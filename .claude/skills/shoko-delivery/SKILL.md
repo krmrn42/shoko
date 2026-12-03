@@ -56,7 +56,7 @@ A brief that ends in a PR names at most one issue and asks for nothing beyond it
 |---|---|
 | Two branches added a migration with the same number, or an older journal `when`; Drizzle skipped one silently | One migration writer at a time; check order after every merge of `main` |
 | A test passed locally through `.env` and failed in CI | Run the full check with no `.env` |
-| Six or more review rounds, each answering the last one's findings (sign-up; #94 and #97, 2026-11-27): #94's rounds 3 to 6 grew from one Low marked "older than this PR" | Threat-model auth flows before building. A finding `main` already has, which the issue's criteria do not need, is answered `Out of scope` and dropped, not another round (`shoko-backlog`, "Review findings"). Turn each proof into a test |
+| Five to eight review rounds, each fixing the last round's cases (#94, #274, #306, #307, #340) | Only a High or Medium starts a round; a finding in a fix means state the property and test it (`shoko-backlog`, "Review findings"). Threat-model auth flows before building |
 | Pages claimed a vendor did not train on data; its default terms said otherwise | Cite vendor terms in `kb/research/` before claiming |
 | Free-tier rate limits made syncs look stuck | Check vendor tier limits before judging performance |
 | The owner hit a 404 on a route that was merged but not deployed | Deploy before handing the owner a step |
