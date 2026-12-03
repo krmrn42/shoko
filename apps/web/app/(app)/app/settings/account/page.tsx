@@ -32,13 +32,13 @@ export default async function AccountSettingsPage() {
   ]);
 
   return (
-    <div className="space-y-14">
+    <div className="space-y-12">
       <Section
         id="profile"
         title="Profile"
         actions={<SignOutButton variant="secondary" size="sm" />}
       >
-        <div className="max-w-xl space-y-8">
+        <div className="max-w-form space-y-8">
           {googleMoved && methods.google ? (
             <Notice title={GOOGLE_MOVED_NOTICE.title}>{GOOGLE_MOVED_NOTICE.detail}</Notice>
           ) : null}

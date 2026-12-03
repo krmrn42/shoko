@@ -26,7 +26,7 @@ export function InviteForm({
         action={action}
         resetOnSuccess
         onSuccess={(data) => setSent(data)}
-        className="grid max-w-2xl gap-4 sm:grid-cols-[1fr_10rem_auto] sm:items-start"
+        className="grid max-w-text gap-4 sm:grid-cols-[1fr_10rem_auto] sm:items-start"
         label="Invite someone"
       >
         {({ fieldErrors, pending }) => (
@@ -53,7 +53,7 @@ export function InviteForm({
                 {canInviteOwner ? <option value="owner">Owner</option> : null}
               </Select>
             </Field>
-            <div className="order-1 sm:order-none sm:pt-7">
+            <div className="order-1 sm:order-none sm:pt-label">
               <SubmitButton pending={pending} pendingLabel="Inviting" className="w-full sm:w-auto">
                 Invite
               </SubmitButton>
@@ -63,7 +63,7 @@ export function InviteForm({
         )}
       </ActionForm>
       {sent ? (
-        <div className="max-w-2xl space-y-2 border-2 border-fg p-4" role="status">
+        <div className="max-w-text space-y-2 border-2 border-fg p-4" role="status">
           <p className="text-sm font-semibold">Invitation ready for {sent.email}</p>
           <p className="text-sm text-muted">
             {sent.emailed
@@ -92,7 +92,7 @@ export function RoleForm({
     <ActionForm action={action} className="flex flex-wrap items-start gap-3" label="Change role">
       {({ fieldErrors, pending }) => (
         <>
-          <div className="min-w-56 flex-1">
+          <div className="min-w-field flex-1">
             <Field
               label="Role"
               htmlFor="member-role"
@@ -116,7 +116,7 @@ export function RoleForm({
           <SubmitButton
             pending={pending}
             variant="secondary"
-            className="mt-7"
+            className="mt-label"
             disabled={role === current}
           >
             Change role

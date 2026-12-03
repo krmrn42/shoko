@@ -46,7 +46,7 @@ export function InlineTextForm<T>({
     >
       {({ fieldErrors, pending }) => (
         <>
-          <div className="min-w-56 flex-1">
+          <div className="min-w-field flex-1">
             <TextField
               name={name}
               id={id}
@@ -64,7 +64,7 @@ export function InlineTextForm<T>({
           <SubmitButton
             pending={pending}
             variant={primary ? "primary" : "secondary"}
-            className="mt-7"
+            className="mt-label"
           >
             {submitLabel}
           </SubmitButton>
@@ -99,7 +99,7 @@ export function InlineSelectForm<T>({
     <ActionForm action={action} className="flex flex-wrap items-start gap-3" label={submitLabel}>
       {({ fieldErrors, pending }) => (
         <>
-          <div className="min-w-56 flex-1">
+          <div className="min-w-field flex-1">
             <Field label={label} htmlFor={`select-${name}`} error={fieldErrors[name]}>
               <Select id={`select-${name}`} name={name} required>
                 {groups.length > 1
@@ -122,7 +122,7 @@ export function InlineSelectForm<T>({
               </Select>
             </Field>
           </div>
-          <SubmitButton pending={pending} variant="secondary" className="mt-7">
+          <SubmitButton pending={pending} variant="secondary" className="mt-label">
             {submitLabel}
           </SubmitButton>
         </>
@@ -144,7 +144,7 @@ export function TypedConfirmForm<T>({
   pendingLabel?: string;
 }) {
   return (
-    <ActionForm action={action} className="max-w-xl space-y-4" label={submitLabel}>
+    <ActionForm action={action} className="max-w-form space-y-4" label={submitLabel}>
       {({ fieldErrors, pending }) => (
         <>
           <TextField

@@ -201,7 +201,7 @@ export default async function GroupPage({ params }: { params: Promise<{ id: stri
           <>
             {!isEveryone ? (
               <Section id="rename" title="Settings">
-                <div className="max-w-xl">
+                <div className="max-w-form">
                   <InlineTextForm
                     action={renameGroupAction.bind(null, id)}
                     name="name"

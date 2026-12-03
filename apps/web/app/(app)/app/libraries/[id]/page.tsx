@@ -431,7 +431,7 @@ export default async function LibraryPage({
             </Section>
 
             <Section id="settings" title="Settings">
-              <div className="max-w-xl space-y-8">
+              <div className="max-w-form space-y-8">
                 <RenameForm action={renameLibraryAction.bind(null, id)} name={library.name} />
                 <FrequencyForm
                   action={setFrequencyAction.bind(null, id)}

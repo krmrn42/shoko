@@ -242,7 +242,7 @@ function RemoveConnection({
               </p>
               <ul
                 aria-labelledby={listId}
-                className="mt-1 max-h-40 overflow-y-auto border-y border-rule py-1 font-mono text-sm"
+                className="mt-1 max-h-24 overflow-y-auto border-y border-rule py-1 font-mono text-sm"
               >
                 {connection.libraries.map((library) => (
                   <li key={library} className="py-0.5 break-words">

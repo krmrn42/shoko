@@ -74,7 +74,7 @@ export function GithubRepositoriesForm({
   return (
     <ActionForm
       action={createGithubLibrariesAction}
-      className="max-w-3xl space-y-10"
+      className="max-w-text space-y-10"
       label="Add GitHub repositories"
     >
       {({ fieldErrors, pending }) => (
@@ -115,7 +115,7 @@ export function GithubRepositoriesForm({
           ) : null}
 
           {plan === "paid" ? (
-            <fieldset className="max-w-xl space-y-5">
+            <fieldset className="max-w-form space-y-5">
               <legend className="mb-3 text-lg font-semibold">Sync</legend>
               <Field
                 label="How often"
@@ -230,8 +230,8 @@ function InstallationChecklist({
             <label
               className={
                 r.added === null
-                  ? "flex cursor-pointer items-center gap-3 py-2.5 hover:bg-wash"
-                  : "flex items-center gap-3 py-2.5"
+                  ? "flex cursor-pointer items-center gap-3 py-3 hover:bg-wash"
+                  : "flex items-center gap-3 py-3"
               }
             >
               {r.added === null ? (
@@ -249,16 +249,16 @@ function InstallationChecklist({
                   .join(", ")}
               </span>
               {r.added === "deleting" ? (
-                <span className="w-14 shrink-0 sm:w-24 text-right text-xs">Being deleted</span>
+                <span className="w-16 shrink-0 sm:w-24 text-right text-xs">Being deleted</span>
               ) : r.added ? (
                 <Link
                   href={`/app/libraries/${r.added}`}
-                  className="w-14 shrink-0 sm:w-24 text-right text-xs underline"
+                  className="w-16 shrink-0 sm:w-24 text-right text-xs underline"
                 >
                   Added
                 </Link>
               ) : (
-                <span className="w-14 shrink-0 sm:w-24" aria-hidden="true" />
+                <span className="w-16 shrink-0 sm:w-24" aria-hidden="true" />
               )}
             </label>
           </li>

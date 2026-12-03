@@ -31,9 +31,9 @@ export default async function LegalPage({ params }: Props) {
   if (!page) notFound();
   const legal = slug === "terms" || slug === "privacy" || slug === "data-processing";
   return (
-    <div className="mx-auto max-w-6xl px-6 py-14 md:py-20">
+    <div className="mx-auto max-w-page px-6 py-12 md:py-16">
       {legal && legalIsDraft() ? (
-        <Notice className="mb-10 max-w-2xl" title="Draft">
+        <Notice className="mb-10 max-w-text" title="Draft">
           This page has not been reviewed by a lawyer, and the legal entity details are not filled
           in yet. Do not rely on it as final.
         </Notice>

@@ -9,7 +9,7 @@ export function PasswordForm({ action }: { action: FormAction }) {
     <ActionForm
       action={action}
       resetOnSuccess
-      className="max-w-xl space-y-5"
+      className="max-w-form space-y-5"
       label="Change password"
     >
       {({ fieldErrors, pending }) => (
@@ -63,7 +63,7 @@ export function SetPasswordForm({
   google: boolean;
 }) {
   return (
-    <ActionForm action={action} className="max-w-xl space-y-5" label="Set a password">
+    <ActionForm action={action} className="max-w-form space-y-5" label="Set a password">
       {({ pending }) => (
         <>
           <p className="text-sm">

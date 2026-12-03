@@ -37,7 +37,7 @@ export function AddLibraryForm({
               Error: {fieldErrors.sourceType}
             </p>
           ) : null}
-          <fieldset className="max-w-xl space-y-5">
+          <fieldset className="max-w-form space-y-5">
             <legend className="mb-3 text-lg font-semibold">What to read</legend>
             {source.fields.length === 0 && !source.credential ? (
               <p className="text-sm text-muted">Nothing to fill in.</p>
@@ -73,7 +73,7 @@ export function AddLibraryForm({
             ) : null}
           </fieldset>
 
-          <fieldset className="max-w-xl space-y-5">
+          <fieldset className="max-w-form space-y-5">
             <legend className="mb-3 text-lg font-semibold">Settings</legend>
             <TextField
               name="name"
@@ -99,7 +99,7 @@ export function AddLibraryForm({
             </Field>
           </fieldset>
 
-          <fieldset className="max-w-xl space-y-3">
+          <fieldset className="max-w-form space-y-3">
             <legend className="mb-1 text-lg font-semibold">Who can read it</legend>
             <p className="text-sm text-muted">
               Owners and admins can always read every library. Others read it through a group.

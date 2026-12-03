@@ -162,7 +162,7 @@ export default async function LibrariesPage({
             <TBody>
               {libraries.map((l) => (
                 <Tr key={l.id}>
-                  <Td className="min-w-40">
+                  <Td className="min-w-24">
                     <Link href={`/app/libraries/${l.id}`} className="font-medium">
                       {l.name}
                     </Link>
@@ -170,7 +170,7 @@ export default async function LibrariesPage({
                       {sourceShortLabel(l.sourceType)}
                     </span>
                     {l.lastError ? (
-                      <span className="mt-1 block max-w-md text-xs font-semibold">
+                      <span className="mt-1 block max-w-prose text-xs font-semibold">
                         {l.lastError}
                       </span>
                     ) : null}

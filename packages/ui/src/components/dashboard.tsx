@@ -86,7 +86,7 @@ export function Meter({
         aria-valuemin={0}
         aria-valuemax={max}
         aria-valuenow={Math.min(value, max)}
-        className="h-2.5 border border-edge"
+        className="h-3 border border-edge"
       >
         {/* SVG geometry, not a style attribute: the CSP allows no inline styles (L2). */}
         <svg className="block h-full w-full" aria-hidden="true">
@@ -115,12 +115,12 @@ export function Steps({ items, label }: { items: StepItem[]; label: string }) {
         <li
           key={i}
           aria-current={step.state === "current" ? "step" : undefined}
-          className="grid grid-cols-[2.75rem_1fr] gap-x-4 border-b border-rule py-6 first:pt-0 sm:grid-cols-[4rem_1fr] sm:gap-x-6"
+          className="grid grid-cols-[2.5rem_1fr] gap-x-4 border-b border-rule py-6 first:pt-0 sm:grid-cols-[3rem_1fr] sm:gap-x-6"
         >
           <span
             aria-hidden="true"
             className={cn(
-              "flex size-11 items-center justify-center text-xl font-semibold tabular-nums sm:size-14 sm:text-2xl",
+              "flex size-10 items-center justify-center text-xl font-semibold tabular-nums sm:size-12 sm:text-2xl",
               step.state === "current" && "border-2 border-fg",
               step.state === "done" && "bg-wash",
               step.state === "todo" && "border border-dashed border-edge text-muted",

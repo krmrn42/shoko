@@ -56,12 +56,10 @@ const faqs: { q: string; a: string }[] = [
 
 export default function PricingPage() {
   return (
-    <div className="mx-auto max-w-6xl px-6">
-      <section className="pt-16 pb-14 md:pt-24">
-        <h1 className="text-4xl font-semibold tracking-tight text-balance md:text-6xl">
-          Per GB. Nothing else.
-        </h1>
-        <p className="mt-6 max-w-2xl text-lg text-muted">
+    <div className="mx-auto max-w-page px-6">
+      <section className="pt-16 pb-12 md:pt-24">
+        <h1 className="text-display font-semibold text-balance">Per GB. Nothing else.</h1>
+        <p className="mt-6 max-w-text text-lg text-muted">
           You pay for the text you keep, by how often it syncs. No seats. Searches are not metered.
         </p>
       </section>
@@ -74,7 +72,7 @@ export default function PricingPage() {
               className="border-b border-rule py-6 last:border-b-0 sm:border-r sm:border-b-0 sm:px-6 sm:first:pl-0 sm:last:border-r-0"
             >
               <dt className="font-mono text-xs tracking-wider text-muted uppercase">{f.every}</dt>
-              <dd className="mt-4 text-5xl font-semibold tracking-tight">
+              <dd className="mt-4 text-3xl font-semibold tracking-tight">
                 ${f.rate}
                 <span className="ml-2 text-base font-normal tracking-normal text-muted">
                   per GB per month
@@ -87,7 +85,7 @@ export default function PricingPage() {
           Paid plans have a ${pricing.minimumMonthly} monthly minimum.
         </p>
         {billingAvailable() ? null : (
-          <Notice className="mt-6 max-w-2xl" title="Paid plans cannot be purchased yet.">
+          <Notice className="mt-6 max-w-text" title="Paid plans cannot be purchased yet.">
             Checkout is not available. Everyone is on the free plan for now. These are the prices
             that will apply when it opens.
           </Notice>
@@ -95,7 +93,7 @@ export default function PricingPage() {
       </LabeledSection>
 
       <LabeledSection label="Free" id="free">
-        <p className="max-w-2xl text-lg">
+        <p className="max-w-text text-lg">
           {pricing.freeMegabytes} MB and {pricing.freeLibraries} libraries, with daily sync. No
           card.
         </p>
@@ -107,20 +105,20 @@ export default function PricingPage() {
       </LabeledSection>
 
       <LabeledSection label="What a GB is" id="gb">
-        <p className="max-w-2xl">
+        <p className="max-w-text">
           1 GB is one billion bytes of extracted text kept in your libraries. A typical page of
           documentation is a few kilobytes, so a gigabyte is a lot of pages.
         </p>
       </LabeledSection>
 
       <LabeledSection label="Estimate" id="estimate">
-        <div className="max-w-2xl">
+        <div className="max-w-text">
           <Calculator />
         </div>
       </LabeledSection>
 
       <LabeledSection label="Questions" id="faq">
-        <dl className="max-w-2xl space-y-8">
+        <dl className="max-w-text space-y-8">
           {faqs.map((f) => (
             <div key={f.q}>
               <dt className="font-semibold">{f.q}</dt>

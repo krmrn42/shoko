@@ -15,7 +15,7 @@ export function RenameForm({ action, name }: { action: FormAction; name: string 
     <ActionForm action={action} className="flex flex-wrap items-start gap-3" label="Rename">
       {({ fieldErrors, pending }) => (
         <>
-          <div className="min-w-56 flex-1">
+          <div className="min-w-field flex-1">
             <TextField
               name="name"
               id="rename"
@@ -26,7 +26,7 @@ export function RenameForm({ action, name }: { action: FormAction; name: string 
               error={fieldErrors.name}
             />
           </div>
-          <SubmitButton pending={pending} variant="secondary" className="mt-7">
+          <SubmitButton pending={pending} variant="secondary" className="mt-label">
             Rename
           </SubmitButton>
         </>
@@ -50,7 +50,7 @@ export function FrequencyForm({
     <ActionForm action={action} className="flex flex-wrap items-start gap-3" label="Sync frequency">
       {({ fieldErrors, pending }) => (
         <>
-          <div className="min-w-56 flex-1">
+          <div className="min-w-field flex-1">
             <Field
               label="Sync"
               htmlFor="frequency"
@@ -74,7 +74,7 @@ export function FrequencyForm({
           <SubmitButton
             pending={pending}
             variant="secondary"
-            className="mt-7"
+            className="mt-label"
             disabled={allowed.length < 2}
           >
             Save
@@ -103,7 +103,7 @@ export function CredentialForm({
     >
       {({ fieldErrors, pending }) => (
         <>
-          <div className="min-w-56 flex-1">
+          <div className="min-w-field flex-1">
             <TextField
               name="credential"
               id="credential"
@@ -120,7 +120,7 @@ export function CredentialForm({
             pending={pending}
             variant="secondary"
             pendingLabel="Replacing"
-            className="mt-7"
+            className="mt-label"
           >
             Replace token
           </SubmitButton>
@@ -146,7 +146,7 @@ export function GrantForm({
     >
       {({ pending }) => (
         <>
-          <div className="min-w-56 flex-1">
+          <div className="min-w-field flex-1">
             <Field label="Give a group access" htmlFor="grant-group">
               <Select id="grant-group" name="groupId" required>
                 {groups.map((g) => (
@@ -157,7 +157,7 @@ export function GrantForm({
               </Select>
             </Field>
           </div>
-          <SubmitButton pending={pending} variant="secondary" className="mt-7">
+          <SubmitButton pending={pending} variant="secondary" className="mt-label">
             Give access
           </SubmitButton>
         </>
@@ -169,7 +169,7 @@ export function GrantForm({
 /** Typed confirmation: the button does nothing until the name matches. */
 export function DeleteLibraryForm({ action, name }: { action: FormAction; name: string }) {
   return (
-    <ActionForm action={action} className="max-w-xl space-y-4" label="Delete library">
+    <ActionForm action={action} className="max-w-form space-y-4" label="Delete library">
       {({ fieldErrors, pending }) => (
         <>
           <TextField

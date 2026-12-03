@@ -60,7 +60,7 @@ export default async function GroupsPage() {
 
         {canManage ? (
           <Section id="new-group" title="New group">
-            <div className="max-w-xl">
+            <div className="max-w-form">
               <InlineTextForm
                 action={createGroupAction}
                 name="name"

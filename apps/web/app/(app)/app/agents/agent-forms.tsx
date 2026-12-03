@@ -14,7 +14,7 @@ export function CreateAgentForm({
   groups: Array<{ id: string; name: string }>;
 }) {
   return (
-    <ActionForm action={action} className="max-w-xl space-y-5" label="Create an agent">
+    <ActionForm action={action} className="max-w-form space-y-5" label="Create an agent">
       {({ fieldErrors, pending }) => (
         <>
           <TextField
@@ -114,7 +114,7 @@ export function NewKeyPanel({
     >
       {({ fieldErrors, pending }) => (
         <>
-          <div className="min-w-56 flex-1">
+          <div className="min-w-field flex-1">
             <TextField
               name="name"
               id="key-name"
@@ -127,7 +127,7 @@ export function NewKeyPanel({
           </div>
           <SubmitButton
             pending={pending}
-            className="mt-7"
+            className="mt-label"
             pendingLabel="Creating"
             disabled={disabled}
           >
