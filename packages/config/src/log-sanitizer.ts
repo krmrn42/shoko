@@ -30,14 +30,25 @@ const PG_ROW_DETAIL = /(\bFailing row contains )\([^\n]*\)/g;
  * they appear (GitHub `ghs_`/`ghu_`…, Notion `ntn_`/`secret_`, Linear `lin_…`, Shoko's own
  * `shk_`, the fake provider's `fko_`/`fkr_`/`fkc_`, and any JWT, which is what Atlassian
  * issues).
+ *
+ * Issue #338: GitHub's tokens come in two shapes. The classic one is the prefix and 36
+ * alphanumerics. The stateless one, rolled out to installation tokens since 2026-04-27 and
+ * next to user-to-server tokens, is the prefix, the app id, `_` and a JWT: about 520
+ * characters with `_`, `-` and two dots. So a GitHub token runs on through `_`, `-` and any
+ * dot that a token character follows (GitHub's own advice is `ghs_[A-Za-z0-9.\-_]{36,}`),
+ * and a JWT is a JWT wherever it starts, also right after a word character. `token` is
+ * GitHub's own `Authorization` scheme, so it is one only after `Authorization`, where
+ * "the token expired" is not.
  */
-const AUTHORIZATION = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const AUTHORIZATION =
+  /\b(Bearer|Basic|(?<=\bauthorization["']?\s*[:=]\s*["']?)token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const OAUTH_PARAMETER =
   /\b(access_token|refresh_token|id_token|client_secret|code_verifier|code|state|token|assertion)=[^&\s"'<>]+/gi;
+/** `token` is the field GitHub's `POST /app/installations/{id}/access_tokens` answers with. */
 const OAUTH_JSON_FIELD =
-  /"(access_token|refresh_token|id_token|client_secret|code_verifier)"\s*:\s*"[^"]*"/gi;
+  /"(access_token|refresh_token|id_token|client_secret|code_verifier|token)"\s*:\s*"[^"]*"/gi;
 const TOKEN_SHAPE =
-  /\b(?:gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|shk_[A-Za-z0-9_-]{20,}|fk[ocr]_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/g;
+  /\b(?:gh[opsur]_(?:[A-Za-z0-9_-]|\.(?=[A-Za-z0-9_-])){20,}|github_pat_[A-Za-z0-9_]{20,}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|shk_[A-Za-z0-9_-]{20,}|fk[ocr]_[A-Za-z0-9_-]{20,})|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 /** Field names whose string value is a secret whatever it looks like. */
 const SECRET_FIELD = /token|secret|password|authorization|verifier|credential/i;
 const MAX_MESSAGE = 500;

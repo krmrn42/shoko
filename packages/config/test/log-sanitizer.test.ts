@@ -1,7 +1,7 @@
 /** Security review I7: what errors may say in a production log. */
 import { describe, expect, it } from "vitest";
 import { createLogger } from "../src/logger";
-import { redactText, sanitizeError } from "../src/log-sanitizer";
+import { redactText, sanitizeError, sanitizeField } from "../src/log-sanitizer";
 
 function capture(redact: boolean) {
   const lines: string[] = [];
@@ -237,6 +237,121 @@ describe("source credentials (D25, issue #30)", () => {
 
   it("leaves ordinary text alone", () => {
     const plain = "sync of library 42 finished: 3 documents, status ready, code path ok";
+    expect(redactText(plain)).toBe(plain);
+  });
+});
+
+// Issue #338: GitHub's stateless tokens, `gh?_<app id>_<JWT>`, about 520 characters, which
+// GitHub has been rolling out to installation tokens since 2026-04-27 and says user-to-server
+// tokens will follow. Every token here is made up.
+describe("GitHub's stateless tokens (issue #338)", () => {
+  const b64url = (value: string | Buffer) => Buffer.from(value).toString("base64url");
+  const header = b64url('{"alg":"RS256","typ":"JWT"}');
+  const payload = b64url(
+    JSON.stringify({ iss: "made-up", exp: 1_796_000_000, pad: "x".repeat(120) }),
+  );
+  // A 2048-bit RS256 signature is 256 bytes: 342 base64url characters, with `-` and `_`.
+  const signature = b64url(Buffer.from(Array.from({ length: 256 }, (_, i) => (i * 37) % 256)));
+  const SEGMENTS = [header, payload, signature];
+  const APP_IDS = ["1", "1234567", "12345678901234567890"];
+  const PREFIXES = ["ghs", "ghu", "gho", "ghr", "ghp"];
+  const stateless = (prefix: string, appId: string) =>
+    `${prefix}_${appId}_${header}.${payload}.${signature}`;
+
+  function expectGone(out: string, prefix: string, appId: string) {
+    for (const segment of SEGMENTS) expect(out).not.toContain(segment);
+    expect(out).not.toContain(`${prefix}_${appId}`);
+  }
+
+  it("builds tokens of the real length", () => {
+    expect(stateless("ghs", "1").length).toBeGreaterThanOrEqual(520);
+    expect(signature).toMatch(/[-_]/);
+  });
+
+  for (const prefix of PREFIXES) {
+    for (const appId of APP_IDS) {
+      describe(`${prefix}_ with an app id of ${appId.length} digits`, () => {
+        const token = stateless(prefix, appId);
+
+        it("is redacted as a bare word in a message", () => {
+          const out = redactText(`git clone failed with ${token} after 3 tries`);
+          expectGone(out, prefix, appId);
+          expect(out).toBe("git clone failed with [token] after 3 tries");
+        });
+
+        it("is redacted in an Error's message and its stack frames", () => {
+          const error = new Error(`git fetch with ${token} exited 128`);
+          error.stack = `Error: ${error.message}\n    at clone (/srv/worker/${token}.js:1:1)\n    at ${token} (node:internal:2:2)`;
+          const out = JSON.stringify(sanitizeError(error));
+          expectGone(out, prefix, appId);
+          expect(out).toContain("exited 128");
+          expect(out).toContain("    at clone");
+        });
+
+        it("is redacted in a string field with an ordinary name", () => {
+          const out = String(sanitizeField("detail", `installation check: ${token}`));
+          expectGone(out, prefix, appId);
+          expect(out).toBe("installation check: [token]");
+        });
+
+        it("is redacted after `Authorization: token ` and `Authorization: Bearer `", () => {
+          const out = redactText(
+            `GET /repos/o/r 401 with Authorization: token ${token}; retried with Authorization: Bearer ${token}`,
+          );
+          expectGone(out, prefix, appId);
+          expect(out).toContain("GET /repos/o/r 401");
+        });
+
+        it('is redacted as the value of "token" in a JSON text', () => {
+          const body = JSON.stringify({
+            token,
+            expires_at: "2026-12-03T13:00:00Z",
+            permissions: { contents: "read", metadata: "read" },
+            repository_selection: "selected",
+          });
+          const out = redactText(`POST /app/installations/42/access_tokens 201 ${body}`);
+          expectGone(out, prefix, appId);
+          expect(out).toContain("access_tokens 201");
+          expect(out).toContain('"expires_at":"2026-12-03T13:00:00Z"');
+        });
+
+        it("is redacted by the production logger, wherever it is put", () => {
+          const { logger, text } = capture(true);
+          logger.error(`sync failed: ${token}`, {
+            detail: `clone of ${token}`,
+            nested: { reason: [`bad credential ${token}`] },
+            error: new Error(`git with ${token}`, { cause: new Error(`cause ${token}`) }),
+          });
+          expectGone(text(), prefix, appId);
+          expect(text()).toContain("sync failed: [token]");
+        });
+      });
+    }
+  }
+
+  it("redacts a JWT that follows a word character", () => {
+    const jwt = `${header}.${payload}.${signature}`;
+    for (const text of [`key_${jwt}`, `v1${jwt}`, `x-${jwt}`]) {
+      const out = redactText(`sent ${text} upstream`);
+      for (const segment of SEGMENTS) expect(out).not.toContain(segment);
+      expect(out).toContain("upstream");
+    }
+  });
+
+  it("redacts any credential after GitHub's `token` scheme, whatever its shape", () => {
+    expect(redactText("sent Authorization: token opaque-value-1234 to /user")).toBe(
+      "sent Authorization: token [redacted] to /user",
+    );
+    expect(redactText(`{"authorization":"token opaque-value-1234"}`)).toBe(
+      `{"authorization":"token [redacted]"}`,
+    );
+  });
+
+  it("keeps the sentence around a token, and text that only looks like a prefix", () => {
+    const classic = "ghs_" + "D".repeat(36);
+    expect(redactText(`token ${classic}. Next step`)).toBe("token [token]. Next step");
+    expect(redactText(`${stateless("ghs", "7")}.`)).toBe("[token].");
+    const plain = "prefixes ghs_ and ghu_ are GitHub's; the authorization token expired";
     expect(redactText(plain)).toBe(plain);
   });
 });
