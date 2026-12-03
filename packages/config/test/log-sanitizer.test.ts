@@ -338,6 +338,42 @@ describe("GitHub's stateless tokens (issue #338)", () => {
     }
   });
 
+  // Review of PR #344, L1: a JSON-stringified value turns a newline into `\n`, a URL turns
+  // a space into `%20`; both end in a word character, so a shape behind `\b` was kept.
+  it("redacts every token shape whatever character comes before it", () => {
+    const shapes = [
+      "ghs_" + "Zq9".repeat(12),
+      "ghu_" + "Pk7".repeat(12),
+      "github_pat_" + "A1".repeat(20),
+      "shk_" + "G".repeat(40),
+      "ntn_" + "F".repeat(40),
+      "secret_" + "S".repeat(40),
+      "lin_api_" + "0".repeat(40),
+      "fko_" + "a".repeat(43),
+      stateless("ghs", "1234567"),
+    ];
+    for (const token of shapes) {
+      for (const before of ["\\n", "\\t", "\\r", "%20", "%3D", "\\u0020", "prefix", "7"]) {
+        const out = redactText(`stderr: fatal: auth${before}${token} end`);
+        expect(out).toBe(`stderr: fatal: auth${before}[token] end`);
+      }
+    }
+  });
+
+  it("redacts a token in a JSON-stringified value through the production logger", () => {
+    const { logger, text } = capture(true);
+    const ghs = "ghs_" + "Zq9".repeat(12);
+    const ghu = "ghu_" + "Pk7".repeat(12);
+    // What web's console routing writes for an argument that is not an Error.
+    logger.error(
+      `git failed ${JSON.stringify({ stderr: `fatal: auth\n${ghs}`, hint: `try\t${ghu}` })}`,
+    );
+    logger.error("git failed", { args: JSON.stringify({ stderr: `fatal: auth\n${ghs}` }) });
+    expect(text()).not.toContain(ghs);
+    expect(text()).not.toContain(ghu);
+    expect(text()).toContain("fatal: auth");
+  });
+
   it("redacts any credential after GitHub's `token` scheme, whatever its shape", () => {
     expect(redactText("sent Authorization: token opaque-value-1234 to /user")).toBe(
       "sent Authorization: token [redacted] to /user",

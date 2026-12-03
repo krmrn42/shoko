@@ -39,6 +39,10 @@ const PG_ROW_DETAIL = /(\bFailing row contains )\([^\n]*\)/g;
  * and a JWT is a JWT wherever it starts, also right after a word character. `token` is
  * GitHub's own `Authorization` scheme, so it is one only after `Authorization`, where
  * "the token expired" is not.
+ *
+ * No shape waits for a word boundary (review of PR #344, L1): a JSON-stringified value
+ * puts `\n` or `\t` right before a token, and a URL `%20` or `%3D`, and each ends in a word
+ * character. No identifier in our code or its dependencies has a shape glued to a letter.
  */
 const AUTHORIZATION =
   /\b(Bearer|Basic|(?<=\bauthorization["']?\s*[:=]\s*["']?)token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
@@ -48,7 +52,7 @@ const OAUTH_PARAMETER =
 const OAUTH_JSON_FIELD =
   /"(access_token|refresh_token|id_token|client_secret|code_verifier|token)"\s*:\s*"[^"]*"/gi;
 const TOKEN_SHAPE =
-  /\b(?:gh[opsur]_(?:[A-Za-z0-9_-]|\.(?=[A-Za-z0-9_-])){20,}|github_pat_[A-Za-z0-9_]{20,}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|shk_[A-Za-z0-9_-]{20,}|fk[ocr]_[A-Za-z0-9_-]{20,})|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
+  /gh[opsur]_(?:[A-Za-z0-9_-]|\.(?=[A-Za-z0-9_-])){20,}|github_pat_[A-Za-z0-9_]{20,}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|shk_[A-Za-z0-9_-]{20,}|fk[ocr]_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 /** Field names whose string value is a secret whatever it looks like. */
 const SECRET_FIELD = /token|secret|password|authorization|verifier|credential/i;
 const MAX_MESSAGE = 500;
