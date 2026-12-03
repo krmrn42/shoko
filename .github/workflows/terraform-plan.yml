@@ -3,33 +3,30 @@ name: Terraform plan
 # A pull request that changes infra/ shows what merging it would do to production: the full
 # `terraform plan` of its head commit against production, with the image tags production runs
 # now (`infra/deploy.sh --plan`), so the plan shows infrastructure changes, not image updates.
-# The plan, its summary line and the commit it was computed for go to one comment on the pull
-# request, updated on each push, and to this check's summary (`infra/plan-report.sh`). Issue
-# #330, part 1 of #326.
+# The plan, its summary line and the commit it was computed for go to this check's summary
+# (`infra/plan-report.sh`), and, through an artifact, to one comment on the pull request that
+# `terraform-plan-comment.yml` posts from the default branch. Issue #330, part 1 of #326.
 #
 # A plan that errors fails the check; a plan with changes does not. Not a required check: it
 # runs only for the paths below, and a path-filtered required check would stay pending on
 # every other pull request.
 #
-# Read only. It runs as the `terraform-planner` service account, which can read what infra/
-# manages and the Terraform state, and change nothing: no write anywhere (the plan runs with
-# -lock=false, so the state bucket is never written), no secret value, no log entry
-# (infra/plan.tf). Workload Identity Federation hands it only to this file, run for a pull
-# request of this repository. A pull request runs its own copy of this file, so a branch can
-# do with the planner exactly what the planner may read, and no more. It never sees the
-# deployer: that account is bound in another pool, to deploy.yml on main (infra/wif.tf).
+# This job runs the pull request's own code (deploy.sh, Terraform, providers), so it holds no
+# GitHub token that can write: contents read only, and the checkout keeps no credentials. Its
+# one other right is the OIDC token that Workload Identity Federation exchanges for the
+# `terraform-planner` service account, which reads what infra/ manages and the state, and
+# changes nothing: no write anywhere (-lock=false, so the state bucket is never written), no
+# secret value, no log entry (infra/plan.tf). The provider hands it only to this file, run for
+# a pull request of this repository opened or pushed by someone who may change infra/. The
+# deployer is bound in another pool, to deploy.yml on main (infra/wif.tf).
 on:
   pull_request:
     paths:
       - "infra/**"
       - .github/workflows/terraform-plan.yml
+      - .github/workflows/terraform-plan-comment.yml
 
-permissions:
-  contents: read
-  # The OIDC token Workload Identity Federation exchanges for the planner.
-  id-token: write
-  # The plan comment.
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: terraform-plan-${{ github.event.pull_request.number }}
@@ -47,15 +44,19 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      # The OIDC token Workload Identity Federation exchanges for the planner.
+      id-token: write
     steps:
       # The head commit, not the merge commit GitHub would check out: the plan is of the
       # commit the pull request names.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
-      - id: auth
-        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.PLANNER_SA }}
@@ -77,29 +78,32 @@ jobs:
           TF_CLI_ARGS_plan: -lock=false -no-color -compact-warnings
         run: |
           set +e -o pipefail
-          infra/deploy.sh --plan 2>&1 | tee "$RUNNER_TEMP/plan.txt"
+          mkdir -p "$RUNNER_TEMP/terraform-plan"
+          infra/deploy.sh --plan 2>&1 | tee "$RUNNER_TEMP/terraform-plan/plan.txt"
           rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           [ "$rc" = 0 ] || [ "$rc" = 2 ]
 
-      - name: Report on the pull request
+      # The output and its exit code, for the comment. An empty exit code: the plan did not run.
+      - name: Keep the plan for the comment
         if: ${{ !cancelled() }}
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
+          RC: ${{ steps.plan.outputs.rc }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/terraform-plan"
+          printf '%s\n' "$RC" > "$RUNNER_TEMP/terraform-plan/rc.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: terraform-plan
+          path: ${{ runner.temp }}/terraform-plan/
+          retention-days: 7
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RC: ${{ steps.plan.outputs.rc }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          infra/plan-report.sh "$RUNNER_TEMP/plan.txt" "$RC" "$HEAD_SHA" "$RUN_URL" 900000 >> "$GITHUB_STEP_SUMMARY"
-          infra/plan-report.sh "$RUNNER_TEMP/plan.txt" "$RC" "$HEAD_SHA" "$RUN_URL" > "$RUNNER_TEMP/comment.md"
-          # One comment per pull request: this workflow's own, found by its first line.
-          id="$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- terraform-plan -->"))) | .id' | tail -n1)"
-          if [ -n "$id" ]; then
-            gh api --method PATCH "repos/$REPO/issues/comments/$id" -F "body=@$RUNNER_TEMP/comment.md" >/dev/null
-          else
-            gh api --method POST "repos/$REPO/issues/$PR/comments" -F "body=@$RUNNER_TEMP/comment.md" >/dev/null
-          fi
+        run: infra/plan-report.sh "$RUNNER_TEMP/terraform-plan/plan.txt" "$RC" "$HEAD_SHA" "$RUN_URL" 900000 >> "$GITHUB_STEP_SUMMARY"
