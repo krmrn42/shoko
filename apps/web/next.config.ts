@@ -61,6 +61,11 @@ const nextConfig: NextConfig = {
           source: "/:page(terms|privacy|subprocessors|security|data-processing|pricing|connect).md",
           destination: "/md/pages/:page",
         },
+        // Problem pages: guideSlugs in app/(marketing)/_lib/content.ts.
+        {
+          source: "/:guide(claude-code-multiple-repos).md",
+          destination: "/md/guides/:guide",
+        },
       ],
       afterFiles: [],
       fallback: [],
