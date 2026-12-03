@@ -3,14 +3,17 @@
 # a change to infra/ is reviewed with what it would do. It can read what infra/ manages and the
 # state, and change nothing.
 #
-# Any branch of this repository can use it: a pull request runs its own copy of the workflow
-# (and of infra/), so what the planner may read is exactly what a branch author may read. It
-# therefore has:
+# A pull request runs its own copy of the workflow (and of infra/), so whoever opens or pushes
+# to one can do with the planner whatever it may read. Only the people who may change infra/
+# get it: the provider below admits a run only when its actor is the owner or the lead's app
+# (var.plan_actor_ids), never the marketer's app. And the planner itself has:
 # - no write permission anywhere, the state bucket included (the plan runs with -lock=false and
 #   never writes the lock object);
-# - no secretmanager.versions.access: secret names and who reads them, never a value;
-# - no logging.logEntries.*: the log exclusion's filter, never a log entry.
-# The precondition on the role below enforces the first and the last two on every plan.
+# - no secret value: secret names and who reads them, never a version;
+# - no log entry: the log exclusion's filter, never what it filters;
+# - no object data but the state's.
+# The preconditions below check the custom role's permissions and the predefined roles on
+# every plan (what each checks is in its error message).
 #
 # Nothing here touches the deployer: its account, roles, pool, provider and binding are in
 # iam.tf and wif.tf. The planner has a pool of its own, so no token it accepts can match the
@@ -53,8 +56,25 @@ locals {
     "logging.exclusions.get",       # google_logging_project_exclusion
   ]
 
-  # Read only: a get, a getIamPolicy, or one of these. Never a log entry or a secret version.
+  # The custom role's rule: a get, a getIamPolicy, or one of these reads; and never one on a
+  # resource that holds data rather than configuration (objects, secret versions, service
+  # account keys, log entries and views, queued tasks, builds).
   planner_reads = ["serviceusage.services.list", "serviceusage.services.use", "cloudscheduler.jobs.fullView"]
+  planner_data  = "^(storage\\.objects|secretmanager\\.versions|iam\\.serviceAccountKeys|logging\\.(logEntries|privateLogEntries|views|buckets|links)|cloudtasks\\.tasks|cloudbuild\\.)"
+
+  # The only predefined roles the planner may hold, each read from `gcloud iam roles describe`
+  # on 2026-12-03: get, list and getIamPolicy only, no secret version, no log entry.
+  # roles/storage.objectViewer reads object data, so it is granted on the state bucket only.
+  planner_predefined_roles = ["roles/run.viewer", "roles/storage.objectViewer", "roles/billing.viewer"]
+
+  # The predefined roles granted below.
+  planner_project_roles = {
+    # Cloud Run services, jobs, their IAM, and the domain mappings. Read only: get, list and
+    # getIamPolicy of Cloud Run resources, and their recommendations.
+    run = "roles/run.viewer"
+  }
+  planner_state_role   = "roles/storage.objectViewer"
+  planner_billing_role = "roles/billing.viewer"
 }
 
 resource "google_project_iam_custom_role" "planner" {
@@ -68,29 +88,31 @@ resource "google_project_iam_custom_role" "planner" {
       condition = alltrue([
         for p in local.planner_permissions :
         (can(regex("\\.(get|getIamPolicy)$", p)) || contains(local.planner_reads, p))
-        && !can(regex("^(logging\\.logEntries|logging\\.views|secretmanager\\.versions)\\.", p))
+        && !can(regex(local.planner_data, p))
       ])
-      error_message = "terraform-planner may only read: each permission is a get, a getIamPolicy or one listed in local.planner_reads, and none reads log entries or secret versions (issue #330)."
+      error_message = "Each permission of terraform-planner's custom role must end in .get or .getIamPolicy, or be listed in local.planner_reads, and none may match local.planner_data (object data, secret versions, service account keys, log entries, queued tasks, builds). Issue #330."
+    }
+    precondition {
+      condition = alltrue(concat(
+        [for r in values(local.planner_project_roles) : contains(local.planner_predefined_roles, r) && r != "roles/storage.objectViewer"],
+        [contains(local.planner_predefined_roles, local.planner_state_role), contains(local.planner_predefined_roles, local.planner_billing_role)],
+      ))
+      error_message = "terraform-planner may hold only the predefined roles in local.planner_predefined_roles, and roles/storage.objectViewer (object data) on the state bucket only, never on the project. Issue #330."
     }
   }
 }
 
 resource "google_project_iam_member" "planner" {
-  for_each = {
-    custom = google_project_iam_custom_role.planner.id
-    # Cloud Run services, jobs, their IAM, and the domain mappings. Read only: get, list and
-    # getIamPolicy of Cloud Run resources, and their recommendations.
-    run = "roles/run.viewer"
-  }
-  project = var.project_id
-  role    = each.value
-  member  = "serviceAccount:${local.planner_email}"
+  for_each = merge({ custom = google_project_iam_custom_role.planner.id }, local.planner_project_roles)
+  project  = var.project_id
+  role     = each.value
+  member   = "serviceAccount:${local.planner_email}"
 }
 
 # The state: objects.get and objects.list on this bucket only, no write.
 resource "google_storage_bucket_iam_member" "planner_state" {
   bucket = "stillshoko-tfstate"
-  role   = "roles/storage.objectViewer"
+  role   = local.planner_state_role
   member = "serviceAccount:${local.planner_email}"
 }
 
@@ -100,11 +122,17 @@ resource "google_storage_bucket_iam_member" "planner_state" {
 # this needs a billing account administrator (issue #330, owner actions).
 resource "google_billing_account_iam_member" "planner" {
   billing_account_id = var.billing_account
-  role               = "roles/billing.viewer"
+  role               = local.planner_billing_role
   member             = "serviceAccount:${local.planner_email}"
 }
 
 # ---- Workload Identity Federation: the plan workflow, for a pull request of this repository ----
+
+variable "plan_actor_ids" {
+  description = "Numeric GitHub user ids whose pull request runs may plan as terraform-planner: those who may change infra/. The owner (krmrn42) and the lead's app (shoko-team-lead[bot]), from gh api users/<login> --jq .id. Never the marketer's app (D27)."
+  type        = list(string)
+  default     = ["4686460", "362194033"]
+}
 
 resource "google_iam_workload_identity_pool" "github_plan" {
   workload_identity_pool_id = "github-plan"
@@ -134,12 +162,16 @@ resource "google_iam_workload_identity_pool_provider" "github_plan" {
     "attribute.repository"       = "assertion.repository"
     "attribute.repository_id"    = "assertion.repository_id"
     "attribute.event_name"       = "assertion.event_name"
+    "attribute.actor_id"         = "assertion.actor_id"
     "attribute.job_workflow_ref" = "assertion.job_workflow_ref"
   }
 
   # Only the plan workflow, run for a pull request of this repository (name and numeric id,
-  # as in wif.tf). A pull request runs the workflow at refs/pull/<n>/merge.
+  # as in wif.tf), started by someone who may change infra/ (var.plan_actor_ids: the actor is
+  # who opened or pushed to the pull request). A pull request runs the workflow at
+  # refs/pull/<n>/merge.
   attribute_condition = join(" && ", [
+    "assertion.actor_id in ${jsonencode(var.plan_actor_ids)}",
     "assertion.repository == \"${var.github_repository}\"",
     "assertion.repository_id == \"${var.github_repository_id}\"",
     "assertion.event_name == \"pull_request\"",
