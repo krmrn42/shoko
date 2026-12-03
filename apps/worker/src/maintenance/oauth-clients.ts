@@ -15,8 +15,8 @@ import { schema, type Database } from "@shoko/db";
  * must not be lost (review of PR #357, L2). The candidates are locked first, skipping any
  * client a consent or token being written still holds a key lock on; then the conditions
  * are read again, in a new statement, before the delete. A consent committed in between is
- * seen there, and one written after the lock waits for it and then fails (the person sees
- * the client unknown and connects again) instead of being deleted silently.
+ * seen there. One written after the lock waits for it, then its insert fails on the
+ * missing client, so that Allow ends in an error instead of a consent deleted silently.
  */
 export const UNUSED_CLIENT_TTL_MS = 24 * 60 * 60_000;
 
