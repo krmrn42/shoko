@@ -519,6 +519,23 @@ describe("(e) a DCR refresh token stored before the change", () => {
     expectSignInAgain(await refresh(connection));
   });
 
+  it("with no authorization code recorded: the end still carries from token to token", async () => {
+    // Better Auth records the code on every token it issues; a row without one is followed
+    // through the token it replaced and the expiry each new token gets.
+    const person = await signUp("NoCode");
+    const connection = await connect(person, await registerClient());
+    const ends = connection.startedAt + LIMIT;
+    await t.db
+      .update(schema.oauthRefreshTokens)
+      .set({ authorizationCodeId: null })
+      .where(eq(schema.oauthRefreshTokens.clientId, connection.clientId));
+    await refreshDailyUntil(connection, ends);
+    expect((await stored(connection.refreshToken)).authorizationCodeId).toBeNull();
+    expect((await stored(connection.refreshToken)).expiresAt.getTime()).toBe(ends);
+    setClock(ends + SECOND);
+    expectSignInAgain(await refresh(connection));
+  });
+
   it("whose connection is older than the limit is refused at its next refresh", async () => {
     const person = await signUp("Older");
     const connection = await connect(person, await registerClient());
