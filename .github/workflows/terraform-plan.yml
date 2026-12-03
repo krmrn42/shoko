@@ -1,0 +1,105 @@
+name: Terraform plan
+
+# A pull request that changes infra/ shows what merging it would do to production: the full
+# `terraform plan` of its head commit against production, with the image tags production runs
+# now (`infra/deploy.sh --plan`), so the plan shows infrastructure changes, not image updates.
+# The plan, its summary line and the commit it was computed for go to one comment on the pull
+# request, updated on each push, and to this check's summary (`infra/plan-report.sh`). Issue
+# #330, part 1 of #326.
+#
+# A plan that errors fails the check; a plan with changes does not. Not a required check: it
+# runs only for the paths below, and a path-filtered required check would stay pending on
+# every other pull request.
+#
+# Read only. It runs as the `terraform-planner` service account, which can read what infra/
+# manages and the Terraform state, and change nothing: no write anywhere (the plan runs with
+# -lock=false, so the state bucket is never written), no secret value, no log entry
+# (infra/plan.tf). Workload Identity Federation hands it only to this file, run for a pull
+# request of this repository. A pull request runs its own copy of this file, so a branch can
+# do with the planner exactly what the planner may read, and no more. It never sees the
+# deployer: that account is bound in another pool, to deploy.yml on main (infra/wif.tf).
+on:
+  pull_request:
+    paths:
+      - "infra/**"
+      - .github/workflows/terraform-plan.yml
+
+permissions:
+  contents: read
+  # The OIDC token Workload Identity Federation exchanges for the planner.
+  id-token: write
+  # The plan comment.
+  pull-requests: write
+
+concurrency:
+  group: terraform-plan-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  # Terraform outputs plan_wif_provider and planner_email (infra/plan.tf).
+  WIF_PROVIDER: projects/671821410117/locations/global/workloadIdentityPools/github-plan/providers/github-plan
+  PLANNER_SA: terraform-planner@stillshoko.iam.gserviceaccount.com
+
+jobs:
+  plan:
+    name: Terraform plan against production
+    # A fork's pull request gets no OIDC token, and the provider accepts only this repository.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The head commit, not the merge commit GitHub would check out: the plan is of the
+      # commit the pull request names.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - id: auth
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.PLANNER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
+
+      # The version deploy.yml uses.
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.15.9
+          terraform_wrapper: false
+
+      # deploy.sh --plan reads the tags each service runs from Cloud Run and runs
+      # `terraform plan -detailed-exitcode` with them: 0 no changes, 2 changes, else failed.
+      - name: Plan
+        id: plan
+        env:
+          TF_IN_AUTOMATION: "1"
+          TF_CLI_ARGS_plan: -lock=false -no-color -compact-warnings
+        run: |
+          set +e -o pipefail
+          infra/deploy.sh --plan 2>&1 | tee "$RUNNER_TEMP/plan.txt"
+          rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          [ "$rc" = 0 ] || [ "$rc" = 2 ]
+
+      - name: Report on the pull request
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RC: ${{ steps.plan.outputs.rc }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          infra/plan-report.sh "$RUNNER_TEMP/plan.txt" "$RC" "$HEAD_SHA" "$RUN_URL" 900000 >> "$GITHUB_STEP_SUMMARY"
+          infra/plan-report.sh "$RUNNER_TEMP/plan.txt" "$RC" "$HEAD_SHA" "$RUN_URL" > "$RUNNER_TEMP/comment.md"
+          # One comment per pull request: this workflow's own, found by its first line.
+          id="$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- terraform-plan -->"))) | .id' | tail -n1)"
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -F "body=@$RUNNER_TEMP/comment.md" >/dev/null
+          else
+            gh api --method POST "repos/$REPO/issues/$PR/comments" -F "body=@$RUNNER_TEMP/comment.md" >/dev/null
+          fi
