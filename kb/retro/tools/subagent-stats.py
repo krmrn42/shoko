@@ -24,6 +24,11 @@
       each skill the session and its subagents loaded, against `main`'s copy of it 15 minutes
       before the load (`git fetch` first): loads that lack a line of that copy, so came from
       a checkout behind `main` (R-031)
+  python3 -I kb/retro/tools/subagent-stats.py briefs <session id> [--dir <project dir>]
+      each compaction of the session and each merge changing `team-lead.md` or `kb/lead/README.md`
+      during it, with whether the lead read `team-lead.md` again before its next brief, and the
+      subagents started with `isolation` until the next event (R-034); briefs to a `journey-tester`
+      that forbid pushing, and `git push` calls the auto mode classifier refused (R-033)
 
 Reads ~/.claude/projects/<project dir>/<session id>.jsonl and <session id>/subagents/agent-*.jsonl. Prints counts,
 agent ids, timestamps, brief descriptions and refusal reasons, never file contents.
@@ -359,6 +364,84 @@ def skills(sid, pdir, grace=15):
     print(f"skill loads: {total}; older than main {grace} min before the load: {len(stale)}")
 
 
+def briefs(sid, pdir):
+    """R-034: each compaction of the session, and each merge to `main` changing the lead's
+    instructions during it, with whether the lead read `team-lead.md` again before its next
+    brief; subagents started with `isolation` from one event to the next. R-033: briefs to a
+    `journey-tester` that forbid pushing, and evidence pushes the auto mode classifier refused."""
+    import datetime
+    import subprocess
+
+    base = session_dir(sid, pdir)
+    utc = lambda ts: ts[:19]
+    events, reads, agents, first, last, seen = [], [], [], None, None, set()
+    for rec in records(base + ".jsonl"):
+        ts = utc(rec.get("timestamp", ""))
+        if not ts:
+            continue
+        first, last = first or ts, ts
+        if rec.get("type") == "system" and rec.get("subtype") == "compact_boundary":
+            events.append((ts, "compaction"))
+        for x in tool_uses(rec):
+            if x.get("id") in seen:
+                continue
+            seen.add(x.get("id"))
+            inp = x.get("input", {})
+            if "team-lead.md" in inp.get("command", "") + inp.get("file_path", ""):
+                reads.append(ts)
+            if x.get("name") in ("Agent", "Task"):
+                agents.append((ts, inp.get("subagent_type", "-"), inp.get("isolation") or "-", inp.get("prompt", "")))
+    repo = os.path.dirname(os.path.abspath(__file__))
+    log = subprocess.run(["git", "-C", repo, "log", "--first-parent", "--format=%h %ct", "origin/main", "--",
+                          ":/.claude/agents/team-lead.md", ":/kb/lead/README.md"], capture_output=True, text=True).stdout
+    for line in log.split("\n"):
+        if line:
+            h, t = line.split()
+            ts = datetime.datetime.fromtimestamp(int(t), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+            if first and first <= ts <= last:
+                events.append((ts, f"merge {h} of the lead's instructions"))
+    events.sort()
+    print("== R-034: events; whether team-lead.md was read before the next brief; subagents other than "
+          "merge-gate started until the next event, and how many with isolation")
+    for i, (ts, what) in enumerate(events):
+        until = events[i + 1][0] if i + 1 < len(events) else "~"
+        nxt = next((a[0] for a in agents if a[0] > ts), None)
+        read = any(ts <= r <= (nxt or last) for r in reads)
+        span = [a for a in agents if ts < a[0] < until and a[1] != "merge-gate"]
+        print(f"{ts} {what}: next brief {nxt or 'none'}, read before it: {'yes' if read else 'no'}; "
+              f"until {until[:19]}: {sum(a[2] != '-' for a in span)} of {len(span)} with isolation")
+    print("== R-033: journey-tester briefs (the session's and its subagents') that forbid pushing")
+    nopush = re.compile(r"(?i)\b(?:do not|don't|never|no)\s+push\b|\bpush nothing\b")
+    jt = [(a[0], "session", a[2], a[3]) for a in agents if a[1] == "journey-tester"]
+    refused = []
+    for f in sorted(glob.glob(os.path.join(base, "subagents", "agent-*.jsonl"))):
+        aid = os.path.basename(f)[: -len(".jsonl")]
+        if re.search(r"\bretro\b", description(f)):
+            continue  # retro's own searches name `git push`
+        pushes = {}
+        for rec in records(f):
+            if not rec.get("timestamp"):
+                continue
+            for x in tool_uses(rec):
+                if x.get("id") in seen:
+                    continue
+                seen.add(x.get("id"))
+                inp = x.get("input", {})
+                if x.get("name") in ("Agent", "Task") and inp.get("subagent_type") == "journey-tester":
+                    jt.append((utc(rec.get("timestamp", "")), aid, inp.get("isolation") or "-", inp.get("prompt", "")))
+                if x.get("name") == "Bash" and "git push" in inp.get("command", ""):
+                    pushes[x.get("id")] = utc(rec.get("timestamp", ""))
+            for uid, r in tool_results(rec):
+                if uid in pushes and "auto mode classifier" in r:
+                    m = re.search(r"Reason: \[([^\]]+)\]", r)
+                    refused.append(f"  {aid} {pushes[uid]} {m.group(1) if m else ''}")
+    for ts, who, iso, prompt in sorted(jt):
+        print(f"{ts} from {who} isolation={iso} forbids push: {'yes' if nopush.search(prompt) else 'no'}")
+    print(f"journey-tester briefs: {len(jt)}; forbidding a push: {sum(bool(nopush.search(p)) for *_, p in jt)}")
+    print("== git push refused by the auto mode classifier, by subagent")
+    print("\n".join(refused) or "  none")
+
+
 def main(argv):
     if len(argv) < 2:
         usage()
@@ -378,6 +461,8 @@ def main(argv):
         isolation(args[0], pdir)
     elif cmd == "skills" and len(args) == 1:
         skills(args[0], pdir)
+    elif cmd == "briefs" and len(args) == 1:
+        briefs(args[0], pdir)
     else:
         usage()
 
