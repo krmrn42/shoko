@@ -29,7 +29,7 @@ Save the file, open **Customize** in the sidebar, find Shoko, and sign in. Curso
 
 ### When Cursor asks you to sign in again
 
-A Cursor connection lasts 7 days from the moment you allowed it, however often Cursor uses it. Cursor registers itself with Shoko without a published identity, so Shoko limits how long one Allow lasts. After 7 days Cursor asks you to sign in again: open **Customize**, find Shoko, and sign in. If your browser is still signed in to Shoko, this takes a moment.
+A Cursor connection lasts 7 days from when you connected it, however often Cursor uses it. Cursor registers itself with Shoko without a published identity, so Shoko limits how long one Allow lasts. After 7 days Cursor asks you to sign in again: open **Customize**, find Shoko, sign in, and press **Allow** on the Shoko page again. Shoko asks for your Allow again after those 7 days, so a connection you did not make cannot renew itself.
 
 An API key is not affected by this limit. Use one if Cursor runs where nobody can sign in.
 
