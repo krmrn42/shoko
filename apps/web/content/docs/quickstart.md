@@ -63,6 +63,7 @@ When a client connects again:
 
 - If you allowed it in two or more of your organizations, the page comes back every time and you choose the organization again.
 - If you allowed it in one organization, and that organization is marked **Current** under **Settings**, **Your organizations**, it reconnects without asking. Otherwise the page comes back.
+- A client without a published identity, such as Cursor, reconnects without asking only within 7 days of your last **Allow**. After that the page comes back, and its connection ends 7 days after it was made (see [Cursor](/docs/connect/cursor)).
 
 ## 4. Check that it works
 
