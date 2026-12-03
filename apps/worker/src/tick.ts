@@ -23,7 +23,7 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  *    (`deletion_requested_at`, second security review N2) never lingers;
  * 5. finish organization deletions (security review H1): an organization whose deletion
  *    was requested is removed once none of its libraries is left;
- * 6. delete OAuth access- and refresh-token rows whose expiry has passed (issue #352),
+ * 6. delete OAuth access- and refresh-token rows expired over a minute ago (issue #352),
  *    then dynamically registered OAuth clients a day old with no consent and no token row
  *    left, counter rows whose window is over, and expired entries of the revoked-token list;
  * 7. after a paid plan ended for non-payment (security review N7), withhold libraries over
@@ -295,8 +295,9 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     if (await finishOrganizationDeletion(db, organizationId)) result.organizationsDeleted++;
   }
 
-  // 6. Housekeeping (security review H2). OAuth token rows whose expiry has passed, revoked
-  // or not (issue #352; unexpired revoked rows stay for Better Auth's reuse detection).
+  // 6. Housekeeping (security review H2). OAuth token rows expired over a minute ago,
+  // revoked or not (issue #352; unexpired revoked rows stay for Better Auth's reuse
+  // detection, and the minute lets a refresh accepted just before the expiry finish).
   // Then dynamically registered OAuth clients registered over a day ago with no consent and
   // no token row left: one nobody approved, or one disconnected on the Connect page in the
   // tick that deletes its last expired refresh row. Then counter windows that are over, and

@@ -16,7 +16,11 @@ import { createLogger } from "@shoko/config/logger";
 import { schema } from "@shoko/db";
 import { listConnections, revokeConnection } from "../../web/lib/dashboard/connections";
 import { allowConsent, setupDashboardTest, WEB } from "../../web/test/helpers";
-import { deleteExpiredOAuthTokens } from "../src/maintenance/oauth-clients";
+import {
+  deleteExpiredOAuthTokens,
+  deleteUnusedOAuthClients,
+  EXPIRED_TOKEN_GRACE_MS,
+} from "../src/maintenance/oauth-clients";
 import { runTick } from "../src/tick";
 
 type Harness = Awaited<ReturnType<typeof setupDashboardTest>>;
@@ -182,13 +186,14 @@ describe("a client disconnected on the Connect page that never calls again (a)",
     expect(early).toMatchObject({ oauthRefreshTokensDeleted: 0, oauthClientsDeleted: 0 });
     expect(await clientExists(clientId)).toBe(true);
 
-    // At the expiry itself the row is still not expired.
-    const atExpiry = await tick(expiry);
-    expect(atExpiry).toMatchObject({ oauthRefreshTokensDeleted: 0, oauthClientsDeleted: 0 });
+    // At the expiry, and for a minute after it (a refresh accepted just before may still be
+    // rotating it, L1 of the review), the row is kept.
+    const atGrace = await tick(new Date(expiry.getTime() + EXPIRED_TOKEN_GRACE_MS));
+    expect(atGrace).toMatchObject({ oauthRefreshTokensDeleted: 0, oauthClientsDeleted: 0 });
     expect(await refreshRows(clientId)).toHaveLength(1);
 
-    // Just past it, one tick deletes the row (d: the count), then the client.
-    const after = await tick(new Date(expiry.getTime() + 1000));
+    // Just past that, one tick deletes the row (d: the count), then the client.
+    const after = await tick(new Date(expiry.getTime() + EXPIRED_TOKEN_GRACE_MS + 1000));
     expect(after).toMatchObject({
       oauthRefreshTokensDeleted: 1,
       oauthAccessTokensDeleted: 0,
@@ -249,11 +254,12 @@ describe("an active connection", () => {
     expect(next.status).toBe(200);
     expect(await refreshRows(clientId)).toHaveLength(2);
 
-    // At its expiry the rotated row is still kept; just past it, the tick deletes it and
-    // nothing else.
-    vi.setSystemTime(first!.expiresAt);
-    expect(await tick(first!.expiresAt)).toMatchObject({ oauthRefreshTokensDeleted: 0 });
-    const at = new Date(first!.expiresAt.getTime() + 1000);
+    // A minute past its expiry the rotated row is still kept; just after that, the tick
+    // deletes it and nothing else.
+    const grace = new Date(first!.expiresAt.getTime() + EXPIRED_TOKEN_GRACE_MS);
+    vi.setSystemTime(grace);
+    expect(await tick(grace)).toMatchObject({ oauthRefreshTokensDeleted: 0 });
+    const at = new Date(grace.getTime() + 1000);
     vi.setSystemTime(at);
     const result = await tick(at);
     expect(result).toMatchObject({ oauthRefreshTokensDeleted: 1, oauthClientsDeleted: 0 });
@@ -325,25 +331,29 @@ describe("the rule, row by row", () => {
   const ids = async (table: typeof RT | typeof AT) =>
     (await h.db.select({ id: table.id }).from(table)).map((r) => r.id).sort();
 
-  it("deletes rows whose expiry has passed, revoked or not, and keeps the rest", async () => {
+  it("deletes rows expired over a minute ago, revoked or not, and keeps the rest", async () => {
     const o = await owner();
-    const before = new Date(now.getTime() - 1);
+    const cutoff = new Date(now.getTime() - EXPIRED_TOKEN_GRACE_MS);
+    const before = new Date(cutoff.getTime() - 1);
     const later = new Date(now.getTime() + 1);
     await refreshRow(o, before);
     await refreshRow(o, before, true);
-    const atNow = await refreshRow(o, now);
+    const atCutoff = await refreshRow(o, cutoff);
+    // Expired, but within the minute: a refresh accepted just before may be rotating it (L1).
+    const justExpired = await refreshRow(o, new Date(now.getTime() - 1));
     const liveRevoked = await refreshRow(o, later, true);
     const live = await refreshRow(o, later);
     await accessRow(o, before);
-    const accessAtNow = await accessRow(o, now);
+    const accessAtCutoff = await accessRow(o, cutoff);
+    const accessJustExpired = await accessRow(o, new Date(now.getTime() - 1));
     const accessLive = await accessRow(o, later, live);
 
     expect(await deleteExpiredOAuthTokens(h.db, now)).toEqual({
       accessTokens: 1,
       refreshTokens: 2,
     });
-    expect(await ids(RT)).toEqual([atNow, liveRevoked, live].sort());
-    expect(await ids(AT)).toEqual([accessAtNow, accessLive].sort());
+    expect(await ids(RT)).toEqual([atCutoff, justExpired, liveRevoked, live].sort());
+    expect(await ids(AT)).toEqual([accessAtCutoff, accessJustExpired, accessLive].sort());
   });
 
   it("keeps an expired refresh row while an access token issued with it has not expired", async () => {
@@ -356,7 +366,7 @@ describe("the rule, row by row", () => {
     });
     expect(await ids(RT)).toEqual([expired]);
     // Once that access token has expired too, both go in one pass.
-    const later = new Date(now.getTime() + 2 * 60_000);
+    const later = new Date(now.getTime() + 60_000 + EXPIRED_TOKEN_GRACE_MS + 1);
     expect(await deleteExpiredOAuthTokens(h.db, later)).toEqual({
       accessTokens: 1,
       refreshTokens: 1,
@@ -388,10 +398,74 @@ describe("the rule, row by row", () => {
 
   it("reports expired access-token rows in the tick's result (d)", async () => {
     const o = await owner();
-    await accessRow(o, new Date(Date.now() - 60_000));
+    await accessRow(o, new Date(Date.now() - EXPIRED_TOKEN_GRACE_MS - 60_000));
     await accessRow(o, new Date(Date.now() + 60 * 60_000));
     const result = await tick(new Date());
     expect(result.oauthAccessTokensDeleted).toBe(1);
     expect(await h.db.select().from(AT).where(eq(AT.clientId, o.clientId))).toHaveLength(1);
+  });
+});
+
+describe("races with the tick", () => {
+  it("keeps a row a slightly slow clock still accepts: the tick just past expiry leaves it (L1)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const person = await h.signUp("Skewed");
+    const { clientId, refreshToken } = await connect(person);
+    const expiry = await lastExpiry(clientId);
+    // The tick's clock is a second past the expiry; web's is still a second before it.
+    expect(await tick(new Date(expiry.getTime() + 1000))).toMatchObject({
+      oauthRefreshTokensDeleted: 0,
+    });
+    vi.setSystemTime(new Date(expiry.getTime() - 1000));
+    expect((await refresh(clientId, refreshToken)).status).toBe(200);
+  });
+
+  it("does not delete a client while a consent for it is being written (L2)", async () => {
+    const person = await h.signUp("Racer");
+    const clientId = await register();
+    await h.db
+      .update(schema.oauthClients)
+      .set({ createdAt: new Date(Date.now() - 40 * DAY) })
+      .where(eq(schema.oauthClients.clientId, clientId));
+    // Another request is writing the consent (Allow pressed) and has not committed yet.
+    const allow = await h.db.$client.connect();
+    try {
+      await allow.query("BEGIN");
+      await allow.query(
+        `INSERT INTO oauth_consents (id, client_id, user_id, reference_id, scopes, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, '{libraries:read}', now(), now())`,
+        [crypto.randomUUID(), clientId, person.userId, person.organizationId],
+      );
+      // The cleanup skips the client at once rather than waiting and deleting it after.
+      expect(await deleteUnusedOAuthClients(h.db)).toBe(0);
+      await allow.query("COMMIT");
+    } finally {
+      allow.release();
+    }
+    expect(await consents(clientId)).toHaveLength(1);
+    expect(await clientExists(clientId)).toBe(true);
+    expect(await deleteUnusedOAuthClients(h.db)).toBe(0);
+  });
+
+  it("re-checks under the lock: a client whose consent was committed is kept", async () => {
+    const person = await h.signUp("Late");
+    const stale = await register();
+    const kept = await register();
+    await h.db
+      .update(schema.oauthClients)
+      .set({ createdAt: new Date(Date.now() - 40 * DAY) })
+      .where(sql`${schema.oauthClients.clientId} in (${stale}, ${kept})`);
+    await h.db.insert(schema.oauthConsents).values({
+      id: crypto.randomUUID(),
+      clientId: kept,
+      userId: person.userId,
+      referenceId: person.organizationId,
+      scopes: ["libraries:read"],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    expect(await deleteUnusedOAuthClients(h.db)).toBe(1);
+    expect(await clientExists(stale)).toBe(false);
+    expect(await clientExists(kept)).toBe(true);
   });
 });
