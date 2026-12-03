@@ -2,12 +2,12 @@
 
 Last run: 2026-12-01 23:38 to 2026-12-03 (still open at 13:10 UTC; lead session 1facb25f). Rewrite this file every run; keep it under 60 lines.
 
-Overall: **NOT COMPLETE.** P0 #350 is open and waits on the owner. Five PRs that pass the gate wait behind it.
+Overall: **NOT COMPLETE.** P0 #350 is open and waits on the owner. Six PRs that pass the gate wait behind it.
 
 ## Health
 
 - ✅ Production runs `7b4047e` (#349, #343 P0 fix): web-00047-rtw, mcp-00048-ztc, worker-00047-qwq. Verified by `release` (record `db46861`): `--sync` 11 of 11, 0 ERROR and 0 5xx since. Rollback target `353f0d5`.
-- ✅ `main` green at `f971a95`. `watch` daily for 12-03 was not run in full: only the targeted checks after the `7b4047e` deploy.
+- ✅ `main` green at `24cd553`. `watch` daily 12-03 healthy: smoke 9 of 9, 1 ERROR in 24 h (#246, before the deploy), 0 failed syncs, 0 Stripe webhook events in 48 h.
 
 ## Blocked by P0 #350 (no shipping merge until its fix is verified)
 
@@ -21,7 +21,7 @@ Overall: **NOT COMPLETE.** P0 #350 is open and waits on the owner. Five PRs that
 
 ## In flight
 
-- PR #359 (#354, P1): gate REQUEST_CHANGES at `795d7ef` on gate 3 only (pullrequestreview-6170291421): needs the sequence-walking invariant test (`shoko-testing`). The implementer is adding it; a test-only push needs no new review round. Independent reviewer: no High or Medium.
+- PR #359 (#354, P1): `47ce539` gate `GATES PASS, NOT NOW` (pullrequestreview-6170603766); bring back with the others.
 
 ## Waiting on owner
 
@@ -45,7 +45,7 @@ Overall: **NOT COMPLETE.** P0 #350 is open and waits on the owner. Five PRs that
 
 | Check | Last done | Next |
 |---|---|---|
-| `watch`, daily | 2026-12-02 (12-03 targeted only) | 2026-12-03 |
+| `watch`, daily | 2026-12-03 (healthy; #246 +1, before `7b4047e`) | 2026-12-04 |
 | `watch`, weekly | 2026-11-27 | 2026-12-04 |
 | Security sweep, monthly | 2026-12-01, access (#245) | January: billing |
 | Kb audit, weekly | 2026-12-02, status files (#276) | next area |
