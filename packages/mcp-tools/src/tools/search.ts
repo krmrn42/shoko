@@ -60,13 +60,9 @@ export const search = defineTool({
     });
 
     // semantic refused by the limit for every library: one error that says what to do.
-    const refused = res.failures.find((x) => x.error instanceof QueryEmbeddingLimitError);
-    if (
-      res.hits.length === 0 &&
-      refused &&
-      res.failures.every((x) => x.error instanceof QueryEmbeddingLimitError)
-    ) {
-      return toolError((refused.error as QueryEmbeddingLimitError).message);
+    const refused = res.failures.filter((x) => x.error instanceof QueryEmbeddingLimitError);
+    if (refused.length > 0 && refused.length === libraries.length) {
+      return toolError((refused[0]!.error as QueryEmbeddingLimitError).message);
     }
 
     const out: string[] = [];

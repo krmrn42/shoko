@@ -29,7 +29,10 @@ import {
   MCP_MAX_INSTANCES,
   QUERY_EMBED_DAILY_TOKENS,
   QUERY_EMBED_REQUESTS_PER_MINUTE,
+  QUERY_EMBED_LIGHT_PER_MINUTE,
   QUERY_EMBED_REQUESTS_PER_MINUTE_ALL_INSTANCES,
+  QUERY_EMBED_REQUESTS_PER_MINUTE_PER_ORG,
+  QUERY_EMBED_RESERVE_PER_MINUTE,
   queryTokenCount,
   type QueryEmbeddingLimiter,
 } from "../src/index";
@@ -254,39 +257,111 @@ describe("the daily bound per organization", () => {
   });
 });
 
+/** A new organization with an owner and one indexed library. */
+async function organization(name: string): Promise<Principal> {
+  const org = await f.organization(name);
+  const owner = await f.user(name);
+  await f.member(org.id, owner.id, "owner");
+  const lib = await f.library(org.id, `lib-${name}`);
+  await index.upsertDocuments(lib.id, [
+    { sourceId: "s", path: "docs/setup.md", content: "Install with pnpm install.\n" },
+  ]);
+  return { type: "user", id: owner.id, organizationId: org.id };
+}
+
+const BUSY_NOTE =
+  "keyword results shown. Semantic search is busy across Shoko right now; retry later.";
+const ORG_NOTE =
+  "keyword results shown. Your organization is sending semantic searches faster than Shoko allows (about one a second); retry in a minute.";
+
+async function countedTokens() {
+  const { rows } = await t.db.execute<{ count: string | null }>(
+    sql`SELECT sum(count) AS count FROM counters WHERE key LIKE 'query-embed-tokens:%'`,
+  );
+  return Number(rows[0]!.count ?? 0);
+}
+
 describe("the per-instance request cap", () => {
-  it("holds under a burst: past it, hybrid answers by keyword and says semantic search is busy", async () => {
+  it("one organization takes at most a fifth of an instance's minute; others still embed", async () => {
     const embedder = countingEmbedder();
     let now = DAY1;
     const call = instance(serviceWith(embedder), createQueryEmbeddingLimiter({ now: () => now }));
-    const burst = QUERY_EMBED_REQUESTS_PER_MINUTE + 20;
-    const results = await Promise.all(
-      Array.from({ length: burst }, (_, i) => call(i % 2 ? a : b, { query: QUERY })),
+    const burst = await Promise.all(
+      Array.from({ length: QUERY_EMBED_REQUESTS_PER_MINUTE_PER_ORG + 14 }, () =>
+        call(a, { query: QUERY }),
+      ),
     );
-    expect(embedder.received).toHaveLength(QUERY_EMBED_REQUESTS_PER_MINUTE);
-    const busy = results.filter((r) => r.text.includes("busy"));
-    expect(busy).toHaveLength(20);
-    for (const r of busy) {
+    expect(QUERY_EMBED_REQUESTS_PER_MINUTE_PER_ORG).toBe(66);
+    expect(embedder.received).toHaveLength(66);
+    const refused = burst.filter((r) => r.text.includes("Note:"));
+    expect(refused).toHaveLength(14);
+    for (const r of refused) {
       expect(r.isError).toBe(false);
-      expect(r.text).toContain("docs/setup.md:1");
-      expect(r.text).toContain(
-        "keyword results shown. Semantic search is busy across Shoko right now; retry in a minute.",
+      expect(r.text).toContain("handbook:docs/setup.md:1");
+      expect(r.text).toContain(ORG_NOTE);
+    }
+    expect(await call(a, { query: QUERY, mode: "semantic" })).toEqual({
+      isError: true,
+      text: "Your organization is sending semantic searches faster than Shoko allows (about one a second). Use mode keyword or hybrid, or retry in a minute.",
+    });
+    expect((await call(b, { query: QUERY })).text).not.toContain("Note:");
+    // A refused request takes nothing from the organization's day.
+    expect(await countedTokens()).toBe(67 * COST);
+
+    now += 60_001;
+    expect((await call(a, { query: QUERY })).text).not.toContain("Note:");
+  });
+
+  it("holds the instance's minute under a burst from many organizations, keeping a reserve for light ones", async () => {
+    const embedder = countingEmbedder();
+    let now = DAY1;
+    const call = instance(serviceWith(embedder), createQueryEmbeddingLimiter({ now: () => now }));
+    const open = QUERY_EMBED_REQUESTS_PER_MINUTE - QUERY_EMBED_RESERVE_PER_MINUTE;
+    expect([QUERY_EMBED_REQUESTS_PER_MINUTE, QUERY_EMBED_RESERVE_PER_MINUTE, open]).toEqual([
+      333, 83, 250,
+    ]);
+
+    // Four heavy organizations, each at its share: the open part fills at 250.
+    const heavy: Awaited<ReturnType<typeof call>>[] = [];
+    for (const name of ["h1", "h2", "h3", "h4"]) {
+      const p = await organization(name);
+      heavy.push(
+        ...(await Promise.all(
+          Array.from({ length: QUERY_EMBED_REQUESTS_PER_MINUTE_PER_ORG }, () =>
+            call(p, { query: QUERY }),
+          ),
+        )),
       );
     }
-    const semantic = await call(a, { query: QUERY, mode: "semantic" });
-    expect(semantic).toEqual({
+    expect(embedder.received).toHaveLength(open);
+    expect(heavy.filter((r) => r.text.includes(BUSY_NOTE))).toHaveLength(4 * 66 - open);
+
+    // A light organization still gets its first 5 a minute from the reserve, not a 6th.
+    for (let i = 0; i < QUERY_EMBED_LIGHT_PER_MINUTE; i++) {
+      expect((await call(b, { query: QUERY })).text).not.toContain("Note:");
+    }
+    expect((await call(b, { query: QUERY })).text).toContain(BUSY_NOTE);
+
+    // More light organizations use up the reserve; then the minute is full for everyone.
+    const light: Awaited<ReturnType<typeof call>>[] = [];
+    for (let i = 0; i < 16; i++) {
+      const p = await organization(`l${i}`);
+      for (let j = 0; j < QUERY_EMBED_LIGHT_PER_MINUTE; j++)
+        light.push(await call(p, { query: QUERY }));
+    }
+    expect(embedder.received).toHaveLength(QUERY_EMBED_REQUESTS_PER_MINUTE);
+    expect(light.filter((r) => r.text.includes(BUSY_NOTE))).toHaveLength(open + 5 + 80 - 333);
+    const fresh = await organization("late");
+    expect((await call(fresh, { query: QUERY })).text).toContain(BUSY_NOTE);
+    expect(await call(fresh, { query: QUERY, mode: "semantic" })).toEqual({
       isError: true,
-      text: "Semantic search is busy across Shoko right now. Use mode keyword or hybrid, or retry in a minute.",
+      text: "Semantic search is busy across Shoko right now. Use mode keyword or hybrid, or retry later.",
     });
+    expect(embedder.received).toHaveLength(QUERY_EMBED_REQUESTS_PER_MINUTE);
+    expect(await countedTokens()).toBe(QUERY_EMBED_REQUESTS_PER_MINUTE * COST);
 
-    // A refused request takes nothing from the organization's day.
-    const { rows } = await t.db.execute<{ count: string }>(
-      sql`SELECT sum(count) AS count FROM counters WHERE key LIKE 'query-embed-tokens:%'`,
-    );
-    expect(Number(rows[0]!.count)).toBe(QUERY_EMBED_REQUESTS_PER_MINUTE * COST);
-
-    now += 60_001 + 500;
-    expect((await call(a, { query: QUERY })).text).not.toContain("Note:");
+    now += 60_001;
+    expect((await call(fresh, { query: QUERY })).text).not.toContain("Note:");
   });
 
   it("is 1,000 a minute across the instance cap in infra/services.tf", () => {
@@ -341,7 +416,7 @@ describe("a 429 from Voyage", () => {
 
     // For the Retry-After, this instance sends no query embedding at all.
     const held = await call(a, { query: QUERY });
-    expect(held.text).toContain("Semantic search is busy across Shoko right now");
+    expect(held.text).toContain(BUSY_NOTE);
     expect(requests).toBe(1);
     now += 30_000 + 600;
     await call(a, { query: QUERY });
@@ -355,10 +430,21 @@ describe("the default bound", () => {
     expect((QUERY_EMBED_DAILY_TOKENS / 1_000_000) * 0.02).toBeLessThanOrEqual(1);
   });
 
-  it("counts a query as its UTF-8 bytes plus 64, never less than its characters", () => {
+  it("counts a query as the UTF-8 bytes of its NFC form plus 64", () => {
     expect(queryTokenCount("")).toBe(64);
     expect(queryTokenCount("pnpm install")).toBe(12 + 64);
     expect(queryTokenCount("é")).toBe(2 + 64);
     expect(queryTokenCount("😀")).toBe(4 + 64);
+    // U+0FB9 is 3 bytes as typed; NFC (which Voyage's tokenizer applies) makes it 6.
+    expect(Buffer.byteLength("\u0FB9")).toBe(3);
+    expect(queryTokenCount("\u0FB9")).toBe(6 + 64);
+  });
+
+  it("sends the NFC form it counted", async () => {
+    const embedder = countingEmbedder();
+    const call = instance(serviceWith(embedder), createQueryEmbeddingLimiter({ now: () => DAY1 }));
+    await call(a, { query: "cafe\u0301" });
+    expect(embedder.received).toEqual(["caf\u00e9"]);
+    expect(await countedTokens()).toBe(queryTokenCount("caf\u00e9"));
   });
 });
