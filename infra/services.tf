@@ -113,9 +113,7 @@ locals {
 
   # Client-side Voyage limits while the account is capped (no payment method). Only the
   # worker reads them (document embeddings); mcp embeds one short query per semantic
-  # search and paces itself in code (issue #354: 1,000 query embeddings a minute over
-  # max_instance_count instances, packages/mcp-tools/src/query-embeddings.ts). null
-  # removes the variable (kb/owner-actions.md).
+  # search and does not pace itself. null removes the variable (kb/owner-actions.md).
   voyage_limits = {
     for k, v in {
       VOYAGE_REQUESTS_PER_MINUTE = var.voyage_requests_per_minute
@@ -243,8 +241,6 @@ resource "google_cloud_run_v2_service" "svc" {
 
     scaling {
       min_instance_count = 0
-      # mcp's per-instance cap on query embeddings divides by this (MCP_MAX_INSTANCES in
-      # packages/mcp-tools/src/query-embeddings.ts; a test fails when they differ).
       max_instance_count = 3
     }
 
