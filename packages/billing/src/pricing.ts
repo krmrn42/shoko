@@ -189,3 +189,28 @@ export function ceilingAllowanceBytes(input: {
   if (headroom <= 0) return 0;
   return Math.floor((headroom / (days * frequencyWeight(input.frequency))) * BYTES_PER_GB);
 }
+
+/**
+ * Issue #201, security review N7: the largest size one library may grow to while the limit
+ * stops growth (`limitStopsGrowth`). Both this window's projected invoice and a 30-day
+ * period at today's sizes stay within the limit, so growth near a period's end gets no
+ * more room than growth at its start: the window alone allowed `limit x 30 / days left`
+ * for the next period (about $1,500 at $50 on the last day).
+ */
+export function holdAllowanceBytes(input: {
+  ceilingCents: number;
+  accruedUnits: number;
+  otherDailyUnits: number;
+  remainingDays: number;
+  frequency: SyncFrequency;
+}): number {
+  return Math.min(
+    ceilingAllowanceBytes(input),
+    ceilingAllowanceBytes({ ...input, accruedUnits: 0, remainingDays: BILLING_DAYS_PER_MONTH }),
+  );
+}
+
+/** A 30-day period at today's daily units: the "next period" the email and Billing quote. */
+export function nextPeriodUnits(dailyUnits: number): number {
+  return dailyUnits * BILLING_DAYS_PER_MONTH;
+}

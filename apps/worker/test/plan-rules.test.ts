@@ -10,8 +10,12 @@
  * says otherwise), because the spending limit is a projection over the billing period and
  * so depends on the day of the month (#195). `Date` itself is faked, not only the engine's
  * `now`, so every reader of the clock (the engine, @shoko/billing) sees the same instant.
+ *
+ * #201: on the paid plan the spending limit stops growth only under the N7 hold (no invoice
+ * that charged for usage paid yet, or a payment failing); past it, content over the limit is
+ * indexed and counted for billing.
  */
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SUSPENDED_MESSAGE, recordStorageSnapshot } from "@shoko/billing";
 import { schema, type Database } from "@shoko/db";
@@ -46,7 +50,8 @@ type PlanState =
   | "free-daily-budget-used"
   | "cancelled"
   | "paid"
-  | "paid-at-spending-limit"
+  | "paid-new-at-spending-limit"
+  | "paid-past-spending-limit"
   | "paid-payment-failed-in-grace"
   | "paid-payment-failed-past-grace";
 
@@ -59,6 +64,9 @@ interface Outcome {
   nextSyncAt: Date | null;
   /** The instant of the run under test. */
   ranAt: number;
+  /** The library's bytes after the run, and what the day's usage snapshot bills it for. */
+  storedBytes: number;
+  billedBytes: number | null;
 }
 
 interface ScenarioOptions {
@@ -144,8 +152,18 @@ async function scenario(
     case "paid":
       await subscription(org, { plan: "paid", state: "active" });
       break;
-    case "paid-at-spending-limit":
+    case "paid-new-at-spending-limit":
+    case "paid-past-spending-limit":
       await subscription(org, { plan: "paid", state: "active", spendCeilingCents: 500 });
+      if (state === "paid-past-spending-limit") {
+        // One invoice that charged for usage is paid: the N7 hold has ended.
+        await db.insert(schema.billingPaidInvoices).values({
+          stripeInvoiceId: `in_${org.slice(0, 8)}`,
+          organizationId: org,
+          amountPaidCents: 600,
+          paidAt: new Date(now - 5 * DAY),
+        });
+      }
       // 10 GB at daily sync is 10 GB-days a day; $5 buys 30 GB-days in a period. Stored for
       // the last 20 days, the period has already used them up whatever the day of the
       // month, so the projected bill is over $5 and nothing may grow.
@@ -193,6 +211,13 @@ async function scenario(
     .map((d) => `${d.path}:${d.content.length}`)
     .sort();
   expect(["succeeded", "failed"]).toContain(result.outcome);
+  // The tick's usage snapshot for the day of the run: what the meter bills the library for.
+  await recordStorageSnapshot(db, org, { at: new Date(t) });
+  const LU = schema.libraryUsageDays;
+  const [billed] = await db
+    .select({ storedBytes: LU.storedBytes })
+    .from(LU)
+    .where(and(eq(LU.libraryId, lib.id), eq(LU.day, new Date(t).toISOString().slice(0, 10))));
   return {
     kind: runs.length > 1 ? (last?.kind ?? null) : null,
     status: l!.status,
@@ -201,6 +226,8 @@ async function scenario(
     budgetCalls,
     nextSyncAt: l!.nextSyncAt,
     ranAt: t,
+    storedBytes: l!.storedBytes,
+    billedBytes: billed ? Number(billed.storedBytes) : null,
   };
 }
 
@@ -256,10 +283,18 @@ describe.each(["full", "delta"] as const)("plan state x %s sync", (kind) => {
     expect(o).toMatchObject({ kind, status: "ready", paths: EVERYTHING, budgetCalls: 0 });
   });
 
-  it("paid, spending limit reached: like the free cap, with the Billing message", async () => {
-    const o = await scenario("paid-at-spending-limit", kind);
+  it("paid, past the spending limit (#201): everything is applied, ready, and the bytes are billed", async () => {
+    const o = await scenario("paid-past-spending-limit", kind);
+    expect(o).toMatchObject({ kind, status: "ready", lastError: null, paths: EVERYTHING });
+    expect(o.billedBytes).toBe(o.storedBytes);
+    expect(o.storedBytes).toBe(10 + 80 + 40);
+  });
+
+  it("paid, new organization at the spending limit (the N7 hold): like the free cap, with the Billing message", async () => {
+    const o = await scenario("paid-new-at-spending-limit", kind);
     expect(o).toMatchObject({ kind, status: "limit_reached", paths: CAPPED, budgetCalls: 0 });
     expect(o.lastError).toMatch(/monthly spending limit of \$5\.00/);
+    expect(o.lastError).toMatch(/Until its first monthly invoice is paid/);
   });
 
   it("paid, payment failed within the 7-day grace: everything is applied", async () => {
@@ -275,49 +310,58 @@ describe.each(["full", "delta"] as const)("plan state x %s sync", (kind) => {
 
 /**
  * #195: the spending limit is the period's projected bill (accrued days plus every remaining
- * day at today's sizes), so the day of the month changes the arithmetic. The row above must
+ * day at today's sizes), so the day of the month changes the arithmetic. The rows above must
  * hold on the last days of a month and on the first; the full run is a day after the start,
  * the delta an hour after.
  */
+const DATES = [
+  [
+    "three days before the end (CI's red run; the full run lands two days before)",
+    "2026-11-28T02:17:00Z",
+  ],
+  ["the second-to-last day (the full run lands on the last day)", "2026-11-29T12:00:00Z"],
+  [
+    "the last day of a 30-day month (the full run lands on the first of the next)",
+    "2026-11-30T12:00:00Z",
+  ],
+  ["the last day of a 28-day month", "2027-02-28T12:00:00Z"],
+  ["the last half hour of a 31-day month and of a year", "2026-12-31T23:30:00Z"],
+  ["the middle of a month", "2026-12-16T12:00:00Z"],
+  ["the first day of a month", "2026-12-01T00:30:00Z"],
+] as const;
+
 describe.each(["full", "delta"] as const)(
   "paid at the spending limit by date x %s sync",
   (kind) => {
-    it.each([
-      [
-        "three days before the end (CI's red run; the full run lands two days before)",
-        "2026-11-28T02:17:00Z",
-      ],
-      ["the second-to-last day (the full run lands on the last day)", "2026-11-29T12:00:00Z"],
-      [
-        "the last day of a 30-day month (the full run lands on the first of the next)",
-        "2026-11-30T12:00:00Z",
-      ],
-      ["the last day of a 28-day month", "2027-02-28T12:00:00Z"],
-      ["the last half hour of a 31-day month and of a year", "2026-12-31T23:30:00Z"],
-      ["the first day of a month", "2026-12-01T00:30:00Z"],
-    ])("%s: like the free cap, with the Billing message", async (_, at) => {
-      const o = await scenario("paid-at-spending-limit", kind, { start: Date.parse(at) });
-      expect(o).toMatchObject({ kind, status: "limit_reached", paths: CAPPED, budgetCalls: 0 });
-      expect(o.lastError).toMatch(/monthly spending limit of \$5\.00/);
-    });
+    it.each(DATES)(
+      "%s, past the N7 hold (#201): everything is applied, ready, and billed",
+      async (_, at) => {
+        const o = await scenario("paid-past-spending-limit", kind, { start: Date.parse(at) });
+        expect(o).toMatchObject({ kind, status: "ready", lastError: null, paths: EVERYTHING });
+        expect(o.billedBytes).toBe(o.storedBytes);
+      },
+    );
 
-    // The same 10 GB stored only since today, three days before the end of November: nothing
-    // has accrued, so the period's bill is 10 GB-days for each day left. Three days left make
-    // 30 GB-days, exactly what $5 buys, so nothing may grow; two days left make 20, and the
-    // growth fits under $5. This is the state the row above had before #195, when it built
-    // its scenario from the real date.
-    it("stored only since today, three days before the month's end: the projection decides", async () => {
-      const o = await scenario("paid-at-spending-limit", kind, {
+    it.each(DATES)(
+      "%s, under the N7 hold: like the free cap, with the Billing message",
+      async (_, at) => {
+        const o = await scenario("paid-new-at-spending-limit", kind, { start: Date.parse(at) });
+        expect(o).toMatchObject({ kind, status: "limit_reached", paths: CAPPED, budgetCalls: 0 });
+        expect(o.lastError).toMatch(/monthly spending limit of \$5\.00/);
+      },
+    );
+
+    // #201: the same 10 GB stored only since today, three days before the end of November.
+    // Nothing has accrued, so this period's bill is 10 GB-days for each day left (30 or 20,
+    // within the $5 limit's 30), but a 30-day period at 10 GB is 300 GB-days. Before #201 the
+    // full run (two days left) let the library grow, to be billed in full next period; under
+    // the hold the next 30 days must fit too, so it may not.
+    it("under the N7 hold, stored only since today, three days before the month's end: the next 30 days decide", async () => {
+      const o = await scenario("paid-new-at-spending-limit", kind, {
         start: Date.parse("2026-11-28T02:17:00Z"),
         accrued: false,
       });
-      if (kind === "delta") {
-        // Run on 28 November: 28, 29 and 30 November left, 30 GB-days, the limit.
-        expect(o).toMatchObject({ kind, status: "limit_reached", paths: CAPPED });
-      } else {
-        // Run on 29 November: 29 and 30 November left, 20 GB-days, $5.00 with room to grow.
-        expect(o).toMatchObject({ kind, status: "ready", lastError: null, paths: EVERYTHING });
-      }
+      expect(o).toMatchObject({ kind, status: "limit_reached", paths: CAPPED });
     });
   },
 );

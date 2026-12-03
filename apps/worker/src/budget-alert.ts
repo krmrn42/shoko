@@ -13,8 +13,9 @@ import { schema, type Database } from "@shoko/db";
 import { CLAIM_LEASE_MS, sendOneAlert, type AlertRowStore } from "./budget-alert-send";
 
 /**
- * Issue #277: each owner of a paid organization gets one email when the projected bill for
- * the current Stripe period first reaches the spending limit (`budgetStatus`). The tick
+ * Issues #277 and #201: each owner of a paid organization gets one email per Stripe period
+ * when the projected bill for it, or for a 30-day period at today's size, first reaches the
+ * spending limit, or the N7 hold held content back (`budgetStatus`, `reached`). The tick
  * runs it after the day's usage snapshot. D32 holds the rules; in short:
  *
  * - One `budget_alerts` row per owner and period. `sent_at` set means done. A tick takes a
@@ -53,7 +54,7 @@ export {
 
 /** Fixed: the organization's name is untrusted text (review L1, N5), so it is not here. */
 export const BUDGET_ALERT_SUBJECT =
-  "Shoko: an organization you own is at its monthly spending limit";
+  "Shoko: the projected bill of an organization you own has reached its monthly spending limit";
 
 /** Names no person: ids and the period only (it is sent to Resend as a header). */
 export function budgetAlertKey(
@@ -220,12 +221,14 @@ const date = (d: Date) =>
   });
 
 /**
- * The email, in `limitStanding`'s two cases. Reached (the projection leaves no room, D5):
- * new content waits for the next period or a higher limit. Held back only: it says only
- * what is known, that the last sync left content out and the next sync adds what fits,
- * since room may have been made since (owner's decision on #277, review of #307). It names
- * no library, quotes no content, and shows the organization's name only quoted and defused
- * (review L1, N5).
+ * The email, in `limitStanding`'s cases (#277, #201). The headline names which holds: this
+ * period's projection reached the limit, a 30-day period at today's size reaches it (growth
+ * late in a period, billed in full from the next one), or, under the N7 hold, the limit held
+ * content back. "What happens now" says that growth is indexed and billed, except under the
+ * hold, where it stops; of a hold-back it says only what is known, that the last sync left
+ * content out and the next sync adds what fits (owner's decision on #277, review of #307).
+ * It names no library, quotes no content, and shows the organization's name only quoted and
+ * defused (review L1, N5).
  */
 export function budgetAlertEmail(input: {
   to: string;
@@ -238,20 +241,31 @@ export function budgetAlertEmail(input: {
   const ends = date(status.period.end);
   const tier = status.tierLimited;
   const condition = tier ? tierCondition(tier) : null;
+  const atLimit = status.projectionReached || status.nextPeriodReached;
+  const hold = status.tier.pastDue
+    ? "While a payment is failing, the limit stops growth."
+    : "Until the first monthly invoice is paid, a new paid organization's limit stops growth.";
+  const afterHold = status.tier.pastDue
+    ? ""
+    : " After that, content past the limit is indexed and billed.";
   const lines = [
     ...organizationNameLines(input.organizationName),
     "",
     status.projectionReached
       ? "The projected bill for this billing period has reached the monthly spending limit."
-      : "The monthly spending limit held back new content this billing period.",
+      : status.nextPeriodReached
+        ? "At today's size, the next billing period's bill reaches the monthly spending limit. Content added late in a period is billed in full from the next one."
+        : "The monthly spending limit held back new content this billing period.",
     "",
     `Spending limit: ${dollars(status.ceilingCents)}`,
     `Projected bill for this period (ends ${ends}): ${dollars(status.projectedCents)}`,
     `Next period, if the indexed text stays at today's size: about ${dollars(status.nextPeriodCents)} for 30 days`,
     "",
-    status.projectionReached
-      ? `What happens now: New and grown documents are not indexed until the next period starts on ${ends}, or until an owner raises the limit. Everything already indexed stays searchable. Deletions and changes that fit are still applied.`
-      : "What happens now: The last sync left out new or grown documents that would have taken the projected bill over the limit. The next sync adds what fits. Everything already indexed stays searchable. To make room, raise the limit, or delete or narrow a library.",
+    !status.stopsGrowth
+      ? "What happens now: Shoko keeps indexing. New and grown documents are indexed and billed; the limit does not stop them. Everything indexed stays searchable. To lower the bill, delete or narrow a library, or sync it less often."
+      : atLimit
+        ? `What happens now: ${hold} New and grown documents are not indexed while they would take this period's bill, or 30 days at today's size, over the limit. Everything already indexed stays searchable. Deletions and changes that fit are still applied.${afterHold}`
+        : `What happens now: ${hold} The last sync left out new or grown documents that would have taken the bill over the limit. The next sync adds what fits. Everything already indexed stays searchable. To make room, raise the limit, or delete or narrow a library.${afterHold}`,
     ...(condition
       ? [
           "",
@@ -261,7 +275,7 @@ export function budgetAlertEmail(input: {
         ]
       : []),
     "",
-    `To raise the limit, or to see what each library costs, open Settings, Billing: ${billing}`,
+    `To change the limit, or to see what each library costs, open Settings, Billing: ${billing}`,
     "",
     "You get this email once per billing period, as an owner of the organization.",
     "",

@@ -384,10 +384,9 @@ describe("limits", () => {
     const org = await fixtures(t.db).organization();
     await paid(org.id);
     const lib = await library(org.id, 5 * GB);
-    // $50 = 300 units, nothing accrued, 18 days left: 300 / 18 GB at daily sync.
-    expect((await loadOrgLimits(t.db, org.id, lib.id, now)).maxOrgBytes).toBe(
-      Math.floor((300 / 18) * GB),
-    );
+    // $50 = 300 units, nothing accrued, 18 days left: 300 / 18 GB at daily sync for this
+    // period, but a 30-day period at that size must fit too (#201): 300 / 30 GB.
+    expect((await loadOrgLimits(t.db, org.id, lib.id, now)).maxOrgBytes).toBe(10 * GB);
   });
 
   it("gives the free plan 100,000,000 bytes and three libraries", async () => {
@@ -409,10 +408,9 @@ describe("limits", () => {
     await paid(b.id);
     for (let i = 10; i <= 21; i++) await day(b.id, `2026-11-${i}`, "100");
     const lib = await library(a.id, 0);
-    // $5 limit = 30 units over the 18 remaining days for a: 30/18 GB.
-    expect((await loadOrgLimits(t.db, a.id, lib.id, now)).maxOrgBytes).toBe(
-      Math.floor((30 / 18) * GB),
-    );
+    // $5 limit = 30 units: 30/18 GB over the 18 remaining days for a, and 30/30 GB for a
+    // 30-day period (#201). b's 1,200 units would leave a nothing.
+    expect((await loadOrgLimits(t.db, a.id, lib.id, now)).maxOrgBytes).toBe(GB);
     const rows = await t.db
       .select()
       .from(schema.usageDays)

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { LabeledSection, Notice, buttonClass } from "@shoko/ui";
 import { pageMetadata } from "../_lib/metadata";
-import { frequencies, pricing } from "../_lib/pricing";
+import { frequencies, monthlyPrice, pricing } from "../_lib/pricing";
 import { billingAvailable } from "../_lib/site";
 import { Calculator } from "./calculator";
 
@@ -29,8 +29,8 @@ const faqs: { q: string; a: string }[] = [
     a: `No. The free ${pricing.freeMegabytes} MB is the free plan. On the paid plan the $${pricing.minimumMonthly} monthly minimum includes what 1 GB at daily sync uses in 30 days, and usage above that is billed at the rates above.`,
   },
   {
-    q: "Can I cap my bill?",
-    a: "Yes. Set a monthly spending limit in Settings, Billing ($50 to start). When the projected bill reaches it, new content waits, deletions are still applied, and what is indexed stays searchable.",
+    q: "Is there a spending limit?",
+    a: `Yes, a monthly one you set in Settings, Billing ($50 to start). It is a budget, not a cap: Shoko keeps indexing past it and bills what is stored each day. Each owner gets an email when the projected bill for the month, or for 30 days at today's size, reaches it. Content added late in a month is billed in full from the next one: a daily library that grows to 60 GB with 5 days left costs about $${monthlyPrice(60, "daily").total} for the next 30 days. Until a new organization's first monthly invoice that charges for usage is paid, and while a payment is failing, the limit (at most $50) does stop new content.`,
   },
   {
     q: "Is there a smallest size for fast syncs?",

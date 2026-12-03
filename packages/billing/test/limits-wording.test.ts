@@ -9,16 +9,15 @@ describe("messages that send a person to Billing", () => {
   it.each([
     ["plan ended for non-payment", WITHHELD_MESSAGE, "Upgrade again in Settings, Billing"],
     ["sync suspended", SUSPENDED_MESSAGE, "Update the card in Settings, Billing"],
-    ["spending limit", ceilingMessage(5000, 2), "Raise the limit in Settings, Billing"],
     [
-      "spending limit of a new paid organization",
-      ceilingMessage(5000, 2, ceilingTier(0)),
-      "then it can be raised in Settings, Billing.",
+      "spending limit of a new paid organization, under the tier",
+      ceilingMessage(2000, 2, ceilingTier(0)),
+      "raise the limit in Settings, Billing",
     ],
     [
       "spending limit while a payment is failing",
       ceilingMessage(5000, 2, { ...ceilingTier(0), pastDue: true }),
-      "update the card in Settings, Billing to restore it.",
+      "update the card in Settings, Billing to end that.",
     ],
   ])("%s: says Settings, Billing", (_name, message, expected) => {
     expect(message).toContain(expected);

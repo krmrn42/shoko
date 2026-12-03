@@ -373,8 +373,9 @@ describe("spending limit", () => {
         syncFrequency: "daily",
       })
       .returning({ id: schema.libraries.id });
-    // Filled to the sync's own allowance but for one 10 KB document that did not fit: the
-    // projection is a hair under the limit in units, and $50.00 in cents.
+    // Filled to the sync's own allowance but for one 10 KB document that did not fit. Under
+    // the N7 hold, with under 30 days left, the next 30 days bind (#201): their bill is a
+    // hair under the limit in units, and $50.00 in cents.
     const allowed = (await loadOrgLimits(db, t.orgId, lib!.id, now)).maxOrgBytes;
     expect(allowed).toBeGreaterThan(10_000);
     await db
@@ -384,10 +385,10 @@ describe("spending limit", () => {
     const titles = async () => (await billingSummary(t.asOwner, now)).notices.map((n) => n.title);
     // Nothing held back yet: neither the page nor the email calls it reached.
     expect(await titles()).toEqual(["Close to the monthly spending limit."]);
-    // The projection reads $50.00 against $50.00, so the notice says what stops it: content
-    // that would take the bill over the limit (journey check of #307).
+    // The next 30 days read $50.00 against $50.00, so the notice says what stops it: content
+    // that would take a bill over the limit (journey check of #307), and until when (#201).
     expect((await billingSummary(t.asOwner, now)).notices[0]!.body).toBe(
-      "New content stops being indexed when adding it would take the projected bill over the limit.",
+      "Until the first monthly invoice is paid, new content stops being indexed when adding it would take this period's bill, or 30 days at today's size, over the limit.",
     );
     expect(await budgetStatus(db, t.orgId, now)).toMatchObject({ reached: false });
     // The sync left the document out and said so: the email is due, and Billing says the
@@ -397,7 +398,8 @@ describe("spending limit", () => {
       .set({ status: "limit_reached", lastError: ceilingMessage(5_000, 1), lastSyncedAt: now })
       .where(eq(schema.libraries.id, lib!.id));
     const summary = await billingSummary(t.asOwner, now);
-    expect(summary.projection.cents).toBe(5_000);
+    expect(summary.nextPeriodCents).toBe(5_000);
+    expect(summary.limitStopsGrowth).toBe(true);
     expect(summary.notices.map((n) => n.title)).toEqual([
       "The monthly spending limit held back new content.",
     ]);
@@ -411,7 +413,7 @@ describe("spending limit", () => {
       .where(eq(schema.libraries.id, lib!.id));
     const over = await billingSummary(t.asOwner, now);
     expect(over.notices.map((n) => n.title)).toEqual(["The monthly spending limit is reached."]);
-    expect(over.notices[0]!.body).toContain("New and grown documents are not indexed");
+    expect(over.notices[0]!.body).toContain("new and grown documents are not indexed");
     expect(over.notices[0]!.body).toContain("Deletions and changes that fit are still applied");
     await db
       .update(schema.libraries)
@@ -422,6 +424,88 @@ describe("spending limit", () => {
       projectionReached: false,
       cappedLibraries: 1,
     });
+  });
+
+  it("past the N7 hold (#201), says the limit is reached without saying growth stops, and names the next period's bill", async () => {
+    const t = await team();
+    const DAY_MS = 86_400_000;
+    // The period's last day: 31 December, one day left.
+    const now = new Date("2026-12-31T20:00:00Z");
+    await db.insert(schema.subscriptions).values({
+      organizationId: t.orgId,
+      plan: "paid",
+      stripeCustomerId: `cus_${t.orgId.slice(0, 6)}`,
+      stripeSubscriptionId: `sub_${t.orgId.slice(0, 6)}`,
+      spendCeilingCents: 5_000,
+      paidSince: new Date("2026-11-01T00:00:00Z"),
+      currentPeriodStart: new Date(now.getTime() - 30 * DAY_MS + 4 * 3_600_000),
+      currentPeriodEnd: new Date("2027-01-01T00:00:00Z"),
+    });
+    await db.insert(schema.billingPaidInvoices).values({
+      stripeInvoiceId: `in_${t.orgId.slice(0, 8)}`,
+      organizationId: t.orgId,
+      amountPaidCents: 600,
+      paidAt: new Date("2026-12-01T03:00:00Z"),
+    });
+    const [lib] = await db
+      .insert(schema.libraries)
+      .values({
+        organizationId: t.orgId,
+        name: "docs",
+        sourceType: "github",
+        sourceConfig: { repo: "a/b" },
+        embeddingProvider: "fake",
+        embeddingModel: "fake",
+        storedBytes: 9_000_000_000,
+        syncFrequency: "daily",
+      })
+      .returning({ id: schema.libraries.id });
+    const setBytes = (bytes: number) =>
+      db
+        .update(schema.libraries)
+        .set({ storedBytes: bytes })
+        .where(eq(schema.libraries.id, lib!.id));
+    const summary = () => billingSummary(t.asOwner, now);
+
+    // 9 GB daily: 30 days cost $45, close to $50; nothing is said to stop.
+    const close = await summary();
+    expect(close.limitStopsGrowth).toBe(false);
+    expect(close.nextPeriodCents).toBe(4_500);
+    expect(close.notices).toEqual([
+      {
+        tone: "info",
+        title: "Close to the monthly spending limit.",
+        body: "Owners get an email when this period's bill, or 30 days at today's size, reaches it. Indexing does not stop at the limit: what is indexed is billed.",
+      },
+    ]);
+
+    // Grown to 40 GB on the last day: this period stays under $50, the next 30 days cost $200.
+    await setBytes(40_000_000_000);
+    const next = await summary();
+    expect(next.projection.cents).toBeLessThan(5_000);
+    expect(next.notices).toEqual([
+      {
+        tone: "error",
+        title: "At today's size, the next period's bill reaches the monthly spending limit.",
+        body: "30 days at today's size cost about $200.00, against a limit of $50.00: content added late in a period is billed in full from the next one. Shoko keeps indexing: new and grown documents are indexed and billed. To lower the bill, delete or narrow a library, or sync it less often.",
+      },
+    ]);
+    // The sync does not stop it.
+    expect((await loadOrgLimits(db, t.orgId, lib!.id, now)).maxOrgBytes).toBeNull();
+
+    // A month's worth accrued: this period's projection reaches the limit too.
+    await db.insert(schema.usageDays).values({
+      organizationId: t.orgId,
+      day: "2026-12-30",
+      weightedGbDays: "400",
+    });
+    const reached = await summary();
+    expect(reached.notices.map((n) => n.title)).toEqual([
+      "The projected bill has reached the monthly spending limit.",
+    ]);
+    for (const n of [...next.notices, ...reached.notices]) {
+      expect(n.body).not.toMatch(/not indexed|stops growth|held back/);
+    }
   });
 
   it("shows the projection, costs by library and the limit notice", async () => {

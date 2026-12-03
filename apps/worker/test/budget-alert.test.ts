@@ -8,7 +8,7 @@
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EmailSendError, sendEmail, type EmailMessage } from "@shoko/auth/email";
-import { ceilingMessage } from "@shoko/billing";
+import { ceilingMessage, type BudgetStatus } from "@shoko/billing";
 import type { Config } from "@shoko/config";
 import { createLogger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
@@ -47,6 +47,8 @@ interface Setup {
   bytes?: number;
   /** How many owners (default 2). */
   owners?: number;
+  /** Past the N7 hold: one invoice that charged for usage is paid, so the limit only alerts. */
+  established?: boolean;
 }
 
 async function setup(input: Setup = {}) {
@@ -75,6 +77,14 @@ async function setup(input: Setup = {}) {
     currentPeriodStart: dec1,
     currentPeriodEnd: jan1,
   });
+  if (input.established) {
+    await db.insert(schema.billingPaidInvoices).values({
+      stripeInvoiceId: `in_${org.id.slice(0, 8)}`,
+      organizationId: org.id,
+      amountPaidCents: 600,
+      paidAt: at("2026-12-01T03:00:00Z"),
+    });
+  }
 
   const sent: EmailMessage[] = [];
   /** Every message the tick tried to send, failed ones included. */
@@ -166,7 +176,7 @@ const refused = (status: number) =>
 
 describe("the spending-limit email (issue #277)", () => {
   it("sends one email to each owner, and none to admins or members, when the projection reaches the limit", async () => {
-    const s = await setup();
+    const s = await setup({ established: true });
     const r = await s.tick(at("2026-12-01T10:00:00Z"));
     expect(r.budgetAlertsSent).toBe(2);
     expect(s.sent.map((m) => m.to).sort()).toEqual(s.owners.map((o) => o.email).sort());
@@ -183,15 +193,48 @@ describe("the spending-limit email (issue #277)", () => {
     expect(m!.text).toContain(
       "Next period, if the indexed text stays at today's size: about $60.00 for 30 days",
     );
+    // #201: the limit is a budget; growth is indexed and billed.
     expect(m!.text).toContain(
-      "New and grown documents are not indexed until the next period starts on 1 January 2027, or until an owner raises the limit.",
+      "What happens now: Shoko keeps indexing. New and grown documents are indexed and billed; the limit does not stop them.",
     );
-    expect(m!.text).toContain("Everything already indexed stays searchable.");
+    expect(m!.text).not.toContain("not indexed");
     expect(m!.text).toContain(`Settings, Billing: ${WEB}/app/settings/billing`);
-    // Reached: no room, so nothing about the next sync adding what fits.
     expect(m!.text).not.toContain("The next sync adds what fits");
     // No library names or content.
     expect(m!.text).not.toContain("secret-roadmap");
+  });
+
+  // #201, criterion 3: growth late in a period is billed in full from the next one.
+  it("on the period's last day, emails once when 30 days at today's size reach the limit though this period stays under it", async () => {
+    // $50 limit, one day left, 40 GB daily: this period $6.67, the next 30 days $200.
+    const s = await setup({ established: true, bytes: 40 * GB });
+    const r = await s.tick(at("2026-12-31T20:00:00Z"));
+    expect(r.budgetAlertsSent).toBe(2);
+    const text = s.sent[0]!.text;
+    expect(text).toContain(
+      "At today's size, the next billing period's bill reaches the monthly spending limit. Content added late in a period is billed in full from the next one.",
+    );
+    expect(text).toContain("Projected bill for this period (ends 1 January 2027): $6.67");
+    expect(text).toContain(
+      "Next period, if the indexed text stays at today's size: about $200.00 for 30 days",
+    );
+    expect(text).toContain("What happens now: Shoko keeps indexing.");
+    // Once per owner: later ticks in the period send nothing more.
+    await s.tick(at("2026-12-31T20:05:00Z"));
+    expect(s.sent).toHaveLength(2);
+  });
+
+  it("under the N7 hold, says the limit stops growth until the first monthly invoice is paid", async () => {
+    const s = await setup();
+    expect((await s.tick(at("2026-12-01T10:00:00Z"))).budgetAlertsSent).toBe(2);
+    const text = s.sent[0]!.text;
+    expect(text).toContain(
+      "The projected bill for this billing period has reached the monthly spending limit.",
+    );
+    expect(text).toContain(
+      "What happens now: Until the first monthly invoice is paid, a new paid organization's limit stops growth. New and grown documents are not indexed while they would take this period's bill, or 30 days at today's size, over the limit. Everything already indexed stays searchable. Deletions and changes that fit are still applied. After that, content past the limit is indexed and billed.",
+    );
+    expect(text).not.toContain("The next sync adds what fits");
   });
 
   it("sends nothing while the projection is under the limit, and sends when it first reaches it", async () => {
@@ -255,9 +298,9 @@ describe("the spending-limit email (issue #277)", () => {
     // Only what is known (owner's decision on #277): the last sync left content out, the next
     // adds what fits, and how to make room. Never that content waits for a new period.
     expect(text).toContain(
-      "What happens now: The last sync left out new or grown documents that would have taken the projected bill over the limit. The next sync adds what fits. Everything already indexed stays searchable. To make room, raise the limit, or delete or narrow a library.",
+      "What happens now: Until the first monthly invoice is paid, a new paid organization's limit stops growth. The last sync left out new or grown documents that would have taken the bill over the limit. The next sync adds what fits. Everything already indexed stays searchable. To make room, raise the limit, or delete or narrow a library.",
     );
-    expect(text).not.toContain("not indexed until");
+    expect(text).not.toContain("not indexed");
   });
 
   it("after the owner makes room, a held-back email says the next sync adds what fits, not that content waits (review of #307)", async () => {
@@ -279,7 +322,7 @@ describe("the spending-limit email (issue #277)", () => {
     expect(text).toContain("Projected bill for this period (ends 1 January 2027): $46.50");
     expect(text).toContain("The monthly spending limit held back new content this billing period.");
     expect(text).toContain("The next sync adds what fits.");
-    expect(text).not.toContain("not indexed until");
+    expect(text).not.toContain("not indexed");
   });
 
   it("without room made, the same organization gets the reached email: content waits", async () => {
@@ -297,9 +340,15 @@ describe("the spending-limit email (issue #277)", () => {
       "The projected bill for this billing period has reached the monthly spending limit.",
     );
     expect(text).toContain(
-      "What happens now: New and grown documents are not indexed until the next period starts on 1 January 2027, or until an owner raises the limit.",
+      "New and grown documents are not indexed while they would take this period's bill, or 30 days at today's size, over the limit.",
     );
     expect(text).not.toContain("The next sync adds what fits");
+  });
+
+  it("past the N7 hold, a library left out at the limit before the hold ended sends nothing", async () => {
+    const s = await setup({ established: true, bytes: 9 * GB });
+    await s.capLibrary(5_000);
+    expect((await s.tick(at("2026-12-01T10:00:00Z"))).budgetAlertsSent).toBe(0);
   });
 
   // Review L2 (POC-3): a library held back under $40 before the owner raised the limit to $50.
@@ -712,51 +761,71 @@ describe("two ticks on one owner (review NEW-4)", () => {
 });
 
 describe("budgetAlertEmail", () => {
-  it("says when the tier, not the owner, holds the limit, and how it rises", () => {
-    const m = budgetAlertEmail({
+  const firstTier = {
+    paidInvoices: 0,
+    maxCents: 5_000,
+    next: { paidInvoices: 1, maxCents: 50_000 },
+  };
+  const status = (values: Partial<BudgetStatus>): BudgetStatus => ({
+    period: { start: dec1, end: jan1 },
+    ceilingCents: 5_000,
+    tier: firstTier,
+    tierLimited: null,
+    projectedCents: 5_000,
+    nextPeriodCents: 7_500,
+    cappedLibraries: 0,
+    projectionReached: true,
+    nextPeriodReached: true,
+    stopsGrowth: true,
+    reached: true,
+    ...values,
+  });
+  const email = (values: Partial<BudgetStatus>, webUrl = WEB) =>
+    budgetAlertEmail({
       to: "owner@example.test",
       organizationName: "Acme",
-      webUrl: `${WEB}/`,
-      status: {
-        period: { start: dec1, end: jan1 },
-        ceilingCents: 5_000,
-        tierLimited: {
-          paidInvoices: 0,
-          maxCents: 5_000,
-          next: { paidInvoices: 1, maxCents: 50_000 },
-        },
-        projectedCents: 5_000,
-        nextPeriodCents: 7_500,
-        cappedLibraries: 0,
-        projectionReached: true,
-        reached: true,
-      },
-    });
-    expect(m.text).toContain(
+      webUrl,
+      status: status(values),
+    }).text;
+
+  it("says when the tier, not the owner, holds the limit, and how it rises", () => {
+    const text = email({ tierLimited: firstTier }, `${WEB}/`);
+    expect(text).toContain(
       "A new paid organization's limit is at most $50 until the first monthly invoice is paid.",
     );
-    expect(m.text).toContain(`${WEB}/app/settings/billing`);
-    expect(m.text).not.toContain("//app");
+    expect(text).toContain(`${WEB}/app/settings/billing`);
+    expect(text).not.toContain("//app");
   });
 
-  it("while a payment is failing, says how to restore the limit", () => {
-    const m = budgetAlertEmail({
-      to: "owner@example.test",
-      organizationName: "Acme",
-      webUrl: WEB,
-      status: {
-        period: { start: dec1, end: jan1 },
-        ceilingCents: 5_000,
-        tierLimited: { paidInvoices: 3, maxCents: 5_000, next: null, pastDue: true },
-        projectedCents: 5_000,
-        nextPeriodCents: 7_500,
-        cappedLibraries: 0,
-        projectionReached: true,
-        reached: true,
-      },
-    });
-    expect(m.text).toContain(
+  it("while a payment is failing, says how to restore the limit, and that it stops growth", () => {
+    const pastDue = { paidInvoices: 3, maxCents: 5_000, next: null, pastDue: true };
+    const text = email({ tier: pastDue, tierLimited: pastDue });
+    expect(text).toContain(
       "The limit is at most $50 while a payment is failing; update the card in Settings, Billing to restore it.",
     );
+    expect(text).toContain("What happens now: While a payment is failing, the limit stops growth.");
+    expect(text).not.toContain("After that");
+  });
+
+  it("past the hold, names which bill reached the limit and says growth is indexed and billed", () => {
+    const established = {
+      paidInvoices: 1,
+      maxCents: 50_000,
+      next: { paidInvoices: 3, maxCents: 10_000_000 },
+    };
+    const thisPeriod = email({ tier: established, stopsGrowth: false, nextPeriodReached: false });
+    expect(thisPeriod).toContain(
+      "The projected bill for this billing period has reached the monthly spending limit.",
+    );
+    const nextOnly = email({ tier: established, stopsGrowth: false, projectionReached: false });
+    expect(nextOnly).toContain(
+      "At today's size, the next billing period's bill reaches the monthly spending limit.",
+    );
+    for (const text of [thisPeriod, nextOnly]) {
+      expect(text).toContain(
+        "What happens now: Shoko keeps indexing. New and grown documents are indexed and billed; the limit does not stop them. Everything indexed stays searchable. To lower the bill, delete or narrow a library, or sync it less often.",
+      );
+      expect(text).not.toMatch(/stops growth|not indexed|held back/);
+    }
   });
 });

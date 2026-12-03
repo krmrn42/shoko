@@ -16,9 +16,9 @@ import {
 } from "./units";
 import {
   billingWindow,
-  ceilingAllowanceBytes,
   closedDays,
   dailyUnits,
+  holdAllowanceBytes,
   remainingDays,
   type BillingWindow,
 } from "./pricing";
@@ -235,6 +235,17 @@ export function effectiveCeilingCents(
   return Math.min(ownerCents ?? MAX_SPEND_CEILING_CENTS, maxCents);
 }
 
+/**
+ * Issue #201 and security review N7: whether the spending limit stops growth. On the paid
+ * plan the limit is a budget that alerts and does not block (the owner's decision of
+ * 2026-12-01), except while the first tier holds: until the organization has paid one
+ * invoice that charged for usage, and while a payment is failing (F5). That hold is what
+ * bounds what a new organization's card can run up before it is first charged for usage.
+ */
+export function limitStopsGrowth(tier: CeilingTier): boolean {
+  return tier.pastDue === true || tier.paidInvoices < SPEND_CEILING_TIERS[1].paidInvoices;
+}
+
 /** The Stripe billing threshold for an organization with this payment history (N7). */
 export function billingThresholdCents(paidInvoices: number): number {
   return Math.min(ceilingTier(paidInvoices).maxCents, MAX_BILLING_THRESHOLD_CENTS);
@@ -269,8 +280,9 @@ export async function accruedUnits(
 /**
  * Limits for one sync slice. Free: 100 MB and three libraries, shared by every free
  * organization the same person created (security review H2), daily sync. Paid: no size
- * limit except the monthly spending limit, turned into a byte allowance for this library;
- * nothing syncs once a failed payment is past its grace period.
+ * limit (#201); only while the N7 hold is in force (`limitStopsGrowth`) is the monthly
+ * spending limit turned into a byte allowance for this library. Nothing syncs once a failed
+ * payment is past its grace period.
  *
  * At `maxOrgBytes` a sync does not stop: the engine skips what does not fit, still applies
  * deletions and changes that do not grow, and the library ends `limit_reached` with
@@ -318,18 +330,25 @@ export function spendingLimitPhrase(ceilingCents: number): string {
   return `${SPENDING_LIMIT_MARK} of $${(ceilingCents / 100).toFixed(2)}`;
 }
 
+/**
+ * The sync's message when the N7 hold left content out (#201). The limit stops growth only
+ * until the first invoice that charged for usage is paid, and while a payment is failing;
+ * `tier` is the one in force (`creditTier`).
+ */
 export function ceilingMessage(
   ceilingCents: number,
   notAddedCount: number,
-  tierLimited: CeilingTier | null = null,
+  tier: CeilingTier = ceilingTier(0),
 ): string {
-  const condition = tierLimited ? tierCondition(tierLimited) : null;
-  const raise = tierLimited?.pastDue
-    ? `The limit is at most $${(ceilingCents / 100).toFixed(0)} while a payment is failing; update the card in Settings, Billing to restore it.`
-    : condition
-      ? `A new paid organization's limit is at most $${(ceilingCents / 100).toFixed(0)} ${condition}; then it can be raised in Settings, Billing. Until then, delete a library or narrow this one to index the rest.`
-      : "Raise the limit in Settings, Billing, or delete a library or narrow this one, to index the rest.";
-  return `Adding more to this library would take your organization over its ${spendingLimitPhrase(ceilingCents)}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} ${raise} The next sync adds what fits.`;
+  const max = `$${(tier.maxCents / 100).toFixed(0)}`;
+  const hold = tier.pastDue
+    ? `While a payment is failing, the limit is at most ${max} and stops growth; update the card in Settings, Billing to end that.`
+    : `Until its first monthly invoice is paid, a new paid organization's limit is at most ${max} and stops growth; after that, content past the limit is indexed and billed. ${
+        ceilingCents < tier.maxCents
+          ? "Until then, raise the limit in Settings, Billing, or delete a library or narrow this one, to index the rest."
+          : "Until then, delete a library or narrow this one to index the rest."
+      }`;
+  return `Adding more to this library would take your organization over its ${spendingLimitPhrase(ceilingCents)}, this period or in 30 days at today's size, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} ${hold} The next sync adds what fits.`;
 }
 
 export async function loadOrgLimits(
@@ -380,13 +399,17 @@ export async function loadOrgLimits(
   // N7: the owner's limit, but never above what the payment history allows (F5: the first
   // tier while a payment is failing).
   const tier = await creditTier(db, organizationId, billing.row);
-  const ownerCeiling = billing.row?.spendCeilingCents ?? null;
-  const ceiling = effectiveCeilingCents(ownerCeiling, tier);
-  const tierLimited = ceiling < (ownerCeiling ?? MAX_SPEND_CEILING_CENTS) ? tier : null;
+  const ceiling = effectiveCeilingCents(billing.row?.spendCeilingCents ?? null, tier);
+  const capMessage = (n: number) => ceilingMessage(ceiling, n, tier);
+  // #201: past the hold the limit is a budget that alerts (the email, Billing), not a stop.
+  if (!limitStopsGrowth(tier)) {
+    return { plan: "paid", maxOrgBytes: null, otherLibrariesBytes, capMessage, blocked };
+  }
 
-  // Projected invoice for the period: closed days so far, plus every remaining day at
-  // today's sizes. If the period ends before today closes, today belongs to the next
-  // period, which starts empty.
+  // The hold: this period's projected invoice (closed days so far, plus every remaining day
+  // at today's sizes) and a 30-day period at today's sizes must both stay within the limit,
+  // so growth late in a period is not billed in full in the next one (#201). If the period
+  // ends before today closes, today belongs to the next period, which starts empty.
   const window = windowFor(billing.row, now);
   let days = remainingDays(window, now);
   let accrued = 0;
@@ -394,7 +417,7 @@ export async function loadOrgLimits(
   else accrued = await accruedUnits(db, organizationId, window, now);
   const self = libs.find((l) => l.id === libraryId);
   const frequency: SyncFrequency = effectiveFrequency(true, self?.syncFrequency ?? "daily");
-  const allowance = ceilingAllowanceBytes({
+  const allowance = holdAllowanceBytes({
     ceilingCents: ceiling,
     accruedUnits: accrued,
     otherDailyUnits: others.reduce((s, l) => s + dailyUnits(l.storedBytes, l.syncFrequency), 0),
@@ -405,7 +428,7 @@ export async function loadOrgLimits(
     plan: "paid",
     maxOrgBytes: otherLibrariesBytes + allowance,
     otherLibrariesBytes,
-    capMessage: (n) => ceilingMessage(ceiling, n, tierLimited),
+    capMessage,
     blocked,
   };
 }

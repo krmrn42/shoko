@@ -91,6 +91,10 @@ export default async function BillingPage({
                   { label: "So far", value: formatCents(b.accruedCents) },
                   { label: "Projected", value: formatCents(b.projection.cents) },
                   {
+                    label: "Next 30 days at today's size",
+                    value: formatCents(b.nextPeriodCents ?? 0),
+                  },
+                  {
                     label: "Spending limit",
                     value: b.ceilingCents === null ? "None" : formatCents(b.ceilingCents),
                   },
@@ -161,7 +165,13 @@ export default async function BillingPage({
           <Section
             id="limit"
             title="Spending limit"
-            description={`New content stops being indexed when adding it would take the projected bill for the period over the limit. Search keeps working. The $${b.minimumCents / 100} minimum includes what 1 GB at daily sync uses in 30 days, so a projected bill of $${b.minimumCents / 100}.00 alone does not mean the limit is reached.`}
+            description={`${
+              !b.limitStopsGrowth
+                ? "The limit does not stop indexing: what is indexed is billed."
+                : b.ceilingTier.pastDue
+                  ? "While a payment is failing, the limit stops growth: new content is not indexed when it would take this period's bill, or 30 days at today's size, over it. Search keeps working."
+                  : "Until the first monthly invoice is paid, the limit stops growth: new content is not indexed when it would take this period's bill, or 30 days at today's size, over it. Search keeps working. After that, the limit does not stop indexing: what is indexed is billed."
+            } Each owner gets one email a period when this period's projected bill, or 30 days at today's size, reaches the limit. Content added late in a period is billed in full from the next one: a daily library that grows to 60 GB with 5 days left costs about $${(60 * b.prices.daily) / 100} for the next 30 days. The $${b.minimumCents / 100} minimum includes what 1 GB at daily sync uses in 30 days, so a projected bill of $${b.minimumCents / 100}.00 alone does not mean the limit is reached.`}
           >
             {b.ceilingTier.condition ? (
               <p className="mb-4 max-w-prose text-sm text-muted">
@@ -278,7 +288,12 @@ export default async function BillingPage({
               Free allowance full: syncs keep applying deletions and changes that fit, nothing new
               is added, and the library shows Limit reached. What is indexed stays searchable.
             </li>
-            <li>Spending limit reached: the same. Raise the limit to index the rest.</li>
+            <li>
+              Spending limit reached: indexing goes on and is billed, and each owner gets an email.
+              Until a new paid organization&apos;s first monthly invoice is paid, and while a
+              payment is failing, the limit stops growth instead, the same way as the free
+              allowance.
+            </li>
             <li>
               Payment failed: libraries keep syncing for 7 days, then stop until the card is fixed.
               Search keeps working.

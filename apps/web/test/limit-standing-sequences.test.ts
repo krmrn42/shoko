@@ -1,31 +1,31 @@
 /**
- * Issue #277, review of #307 (round 5): what Billing, the banner and the spending-limit email
- * say about the limit, over every sequence of up to three of the events that move it.
+ * Issues #277 and #201: what the sync does at the spending limit, and what Billing, the banner
+ * and the spending-limit email say about it, over every sequence of up to three of the events
+ * that move a limit, a bill or the N7 hold.
  *
- * The invariant (`limitStanding`, `packages/billing/src/budget.ts`): the limit is **reached**
- * when the projection leaves no room under it by the sync's own arithmetic; content was **held
- * back** when a library's last sync this period left content out at the limit in force. The
- * organization is at its limit (the email, an error notice on Billing and the banner) when
- * either holds, and Billing and the email name which. A hold-back is a fact about the last
- * sync; it does not prove there is no room now (what was left out is not stored), so neither
- * says that of it. (The email's text in each case is tested in the worker's
- * `budget-alert.test.ts`, the made-room sequence included.)
+ * The invariant (`limitStanding`, `packages/billing/src/budget.ts`; D5, D32):
  *
- * The model: "archive" (2 GB, steady) and "docs", which wants 12 GB, at $50 (tier max) or $40.
- * A sync of "docs" adds what fits, as the sync does: all of it, or up to its allowance less
- * one 10 KB document that did not fit, marked `limit_reached` with the sync's message. Each
- * period starts with three closed days recorded at the sizes then, so the projection includes
- * accrued usage. The oracle for "no room" is the sync's own allowance (`loadOrgLimits`), not
- * the code under test.
+ * 1. The limit **stops growth** only under the N7 hold: until one invoice that charged for
+ *    usage is paid, and while a payment is failing. Past it, a sync indexes everything.
+ * 2. Under the hold, a sync grows a library only as far as keeps both this period's
+ *    projected bill and a 30-day period at today's size within the limit, and no less.
+ * 3. The limit is **reached** when this period's projection, or a 30-day period at today's
+ *    size, leaves no room under it; content was **held back** when, under the hold, a
+ *    library's last sync this period left content out at the limit in force. The
+ *    organization is at its limit (the email, an error on Billing and the banner) when any
+ *    holds, and Billing names which. Under the hold Billing says growth stops; past it, it
+ *    never does.
  *
- * Not covered: a library at exactly its allowance. There the oracle (`stored >= allowance`,
- * whole bytes) says no room while the code (`share >= 1`, units) sees a projection a hair
- * under the limit; the sync model never stores that byte (it stores what it wants, or the
- * allowance less 10 KB).
+ * The model: "archive" (2 GB, steady) and "docs", which wants 12 GB, at $50 (tier max) or
+ * $40, all daily. A sync of "docs" adds what fits, as the engine does: all of it, or up to
+ * its allowance less one 10 KB document that did not fit (`limit_reached` with the sync's
+ * message). Periods are 30 days from midnight; each starts with three closed days recorded at
+ * the sizes then, and "last day" records the rest up to the period's last day. The oracle
+ * for the bills is the model's own arithmetic, not the code under test.
  */
 import { afterAll, describe, expect, it } from "vitest";
 import { and, eq, isNull } from "drizzle-orm";
-import { budgetStatus, ceilingMessage, loadOrgLimits } from "@shoko/billing";
+import { budgetStatus, loadOrgLimits } from "@shoko/billing";
 import { parseConfig } from "@shoko/config";
 import { schema } from "@shoko/db";
 import { billingSummary } from "../lib/dashboard/billing";
@@ -39,8 +39,12 @@ const DAY = 86_400_000;
 const GB = 1_000_000_000;
 const WANTS = 12 * GB;
 const LEFT_OUT = 10_000;
-const REACHED = "The monthly spending limit is reached.";
+const PERIOD_DAYS = 30;
+const HOLD_REACHED = "The monthly spending limit is reached.";
 const HELD_BACK = "The monthly spending limit held back new content.";
+const PROJECTION_REACHED = "The projected bill has reached the monthly spending limit.";
+const NEXT_REACHED = "At today's size, the next period's bill reaches the monthly spending limit.";
+const CLOSE = "Close to the monthly spending limit.";
 const config = parseConfig({
   DATABASE_URL: "postgres://unused/unused",
   BETTER_AUTH_SECRET: "test-secret-test-secret-test-secret-0001",
@@ -58,38 +62,57 @@ const EVENTS = [
   "lower limit",
   "raise limit",
   "next period",
+  "last day",
+  "pay usage invoice",
+  "payment fails",
+  "payment recovers",
 ] as const;
 type Event = (typeof EVENTS)[number];
 
 const owner = await signUp("Owner");
 const orgId = owner.organizationId;
 const ctx = { ...ctxFor(owner), config };
-const start = new Date();
+/** The first period starts at midnight; "now" is in its fourth day, or on its last. */
+const FIRST_PERIOD = Date.parse("2026-12-01T00:00:00Z");
 
 interface Model {
   period: number;
+  lastDay: boolean;
   limitCents: number;
+  paidInvoices: number;
+  pastDue: boolean;
+  /** Daily GB-days recorded for this period's closed days so far. */
+  accrued: number;
   /** The limit and period of the last sync of "docs" that left content out, if its last sync did. */
   held: { limitCents: number; period: number } | null;
 }
 
-function nowOf(m: Model): Date {
-  return new Date(start.getTime() + m.period * 30 * DAY);
-}
+const periodStart = (m: Model) => FIRST_PERIOD + m.period * PERIOD_DAYS * DAY;
+const nowOf = (m: Model) => new Date(periodStart(m) + (m.lastDay ? 29.5 : 3.5) * DAY);
+/** Days still to close in the period, today included. */
+const daysLeft = (m: Model) => (m.lastDay ? 1 : PERIOD_DAYS - 3);
+/** What $X buys in weighted GB-days: the minimum's 30, then $5/30 each. */
+const unitsFor = (cents: number) => 30 + ((cents - 500) * 30) / 500;
+const hold = (m: Model) => m.paidInvoices === 0 || m.pastDue;
 
 async function reset(): Promise<{ model: Model; docs: string; archive: string }> {
   const L = schema.libraries;
   await db.delete(L).where(eq(L.organizationId, orgId));
   await db.delete(schema.subscriptions).where(eq(schema.subscriptions.organizationId, orgId));
+  await db
+    .delete(schema.billingPaidInvoices)
+    .where(eq(schema.billingPaidInvoices.organizationId, orgId));
+  await db.delete(schema.usageDays).where(eq(schema.usageDays.organizationId, orgId));
   await db.insert(schema.subscriptions).values({
     organizationId: orgId,
     plan: "paid",
+    state: "active",
     stripeCustomerId: `cus_${orgId.slice(0, 8)}`,
     stripeSubscriptionId: `sub_${orgId.slice(0, 8)}`,
     spendCeilingCents: 5_000,
-    paidSince: new Date(start.getTime() - 3 * DAY),
-    currentPeriodStart: new Date(start.getTime() - 3 * DAY),
-    currentPeriodEnd: new Date(start.getTime() + 27 * DAY),
+    paidSince: new Date(FIRST_PERIOD),
+    currentPeriodStart: new Date(FIRST_PERIOD),
+    currentPeriodEnd: new Date(FIRST_PERIOD + PERIOD_DAYS * DAY),
   });
   const library = async (name: string, storedBytes: number) => {
     const [row] = await db
@@ -110,28 +133,50 @@ async function reset(): Promise<{ model: Model; docs: string; archive: string }>
   };
   const archive = await library("archive", 2 * GB);
   const docs = await library("docs", 0);
-  await db.delete(schema.usageDays).where(eq(schema.usageDays.organizationId, orgId));
-  const model = { period: 0, limitCents: 5_000, held: null };
-  await recordClosedDays(model);
+  const model: Model = {
+    period: 0,
+    lastDay: false,
+    limitCents: 5_000,
+    paidInvoices: 0,
+    pastDue: false,
+    accrued: 0,
+    held: null,
+  };
+  await recordClosedDays(model, 0, 3);
   return { model, docs, archive };
 }
 
-/** The period's three closed days, recorded at today's sizes (the period starts 3 days ago). */
-async function recordClosedDays(m: Model): Promise<void> {
+/** Today's GB-days: every live library, all daily. */
+async function dailyUnitsNow(): Promise<number> {
   const L = schema.libraries;
   const libs = await db
     .select({ storedBytes: L.storedBytes })
     .from(L)
     .where(and(eq(L.organizationId, orgId), isNull(L.deletionRequestedAt)));
-  const daily = libs.reduce((s, l) => s + l.storedBytes / GB, 0);
-  const now = nowOf(m);
-  for (const back of [3, 2, 1]) {
+  return libs.reduce((s, l) => s + l.storedBytes / GB, 0);
+}
+
+/** Days `from` to `to` (exclusive) of the period, recorded at today's sizes. */
+async function recordClosedDays(m: Model, from: number, to: number): Promise<void> {
+  const daily = await dailyUnitsNow();
+  for (let d = from; d < to; d++) {
     await db.insert(schema.usageDays).values({
       organizationId: orgId,
-      day: new Date(now.getTime() - back * DAY).toISOString().slice(0, 10),
+      day: new Date(periodStart(m) + d * DAY).toISOString().slice(0, 10),
       weightedGbDays: daily.toFixed(6),
     });
+    m.accrued += Number(daily.toFixed(6));
   }
+}
+
+/** The oracle: this period's and a 30-day period's units, against the limit's. */
+async function bills(m: Model, docsBytes?: { id: string; bytes: number }) {
+  let daily = await dailyUnitsNow();
+  if (docsBytes) daily += (docsBytes.bytes - (await docsRow(docsBytes.id)).storedBytes) / GB;
+  const allowed = unitsFor(m.limitCents);
+  const thisPeriod = m.accrued + daily * daysLeft(m);
+  const next = daily * PERIOD_DAYS;
+  return { thisPeriod, next, allowed };
 }
 
 async function docsRow(id: string) {
@@ -139,50 +184,74 @@ async function docsRow(id: string) {
   return row!;
 }
 
-/** The room the sync would give "docs" now: the largest size it may grow to. */
-async function docsAllowance(docs: string, now: Date): Promise<number> {
-  const limits = await loadOrgLimits(db, orgId, docs, now);
-  return limits.maxOrgBytes! - limits.otherLibrariesBytes!;
-}
-
 async function apply(
   event: Event,
   m: Model,
   ids: { docs: string; archive: string },
+  trail: string,
 ): Promise<void> {
   const L = schema.libraries;
   const S = schema.subscriptions;
   const now = nowOf(m);
   switch (event) {
     case "sync docs": {
-      const allowance = await docsAllowance(ids.docs, now);
+      const limits = await loadOrgLimits(db, orgId, ids.docs, now);
+      // (1) The limit stops growth exactly under the hold.
+      expect(limits.maxOrgBytes !== null, trail).toBe(hold(m));
+      if (limits.blocked) {
+        // A payment failed more than 7 days ago: nothing syncs (D18).
+        await db
+          .update(L)
+          .set({ status: "error", lastError: limits.blocked })
+          .where(eq(L.id, ids.docs));
+        m.held = null;
+        return;
+      }
       const stored = (await docsRow(ids.docs)).storedBytes;
+      const allowance =
+        limits.maxOrgBytes === null ? Infinity : limits.maxOrgBytes - limits.otherLibrariesBytes;
       if (stored >= WANTS || WANTS <= allowance) {
         await db
           .update(L)
           .set({ storedBytes: WANTS, status: "ready", lastError: null, lastSyncedAt: now })
           .where(eq(L.id, ids.docs));
         m.held = null;
+        if (hold(m) && WANTS > stored) {
+          // (2) N7: what the hold let in keeps both bills within the limit.
+          const after = await bills(m);
+          expect(after.thisPeriod, trail).toBeLessThanOrEqual(after.allowed);
+          expect(after.next, trail).toBeLessThanOrEqual(after.allowed);
+        }
       } else {
         // Adds what fits, never removes what is indexed; one document did not fit.
+        const grown = Math.max(stored, allowance - LEFT_OUT);
         await db
           .update(L)
           .set({
-            storedBytes: Math.max(stored, allowance - LEFT_OUT),
+            storedBytes: grown,
             status: "limit_reached",
-            lastError: ceilingMessage(m.limitCents, 1),
+            lastError: limits.capMessage(1),
             lastSyncedAt: now,
           })
           .where(eq(L.id, ids.docs));
         m.held = { limitCents: m.limitCents, period: m.period };
+        if (grown > stored) {
+          // (2) N7: what the hold let in keeps both bills within the limit...
+          const after = await bills(m);
+          expect(after.thisPeriod, trail).toBeLessThanOrEqual(after.allowed);
+          expect(after.next, trail).toBeLessThanOrEqual(after.allowed);
+          // ...and a megabyte more would not have.
+          const more = await bills(m, { id: ids.docs, bytes: grown + LEFT_OUT + 1_000_000 });
+          expect(
+            more.thisPeriod > more.allowed || more.next > more.allowed,
+            `${trail}: the hold left room unused`,
+          ).toBe(true);
+        }
       }
       return;
     }
     case "delete archive":
-      await db
-        .update(L)
-        .set({ deletionRequestedAt: now })
-        .where(and(eq(L.id, ids.archive)));
+      await db.update(L).set({ deletionRequestedAt: now }).where(eq(L.id, ids.archive));
       return;
     case "shrink archive":
       await db
@@ -200,50 +269,104 @@ async function apply(
       return;
     case "next period": {
       m.period += 1;
-      const next = nowOf(m);
+      m.lastDay = false;
+      m.accrued = 0;
       await db
         .update(S)
         .set({
-          currentPeriodStart: new Date(next.getTime() - 3 * DAY),
-          currentPeriodEnd: new Date(next.getTime() + 27 * DAY),
+          currentPeriodStart: new Date(periodStart(m)),
+          currentPeriodEnd: new Date(periodStart(m) + PERIOD_DAYS * DAY),
         })
         .where(eq(S.organizationId, orgId));
-      await recordClosedDays(m);
+      await recordClosedDays(m, 0, 3);
       return;
     }
+    case "last day":
+      if (m.lastDay) return;
+      await recordClosedDays(m, 3, PERIOD_DAYS - 1);
+      m.lastDay = true;
+      return;
+    case "pay usage invoice":
+      m.paidInvoices += 1;
+      await db.insert(schema.billingPaidInvoices).values({
+        stripeInvoiceId: `in_${orgId.slice(0, 8)}_${m.paidInvoices}`,
+        organizationId: orgId,
+        amountPaidCents: 600,
+        paidAt: now,
+      });
+      return;
+    case "payment fails":
+      if (m.pastDue) return;
+      m.pastDue = true;
+      await db
+        .update(S)
+        .set({ state: "past_due", pastDueSince: now, paymentFailedAt: now })
+        .where(eq(S.organizationId, orgId));
+      return;
+    case "payment recovers":
+      m.pastDue = false;
+      await db
+        .update(S)
+        .set({ state: "active", pastDueSince: null, paymentFailedAt: null })
+        .where(eq(S.organizationId, orgId));
+      return;
   }
 }
 
-/** Billing, the banner and the email agree with each other and with the invariant. */
-async function check(m: Model, ids: { docs: string; archive: string }, trail: string) {
+/** (3) Billing, the banner and the email agree with each other and with the invariant. */
+async function check(m: Model, trail: string) {
   const now = nowOf(m);
-  const noRoom = (await docsRow(ids.docs)).storedBytes >= (await docsAllowance(ids.docs, now));
-  const heldBack = m.held?.limitCents === m.limitCents && m.held.period === m.period;
+  const { thisPeriod, next, allowed } = await bills(m);
+  const projectionReached = thisPeriod >= allowed;
+  const nextPeriodReached = next >= allowed;
+  const heldBack = hold(m) && m.held?.limitCents === m.limitCents && m.held.period === m.period;
 
   const summary = await billingSummary(ctx, now);
-  const errors = summary.notices.filter((n) => n.tone === "error").map((n) => n.title);
+  const limitNotices = summary.notices.filter((n) => n.title.includes("spending limit"));
+  const errors = limitNotices.filter((n) => n.tone === "error").map((n) => n.title);
   const status = await budgetStatus(db, orgId, now);
-  const seen = {
-    errors,
-    reached: status?.reached,
-    projectionReached: status?.projectionReached,
-    cappedLibraries: status?.cappedLibraries,
-  };
-  expect(seen, trail).toEqual({
-    errors: noRoom ? [REACHED] : heldBack ? [HELD_BACK] : [],
-    reached: noRoom || heldBack,
-    projectionReached: noRoom,
+  const expected = hold(m)
+    ? projectionReached || nextPeriodReached
+      ? [HOLD_REACHED]
+      : heldBack
+        ? [HELD_BACK]
+        : []
+    : projectionReached
+      ? [PROJECTION_REACHED]
+      : nextPeriodReached
+        ? [NEXT_REACHED]
+        : [];
+  expect(
+    {
+      errors,
+      stopsGrowth: status?.stopsGrowth,
+      reached: status?.reached,
+      projectionReached: status?.projectionReached,
+      nextPeriodReached: status?.nextPeriodReached,
+      cappedLibraries: status?.cappedLibraries,
+    },
+    trail,
+  ).toEqual({
+    errors: expected,
+    stopsGrowth: hold(m),
+    reached: projectionReached || nextPeriodReached || heldBack,
+    projectionReached,
+    nextPeriodReached,
     cappedLibraries: heldBack ? 1 : 0,
   });
+  expect(summary.limitStopsGrowth, trail).toBe(hold(m));
   // One limit notice at most: "Close to" never stands beside an error about the limit.
-  if (errors.length)
-    expect(
-      summary.notices.map((n) => n.title),
-      trail,
-    ).not.toContain("Close to the monthly spending limit.");
+  expect(limitNotices.length, trail).toBeLessThanOrEqual(1);
+  if (errors.length) expect(errors, trail).not.toContain(CLOSE);
   // What a held-back-only notice claims is about the last sync, never that there is no room.
-  const held = summary.notices.find((n) => n.title === HELD_BACK);
+  const held = limitNotices.find((n) => n.title === HELD_BACK);
   if (held) expect(held.body, trail).toContain("The next sync adds what fits");
+  // Past the hold, nothing says growth stops.
+  if (!hold(m)) {
+    for (const n of limitNotices) {
+      expect(`${n.title} ${n.body}`, trail).not.toMatch(/not indexed|stops growth|held back/);
+    }
+  }
 }
 
 function sequences(maxLength: number): Event[][] {
@@ -259,31 +382,44 @@ function sequences(maxLength: number): Event[][] {
 async function walk(seq: readonly Event[]) {
   const { model, docs, archive } = await reset();
   const ids = { docs, archive };
-  await check(model, ids, "start");
+  await check(model, "start");
   // The closed days count: 3 days of "archive" at 2 GB, about $1.00.
   expect((await billingSummary(ctx, nowOf(model))).accruedCents).toBeCloseTo(100, 0);
   const done: Event[] = [];
   for (const e of seq) {
-    await apply(e, model, ids);
     done.push(e);
-    await check(model, ids, done.join(" > "));
+    const trail = done.join(" > ");
+    await apply(e, model, ids, trail);
+    await check(model, trail);
   }
 }
 
-describe("the spending limit's standing, over sequences of events (review of #307, round 5)", () => {
-  it("the reviewer's sequence: held back, then another library deleted to make room", async () => {
+describe("the spending limit's rule and standing, over sequences of events (#277, #201)", () => {
+  it("the reviewer's sequence of #307: held back, then another library deleted to make room", async () => {
     await walk(["sync docs", "delete archive"]);
-    // And the next sync adds what now fits.
     await walk(["sync docs", "delete archive", "sync docs"]);
   });
 
-  it("the stopped state: held back just under the limit, at the limit, and after it is lowered", async () => {
-    await walk(["sync docs", "sync docs", "lower limit", "sync docs", "raise limit", "sync docs"]);
+  it("#201's case: growth on a period's last day, under the hold and past it", async () => {
+    await walk(["last day", "sync docs"]);
+    await walk(["pay usage invoice", "last day", "sync docs", "next period"]);
   });
 
-  it(`every sequence of up to 3 of: ${EVENTS.join(", ")}`, { timeout: 600_000 }, async () => {
+  it("the hold ends with the first paid usage invoice, and comes back while a payment fails", async () => {
+    await walk([
+      "sync docs",
+      "pay usage invoice",
+      "sync docs",
+      "payment fails",
+      "sync docs",
+      "payment recovers",
+      "sync docs",
+    ]);
+  });
+
+  it(`every sequence of up to 3 of: ${EVENTS.join(", ")}`, { timeout: 900_000 }, async () => {
     const all = sequences(3);
     for (const seq of all) await walk(seq);
-    expect(all.length).toBe(1 + 6 + 36 + 216);
+    expect(all.length).toBe(1 + 10 + 100 + 1000);
   });
 });

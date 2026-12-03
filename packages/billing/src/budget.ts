@@ -4,6 +4,7 @@ import {
   accruedUnits,
   creditTier,
   effectiveCeilingCents,
+  limitStopsGrowth,
   loadBillingState,
   spendingLimitPhrase,
   type CeilingTier,
@@ -13,11 +14,12 @@ import {
   ceilingShareUsed,
   dailyUnits,
   invoiceCents,
+  nextPeriodUnits,
   projectWindow,
   remainingDays,
   type BillingWindow,
 } from "./pricing";
-import { BILLING_DAYS_PER_MONTH, MAX_SPEND_CEILING_CENTS, effectiveFrequency } from "./units";
+import { MAX_SPEND_CEILING_CENTS, effectiveFrequency } from "./units";
 
 /** Where a paid organization's bill for its current Stripe period stands against its limit. */
 export interface BudgetStatus extends Omit<LimitStanding, "share"> {
@@ -25,6 +27,8 @@ export interface BudgetStatus extends Omit<LimitStanding, "share"> {
   period: BillingWindow;
   /** The limit in force: the owner's, capped by the payment history's tier (N7). */
   ceilingCents: number;
+  /** The tier in force (N7); while `stopsGrowth`, its condition says when the hold ends. */
+  tier: CeilingTier;
   /** The tier, when it holds the limit under the owner's own. */
   tierLimited: CeilingTier | null;
   /** This period: the closed days so far plus every remaining day at today's sizes. */
@@ -34,71 +38,98 @@ export interface BudgetStatus extends Omit<LimitStanding, "share"> {
 }
 
 /**
- * How the projection stands against the limit in force: the one rule for Billing, the banner
- * and the email. The invariant (#277, review of #307): the limit is **reached** when the
- * projection leaves no room under it by the sync's own arithmetic; content was **held back**
- * when a library's last sync this period left content out at the limit in force. The
- * organization is at its limit (`reached`: the email, an error on Billing and the banner)
- * when either holds, and Billing and the email name which. A hold-back is a fact about the
- * last sync, not proof that there is no room now (what was left out is not stored), so
- * neither Billing nor the email says that of it.
+ * How the bill stands against the limit in force: the one rule for Billing, the banner and
+ * the email (#277, #201). The invariant:
+ *
+ * - The limit is **reached** when this period's projection, or a 30-day period at today's
+ *   size, leaves no room under it, by the sync's arithmetic (units, `ceilingShareUsed`). The
+ *   second is the bill for growth late in a period, billed in full from the next one (#201).
+ * - The limit **stops growth** only under the N7 hold (`limitStopsGrowth`): until the first
+ *   invoice that charged for usage is paid, and while a payment is failing. Past the hold it
+ *   is a budget: content past it is indexed and billed, and only the words say so.
+ * - Content was **held back** when, under the hold, a library's last sync this period left
+ *   content out at the limit in force. That is a fact about the last sync, not proof that
+ *   there is no room now (what was left out is not stored), so nothing says that of it.
+ * - The organization is at its limit (`reached`: the email, an error on Billing and the
+ *   banner) when any of the three holds, and Billing and the email name which.
  */
 export interface LimitStanding {
-  /** How much of the limit the projection takes, by the sync's arithmetic (`ceilingShareUsed`). */
-  share: number;
-  /** The projection alone leaves no room under the limit: at the $5 floor the minimum alone does not count. */
-  projectionReached: boolean;
   /**
-   * Libraries whose last sync, this period, left content out at the limit in force now. One
-   * held back under a lower limit that the owner has since raised does not count.
+   * How much of the limit the larger of this period's projection and a 30-day period at
+   * today's size takes, by the sync's arithmetic (`ceilingShareUsed`).
+   */
+  share: number;
+  /** This period's projection leaves no room: at the $5 floor the minimum alone does not count. */
+  projectionReached: boolean;
+  /** A 30-day period at today's size leaves no room. */
+  nextPeriodReached: boolean;
+  /** The N7 hold is in force, so the limit stops growth (`limitStopsGrowth`). */
+  stopsGrowth: boolean;
+  /**
+   * Under the hold only: libraries whose last sync, this period, left content out at the
+   * limit in force now. One held back under a lower limit that the owner has since raised,
+   * or before the hold ended, does not count.
    */
   cappedLibraries: number;
   /**
-   * At the limit: the projection leaves no room, or a library was held back by it.
-   * The sync stops growth just under the limit (whole bytes, whole documents), so a stopped
-   * organization's projection stays a hair under it and only the held-back library says so.
+   * At the limit: either projection leaves no room, or a library was held back by it. Under
+   * the hold the sync stops growth just under the limit (whole bytes, whole documents), so a
+   * stopped organization's projection stays a hair under it and only the held-back library
+   * says so.
    */
   reached: boolean;
 }
 
 /**
- * Issue #277: where a projection of `projectedUnits` for the period starting at `periodStart`
- * stands against `ceilingCents`. Billing's notices and the spending-limit email both use it,
- * so the page the email links to always agrees with the email.
+ * Where projections of `projectedUnits` for the period starting at `periodStart`, and of
+ * `nextUnits` for a 30-day period at today's size, stand against `ceilingCents`. Billing's
+ * notices and the spending-limit email both use it, so the page the email links to always
+ * agrees with the email.
  */
 export async function limitStanding(
   db: DbOrTx,
   organizationId: string,
-  input: { ceilingCents: number; periodStart: Date; projectedUnits: number },
+  input: {
+    ceilingCents: number;
+    periodStart: Date;
+    projectedUnits: number;
+    nextUnits: number;
+    stopsGrowth: boolean;
+  },
 ): Promise<LimitStanding> {
   const L = schema.libraries;
-  const capped = await db
-    .select({ id: L.id })
-    .from(L)
-    .where(
-      and(
-        eq(L.organizationId, organizationId),
-        isNull(L.deletionRequestedAt),
-        eq(L.status, "limit_reached"),
-        like(L.lastError, `%${spendingLimitPhrase(input.ceilingCents)}%`),
-        gte(L.lastSyncedAt, input.periodStart),
-      ),
-    );
-  const share = ceilingShareUsed(input.projectedUnits, input.ceilingCents);
-  const projectionReached = share >= 1;
+  const capped = input.stopsGrowth
+    ? await db
+        .select({ id: L.id })
+        .from(L)
+        .where(
+          and(
+            eq(L.organizationId, organizationId),
+            isNull(L.deletionRequestedAt),
+            eq(L.status, "limit_reached"),
+            like(L.lastError, `%${spendingLimitPhrase(input.ceilingCents)}%`),
+            gte(L.lastSyncedAt, input.periodStart),
+          ),
+        )
+    : [];
+  const thisShare = ceilingShareUsed(input.projectedUnits, input.ceilingCents);
+  const nextShare = ceilingShareUsed(input.nextUnits, input.ceilingCents);
+  const projectionReached = thisShare >= 1;
+  const nextPeriodReached = nextShare >= 1;
   return {
-    share,
+    share: Math.max(thisShare, nextShare),
     projectionReached,
+    nextPeriodReached,
+    stopsGrowth: input.stopsGrowth,
     cappedLibraries: capped.length,
-    reached: projectionReached || capped.length > 0,
+    reached: projectionReached || nextPeriodReached || capped.length > 0,
   };
 }
 
 /**
- * Issue #277: the projection the Billing page shows and the sync's limit uses, for a paid
- * organization inside a Stripe period it knows. Null for a free organization, and while
- * the period is unknown or over (the renewal's webhook has not arrived), so an alert is
- * always tied to the period Stripe bills.
+ * The projections the Billing page shows, for a paid organization inside a Stripe period it
+ * knows. Null for a free organization, and while the period is unknown or over (the
+ * renewal's webhook has not arrived), so an alert is always tied to the period Stripe bills.
  */
 export async function budgetStatus(
   db: DbOrTx,
@@ -132,19 +163,21 @@ export async function budgetStatus(
     dailyUnits: today,
     remainingDays: remainingDays(period, now),
   });
-  const standing = await limitStanding(db, organizationId, {
+  const next = nextPeriodUnits(today);
+  const { share: _share, ...standing } = await limitStanding(db, organizationId, {
     ceilingCents,
     periodStart: start,
     projectedUnits: projection.units,
+    nextUnits: next,
+    stopsGrowth: limitStopsGrowth(tier),
   });
   return {
     period,
     ceilingCents,
+    tier,
     tierLimited,
     projectedCents: projection.cents,
-    nextPeriodCents: invoiceCents(today * BILLING_DAYS_PER_MONTH),
-    cappedLibraries: standing.cappedLibraries,
-    projectionReached: standing.projectionReached,
-    reached: standing.reached,
+    nextPeriodCents: invoiceCents(next),
+    ...standing,
   };
 }

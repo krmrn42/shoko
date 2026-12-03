@@ -1,7 +1,9 @@
 /**
- * Issue #277: when a paid organization's projected bill for the period reaches its spending
- * limit. One row per case of the rule, with the date fixed: the period's first day, a day
- * in the middle and its last day.
+ * Issues #277 and #201: when a paid organization's bill reaches its spending limit: this
+ * period's projection, or a 30-day period at today's size. One row per case of the rule, with
+ * the date fixed: the period's first day, a day in the middle and its last day. Organizations
+ * here are under the N7 hold (no invoice that charged for usage paid yet) unless made with
+ * `established`.
  */
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -56,6 +58,18 @@ async function paidOrg(
     libs.push(lib);
   }
   return { org, libs };
+}
+
+/** A paid organization past the N7 hold: it has paid one invoice that charged for usage. */
+async function established(...args: Parameters<typeof paidOrg>) {
+  const made = await paidOrg(...args);
+  await db.insert(schema.billingPaidInvoices).values({
+    stripeInvoiceId: `in_${made.org.id.slice(0, 8)}`,
+    organizationId: made.org.id,
+    amountPaidCents: 600,
+    paidAt: new Date("2026-11-30T00:00:00Z"),
+  });
+  return made;
 }
 
 describe("budgetStatus: has the projected bill reached the spending limit (issue #277)", () => {
@@ -193,13 +207,53 @@ describe("budgetStatus: has the projected bill reached the spending limit (issue
     });
   });
 
-  it("last day: one day left, so only the closed days and today count", async () => {
-    const { org } = await paidOrg({}, [{ bytes: 40 * GB }]);
+  it("last day (#201): this period stays under the limit, a 30-day period at today's size reaches it", async () => {
+    const { org } = await established({}, [{ bytes: 40 * GB }]);
     const lastDay = new Date("2026-12-31T22:00:00Z");
     // 40 units today alone: 500 + 10 x 16.67 = $6.67, under $50; the next period is $200.
+    // Before #201 this was not reached: growth on the last day was billed in full next
+    // period with no warning.
     expect(await budgetStatus(db, org.id, lastDay)).toMatchObject({
       projectedCents: 667,
       nextPeriodCents: 20_000,
+      projectionReached: false,
+      nextPeriodReached: true,
+      stopsGrowth: false,
+      reached: true,
+    });
+  });
+
+  it("the boundary of the next period: 10 GB daily for 30 days is $50.00 and reaches $50, a byte under does not", async () => {
+    const { org, libs } = await established({}, [{ bytes: 10 * GB }]);
+    const lastDay = new Date("2026-12-31T22:00:00Z");
+    expect(await budgetStatus(db, org.id, lastDay)).toMatchObject({
+      nextPeriodCents: 5_000,
+      nextPeriodReached: true,
+      reached: true,
+    });
+    await db
+      .update(schema.libraries)
+      .set({ storedBytes: 10 * GB - 1 })
+      .where(eq(schema.libraries.id, libs[0]!.id));
+    expect(await budgetStatus(db, org.id, lastDay)).toMatchObject({
+      nextPeriodReached: false,
+      reached: false,
+    });
+  });
+
+  it("past the N7 hold, a library left out at the limit earlier does not count: the limit no longer stops growth", async () => {
+    const { org, libs } = await established({}, [{ bytes: 9 * GB }]);
+    await db
+      .update(schema.libraries)
+      .set({
+        status: "limit_reached",
+        lastError: ceilingMessage(5_000, 3),
+        lastSyncedAt: new Date("2026-12-01T09:00:00Z"),
+      })
+      .where(eq(schema.libraries.id, libs[0]!.id));
+    expect(await budgetStatus(db, org.id, firstDay)).toMatchObject({
+      stopsGrowth: false,
+      cappedLibraries: 0,
       reached: false,
     });
   });

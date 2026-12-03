@@ -8,6 +8,7 @@ import {
   billingThresholdCents,
   ceilingTier,
   countPaidUsageInvoices,
+  creditTier,
   effectiveCeilingCents,
   handleStripeEvent,
   loadBillingState,
@@ -53,6 +54,13 @@ async function paidOrg() {
   );
   expect(r).toEqual({ outcome: "applied", organizationId: org.id });
   return { org, api };
+}
+
+/** The spending limit in force, in dollars: the owner's, capped by the tier (N7, F5). */
+async function ceilingInForce(organizationId: string): Promise<string> {
+  const row = await subscriptionOf(t.db, organizationId);
+  const tier = await creditTier(t.db, organizationId, row ?? null);
+  return (effectiveCeilingCents(row?.spendCeilingCents ?? null, tier) / 100).toFixed(2);
 }
 
 describe("Stripe webhook handling", () => {
@@ -446,13 +454,10 @@ describe("credit control: spending-limit tiers and billing thresholds (N7)", () 
       .update(schema.subscriptions)
       .set({ spendCeilingCents: 100_000 })
       .where(eq(schema.subscriptions.organizationId, org.id));
-    const ceiling = async () => {
-      const limits = await loadOrgLimits(t.db, org.id, lib.id);
-      return limits.capMessage(1).match(/spending limit of \$([\d.]+)/)![1];
-    };
+    const ceiling = () => ceilingInForce(org.id);
     expect(await ceiling()).toBe("50.00");
     expect((await loadOrgLimits(t.db, org.id, lib.id)).capMessage(1)).toMatch(
-      /at most \$50 until the first monthly invoice is paid/,
+      /Until its first monthly invoice is paid, a new paid organization's limit is at most \$50 and stops growth/,
     );
 
     // The Checkout invoice carries only the $5 paid in advance: it does not count.
@@ -496,9 +501,8 @@ describe("credit control: spending-limit tiers and billing thresholds (N7)", () 
     await handleStripeEvent(t.db, paidEvent("in_cycle_1"), api.deps);
     expect(await countPaidUsageInvoices(t.db, org.id)).toBe(1);
     expect(await ceiling()).toBe("500.00");
-    expect((await loadOrgLimits(t.db, org.id, lib.id)).capMessage(1)).toMatch(
-      /until 3 monthly invoices are paid/,
-    );
+    // #201: the hold has ended, so the limit no longer stops growth.
+    expect((await loadOrgLimits(t.db, org.id, lib.id)).maxOrgBytes).toBeNull();
 
     for (const id of ["in_threshold", "in_cycle_2"]) {
       api.invoices.set(
@@ -515,7 +519,7 @@ describe("credit control: spending-limit tiers and billing thresholds (N7)", () 
     expect(await countPaidUsageInvoices(t.db, org.id)).toBe(3);
     // Third paid invoice: the owner's own $1,000 applies.
     expect(await ceiling()).toBe("1000.00");
-    expect((await loadOrgLimits(t.db, org.id, lib.id)).capMessage(1)).toMatch(/Raise the limit/);
+    expect((await loadOrgLimits(t.db, org.id, lib.id)).maxOrgBytes).toBeNull();
   });
 
   it("caps a paid organization without an owner limit at the tier too", async () => {
@@ -708,11 +712,9 @@ describe("credit control: spending-limit tiers and billing thresholds (N7)", () 
       api.invoices.set(id, fakeInvoice({ id, subscription: "sub_1", customer: "cus_1" }));
       await handleStripeEvent(t.db, paidEvent(id), api.deps);
     }
-    const ceiling = async () =>
-      (await loadOrgLimits(t.db, org.id, lib.id))
-        .capMessage(1)
-        .match(/spending limit of \$([\d.]+)/)![1];
+    const ceiling = () => ceilingInForce(org.id);
     expect(await ceiling()).toBe("1000.00");
+    expect((await loadOrgLimits(t.db, org.id, lib.id)).maxOrgBytes).toBeNull();
     const thresholds = api.calls.thresholds.length;
 
     api.subscriptions.set(
@@ -725,9 +727,10 @@ describe("credit control: spending-limit tiers and billing thresholds (N7)", () 
       api.deps,
     );
     expect(await ceiling()).toBe("50.00");
-    expect((await loadOrgLimits(t.db, org.id, lib.id)).capMessage(1)).toMatch(
-      /while a payment is failing/,
-    );
+    // #201: while a payment is failing the hold is back, so the limit stops growth again.
+    const held = await loadOrgLimits(t.db, org.id, lib.id);
+    expect(held.maxOrgBytes).not.toBeNull();
+    expect(held.capMessage(1)).toMatch(/While a payment is failing/);
     expect(api.calls.thresholds).toHaveLength(thresholds);
 
     // Paid again: the earned tier is back.
@@ -741,6 +744,7 @@ describe("credit control: spending-limit tiers and billing thresholds (N7)", () 
       api.deps,
     );
     expect(await ceiling()).toBe("1000.00");
+    expect((await loadOrgLimits(t.db, org.id, lib.id)).maxOrgBytes).toBeNull();
   });
 
   it("defines the tiers as $50, then $500 after one paid invoice, then the maximum after three", () => {

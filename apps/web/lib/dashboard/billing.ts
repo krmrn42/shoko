@@ -18,9 +18,12 @@ import {
   effectiveFrequency,
   formatBytes,
   freePoolUsage,
+  invoiceCents,
   librariesOverFreeAllowance,
   limitStanding,
+  limitStopsGrowth,
   loadBillingState,
+  nextPeriodUnits,
   projectWindow,
   remainingDays,
   tierCondition,
@@ -67,6 +70,16 @@ const PERCENT_WARN = 0.8;
 
 function gb(bytes: number) {
   return bytes / 1e9;
+}
+
+/** "$1,500.00". */
+function cents(value: number) {
+  return `$${(value / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/** "until the first …" → "Until the first …". */
+function sentence(text: string) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 export async function billingSummary(ctx: DashboardContext, now = new Date()) {
@@ -151,15 +164,26 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
   const tier = await creditTier(ctx.db, orgId, row);
   const ownerCeilingCents = row?.spendCeilingCents ?? null;
   const ceilingCents = paid ? effectiveCeilingCents(ownerCeilingCents, tier) : null;
+  // #201: what a 30-day period at today's size costs, and whether the limit stops growth (the
+  // N7 hold) or only alerts.
+  const nextUnits = nextPeriodUnits(todayUnits);
+  const stopsGrowth = paid && limitStopsGrowth(tier);
   // Issue #277: the same rule as the spending-limit email, so the page it links to agrees.
   const limit =
     ceilingCents === null
       ? null
-      : await limitStanding(ctx.db, orgId, {
+      : {
+          ...(await limitStanding(ctx.db, orgId, {
+            ceilingCents,
+            periodStart: window.start,
+            projectedUnits: projection.units,
+            nextUnits,
+            stopsGrowth,
+          })),
           ceilingCents,
-          periodStart: window.start,
-          projectedUnits: projection.units,
-        });
+          nextPeriodCents: invoiceCents(nextUnits),
+          holdCondition: tierCondition(tier),
+        };
   // N7: after an ending for non-payment, which libraries are over the free plan (names
   // only of those this viewer may see, L4).
   const nonPaymentOver =
@@ -179,6 +203,10 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     freeAllowance: pool,
     accruedCents: usageCents(accrued),
     projection,
+    /** Paid only: a 30-day period at today's sizes, minimum included (#201). */
+    nextPeriodCents: paid ? invoiceCents(nextUnits) : null,
+    /** Paid only: the N7 hold, under which the limit stops growth (#201). */
+    limitStopsGrowth: stopsGrowth,
     ceilingCents,
     /** The owner's own limit (may be above `ceilingCents` while the tier caps it). */
     ownerCeilingCents,
@@ -208,8 +236,19 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
 export function billingNotices(input: {
   state: BillingState;
   storedBytes: number;
-  /** Where the projection stands against the limit in force (`limitStanding`); null on the free plan. */
-  limit: Pick<LimitStanding, "projectionReached" | "cappedLibraries" | "share"> | null;
+  /** Where the projections stand against the limit in force (`limitStanding`); null on the free plan. */
+  limit:
+    | (Pick<
+        LimitStanding,
+        "projectionReached" | "nextPeriodReached" | "stopsGrowth" | "cappedLibraries" | "share"
+      > & {
+        ceilingCents: number;
+        /** A 30-day period at today's size. */
+        nextPeriodCents: number;
+        /** When the N7 hold ends: "until the first monthly invoice is paid", or "while a payment is failing". */
+        holdCondition: string | null;
+      })
+    | null;
   now?: Date;
   /** N7: after an ending for non-payment, the libraries over the free plan. */
   overFreePlan?: { count: number; names: string[] };
@@ -261,25 +300,52 @@ export function billingNotices(input: {
       body: `Update the card in Manage billing by ${date(state.graceEndsAt)}, or syncing stops. Search keeps working.${unpaidSteps()}`,
     });
   }
-  if (input.limit) {
-    // `limitStanding`'s invariant: say which holds, and of a hold-back only what is known.
-    if (input.limit.projectionReached) {
+  const limit = input.limit;
+  if (limit?.stopsGrowth) {
+    // The N7 hold (#201): the limit stops growth. `limitStanding`'s invariant: say which
+    // holds, and of a hold-back only what is known.
+    const hold = sentence(limit.holdCondition ?? "until the first monthly invoice is paid");
+    if (limit.projectionReached || limit.nextPeriodReached) {
       notices.push({
         tone: "error",
         title: "The monthly spending limit is reached.",
-        body: "New and grown documents are not indexed this period. Deletions and changes that fit are still applied, and search keeps working. Raise the limit to index the rest.",
+        body: `${hold}, a new paid organization's limit stops growth: new and grown documents are not indexed while they would take this period's bill, or 30 days at today's size, over it. Deletions and changes that fit are still applied, and search keeps working.`,
       });
-    } else if (input.limit.cappedLibraries > 0) {
+    } else if (limit.cappedLibraries > 0) {
       notices.push({
         tone: "error",
         title: "The monthly spending limit held back new content.",
-        body: "The last sync left out new or grown documents that would have taken the projected bill over the limit. The next sync adds what fits; deletions and changes that fit are still applied, and search keeps working. Raise the limit if the rest still does not fit.",
+        body: `${hold}, a new paid organization's limit stops growth. The last sync left out new or grown documents that would have taken the bill over the limit. The next sync adds what fits; deletions and changes that fit are still applied, and search keeps working.`,
       });
-    } else if (input.limit.share >= PERCENT_WARN) {
+    } else if (limit.share >= PERCENT_WARN) {
       notices.push({
         tone: "info",
         title: "Close to the monthly spending limit.",
-        body: "New content stops being indexed when adding it would take the projected bill over the limit.",
+        body: `${hold}, new content stops being indexed when adding it would take this period's bill, or 30 days at today's size, over the limit.`,
+      });
+    }
+  } else if (limit) {
+    // #201: past the hold the limit is a budget. It never stops growth, so the notices say
+    // what the bill will be and how to lower it.
+    const growthGoesOn =
+      "Shoko keeps indexing: new and grown documents are indexed and billed. To lower the bill, delete or narrow a library, or sync it less often.";
+    if (limit.projectionReached) {
+      notices.push({
+        tone: "error",
+        title: "The projected bill has reached the monthly spending limit.",
+        body: growthGoesOn,
+      });
+    } else if (limit.nextPeriodReached) {
+      notices.push({
+        tone: "error",
+        title: "At today's size, the next period's bill reaches the monthly spending limit.",
+        body: `30 days at today's size cost about ${cents(limit.nextPeriodCents)}, against a limit of ${cents(limit.ceilingCents)}: content added late in a period is billed in full from the next one. ${growthGoesOn}`,
+      });
+    } else if (limit.share >= PERCENT_WARN) {
+      notices.push({
+        tone: "info",
+        title: "Close to the monthly spending limit.",
+        body: "Owners get an email when this period's bill, or 30 days at today's size, reaches it. Indexing does not stop at the limit: what is indexed is billed.",
       });
     }
   }
