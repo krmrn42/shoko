@@ -2,6 +2,14 @@
 
 Newest first. At most 6 lines an entry; keep 14 days (README.md, "Memory").
 
+## 2026-12-02 to 12-03 (same session)
+
+- Delivered (`## Live`): #295, #286, #277 (`353f0d5`, after a Deploy failed before any change, #327), #269, #343 (P0, `7b4047e`). Retros for each.
+- Filed: #350 (P0, re-embedding unbounded past the N7 hold; Checkout live since 11-23), #352, #354, #356.
+- Result: gate `GATES PASS, NOT NOW` on #357, #358 (#344 earlier); #359 refused on gate 3; #342, #345 drafted so owner approvals cannot merge them during the P0.
+- Decided (owner): #326 Terraform in CD with a full apply; "go #307 IAM"; #346 fewer rounds, general solutions.
+- Next: STATE.md, "Next run's first action".
+
 ## 2026-12-01 to 12-02
 
 - Did: `watch` daily; access security sweep (#245: Medium #249, risk accepted by the owner); first kb audit (status files, #276); triage of the new and changed issues; all 8 owed retros.
