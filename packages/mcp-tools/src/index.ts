@@ -23,4 +23,5 @@ export {
   queryTokenCount,
   type QueryEmbeddingLimiter,
   type QueryEmbeddingLimiterOptions,
+  type QueryEmbeddingRefusals,
 } from "./query-embeddings";

@@ -21,7 +21,9 @@
  *    query embeddings back for its Retry-After (at most a minute).
  *
  * Refused, the embedding throws `QueryEmbeddingLimitError`: `hybrid` falls back to keyword
- * with a note that says why, `semantic` answers with its message.
+ * with a note that says why, `semantic` answers with its message. Refusals are counted, and
+ * `onRefused` gets the counts at most once a minute (apps/mcp logs them; no query text, no
+ * organization), so saturation is visible in the logs.
  */
 import type { Database } from "@shoko/db";
 import { consumeCounter, refundCounter } from "@shoko/db/counters";
@@ -82,6 +84,13 @@ const MAX_HOLD_MS = 60_000;
 
 type Refusal = "organization" | "busy";
 
+/** Refusals since the last report, by reason. */
+export interface QueryEmbeddingRefusals {
+  daily: number;
+  organization: number;
+  busy: number;
+}
+
 /**
  * One instance's minute of query embeddings, shared fairly between organizations: a sliding
  * 60-second log of what was sent. A request is refused when its organization already sent
@@ -124,6 +133,11 @@ const fmt = (n: number) => n.toLocaleString("en-US");
 export interface QueryEmbeddingLimiterOptions {
   dailyTokens?: number;
   now?: () => number;
+  /**
+   * Called with the refusals counted since the last call: at the first refusal, then at the
+   * first refusal a minute or more after the last call. Counts only.
+   */
+  onRefused?: (refusals: QueryEmbeddingRefusals) => void;
 }
 
 export interface QueryEmbeddingLimiter {
@@ -165,6 +179,20 @@ export function createQueryEmbeddingLimiter(
     ),
   };
 
+  let refusedSince: QueryEmbeddingRefusals = { daily: 0, organization: 0, busy: 0 };
+  let reportedAt = -Infinity;
+  const refuse = (reason: keyof QueryEmbeddingRefusals, error: QueryEmbeddingLimitError) => {
+    refusedSince[reason]++;
+    const t = now();
+    if (options.onRefused && t - reportedAt >= MINUTE_MS) {
+      const report = refusedSince;
+      refusedSince = { daily: 0, organization: 0, busy: 0 };
+      reportedAt = t;
+      options.onRefused(report);
+    }
+    return error;
+  };
+
   return {
     async embed({ db, organizationId, embedder, query: asked }) {
       // What is counted is what is sent (and what Voyage normalizes it to anyway).
@@ -177,14 +205,14 @@ export function createQueryEmbeddingLimiter(
         amount: queryTokenCount(query),
       };
       const taken = await consumeCounter(db, { ...counter, max: dailyTokens, now: at });
-      if (!taken.allowed) throw daily;
+      if (!taken.allowed) throw refuse("daily", daily);
       const giveBack = () => refundCounter(db, { ...counter, resetAt: taken.resetAt });
       // The organization's day first: an organization past it must not use up this
       // instance's minute for others.
       const refused = minute.take(organizationId);
       if (refused) {
         await giveBack();
-        throw refusals[refused];
+        throw refuse(refused, refusals[refused]);
       }
       try {
         const [vector] = await embedder.embed([query], "query");

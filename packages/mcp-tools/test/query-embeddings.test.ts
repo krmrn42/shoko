@@ -234,6 +234,32 @@ describe("the daily bound per organization", () => {
     expect(embedder.received).toEqual([long, QUERY]);
   });
 
+  it("reports refusals as counts by reason, at most once a minute", async () => {
+    const reports: unknown[] = [];
+    let now = DAY1;
+    const call = instance(
+      serviceWith(countingEmbedder()),
+      createQueryEmbeddingLimiter({
+        dailyTokens: COST,
+        now: () => now,
+        onRefused: (r) => reports.push(r),
+      }),
+    );
+    await call(a, { query: QUERY });
+    expect(reports).toEqual([]);
+    await call(a, { query: QUERY });
+    expect(reports).toEqual([{ daily: 1, organization: 0, busy: 0 }]);
+    await call(a, { query: QUERY });
+    await call(a, { query: QUERY, mode: "semantic" });
+    expect(reports).toHaveLength(1);
+    now += 60_000;
+    await call(a, { query: QUERY });
+    expect(reports).toEqual([
+      { daily: 1, organization: 0, busy: 0 },
+      { daily: 3, organization: 0, busy: 0 },
+    ]);
+  });
+
   it("does not count an embedding that failed", async () => {
     let fail = true;
     const fake = createFakeEmbedder();
