@@ -91,7 +91,8 @@ Fix the cause, then press **Sync now** on the library's page (once an hour per l
 ## Search says keyword results shown, or semantic search allowance used
 
 - `...keyword results shown. Your organization has used today's semantic search allowance (10,000,000 query tokens a UTC day); it resets at 00:00 UTC.` Your organization's `semantic` and `hybrid` searches together used today's 10,000,000 query tokens (a query counts its length in bytes plus 64, so about 80,000 typical questions). `hybrid` still answers, ranked by keyword only; `semantic` returns `Use mode keyword or hybrid, or wait until 00:00 UTC.` Use `keyword` or `grep` until 00:00 UTC, when the allowance starts again. It is the same on every plan.
-- `...keyword results shown. Semantic search is busy across Shoko right now; retry in a minute.` (or, in `semantic` mode, `Semantic search is busy across Shoko right now.`) Many searches arrived at once. Retry in a minute, or use `keyword`.
+- `...keyword results shown. Your organization is sending semantic searches faster than Shoko allows (about one a second); retry in a minute.` Your organization's agents together made more than about 66 `semantic` or `hybrid` searches in the last minute. Slow down, use `keyword` for exact words, or retry in a minute.
+- `...keyword results shown. Semantic search is busy across Shoko right now; retry later.` (or, in `semantic` mode, `Semantic search is busy across Shoko right now.`) Many organizations searched at once, or the embedding provider is at its limit. Retry later, or use `keyword`.
 - `semantic ranking was unavailable for <library>; keyword results shown.` with nothing after it: turning the query into a vector failed for a moment. Retry, or use `keyword`.
 
 ## I cannot add a library
