@@ -33,6 +33,13 @@ invalid_redirect_uri: Shoko does not accept the return address … in an open re
 
 Connect it with an API key instead, as the next section describes. The client then acts as an agent identity and reads the libraries granted to that identity's groups.
 
+### How long a connection lasts
+
+- A client with a Client ID Metadata Document stays connected while it keeps using Shoko. It asks you to sign in again only after 30 days without use.
+- Any other client registered itself without a published identity, so its connection lasts 7 days from the moment you allowed it, however often it is used. Then the client asks you to sign in again. If your browser is still signed in to Shoko, this takes a moment.
+
+An API key is not affected by either limit.
+
 ## Headless agents: API keys
 
 An unattended agent cannot open a browser, so it uses an API key.
