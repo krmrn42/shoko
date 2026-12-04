@@ -31,6 +31,8 @@ A finding from `reviewer`, `journey-tester` or `merge-gate` is a review comment 
 | Out of scope | Answer `Out of scope: <why, in one line>`. It is dropped: not filed, not listed under "Not done" |
 | Out of scope, and a defect that cannot wait: users or data are harmed in production now, a security finding rated Medium or above, or `main` is red | File it (`Filed by: <agent>, <PR link>`), answer with the issue link. It is triaged like any issue |
 
+Only a High or Medium, or a criterion not met, starts another full review round. A Low is fixed in the same push or answered. When gate 5 needs a `reviewer`, the push that settles a review gets its check of that diff alone, started with the push's CI. A finding in the previous round's fix means a property was missing: state it and test it (`shoko-testing`) instead of patching the case.
+
 `merge-gate` checks the calls: a finding answered out of scope that the criteria need fails gate 1, and an unanswered finding or a dropped defect that cannot wait fails gate 8. What `main` already had is out of scope unless the criteria need it.
 
 ## Decisions while building
@@ -101,6 +103,8 @@ State lives on the issue, so anyone can read the queue with one query.
 | `P3` | Polish, someday. Never filed by an agent ("Filing") | Done together with a `P1` or `P2` in the same files, or waits |
 
 A security finding maps from the reviewer's rating: High and exploitable in production is `P0`, Medium is `P1`, Low is `P3`. A Low found in a pull request's review is not filed at all ("Review findings"). Priority is judged by what a customer or the owner loses if it waits, not by who asked or how loudly.
+
+**Work no service runs** (kb, decisions, agent text, a settings file kept in the repository) is at most `P2`, unless a security finding's rating says otherwise, and takes the short path: one agent, one PR, no `reviewer`, no re-triage; the merged PR is its record. An owner step it needs is asked once, as one line, and nothing is built on what that step has yet to show.
 
 ## Triage
 

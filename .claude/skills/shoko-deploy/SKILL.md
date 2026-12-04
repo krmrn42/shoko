@@ -27,7 +27,7 @@ flowchart LR
   own -->|no| wf[GitHub merges, Deploy workflow]
   wf -->|green| ver[release verifies in production]
   wf -->|failed| fix[Nothing else merges until main and production agree]
-  ver -->|pass| live[Issue: Live comment] --> retro[retro]
+  ver -->|pass| live[Issue: Live comment]
   ver -->|fail| rb[Roll back, revert PR, P0]
 ```
 
@@ -63,7 +63,7 @@ Items 4 to 6 are evidence, and `merge-gate` checks them (gate 9, with gate 12 fo
 
 **One shipping merge at a time.** Approve one PR that ships, let it merge and deploy, verify, then the next. A records PR merges in between at any time: it ships nothing. When several are ready: a fix for a `P0` or `P1` first, then by priority, then the oldest. Do not hold what is ready: not batched, not saved for a quieter time.
 
-**The owner's merges.** An owner-only PR merges when the owner approves it, whether or not a lead session is open. The next lead run finds it (`kb/lead/README.md`, step 2) and gives it the same verification, `## Live` and `retro`.
+**The owner's merges.** An owner-only PR merges when the owner approves it, whether or not a lead session is open. The next lead run finds it (`kb/lead/README.md`, step 2) and gives it the same verification and `## Live`.
 
 ## After the merge
 
@@ -73,14 +73,13 @@ Items 4 to 6 are evidence, and `merge-gate` checks them (gate 9, with gate 12 fo
 | Verification in production | `release`, briefed for every merge that ships something | By risk: a change that ships nothing (`kb/`, `.claude/`) has no deploy and needs none; a change with no visible behaviour needs the smoke test and logs free of new errors; the smoke test's `--sync` (one an hour on the free plan) only when the deploy changes code web or the worker runs, never for tests, docs or tooling; a user-visible or sensitive change also needs its changed journey walked on the real domain |
 | Record | `release` | A line under the day's dated heading in `kb/infra.md`: commit, checks, results, what was not verified |
 | Close the loop | The lead | A comment on the issue headed `## Live`: the commit, how it was verified, what was not. Each check is one that would fail if the issue were still open; a risk the issue names that no check could show goes under what was not. Only then is the ticket delivered |
-| Learn | The lead starts `retro` for the delivered ticket | `kb/retro/README.md` |
 
 ## When it fails
 
 - **The workflow fails before services change** (build, migration). `main` and production now differ. Nothing else merges; the cause is a `P1` and is fixed, or the merge is reverted, first.
 - **The workflow fails while or after services change, the smoke test fails, or the verification fails.** `release` finds out what production runs and rolls it back to the previous revisions (`kb/infra.md`, "Roll back"). Then a PR reverts the merge, so `main` again says what production runs; it goes through the gate like any PR, which for a pure revert is quick, and merges under the exception in item 2. A revert keeps any migration that already ran: migration files and the journal are never removed. The failure is a `P0` (`shoko-reliability`, "Incident"). The lead reopens the issue the reverted PR had closed, with a comment saying why; closed never outlives a revert.
 - **A migration that ran is not undone.** Fix forward; this is why item 5 exists.
-- A failed deploy always gets a retro, started once production is back: which item of the list, or which gate, should have stopped it.
+- The next daily `retro` asks of a failed deploy which item of the list, or which gate, should have stopped it.
 - Someone has to be there: this is why item 7 exists. Outside a lead session, nothing that ships merges unless the owner approves it, because `merge-gate` runs only in a lead session.
 
 ## What stays manual
