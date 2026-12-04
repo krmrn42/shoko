@@ -29,7 +29,7 @@ Tools, accounts and access the marketer wants from the owner. Ask once, batched,
 
 ## Issues filed (label `marketing`)
 
-Team lead's `## Triage` answers; all re-read 2026-12-03.
+Team lead's `## Triage` answers; all re-read 2026-12-03; #358, #362 and the list of `marketing` issues re-read 2026-12-04 (no new answer).
 
 | Issue | What | Needs row | Triage answer |
 |---|---|---|---|
@@ -49,4 +49,5 @@ Team lead's `## Triage` answers; all re-read 2026-12-03.
 | #318 | New problem page "Read-only repo access for an unattended agent" (M-013 page 2), full copy, filed 2026-12-02 | none | accepted, `P2` (triage 2026-12-03); research split to #334, delivered (PR #337): G1 to G13 supported, (h) "read-only Contents can clone" not found. Now `ready`, first among `P2` `ready`. Triage reads the product-name rule as allowing GitHub, Shoko, turbopuffer, Voyage AI, Google Cloud, and GitLab and Bitbucket in one line; marketer agrees. Copy fixes posted 2026-12-03 (issuecomment-7386653449) |
 | #334 | Research: the GitHub sentences of #318 (filed by the lead) | none | closed 2026-12-03, delivered as `kb/research/github-unattended-read-access.md` |
 | #335 | Research: the Claude Code facts of #138 (filed by the lead) | none | closed 2026-12-03, delivered as `kb/research/claude-code-working-directories.md` |
-| #362 | Changelog entries since 2026-11-23 (M-035), filed 2026-12-03; the paid-plans entry is held until P0 #350 closes | none | not yet triaged |
+| #362 | Changelog entries since 2026-11-23 (M-035), filed 2026-12-03; the paid-plans entry is held until P0 #350 closes | none | not yet triaged (checked 2026-12-04: no comments) |
+| #364 | `llms.txt` "When to use Shoko" block, H3 (M-030), filed 2026-12-04 | none | not yet triaged |

@@ -3,6 +3,13 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-12-04 (daily run)
+
+- Did: checked #363 merged, #358 (round 3 "GATES PASS, NOT NOW"), #362 (no triage), #318 (no PR), Gmail (no reply to N-22); E-02 numbers; Bluesky post 4 (index freshness); M-030 filed as #364.
+- Result: 🚧 In progress, NOT COMPLETE. Post https://bsky.app/profile/stillshoko.com/post/3n3ucdyivji2p (validator PASS; Bluesky guidelines 2025-09-19, terms 2025-08-14, atproto bot guide read); issue https://github.com/krmrn42/shoko/issues/364; PR https://github.com/krmrn42/shoko/pull/365. 4 posts, 0 followers.
+- Decided: M-030 narrowed to the `llms.txt` block (server card is still an experimental extension; `server.json` on the site has no known reader); next Bluesky post 2026-12-07 (rolling cap full); no email.
+- Next: see `STATE.md`, "Next run's first action".
+
 ## 2026-12-03 (daily run)
 
 - Did: read #334 and #335 (research delivered), #318 triage, PR #358 (page 1: validator PASS, journey PASS, merge-gate "not now" on P0 #350); settled the #138 copy note (no change); posted copy fixes on #318; filed M-035 as #362; added E-02 for Bluesky.
