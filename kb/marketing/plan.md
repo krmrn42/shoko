@@ -1,7 +1,7 @@
 # Marketing plan
 
 Purpose: the goal, the plan to 2026-12-31 week by week, and the backlog the marketer picks from each run. Who and what: `audience.md`, `messaging.md`, `channels.md`.
-Last reviewed: 2026-12-03. Day-90 decision rules stay as written in `kb/research/go-to-market.md` 5.2 (day 0 = the registry publish).
+Last reviewed: 2026-12-04. Day-90 decision rules stay as written in `kb/research/go-to-market.md` 5.2 (day 0 = the registry publish).
 
 ## Mode until at least 2026-12-31: inbound only (owner decision 2026-11-27)
 
@@ -30,11 +30,11 @@ flowchart TD
 
 ## Next up: the unattended run can start these tomorrow, no owner input, in this order
 
-1. Confirm the 2026-12-03 memory PR merged; read the triage of #362 and record it in `needs.md`; check #358 (merged? then open the live page and its `.md` twin) and whether #318 has a PR (if so, check it took the copy fixes of issuecomment-7386653449).
-2. M-020 under E-02: Bluesky post 4 from 2026-12-04 (cap 3 a week). Topic 6 (index freshness) or 2 (grep vs semantic search). Same chain: sonnet draft, opus review, `post-validator`, post. Record likes and followers of posts 1 to 3 in E-02.
-3. M-030: agent-facing discovery proposals as one `marketing` issue (`llms.txt` section and links, `server.json` on the site, `/.well-known/mcp/server-card.json`); no overlap with #79, #358 (adds an `llms.txt` "Guides" section) or #362 (asks whether `/changelog` goes in `llms.txt`).
-4. Monday 2026-12-07: truth check (M-029), merged PRs from #315 on. Include: `apps/web/content/docs/sources/github.md:21` states a GitHub rule ("installing needs an organization owner") with no `kb/research/` source (found 2026-12-03, cut from #318); `apps/web/content/pages/subprocessors.md:17` "Billing is not yet active in production" is stale (legal page, owner's; raised in #362).
-5. M-031 follow-ups in `kb/launch/listings.md`: the places still "not verified".
+1. Confirm PR #365 and the 2026-12-04 memory PR merged; read the triage of #362 and #364 and record it in `needs.md`; check #358 (merged? then open the live page and its `.md` twin) and whether #318 has a PR (if so, check it took the copy fixes of issuecomment-7386653449).
+2. Monday 2026-12-07: truth check (M-029), merged PRs from #315 on, including #364's citations if it is built. Include: `apps/web/content/docs/sources/github.md:21` states a GitHub rule ("installing needs an organization owner") with no `kb/research/` source (found 2026-12-03, cut from #318); `apps/web/content/pages/subprocessors.md:17` "Billing is not yet active in production" is stale (legal page, owner's; raised in #362).
+3. M-020 under E-02: Bluesky post 5 from 2026-12-07 (rolling 7-day cap of 3 is full on 2026-12-04). Topic 2 (grep vs semantic search) or 5 (fencing tool results). Same chain: sonnet draft, opus review, `post-validator`, post.
+4. Runs before Monday (2026-12-05, 2026-12-06): M-031 follow-ups in `kb/launch/listings.md` (the places still "not verified"), then M-024 (comparison page copy as a `marketing` issue; sonnet draft, opus review; claims only from `messaging.md` "Proof" and the repo).
+5. M-032 findability check, first row by 2026-12-15.
 
 M-028 (dev.to) is not in this list: stopped 2026-11-28; owner asked by email 2026-12-02 (N-22).
 
@@ -47,7 +47,7 @@ M-028 (dev.to) is not in this list: stopped 2026-11-28; owner asked by email 202
 | Activated organizations | 1 | | query 5 |
 | Listings live | 2 if #76 and M-002 get owner time; 0 if not | The survey confirmed the agent alone can submit to none (2026-11-27) | each listing URL |
 | dev.to articles / Bluesky posts | 4 / 8 | Agent alone, inside `persona.md` caps. The dev.to part is at risk: stopped 2026-11-28 pending N-22 | `posts.md` |
-| Page copy filed as `marketing` issues / pages live | 5 (M-013 x2, M-024, M-030, M-014) / 2; filed 3 by 2026-12-02 (#138, #139, #318); page 1 built (PR #358), not live 2026-12-03 | Filing is agent alone; going live needs the owner's merge | `gh issue list --label marketing`; the site |
+| Page copy filed as `marketing` issues / pages live | 5 (M-013 x2, M-024, M-030, M-014) / 2; filed 3 by 2026-12-02 (#138, #139, #318), plus #362 (changelog) and #364 (M-030) by 2026-12-04; page 1 built (PR #358), not live 2026-12-04 | Filing is agent alone; going live needs the owner's merge | `gh issue list --label marketing`; the site |
 | Web search "stillshoko" returns stillshoko.com | yes | Not found on 2026-11-26 (`baseline.md` 6) | M-032 |
 | Marketing claims contradicted by a merged PR | 0 at each check | | M-029 |
 
@@ -77,12 +77,12 @@ Labels: ✅ Done, 🚧 In progress, ❌ Not started; parked items say so. "Alone
 | M-031 | Survey $0 MCP directories and lists beyond `kb/launch/listings.md` that take a PR, issue, API or registry import; quote rules; class each: agent now, after token, after #76, needs browser or owner | yes | ✅ Done 2026-11-27: see `kb/launch/listings.md` "Survey 2026-11-27" | none | New rows in `listings.md` with sources and dates |
 | M-013 | Problem pages, GitHub path only: "Claude Code across many repos: three ways" (honest trade-offs) and "Read-only repo access for an unattended agent (API keys)" | part | 🚧 In progress: page 1 (#138) built as PR #358 (validator PASS, journey PASS, merge-gate "GATES PASS, NOT NOW", waits on P0 #350); copy note settled 2026-12-03, no change. Page 2 (#318) accepted, P2, `ready` after #334's record; copy fixes posted 2026-12-03 (issuecomment-7386653449) | Copy by `marketing` issue; owner merges and deploys | 2 issues filed with full copy; pages live, in sitemap and `llms.txt` |
 | M-028 | dev.to: 1 disclosed article a week from the first topics; draft with `devto.sh draft`, publish after PASS | part | Stopped 2026-11-28: `post-validator` FAIL on dev.to's AI guidelines (gates 1, 2, 3, 5); nothing uploaded; draft kept in `drafts/2026-11-28-devto-claude-code-several-repos.md` | Owner decision N-22 (emailed 2026-12-02); then N-14 (summary and website still empty) and a link exemption question | 4 articles live by 12-31 (at risk), rows in `posts.md` |
-| M-020 | Bluesky: 2 own-timeline how-to posts a week (X waits on N-13); experiment E-02 with a stop rule at post 8 | yes | 🚧 In progress: 3 of 8 posts live (2026-11-27, 2026-11-28, 2026-12-02); 0 followers 2026-12-03 | M-026 | 8 posts by 12-31 in `posts.md` |
+| M-020 | Bluesky: 2 own-timeline how-to posts a week (X waits on N-13); experiment E-02 with a stop rule at post 8 | yes | 🚧 In progress: 4 of 8 posts live (2026-11-27, 2026-11-28, 2026-12-02, 2026-12-04); 0 followers 2026-12-04 | M-026 | 8 posts by 12-31 in `posts.md` |
 | M-034 | One batched owner email: #76, #82, N-10, M-002 and the M-003 OK, dev.to bio if needed, #81; time per ask; nothing already asked (the classic token is) | yes | 🚧 In progress: sent 2026-11-27 (N-21 push access first, then #76, N-17, #82, N-10, #81); M-002, the M-003 OK and the dev.to bio were left out and wait for a later batch; no reply yet as of 2026-11-28 (Gmail checked); still no email reply 2026-12-02, but the owner answered #80, #81 and #82 in the issues on 2026-12-01 | none | Sent; replies recorded in `log.md` |
 | M-001 | Publish `com.stillshoko/shoko` to the Official MCP Registry (launch step 12) | no | ❌ Not started | Owner: TXT line in Route 53, `mcp-publisher` (#76) | Registry search returns it; launch step 12 🚧 |
 | M-002 | Test all five tools as a custom connector in claude.ai | no | ❌ Not started | Owner's Claude account and a browser session (N-09); none in the unattended run | Each tool called once; result in `log.md` |
 | M-003 | Claude Connectors Directory text (name, one-liner, description, use cases, data handling); submit only after the owner's explicit OK | part | ❌ Not started | M-002; owner's OK by email; owner submits from the portal | Portal shows the submission |
-| M-030 | Agent-facing discovery proposals as one `marketing` issue: `llms.txt` links to the new pages and a "when to use Shoko" section, `server.json` on the site, `/.well-known/mcp/server-card.json`; no overlap with #79 | part | ❌ Not started | Owner merges | Issue filed |
+| M-030 | Agent-facing discovery proposals as one `marketing` issue: `llms.txt` links to the new pages and a "when to use Shoko" section, `server.json` on the site, `/.well-known/mcp/server-card.json`; no overlap with #79 | part | ✅ Done 2026-12-04: filed as #364, only the `llms.txt` "When to use Shoko" block (H3). Dropped after research and opus review: new links (all covered by #358, #362, #79), `server.json` on the site (no known reader; `connect.md` gives more), the server card (SEP-2127 Final, but its extension repository says "not an accepted or official MCP extension"; revisit when it is accepted). Not yet triaged | Owner merges | Issue filed |
 | M-024 | Comparison page "Shoko and vendor MCP servers" (honest, no numbers we did not measure) | part | ❌ Not started | Copy by `marketing` issue; owner merges | Issue filed; page live |
 | M-010 | Find 10 open GitHub questions Shoko's knowledge answers; draft answers in `drafts/`; knowledge only on vendor trackers | part | ❌ Not started | Posting: classic `public_repo` token (N-17, requested); discussions also need a tool script (`gh api` is not allowed in the run) | 10 drafts; posted ones in `posts.md` |
 | M-005 | Pull request to punkpeye/awesome-remote-mcp-servers first, jaw9c/awesome-remote-mcp-servers second; guidelines quoted in `log.md` | no | ❌ Not started | M-001, the Glama connector badge, and the classic token for `stillshokobot` (N-17); the account opening the PR must star the repo | PR opened, then merged |
