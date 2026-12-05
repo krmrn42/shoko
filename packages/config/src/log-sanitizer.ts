@@ -20,18 +20,33 @@ const QUERY_PARAMS = /(\bparams:)[\s\S]*$/i;
  * they appear (GitHub `ghs_`/`ghu_`…, Notion `ntn_`/`secret_`, Linear `lin_…`, Shoko's own
  * `shk_`, the fake provider's `fko_`/`fkr_`/`fkc_`, and any JWT, which is what Atlassian
  * issues).
+ *
+ * Issue #338: GitHub's tokens come in two shapes. The classic one is the prefix and 36
+ * alphanumerics. The stateless one, rolled out to installation tokens since 2026-04-27 and
+ * next to user-to-server tokens, is the prefix, the app id, `_` and a JWT: about 520
+ * characters with `_`, `-` and two dots. So a GitHub token runs on through `_`, `-` and any
+ * dot that a token character follows (GitHub's own advice is `ghs_[A-Za-z0-9.\-_]{36,}`),
+ * and a JWT is a JWT wherever it starts, also right after a word character. `token` is
+ * GitHub's own `Authorization` scheme, so it is one only after `Authorization`, where
+ * "the token expired" is not.
+ *
+ * No shape waits for a word boundary (review of PR #344, L1): a JSON-stringified value
+ * puts `\n` or `\t` right before a token, and a URL `%20` or `%3D`, and each ends in a word
+ * character. No identifier in our code or its dependencies has a shape glued to a letter.
  */
-const AUTHORIZATION = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const AUTHORIZATION =
+  /\b(Bearer|Basic|(?<=\bauthorization["']?\s*[:=]\s*["']?)token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const OAUTH_PARAMETER =
   /\b(access_token|refresh_token|id_token|client_secret|code_verifier|code|state|token|assertion)=[^&\s"'<>]+/gi;
 /**
  * The value runs to its closing quote, past escaped ones (`\"`). A value cut short by
- * REDACT_WINDOW has no closing quote: it is redacted to the end.
+ * REDACT_WINDOW has no closing quote: it is redacted to the end. `token` is the field
+ * GitHub's `POST /app/installations/{id}/access_tokens` answers with (issue #338).
  */
 const OAUTH_JSON_FIELD =
-  /"(access_token|refresh_token|id_token|client_secret|code_verifier)"\s*:\s*"(?:[^"\\]|\\[\s\S]?)*(?:"|$)/gi;
+  /"(access_token|refresh_token|id_token|client_secret|code_verifier|token)"\s*:\s*"(?:[^"\\]|\\[\s\S]?)*(?:"|$)/gi;
 const TOKEN_SHAPE =
-  /\b(?:gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|shk_[A-Za-z0-9_-]{20,}|fk[ocr]_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/g;
+  /gh[opsur]_(?:[A-Za-z0-9_-]|\.(?=[A-Za-z0-9_-])){20,}|github_pat_[A-Za-z0-9_]{20,}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|shk_[A-Za-z0-9_-]{20,}|fk[ocr]_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 /** Field names whose string value is a secret whatever it looks like. */
 const SECRET_FIELD = /token|secret|password|authorization|verifier|credential/i;
 const MAX_MESSAGE = 500;
@@ -47,9 +62,9 @@ const MAX_DEPTH = 3;
  * A value cut in two at the window's end could be missed by a pattern that needs it whole
  * (a token's 20 characters, an email's domain, a Bearer value's 8): so the window also
  * drops everything after its last whitespace. Every pattern but two matches no
- * whitespace, so whatever it would have matched across the cut is gone whole; `Bearer`
- * keeps only its keyword; a JSON OAuth field's value may hold spaces, and OAUTH_JSON_FIELD
- * redacts an unclosed one to the end.
+ * whitespace, so whatever it would have matched across the cut is gone whole; an
+ * `Authorization` scheme (`Bearer`, `Basic`, `token`) keeps only its keyword; a JSON OAuth
+ * field's value may hold spaces, and OAUTH_JSON_FIELD redacts an unclosed one to the end.
  */
 export const REDACT_WINDOW = 2_000;
 
