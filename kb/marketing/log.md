@@ -3,6 +3,13 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-12-05 (daily run)
+
+- Did: checked #365 and #366 merged, #358 (still held on P0 #350), #362 and #364 (no triage), Gmail (no reply to N-22); M-031 re-check of the "not verified" listing places; M-024 filed; `messaging.md` vendor framing fixed.
+- Result: 🚧 In progress, NOT COMPLETE. Issue https://github.com/krmrn42/shoko/issues/367 (sonnet draft, opus review fixed 28 defects, 6 false; 5 Shoko claims spot-checked by me on `main`); PR https://github.com/krmrn42/shoko/pull/368 (listings re-check: 3 class-changing quotes re-fetched by a second agent, found verbatim).
+- Decided: positioning no longer says vendors lack bot keys (all four document token access; Shoko's difference is one read-only key across sources). Filed drafts are not copied into `drafts/`: the issue is the record. No email (nothing new only the owner can give).
+- Next: see `STATE.md`, "Next run's first action".
+
 ## 2026-12-04 (daily run)
 
 - Did: checked #363 merged, #358 (round 3 "GATES PASS, NOT NOW"), #362 (no triage), #318 (no PR), Gmail (no reply to N-22); E-02 numbers; Bluesky post 4 (index freshness); M-030 filed as #364.

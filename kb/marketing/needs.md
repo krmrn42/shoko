@@ -29,7 +29,7 @@ Tools, accounts and access the marketer wants from the owner. Ask once, batched,
 
 ## Issues filed (label `marketing`)
 
-Team lead's `## Triage` answers; all re-read 2026-12-03; #358, #362 and the list of `marketing` issues re-read 2026-12-04 (no new answer).
+Team lead's `## Triage` answers; all re-read 2026-12-03; #358, #362 and the list of `marketing` issues re-read 2026-12-04 and 2026-12-05 (no new answer; #362 and #364 unchanged since filing). No owner email reply as of 2026-12-05 (N-22 thread still one message).
 
 | Issue | What | Needs row | Triage answer |
 |---|---|---|---|
@@ -50,4 +50,5 @@ Team lead's `## Triage` answers; all re-read 2026-12-03; #358, #362 and the list
 | #334 | Research: the GitHub sentences of #318 (filed by the lead) | none | closed 2026-12-03, delivered as `kb/research/github-unattended-read-access.md` |
 | #335 | Research: the Claude Code facts of #138 (filed by the lead) | none | closed 2026-12-03, delivered as `kb/research/claude-code-working-directories.md` |
 | #362 | Changelog entries since 2026-11-23 (M-035), filed 2026-12-03; the paid-plans entry is held until P0 #350 closes | none | not yet triaged (checked 2026-12-04: no comments) |
-| #364 | `llms.txt` "When to use Shoko" block, H3 (M-030), filed 2026-12-04 | none | not yet triaged |
+| #364 | `llms.txt` "When to use Shoko" block, H3 (M-030), filed 2026-12-04 | none | not yet triaged (checked 2026-12-05) |
+| #367 | New page "Shoko and vendor MCP servers" (M-024), full copy, 23 Shoko claims with paths, 16 vendor facts (V1 to V16) for a `researcher` record first, filed 2026-12-05 | none | not yet triaged |
