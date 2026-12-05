@@ -82,13 +82,34 @@ Classes: **(a)** agent now: `gh pr` or `gh issue` in the brand's own org, no bro
 | OpenTools, HiMCP, mcpserverfinder | not found | n/a | OpenTools page rendered no listings; HiMCP page has no submit text; mcpserverfinder: no primary page found | n/a | Not verified | n/a | not verified |
 | Claude Connectors Directory, ChatGPT apps | rows 2 and 10 | | Row 2 re-read 2026-11-27: unchanged. Row 10 not re-read | | | | (d) |
 
-Not covered: Composio, Pipedream and similar hubs, AI-tool directories, modelcontextprotocol/servers (apideck says its third-party list "has been retired in favor of the Registry"; secondary, not verified).
+Not covered: Composio, Pipedream and similar hubs, AI-tool directories, modelcontextprotocol/servers (its third-party list is retired in favour of the Registry: confirmed from its README on 2026-12-05, see the re-check).
 
 ### Consequences
 
 - Publishing to the Official Registry (row 1) is the root: it brings Glama (verified), PulseMCP when it reopens (verified), API Tracker (partly verified).
 - The Glama connector badge then unlocks punkpeye's remote list, the one list with a stated place for hosted, closed-source servers. The PR needs the classic token (b).
 - The agent can prepare drafts now (list entry of at most 120 characters, a Docker `server.yaml`) but cannot submit any of them.
+
+## Re-check 2026-12-05
+
+Method: WebFetch of each place's own page, WebSearch for gaps; repository push dates and issue counts not re-read (`gh api` is not allowed in the run). Nothing submitted, no sign-in. All read 2026-12-05. The quotes for modelcontextprotocol/servers, GitHub's registry post and API Tracker were re-fetched independently the same day: found verbatim.
+
+| Place | Change since 2026-11-27 | Evidence (quote, URL) | Class now | Still not verified |
+|---|---|---|---|---|
+| mcp.so | None. A "Remote Server" type exists; form shows "Repository URL" (required) and name | $39 "one-time publishing fee" is the paid path (skip). [submit](https://mcp.so/submit) | (d) | Sign-in need on the free path; remote-server fields; any API |
+| mcpservers.org | None. Free, no API | "Review within 2 weeks"; optional "Official MCP Registry Name" field. [submit](https://mcpservers.org/submit) | (d) | Sign-in need |
+| Cline MCP Marketplace | None. Issue from the template, repository link, 400x400 PNG | "Create a new issue in this mcp-marketplace repository." [repo](https://github.com/cline/mcp-marketplace) | (e): needs a repository link (P5) | Whether intake is open |
+| MCP Market | None: only a paid option | "$29 one-time"; GitHub repository URL needed. [submit](https://mcpmarket.com/submit) | (e) | A free queue (secondary claim only) |
+| LobeHub | None. Log in, then CLI or agent prompt; `skill.md` shows only a sign-in page | "Log in and publish new versions with the official CLI." [mcp](https://lobehub.com/mcp) | (d) | Cost, rules, remote servers |
+| Cursor directory | Still HTTP 429 | [plugins/new](https://cursor.directory/plugins/new) | (d) | Form fields, review |
+| GitHub MCP Registry | New route found (GitHub blog, 2025-10-24): publish to the Official Registry, then email GitHub. Self-publication still "eventually" | "email partnerships@github.com and request for your server to be included"; "downstream registries (like GitHub's) automatically pick up updates." [post](https://blog.github.com/ai-and-ml/generative-ai/how-to-find-install-and-manage-mcp-servers-with-the-github-mcp-registry/) | (c) after #76, plus one email from the owner or `support@` (d) | Whether GitHub acts on such emails |
+| VS Code `@mcp` gallery | None. Docs name an "Experimental" GitHub Feed source, no listing route | [docs](https://code.visualstudio.com/docs/copilot/customization/mcp-servers) | not verified | Any route; follows GitHub's registry at best |
+| Microsoft MCP Center | `microsoft/mcp-center` still 404; a Microsoft post (2025-07-30) names an issue-comment route | "comment under the following GitHub issue: MCP Server Onboarding Request". [post](https://techcommunity.microsoft.com/blog/integrationsonazureblog/-/4438016) | (b) in principle; target not readable | Whether the issue exists; eligibility |
+| API Tracker | Moved: free form with no sign-in; the Official Registry is an import source | "No GitHub account is needed."; "Basic listings and factual updates are free." [submit](https://apitracker.io/submit); sources include "the Official MCP Registry" [list](https://apitracker.io/mcp-servers) | (c) by import after #76; the form is (d) | Import cadence |
+| OpenTools, HiMCP, mcpserverfinder | None. No submit route on OpenTools or HiMCP; mcpserverfinder not found | [himcp.ai](https://himcp.ai), [opentools.com](https://opentools.com) | not verified | All three |
+| modelcontextprotocol/servers list | Confirmed retired (primary page) | "If you are looking for a list of MCP servers, you can browse published servers on the MCP Registry." [README](https://github.com/modelcontextprotocol/servers/blob/main/README.md) | (e) | none |
+
+So what: #76 (the registry publish) now also unlocks API Tracker (verified import source) and, with one email to GitHub, the GitHub MCP Registry. Nothing moved to (a) or (b): no place the agent can submit to alone today. Paid paths stay skipped (mcp.so $39, mcpservers.org $39, MCP Market $29).
 
 ## Registry: ownership and publishing
 
@@ -128,7 +149,7 @@ The Show HN rules ask for something people can try without barriers. Today Shoko
 ## Not verified today
 
 - Smithery's and Glama's submission pages: resolved on 2026-11-27 by Smithery's notice and Glama's FAQ (see the survey). The `smithery mcp publish` command is gone.
-- Survey 2026-11-27: Cursor (429), mcp.so sign-in need, MCP Market's free option, LobeHub rules, Microsoft MCP Center, GitHub MCP Registry onboarding.
+- Survey 2026-11-27, still open after the re-check of 2026-12-05: Cursor (429), mcp.so sign-in need, MCP Market's free option, LobeHub rules, Microsoft MCP Center's issue. GitHub MCP Registry onboarding: resolved 2026-12-05 (registry, then email).
 - Reddit rules (Reddit cannot be fetched from here).
 - Cursor's current form fields (429).
 - Whether OpenAI's verification step costs money.
