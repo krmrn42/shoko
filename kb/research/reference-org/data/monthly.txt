@@ -1,0 +1,51 @@
+
+architecture: HEAD stored 1.97 MB
+  2026-04  stored   0.18  indexed   0.34 /   0.25  docs     45
+  2026-05  stored   0.25  indexed   0.16 /   0.11  docs     16
+  2026-06  stored   0.31  indexed   0.16 /   0.10  docs     16
+  2026-07  stored   0.84  indexed   0.91 /   0.72  docs     64
+  2026-08  stored   0.97  indexed   0.24 /   0.18  docs     23
+  2026-09  stored   1.12  indexed   0.36 /   0.24  docs     23
+  2026-10  stored   1.47  indexed   0.88 /   0.68  docs     70
+  2026-11  stored   1.69  indexed   1.16 /   0.49  docs     53
+  2026-12  stored   1.97  indexed   0.80 /   0.64  docs     16
+
+product: HEAD stored 60.44 MB
+  2026-05  stored   0.00  indexed   0.00 /   0.00  docs      1
+  2026-06  stored   0.74  indexed   1.34 /   1.31  docs    564
+  2026-07  stored   0.99  indexed   0.39 /   0.35  docs     46
+  2026-08  stored   1.29  indexed   0.67 /   0.62  docs     63
+  2026-09  stored   2.37  indexed   2.76 /   2.26  docs    564
+  2026-10  stored  54.72  indexed  53.43 /  52.79  docs  43467
+  2026-11  stored  60.16  indexed  11.56 /   8.44  docs    542
+  2026-12  stored  60.44  indexed   1.81 /   0.66  docs     54
+
+handbook: HEAD stored 0.75 MB
+  2026-04  stored   0.12  indexed   0.16 /   0.15  docs     62
+  2026-05  stored   0.19  indexed   0.11 /   0.10  docs     19
+  2026-06  stored   0.20  indexed   0.01 /   0.01  docs      2
+  2026-07  stored   0.26  indexed   0.16 /   0.12  docs     20
+  2026-08  stored   0.34  indexed   0.34 /   0.21  docs     59
+  2026-09  stored   0.55  indexed   0.22 /   0.22  docs     22
+  2026-10  stored   0.69  indexed   0.64 /   0.33  docs     23
+  2026-11  stored   0.75  indexed   0.71 /   0.18  docs     21
+  2026-12  stored   0.75  indexed   0.00 /   0.00  docs      0
+
+openspec: HEAD stored 6.51 MB
+  2026-09  stored   0.81  indexed   0.81 /   0.81  docs    151
+  2026-10  stored   1.96  indexed   3.07 /   2.74  docs    299
+  2026-11  stored   5.18  indexed   5.11 /   4.42  docs    393
+  2026-12  stored   6.51  indexed   2.05 /   1.99  docs    204
+
+ALL REPOS (last month partial)
+  2026-04  stored   0.30  indexed   0.50 /   0.40  docs    107
+  2026-05  stored   0.45  indexed   0.28 /   0.21  docs     36
+  2026-06  stored   1.25  indexed   1.51 /   1.42  docs    582
+  2026-07  stored   2.10  indexed   1.46 /   1.19  docs    130
+  2026-08  stored   2.60  indexed   1.25 /   1.01  docs    145
+  2026-09  stored   4.85  indexed   4.16 /   3.53  docs    760
+  2026-10  stored  58.85  indexed  58.02 /  56.54  docs  43859
+  2026-11  stored  67.78  indexed  18.54 /  13.53  docs   1009
+  2026-12  stored  69.67  indexed   4.67 /   3.29  docs    274
+
+Daily since 2026-11-01: 30 active days of 35; median 499 KB; p90 1996 KB; max 3333 KB

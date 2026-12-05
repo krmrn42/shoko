@@ -1,0 +1,73 @@
+{
+ "architecture": {
+  "living documents": {
+   "documents": 137,
+   "bytes": 1974192,
+   "median_bytes": 7468,
+   "p90_bytes": 37823,
+   "max_bytes": 165175
+  }
+ },
+ "product": {
+  "living documents": {
+   "documents": 1526,
+   "bytes": 12802808,
+   "median_bytes": 2361,
+   "p90_bytes": 14609,
+   "max_bytes": 439201
+  },
+  "archive (one-time import)": {
+   "documents": 42441,
+   "bytes": 47634511,
+   "median_bytes": 954,
+   "p90_bytes": 1409,
+   "max_bytes": 829315
+  }
+ },
+ "handbook": {
+  "living documents": {
+   "documents": 89,
+   "bytes": 747826,
+   "median_bytes": 4429,
+   "p90_bytes": 19549,
+   "max_bytes": 100967
+  }
+ },
+ "openspec": {
+  "agent skills and commands": {
+   "documents": 12,
+   "bytes": 72864,
+   "median_bytes": 5465,
+   "p90_bytes": 7450,
+   "max_bytes": 11428
+  },
+  "other": {
+   "documents": 4,
+   "bytes": 8979,
+   "median_bytes": 2084,
+   "p90_bytes": 3875,
+   "max_bytes": 3875
+  },
+  "archived changes": {
+   "documents": 236,
+   "bytes": 2064585,
+   "median_bytes": 6257,
+   "p90_bytes": 18957,
+   "max_bytes": 110801
+  },
+  "active changes": {
+   "documents": 329,
+   "bytes": 3916170,
+   "median_bytes": 8033,
+   "p90_bytes": 27967,
+   "max_bytes": 97333
+  },
+  "specs": {
+   "documents": 54,
+   "bytes": 448302,
+   "median_bytes": 6415,
+   "p90_bytes": 13066,
+   "max_bytes": 76532
+  }
+ }
+}
