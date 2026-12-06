@@ -55,6 +55,26 @@ describe("Voyage embedder", () => {
     expect(calls.at(-1)!.body.input_type).toBe("query");
   });
 
+  it("reports each request that returned vectors, and none that was refused", async () => {
+    const { fetch } = mockFetch((call, n) => {
+      if (n === 2) return new Response("slow down", { status: 429 });
+      const input = call.body.input as string[];
+      return Response.json({ data: input.map((_, index) => ({ embedding: vec(512), index })) });
+    });
+    const e = createVoyageEmbedder({
+      apiKey: "k",
+      fetch,
+      maxBatchItems: 2,
+      retry: { ...noSleep, maxRetries: 0 },
+    });
+    const reported: number[][] = [];
+    await expect(
+      e.embed(["a", "b", "c", "d"], "document", (i) => reported.push(i)),
+    ).rejects.toBeInstanceOf(EmbeddingRateLimitedError);
+    // The first request (a, b) is embedded and paid for; the refused one (c, d) is not.
+    expect(reported).toEqual([[0, 1]]);
+  });
+
   it("splits by estimated tokens", () => {
     expect(batchByTokens(["x".repeat(300), "x".repeat(300), "x"], 100, 150)).toEqual([[0], [1, 2]]);
   });
@@ -147,7 +167,9 @@ describe("Vertex embedder", () => {
       getAccessToken: async () => "tok",
       retry: noSleep,
     });
-    const out = await e.embed(["a", "b", "c"], "document");
+    const reported: number[][] = [];
+    const out = await e.embed(["a", "b", "c"], "document", (i) => reported.push(i));
+    expect(reported.flat().sort()).toEqual([0, 1, 2]);
     expect(calls).toHaveLength(3);
     expect(calls[0]!.url).toBe(
       "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google/models/gemini-embedding-001:predict",

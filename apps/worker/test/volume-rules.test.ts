@@ -419,43 +419,6 @@ describe("what counts as an update", () => {
     expect(await used(first)).toBe(160);
   });
 
-  it("every byte sent to the embedder is counted, even when a rate limit stops the batch part way", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
-    const org = await freeOrg();
-    const { source, change } = changingSource();
-    const index = new MemoryLibraryIndex();
-    const { lib, deps } = await indexed(org, source, ON, { index });
-    change();
-    vi.setSystemTime(MID_MONTH + HOUR);
-    const upsert = index.upsertDocuments.bind(index);
-    let embedded = 0;
-    let refusals = 1;
-    // As the real index does past one request: the first part is embedded (and paid for),
-    // then the provider's rate limit stops the rest.
-    index.upsertDocuments = async (id, docs) => {
-      const bytes = (d: typeof docs) => d.reduce((n, x) => n + Buffer.byteLength(x.content), 0);
-      if (refusals-- > 0) {
-        embedded += bytes(docs.slice(0, Math.ceil(docs.length / 2)));
-        throw new EmbeddingRateLimitedError("slow down", 1_000);
-      }
-      embedded += bytes(docs);
-      return upsert(id, docs);
-    };
-    const first = await runSyncSlice(deps, {
-      organizationId: org,
-      libraryId: lib.id,
-      trigger: "scheduled",
-    });
-    expect(first.outcome).toBe("continued");
-    // Which part reached the embedder is not known to the engine: all of it stays counted.
-    expect(await used(org)).toBe(80);
-    expect(await used(org)).toBeGreaterThanOrEqual(embedded);
-    expect((await drain(deps, deps.jobs.shift()!)).outcome).toBe("succeeded");
-    // The retry sends it all again, and counts it again.
-    expect(await used(org)).toBe(160);
-    expect(await used(org)).toBeGreaterThanOrEqual(embedded);
-  });
-
   it("a batch refused before it reaches the embedder (free budget) is not counted", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
     const org = await freeOrg();
@@ -496,6 +459,137 @@ describe("what counts as an update", () => {
     expect(await used(orgs[0]!)).toBe(FREE_LIMIT);
     const statuses = await Promise.all(runs.map(async (r) => (await library(r.lib.id)).status));
     expect(statuses.sort()).toEqual(["limit_reached", "ready"]);
+  });
+});
+
+/** A deterministic random sequence (mulberry32). */
+function seeded(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * An index whose embedding requests can fail: two requests per document (half its text
+ * each), in order, reported as the real index does (`onEmbedded`). `failAt` picks, per call,
+ * the request the provider refuses (null: none). Counts what was embedded, and what was in
+ * flight at each refusal.
+ */
+function failingIndex(failAt: (requests: number) => number | null) {
+  const index = new MemoryLibraryIndex();
+  const upsert = index.upsertDocuments.bind(index);
+  const stats = { embedded: 0, inFlight: 0, armed: false };
+  index.upsertDocuments = async (id, docs, options) => {
+    if (!stats.armed) return upsert(id, docs, options);
+    const requests = docs.flatMap((d) => {
+      const bytes = Buffer.byteLength(d.content);
+      const half = Math.floor(bytes / 2);
+      return [
+        { id: d.sourceId, bytes: half },
+        { id: d.sourceId, bytes: bytes - half },
+      ];
+    });
+    const at = failAt(requests.length);
+    for (const [i, r] of requests.entries()) {
+      if (i === at) {
+        stats.inFlight += r.bytes;
+        throw new EmbeddingRateLimitedError("slow down", 1_000);
+      }
+      stats.embedded += r.bytes;
+      options?.onEmbedded?.([r.id]);
+    }
+    return upsert(id, docs, options);
+  };
+  return { index, stats };
+}
+
+/** `count` documents of `bytes`, each rewritten by `change()`. */
+function rewrittenSource(count: number, bytes: number) {
+  const source = new FakeSource();
+  let version = 0;
+  const change = () => {
+    version++;
+    for (let i = 0; i < count; i++) {
+      source.put(`doc-${i}`, String(version % 10).repeat(bytes), `v${version}`);
+    }
+  };
+  change();
+  return { source, change };
+}
+
+describe("what is counted is what the provider embedded", () => {
+  // The property, for a scope and a period: counted bytes are at least the bytes the
+  // provider embedded for updates, and the excess is at most what was in flight when a
+  // request was refused. An outage, however long and however many retries, adds nothing.
+
+  it("over random refusals, counted is never below embedded nor above it by more than was in flight", async () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      await truncateAll();
+      vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
+      const rand = seeded(seed);
+      const { index, stats } = failingIndex((n) => (rand() < 0.5 ? Math.floor(rand() * n) : null));
+      const org = await freeOrg();
+      const { source, change } = rewrittenSource(4, 1_000);
+      const { run } = await indexed(org, source, OFF, { index });
+      stats.armed = true;
+      for (let sync = 1; sync <= 4; sync++) {
+        change();
+        vi.setSystemTime(MID_MONTH + sync * HOUR);
+        await run();
+        const counted = await used(org);
+        expect(counted, `seed ${seed}, sync ${sync}`).toBeGreaterThanOrEqual(stats.embedded);
+        expect(counted - stats.embedded, `seed ${seed}, sync ${sync}`).toBeLessThanOrEqual(
+          stats.inFlight,
+        );
+      }
+    }
+  });
+
+  it("an outage counts nothing, however many syncs and retries run into it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
+    let down = true;
+    const { index, stats } = failingIndex(() => (down ? 0 : null));
+    const org = await freeOrg();
+    const { source, change } = changingSource();
+    const { run } = await indexed(org, source, OFF, { index });
+    stats.armed = true;
+    change();
+    for (let h = 1; h <= 5; h++) {
+      vi.setSystemTime(MID_MONTH + h * HOUR);
+      await run();
+      expect(await used(org)).toBe(0);
+    }
+    down = false;
+    vi.setSystemTime(MID_MONTH + DAY + 6 * HOUR);
+    expect((await run()).outcome).toBe("succeeded");
+    expect(stats.embedded).toBe(120); // a and b changed (counted), d new (not)
+    expect(await used(org)).toBe(80);
+  });
+
+  it("switched on with room for exactly the changes, an outage does not use the room up", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
+    let down = true;
+    const { index, stats } = failingIndex(() => (down ? 0 : null));
+    const org = await freeOrg();
+    const { source, change } = changingSource();
+    const { lib, run } = await indexed(org, source, ON, { index });
+    stats.armed = true;
+    await useUpdates(org, FREE_LIMIT - 80);
+    change();
+    vi.setSystemTime(MID_MONTH + HOUR);
+    await run();
+    expect(await used(org)).toBe(FREE_LIMIT - 80);
+    down = false;
+    vi.setSystemTime(MID_MONTH + DAY + 2 * HOUR);
+    expect((await run()).outcome).toBe("succeeded");
+    expect(await used(org)).toBe(FREE_LIMIT);
+    expect((await library(lib.id)).status).toBe("ready");
+    expect(contents(index, lib.id)).toContain(`a:${"A".repeat(40)}`);
   });
 });
 

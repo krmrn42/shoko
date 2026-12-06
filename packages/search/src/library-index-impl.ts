@@ -17,7 +17,12 @@ import type { Logger } from "@shoko/config/logger";
 import { chunkText, embeddingText, type ChunkOptions } from "./chunking";
 import type { Embedder } from "./embedder";
 import { namespaceForLibrary, PRODUCTION_NAMESPACE_PREFIX } from "./namespace";
-import type { IndexableDocument, IndexedDocumentResult, LibraryIndex } from "./library-index";
+import type {
+  IndexableDocument,
+  IndexedDocumentResult,
+  LibraryIndex,
+  UpsertOptions,
+} from "./library-index";
 import { contentBytes, contentHash } from "./text";
 import {
   CHUNK_SCHEMA,
@@ -122,10 +127,21 @@ export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
   const embedderFor = async (libraryId: string) =>
     typeof options.embedder === "function" ? options.embedder(libraryId) : options.embedder;
 
-  async function writeBatch(libraryId: string, ns: string, batch: Prepared[], embedder: Embedder) {
+  async function writeBatch(
+    libraryId: string,
+    ns: string,
+    batch: Prepared[],
+    embedder: Embedder,
+    onEmbedded: UpsertOptions["onEmbedded"],
+  ) {
     const started = performance.now();
     const texts = batch.flatMap((p) => p.texts);
-    const vectors = await embedder.embed(texts, "document");
+    const owners = batch.flatMap((p) => p.texts.map(() => p.doc.sourceId));
+    const vectors = await embedder.embed(
+      texts,
+      "document",
+      onEmbedded && ((indices) => onEmbedded([...new Set(indices.map((i) => owners[i]!))])),
+    );
     if (vectors.length !== texts.length) throw new Error("embedder returned too few vectors");
     let v = 0;
     const upsertRows = batch.flatMap((p) => p.rows.map((r) => ({ ...r, vector: vectors[v++]! })));
@@ -158,7 +174,7 @@ export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
   }
 
   return {
-    async upsertDocuments(libraryId, documents) {
+    async upsertDocuments(libraryId, documents, upsert?: UpsertOptions) {
       const ns = namespaceForLibrary(libraryId, prefix);
       // Last version of a sourceId wins; one id twice in one write is a 400.
       const unique = new Map<string, IndexableDocument>();
@@ -174,14 +190,14 @@ export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
       let size = 0;
       for (const p of prepared) {
         if (batch.length > 0 && size + p.estimatedBytes > maxRequestBytes) {
-          await writeBatch(libraryId, ns, batch, embedder);
+          await writeBatch(libraryId, ns, batch, embedder, upsert?.onEmbedded);
           batch = [];
           size = 0;
         }
         batch.push(p);
         size += p.estimatedBytes;
       }
-      if (batch.length > 0) await writeBatch(libraryId, ns, batch, embedder);
+      if (batch.length > 0) await writeBatch(libraryId, ns, batch, embedder, upsert?.onEmbedded);
       return prepared.map((p) => p.result);
     },
 

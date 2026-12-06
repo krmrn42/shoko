@@ -3,12 +3,19 @@ import { EMBEDDING_DIMENSIONS } from "@shoko/config";
 
 export type EmbedKind = "document" | "query";
 
+/**
+ * Called after each provider request that returned vectors, with the indices (into the
+ * `texts` of the call) it embedded. Those are embedded and paid for whatever fails after,
+ * so a caller that counts embedding knows what a call that fails part way spent.
+ */
+export type OnEmbedded = (indices: number[]) => void;
+
 /** D13: one interface, 512 dimensions, provider recorded per library. */
 export interface Embedder {
   readonly provider: "voyage" | "vertex" | "fake";
   readonly model: string;
   readonly dimensions: number;
-  embed(texts: string[], kind: EmbedKind): Promise<number[][]>;
+  embed(texts: string[], kind: EmbedKind, onEmbedded?: OnEmbedded): Promise<number[][]>;
 }
 
 /**
@@ -20,8 +27,8 @@ export function createFakeEmbedder(dimensions = EMBEDDING_DIMENSIONS): Embedder 
     provider: "fake",
     model: "fake",
     dimensions,
-    async embed(texts) {
-      return texts.map((text) => {
+    async embed(texts, _kind, onEmbedded) {
+      const vectors = texts.map((text) => {
         const out = new Array<number>(dimensions);
         let block = Buffer.alloc(0);
         for (let i = 0; i < dimensions; i++) {
@@ -31,6 +38,8 @@ export function createFakeEmbedder(dimensions = EMBEDDING_DIMENSIONS): Embedder 
         const norm = Math.hypot(...out) || 1;
         return out.map((v) => v / norm);
       });
+      onEmbedded?.(texts.map((_, i) => i));
+      return vectors;
     },
   };
 }

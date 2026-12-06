@@ -8,7 +8,7 @@
  * - fake: deterministic, offline (index.ts).
  */
 import type { Config, EmbeddingProvider } from "@shoko/config";
-import { createFakeEmbedder, type EmbedKind, type Embedder } from "./embedder";
+import { createFakeEmbedder, type EmbedKind, type Embedder, type OnEmbedded } from "./embedder";
 import { SearchUnavailableError } from "./errors";
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -266,7 +266,7 @@ export function createVoyageEmbedder(options: VoyageOptions): Embedder {
     provider: "voyage",
     model,
     dimensions,
-    async embed(texts: string[], kind: EmbedKind) {
+    async embed(texts: string[], kind: EmbedKind, onEmbedded?: OnEmbedded) {
       const out = new Array<number[]>(texts.length);
       const giveUpAt = limit ? clock() + (limit.maxWaitMs ?? 120_000) : 0;
       for (const batch of batchByTokens(texts, maxItems, maxTokens)) {
@@ -300,6 +300,7 @@ export function createVoyageEmbedder(options: VoyageOptions): Embedder {
         for (const item of res.data) {
           out[batch[item.index]!] = checkVector(item.embedding, dimensions, "Voyage");
         }
+        onEmbedded?.(batch);
       }
       return out;
     },
@@ -349,7 +350,7 @@ export function createVertexEmbedder(options: VertexOptions): Embedder {
     provider: "vertex",
     model,
     dimensions,
-    async embed(texts: string[], kind: EmbedKind) {
+    async embed(texts: string[], kind: EmbedKind, onEmbedded?: OnEmbedded) {
       const out = new Array<number[]>(texts.length);
       let next = 0;
       const work = async () => {
@@ -378,6 +379,7 @@ export function createVertexEmbedder(options: VertexOptions): Embedder {
           );
           // Truncated (MRL) gemini vectors are not unit length; normalise for cosine.
           out[i] = normalize(values);
+          onEmbedded?.([i]);
         }
       };
       await Promise.all(Array.from({ length: Math.min(concurrency, texts.length) }, work));
