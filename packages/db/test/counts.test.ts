@@ -445,8 +445,8 @@ describe("counts: what agents may read in production", () => {
   });
 
   it("(e) counts:login refuses a role that can do more than read the views, and changes nothing", async () => {
-    // A direct grant on tables (the reviewer's proof): refused, and the grant and password
-    // are as they were.
+    // A direct grant on tables (the first review's proof): refused, and the grant and
+    // password are as they were.
     const granted = `counts_agent_g${suffix}`;
     rolesToDrop.push(granted);
     await admin((c) => c.query(`CREATE ROLE "${granted}" LOGIN`));
@@ -456,11 +456,12 @@ describe("counts: what agents may read in production", () => {
     const refused = createCountsLogin(ownerUrl, { role: granted });
     await expect(refused).rejects.toThrow(
       `Role ${granted} can do more than read the counts views, so nothing was changed. Take away what it has (a grant to counts_reader or PUBLIC reaches every role in it), or drop the role, and run this again. It has:\n` +
-        `owns, or holds a grant of its own on, 3 objects\n` +
-        `SELECT public.accounts\nSELECT public.connections\nSELECT public.sessions\n` +
-        `SELECT on relation public.accounts to ${granted}\n` +
-        `SELECT on relation public.connections to ${granted}\n` +
-        `SELECT on relation public.sessions to ${granted}`,
+        `is named in table accounts (${granted})\n` +
+        `is named in table connections (${granted})\n` +
+        `is named in table sessions (${granted})\n` +
+        `SELECT on relation public.accounts\n` +
+        `SELECT on relation public.connections\n` +
+        `SELECT on relation public.sessions`,
     );
     const { rows: member } = await admin((c) =>
       c.query(`SELECT pg_has_role($1, 'counts_reader', 'MEMBER') AS member`, [granted]),
@@ -489,44 +490,64 @@ describe("counts: what agents may read in production", () => {
     expect(await excess(`SELECT 1`)).toEqual([]);
     // A privilege inherited through counts_reader.
     expect(await excess(`GRANT SELECT ON users TO ${COUNTS_READER_ROLE}`)).toEqual([
-      "SELECT public.users",
-      "SELECT on relation public.users to counts_reader",
+      "SELECT on relation public.users",
     ]);
-    // Grants the privilege functions miss, or a comparison with a role without grants hides
-    // (the second review's proofs): columns only, PUBLIC, a large object, default
-    // privileges, and a function it could call.
+    // What the privilege functions see that a list of grants does not (the second and third
+    // reviews' proofs): columns only, PUBLIC on a relation, a column or a large object, a
+    // large object granted or owned, default privileges, a function it could call.
     expect(await excess(`GRANT SELECT (email) ON users TO ${COUNTS_READER_ROLE}`)).toEqual([
-      "SELECT on column public.users (email) to counts_reader",
+      "SELECT on column public.users (email)",
     ]);
     expect(await excess(`GRANT SELECT ON accounts TO PUBLIC`)).toEqual([
-      "SELECT on relation public.accounts to PUBLIC",
+      "SELECT on relation public.accounts",
     ]);
     expect(await excess(`GRANT SELECT (password) ON accounts TO PUBLIC`)).toEqual([
-      "SELECT on column public.accounts (password) to PUBLIC",
+      "SELECT on column public.accounts (password)",
     ]);
     expect(
       await excess(
         `SELECT lo_from_bytea(424242, 'secret'); GRANT SELECT ON LARGE OBJECT 424242 TO ${COUNTS_READER_ROLE}`,
       ),
-    ).toEqual(["SELECT on large object 424242 to counts_reader"]);
+    ).toEqual(["SELECT on large object 424242"]);
+    expect(
+      await excess(
+        `SELECT lo_from_bytea(515151, 'secret'); GRANT SELECT ON LARGE OBJECT 515151 TO PUBLIC`,
+      ),
+    ).toEqual(["SELECT on large object 515151"]);
+    expect(
+      await excess(
+        `SELECT lo_from_bytea(616161, 'secret'); ALTER LARGE OBJECT 616161 OWNER TO ${COUNTS_READER_ROLE}`,
+      ),
+    ).toEqual([
+      "owns large object 616161 (counts_reader)",
+      "SELECT on large object 616161",
+      "UPDATE on large object 616161",
+    ]);
     expect(
       await excess(
         `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ${COUNTS_READER_ROLE}`,
       ),
     ).toEqual([
-      expect.stringMatching(/^SELECT on default privileges of .+ in public on r to counts_reader$/),
+      expect.stringMatching(
+        /^default privileges of .+ in public on r give SELECT to counts_reader$/,
+      ),
+    ]);
+    expect(
+      await excess(`ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC`),
+    ).toEqual([
+      expect.stringMatching(/^default privileges of .+ in public on r give SELECT to PUBLIC$/),
     ]);
     expect(
       await excess(
         `CREATE FUNCTION public.emails() RETURNS SETOF text LANGUAGE sql SECURITY DEFINER AS 'SELECT email FROM users'`,
       ),
-    ).toEqual(["EXECUTE on function public.emails(), callable"]);
+    ).toEqual(["EXECUTE on function public.emails()"]);
     expect(await excess(`SET LOCAL lo_compat_privileges = on`)).toEqual([
       "lo_compat_privileges is on: every large object is readable",
     ]);
     // A role inherited through counts_reader.
     expect(await excess(`GRANT pg_read_all_data TO ${COUNTS_READER_ROLE}`)).toEqual(
-      expect.arrayContaining(["member of pg_read_all_data", "SELECT public.users"]),
+      expect.arrayContaining(["member of pg_read_all_data", "SELECT on relation public.users"]),
     );
     // An object it owns.
     expect(
@@ -535,12 +556,13 @@ describe("counts: what agents may read in production", () => {
       ),
     ).toEqual(
       expect.arrayContaining([
-        expect.stringMatching(/^owns, or holds a grant of its own on, \d+ objects$/),
-        "SELECT public.mine",
-        "INSERT public.mine",
+        `owns table mine (${loginRole})`,
+        "SELECT on relation public.mine",
+        "INSERT on relation public.mine",
       ]),
     );
-    // A usage on another schema, the right to make temporary tables, no connection limit.
+    // A usage on another schema (harmless alone: nothing in it is readable, so not listed),
+    // the right to make temporary tables here, no connection limit.
     expect(
       await excess(
         `GRANT USAGE ON SCHEMA drizzle TO ${COUNTS_READER_ROLE};
@@ -549,10 +571,8 @@ describe("counts: what agents may read in production", () => {
       ),
     ).toEqual([
       "connection limit -1, not 2",
-      "TEMPORARY database",
-      "USAGE schema drizzle",
-      `TEMPORARY on database ${dbName} to counts_reader`,
-      "USAGE on schema drizzle to counts_reader",
+      `TEMPORARY on database ${dbName}`,
+      "USAGE on schema drizzle",
     ]);
     // A special attribute.
     expect(await excess(`ALTER ROLE "${loginRole}" CREATEDB`)).toEqual([
@@ -565,6 +585,18 @@ describe("counts: what agents may read in production", () => {
       "Not a role name",
     );
 
+    // A database counts_reader owns, anywhere on the cluster (third review): refused.
+    const owned = `${dbName}_owned`;
+    dbsToDrop.push(owned);
+    await admin((c) => c.query(`CREATE DATABASE "${owned}" OWNER ${COUNTS_READER_ROLE}`));
+    try {
+      await expect(createCountsLogin(ownerUrl, { role: loginRole })).rejects.toThrow(
+        new RegExp(`\\nowns database ${owned} \\(counts_reader\\)\\n`),
+      );
+    } finally {
+      await admin((c) => c.query(`DROP DATABASE "${owned}" WITH (FORCE)`));
+    }
+
     // End to end, committed (the second review's proof): a column of users granted to
     // counts_reader. Making the login again is refused before the commit, so the password
     // the job holds still works.
@@ -573,7 +605,7 @@ describe("counts: what agents may read in production", () => {
     );
     try {
       await expect(createCountsLogin(ownerUrl, { role: loginRole })).rejects.toThrow(
-        /so nothing was changed\. .*\nSELECT on column public\.users \(email\) to counts_reader$/s,
+        /so nothing was changed\. .*\nSELECT on column public\.users \(email\)$/s,
       );
       await expect(readCounts(readerUrl)).resolves.toHaveProperty("migrations");
     } finally {
@@ -581,6 +613,41 @@ describe("counts: what agents may read in production", () => {
         c.query(`REVOKE SELECT (email) ON users FROM ${COUNTS_READER_ROLE}`),
       );
     }
+  });
+
+  it("making the login again ends every earlier session and removes the large objects the role made", async () => {
+    // A leaked credential holding both connections, and writing a large object (any role
+    // may; it persists): the rotation still succeeds, ends both sessions and removes it.
+    const held = [
+      new pg.Client({ connectionString: readerUrl }),
+      new pg.Client({ connectionString: readerUrl }),
+    ];
+    for (const c of held) {
+      await c.connect();
+      c.on("error", () => undefined);
+    }
+    await held[0]!.query(`SET default_transaction_read_only = off`);
+    const { rows } = await held[0]!.query<{ oid: number }>(
+      `SELECT lo_from_bytea(0, 'written by the role') AS oid`,
+    );
+    const { rows: before } = await admin((c) =>
+      c.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1`, [loginRole]),
+    );
+    expect(before).toEqual([{ n: 2 }]);
+
+    const again = await createCountsLogin(ownerUrl, { role: loginRole });
+    for (const c of held) {
+      await expect(c.query(`SELECT 1`)).rejects.toThrow();
+      await c.end().catch(() => undefined);
+    }
+    const { rows: lo } = await withClient(ownerUrl, (c) =>
+      c.query(`SELECT count(*)::int AS n FROM pg_largeobject_metadata WHERE oid = $1`, [
+        rows[0]!.oid,
+      ]),
+    );
+    expect(lo).toEqual([{ n: 0 }]);
+    await expect(readCounts(again)).resolves.toHaveProperty("migrations");
+    readerUrl = again;
   });
 
   it("making the login again gives it a new password; the old one stops working", async () => {
@@ -622,6 +689,27 @@ describe("counts: what agents may read in production", () => {
     ]);
     await withClient(url, async (c) => {
       expect(await outcome(c, `SELECT 1 FROM public.users`)).toBe("42501");
+    });
+    // A rotation by that owner, which only administers the role: it still ends the role's
+    // session and removes its large object (it holds the role's rights for the moment, then not).
+    const session = new pg.Client({ connectionString: url });
+    await session.connect();
+    session.on("error", () => undefined);
+    await session.query(`SET default_transaction_read_only = off`);
+    await session.query(`SELECT lo_from_bytea(737373, 'x')`);
+    const rotated = await createCountsLogin(neonOwnerUrl, { role: login });
+    await expect(session.query(`SELECT 1`)).rejects.toThrow();
+    await session.end().catch(() => undefined);
+    await expect(readCounts(rotated)).resolves.toHaveProperty("migrations");
+    await withClient(neonOwnerUrl, async (c) => {
+      const { rows } = await c.query(
+        `SELECT (SELECT count(*)::int FROM pg_largeobject_metadata WHERE oid = 737373) AS lo,
+                pg_has_role(current_user, $1, 'USAGE') AS uses,
+                pg_has_role(current_user, $1, 'MEMBER WITH ADMIN OPTION') AS admin`,
+        [login],
+      );
+      // It no longer has the role's rights, and keeps the ADMIN it had as the role's creator.
+      expect(rows).toEqual([{ lo: 0, uses: false, admin: true }]);
     });
     // The owner, as the services, still makes temporary tables (0023 took TEMP from PUBLIC).
     await withClient(neonOwnerUrl, async (c) => {
