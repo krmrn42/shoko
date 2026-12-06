@@ -18,6 +18,7 @@ import {
   createSearchService,
   embedderResolver,
   EMBEDDED_BYTES_PER_COUNTED_BYTE,
+  embeddingText,
   type Embedder,
   type IndexableDocument,
 } from "../src/index";
@@ -196,5 +197,17 @@ describe("the bound on what is sent (#398)", () => {
     const rows = tp.store.get(`lib_${LIB}`)!.rows;
     expect(rows.size).toBe(3);
     for (const row of rows.values()) expect((row.vector as number[]).length).toBe(512);
+  });
+
+  it("never sends half of a character pair cut by the overlap", () => {
+    // 150 emoji then "x": the overlap's 200 code units start inside a pair.
+    const chunks = [
+      { index: 0, content: `${"😀".repeat(150)}x`, startLine: 1, endLine: 1 },
+      { index: 1, content: "y".repeat(1000), startLine: 2, endLine: 2 },
+    ];
+    expect(chunks[0]!.content.slice(-200).isWellFormed()).toBe(false);
+    const text = embeddingText({ path: "a.md" }, chunks, 1);
+    expect(text.isWellFormed()).toBe(true);
+    expect(text).toBe(`a.md\n\n${"😀".repeat(99)}x${"y".repeat(1000)}`);
   });
 });
