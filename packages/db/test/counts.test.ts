@@ -24,14 +24,14 @@ import { TEST_DATABASE_URL } from "../src/testing";
  * login role whose one membership is `counts_reader`. The properties, each tested below:
  *
  * - (a) the role reads every view, and the views answer #152's questions and #350's;
- * - (b) in its database it is refused every table, every write and every temporary object,
- *   and holds at most `COUNTS_CONNECTION_LIMIT` connections;
+ * - (b) in its database it is refused every table, every write to a table and every
+ *   temporary object, and holds at most `COUNTS_CONNECTION_LIMIT` connections;
  * - (c) every column of every view is a number, a boolean, a date or a time, and is on the
  *   list below; a view with a text column fails here, and `readCounts` refuses to read it;
  * - (d) no view describes one organization: values over organizations are aggregates, null
  *   while fewer than 5 contribute, and sizes are coarse, never exact sums;
- * - (e) `counts:login` writes a connection string only for a role that can do nothing a role
- *   without grants cannot, except read these views;
+ * - (e) `counts:login` makes the login only when none exists (rotation is #410), and writes
+ *   a connection string only for a role that can do nothing beyond reading these views;
  * - (f) no entry point prints the connection string.
  *
  * Roles belong to the whole cluster and the suites share it, so each run makes its own
@@ -444,10 +444,14 @@ describe("counts: what agents may read in production", () => {
     expect(rows.map((r) => r.view)).toEqual(Object.keys(ALLOWED_COLUMNS).sort());
   });
 
-  it("(e) counts:login makes the login from nothing, and refuses one that could do more than read the views", async () => {
-    // An existing login with direct grants on tables (the first review's proof), or in
-    // pg_read_all_data (standing in for a role made on Neon's Roles page, a member of
-    // neon_superuser): it is removed with its grants and made again with none.
+  it("(e) counts:login makes the login only when none exists, and refuses one that could do more than read the views", async () => {
+    // First creation only (rotation is #410). An existing role, the login itself or one with
+    // direct grants on tables (the first review's proof) or in pg_read_all_data (standing in
+    // for a role made on Neon's Roles page): refused, and nothing about it changes.
+    await expect(createCountsLogin(ownerUrl, { role: loginRole })).rejects.toThrow(
+      `Role ${loginRole} already exists, so nothing was changed. Making it again (rotation) is not supported yet: https://github.com/krmrn42/shoko/issues/410.`,
+    );
+    await expect(readCounts(readerUrl)).resolves.toHaveProperty("migrations");
     for (const [role, setup] of [
       [
         `counts_agent_g${suffix}`,
@@ -458,11 +462,15 @@ describe("counts: what agents may read in production", () => {
       rolesToDrop.push(role);
       await admin((c) => c.query(`CREATE ROLE "${role}" LOGIN`));
       await withClient(ownerUrl, (c) => c.query(setup(role)));
-      const url = await createCountsLogin(ownerUrl, { role });
-      await withClient(url, async (c) => {
-        expect(await outcome(c, `SELECT 1 FROM public.accounts`)).toBe("42501");
-      });
-      await expect(rolledBack((c) => countsRoleExcess(c, role))).resolves.toEqual([]);
+      await expect(createCountsLogin(ownerUrl, { role })).rejects.toThrow("already exists");
+      const { rows } = await withClient(ownerUrl, (c) =>
+        c.query(
+          `SELECT pg_has_role($1, 'counts_reader', 'MEMBER') AS reader,
+                  has_table_privilege($1, 'public.accounts', 'SELECT') AS accounts`,
+          [role],
+        ),
+      );
+      expect(rows).toEqual([{ reader: false, accounts: true }]);
     }
 
     // The other ways in, each in a transaction that is rolled back, so the shared
@@ -570,9 +578,11 @@ describe("counts: what agents may read in production", () => {
       "Not a role name",
     );
 
-    // Refused by the check, after the old login is gone (third review): a database
-    // counts_reader owns, and (the second review's proof, committed) a column of users
-    // granted to counts_reader. No login is left: the old password is dead either way.
+    // Refused by the check before the commit (third review): a database counts_reader owns,
+    // and (the second review's proof, committed) a column of users granted to counts_reader.
+    // The new role is not made, and the existing login is untouched.
+    const fresh = `counts_agent_f${suffix}`;
+    rolesToDrop.push(fresh);
     const owned = `${dbName}_owned`;
     dbsToDrop.push(owned);
     for (const [setup, undo, listed] of [
@@ -595,130 +605,20 @@ describe("counts: what agents may read in production", () => {
     ] as const) {
       await setup();
       try {
-        const refused = createCountsLogin(ownerUrl, { role: loginRole });
+        const refused = createCountsLogin(ownerUrl, { role: fresh });
         await expect(refused).rejects.toThrow(
-          `Role ${loginRole} would be able to do more than read the counts views, so no login was made (any earlier one is gone).`,
+          `Role ${fresh} would be able to do more than read the counts views, so it was not made.`,
         );
-        await expect(createCountsLogin(ownerUrl, { role: loginRole })).rejects.toThrow(listed);
-        await expect(readCounts(readerUrl)).rejects.toThrow();
+        await expect(createCountsLogin(ownerUrl, { role: fresh })).rejects.toThrow(listed);
         const { rows: exists } = await admin((c) =>
-          c.query(`SELECT count(*)::int AS n FROM pg_roles WHERE rolname = $1`, [loginRole]),
+          c.query(`SELECT count(*)::int AS n FROM pg_roles WHERE rolname = $1`, [fresh]),
         );
         expect(exists).toEqual([{ n: 0 }]);
+        await expect(readCounts(readerUrl)).resolves.toHaveProperty("migrations");
       } finally {
         await undo();
       }
-      readerUrl = await createCountsLogin(ownerUrl, { role: loginRole });
     }
-  });
-
-  it("a rotation takes effect whoever holds the old password, and nothing the old login made or set survives it", async () => {
-    // A leaked credential: it holds both connections, sets its own settings and default
-    // privileges, makes a large object (any role may; it persists), gives another to
-    // counts_reader, and makes one in a second database.
-    const second = `${dbName}_second`;
-    dbsToDrop.push(second);
-    await admin((c) => c.query(`CREATE DATABASE "${second}"`));
-    const elsewhere = new URL(readerUrl);
-    elsewhere.pathname = `/${second}`;
-    await withClient(elsewhere.toString(), async (c) => {
-      await c.query(`SET default_transaction_read_only = off`);
-      await c.query(`SELECT lo_from_bytea(818003, 'in another database')`);
-    });
-
-    const held = [
-      new pg.Client({ connectionString: readerUrl }),
-      new pg.Client({ connectionString: readerUrl }),
-    ];
-    for (const c of held) {
-      await c.connect();
-      c.on("error", () => undefined);
-    }
-    const [h] = held as [pg.Client, pg.Client];
-    await h.query(`SET default_transaction_read_only = off`);
-    await h.query(`ALTER ROLE CURRENT_USER SET work_mem = '2GB'`);
-    await h.query(`ALTER ROLE CURRENT_USER SET lock_timeout = '1ms'`);
-    await h.query(`ALTER ROLE CURRENT_USER IN DATABASE "${second}" SET extra_float_digits = 0`);
-    await h.query(`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC`);
-    await h.query(`SELECT lo_from_bytea(818001, 'mine')`);
-    await h.query(`SELECT lo_from_bytea(818002, 'given away')`);
-    await h.query(`ALTER LARGE OBJECT 818002 OWNER TO ${COUNTS_READER_ROLE}`);
-    await h.query(`SET ROLE ${COUNTS_READER_ROLE}`);
-    await h.query(`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC`);
-    await h.query(`RESET ROLE`);
-    const again = await createCountsLogin(ownerUrl, { role: loginRole });
-
-    // The old password and its sessions are gone.
-    for (const c of held) {
-      await expect(c.query(`SELECT 1`)).rejects.toThrow();
-      await c.end().catch(() => undefined);
-    }
-    await expect(readCounts(readerUrl)).rejects.toMatchObject({ code: "28P01" });
-    // Nothing it made or set is left, here or in the other database.
-    const left = (url: string) =>
-      withClient(url, async (c) => {
-        const { rows } = await c.query(
-          `SELECT (SELECT count(*)::int FROM pg_largeobject_metadata WHERE oid IN (818001, 818002, 818003)) AS lo,
-                  (SELECT count(*)::int FROM pg_default_acl) AS default_acl`,
-        );
-        return rows[0];
-      });
-    expect(await left(ownerUrl)).toEqual({ lo: 0, default_acl: 0 });
-    expect(await left(urlFor(second))).toEqual({ lo: 0, default_acl: 0 });
-    const { rows: settings } = await admin((c) =>
-      c.query(
-        `SELECT coalesce(d.datname, '*') AS db, s.setconfig
-           FROM pg_db_role_setting s LEFT JOIN pg_database d ON d.oid = s.setdatabase
-          WHERE s.setrole = (SELECT oid FROM pg_roles WHERE rolname = $1)`,
-        [loginRole],
-      ),
-    );
-    expect(settings).toEqual([
-      { db: "*", setconfig: ["default_transaction_read_only=on", "statement_timeout=30s"] },
-    ]);
-    // counts_reader still reads the views here, and the owner holds neither role's rights.
-    await expect(readCounts(again)).resolves.toHaveProperty("migrations");
-    const { rows: rights } = await withClient(ownerUrl, (c) =>
-      c.query(
-        `SELECT pg_has_role(current_user, $1, 'USAGE') AS login, pg_has_role(current_user, $2, 'USAGE') AS reader`,
-        [loginRole, COUNTS_READER_ROLE],
-      ),
-    );
-    expect(rights).toEqual([{ login: true, reader: true }]); // a superuser here; see the Neon case
-    readerUrl = again;
-  });
-
-  it("a rotation rolls back the old login's prepared transactions (when the server allows them)", async () => {
-    const { rows } = await admin((c) => c.query(`SHOW max_prepared_transactions`));
-    if (Number(rows[0]!.max_prepared_transactions) === 0) {
-      // Postgres' default, and CI's: a role cannot prepare a transaction at all.
-      await withClient(readerUrl, async (c) => {
-        await c.query(`BEGIN READ WRITE`);
-        expect(await outcome(c, `PREPARE TRANSACTION 'counts_t'`)).toBe("55000");
-      });
-      return;
-    }
-    await withClient(readerUrl, async (c) => {
-      await c.query(`BEGIN READ WRITE`);
-      await c.query(`SELECT * FROM counts.indexing`);
-      await c.query(`PREPARE TRANSACTION 'counts_t${suffix}'`);
-    });
-    readerUrl = await createCountsLogin(ownerUrl, { role: loginRole });
-    const { rows: prepared } = await admin((c) =>
-      c.query(`SELECT count(*)::int AS n FROM pg_prepared_xacts WHERE gid = $1`, [
-        `counts_t${suffix}`,
-      ]),
-    );
-    expect(prepared).toEqual([{ n: 0 }]);
-  });
-
-  it("making the login again gives it a new password; the old one stops working", async () => {
-    const again = await createCountsLogin(ownerUrl, { role: loginRole });
-    expect(again).not.toBe(readerUrl);
-    expect(new URL(again).username).toBe(loginRole);
-    await expect(readCounts(readerUrl)).rejects.toMatchObject({ code: "28P01" });
-    readerUrl = again;
-    await expect(readCounts(readerUrl)).resolves.toHaveProperty("migrations");
   });
 
   it("works as on Neon: an owner that is no superuser migrates a second database and makes the login", async () => {
@@ -751,55 +651,6 @@ describe("counts: what agents may read in production", () => {
     ]);
     await withClient(url, async (c) => {
       expect(await outcome(c, `SELECT 1 FROM public.users`)).toBe("42501");
-    });
-    // A rotation by that owner, which only administers the role: it still ends the role's
-    // session and removes its large object (it holds the role's rights for the moment, then not).
-    const session = new pg.Client({ connectionString: url });
-    await session.connect();
-    session.on("error", () => undefined);
-    await session.query(`SET default_transaction_read_only = off`);
-    await session.query(`SELECT lo_from_bytea(737373, 'x')`);
-    await session.query(`SELECT lo_from_bytea(737374, 'y')`);
-    await session.query(`ALTER LARGE OBJECT 737374 OWNER TO ${COUNTS_READER_ROLE}`);
-    await session.query(`ALTER ROLE CURRENT_USER SET work_mem = '2GB'`);
-    const rotated = await createCountsLogin(neonOwnerUrl, { role: login });
-    await expect(session.query(`SELECT 1`)).rejects.toThrow();
-    await session.end().catch(() => undefined);
-    await expect(readCounts(rotated)).resolves.toHaveProperty("migrations");
-    await expect(readCounts(url)).rejects.toMatchObject({ code: "28P01" });
-
-    // What the old login left where this owner cannot reach (a database it may not connect
-    // to): the old login is still cut off, no new one is made, and the message says where.
-    const stuck = `${dbName}_stuck`;
-    dbsToDrop.unshift(stuck);
-    await admin((c) => c.query(`CREATE DATABASE "${stuck}"`));
-    const stuckUrl = new URL(rotated);
-    stuckUrl.pathname = `/${stuck}`;
-    await withClient(stuckUrl.toString(), async (c) => {
-      await c.query(`SET default_transaction_read_only = off`);
-      await c.query(`SELECT lo_from_bytea(0, 'out of reach')`);
-    });
-    await admin((c) => c.query(`REVOKE CONNECT ON DATABASE "${stuck}" FROM PUBLIC`));
-    await expect(createCountsLogin(neonOwnerUrl, { role: login })).rejects.toThrow(
-      new RegExp(
-        `The old login ${login} is cut off .*no new login was made:\\ndatabase ${stuck}: .*permission denied`,
-        "s",
-      ),
-    );
-    await expect(readCounts(rotated)).rejects.toThrow(/not permitted to log in/);
-    await admin((c) => c.query(`GRANT CONNECT ON DATABASE "${stuck}" TO PUBLIC`));
-    await expect(
-      readCounts(await createCountsLogin(neonOwnerUrl, { role: login })),
-    ).resolves.toHaveProperty("migrations");
-    await withClient(neonOwnerUrl, async (c) => {
-      const { rows } = await c.query(
-        `SELECT (SELECT count(*)::int FROM pg_largeobject_metadata WHERE oid IN (737373, 737374)) AS lo,
-                pg_has_role(current_user, $1, 'USAGE') AS uses,
-                pg_has_role(current_user, $1, 'MEMBER WITH ADMIN OPTION') AS admin`,
-        [login],
-      );
-      // It no longer has the role's rights, and keeps the ADMIN it had as the role's creator.
-      expect(rows).toEqual([{ lo: 0, uses: false, admin: true }]);
     });
     // The owner, as the services, still makes temporary tables (0023 took TEMP from PUBLIC).
     await withClient(neonOwnerUrl, async (c) => {

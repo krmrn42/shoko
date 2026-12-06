@@ -288,150 +288,18 @@ export async function countsRoleExcess(client: pg.ClientBase, role: string): Pro
   return out;
 }
 
-/** The owner's connection string, for another database of the same cluster. */
-function inDatabase(ownerUrl: string, database: string): string {
-  const url = new URL(ownerUrl);
-  url.pathname = `/${encodeURIComponent(database)}`;
-  return url.toString();
-}
-
 /**
- * Removes the login role and everything it left behind, so a rotation always takes effect,
- * whoever holds the old password, and nothing the old login created or set survives it.
- * In this order, each step done even when a later one fails:
+ * Make the login role that reads the views, and return its connection string: the owner's,
+ * with this role's name and password. Run as the database owner. The role is made with SQL,
+ * never on the Roles page of Neon's console: Neon makes every role created there a member of
+ * `neon_superuser`, which reads all data.
  *
- * 1. `NOLOGIN`, committed at once: the old password stops working.
- * 2. Every session of the role on the cluster is ended.
- * 3. Every prepared transaction of the role or of `counts_reader` is rolled back, in its
- *    own database (it would otherwise hold its locks across deploys).
- * 4. In every database where the role holds anything, or `counts_reader` owns anything:
- *    `DROP OWNED BY` the role (its objects, large objects included, its grants and its
- *    default privileges), and, where `counts_reader` owns anything (the role may give it
- *    what it owns), `DROP OWNED BY counts_reader` and the `counts` grants made again, in one
- *    transaction.
- * 5. `DROP ROLE`, which also removes its settings (`ALTER ROLE … SET`, in every database).
- *
- * The owner administers both roles but holds neither's rights, which steps 2 to 4 need, so
- * it holds them for the moment and gives them back. Throws, naming what is left, when a
- * step fails; the old password is dead by then. Returns what it removed.
- */
-export async function removeCountsLogin(
-  ownerUrl: string,
-  role: string,
-): Promise<{ sessions: number; prepared: number; databases: string[] }> {
-  const done = { sessions: 0, prepared: 0, databases: [] as string[] };
-  const left: string[] = [];
-  await withOwner(ownerUrl, async (c) => {
-    const { rows: found } = await c.query(`SELECT 1 FROM pg_roles WHERE rolname = $1`, [role]);
-    if (!found.length) return;
-    const name = c.escapeIdentifier(role);
-    const reader = c.escapeIdentifier(COUNTS_READER_ROLE);
-    await c.query(`ALTER ROLE ${name} NOLOGIN`);
-    await c.query(`GRANT ${name} TO CURRENT_USER WITH INHERIT TRUE, SET TRUE`);
-    await c.query(`GRANT ${reader} TO CURRENT_USER WITH INHERIT TRUE, SET TRUE`);
-    let dropped = false;
-    try {
-      const { rows: ended } = await c.query<{ n: number }>(
-        `SELECT count(*) FILTER (WHERE pg_terminate_backend(pid, 5000))::int AS n
-           FROM pg_stat_activity WHERE usename = $1 AND pid <> pg_backend_pid()`,
-        [role],
-      );
-      done.sessions = ended[0]?.n ?? 0;
-
-      const { rows: prepared } = await c.query<{ gid: string; database: string; owner: string }>(
-        `SELECT gid, database::text, owner::text FROM pg_prepared_xacts WHERE owner IN ($1, $2)`,
-        [role, COUNTS_READER_ROLE],
-      );
-      for (const x of prepared) {
-        try {
-          await withOwner(inDatabase(ownerUrl, x.database), async (d) => {
-            await d.query(`SET ROLE ${d.escapeIdentifier(x.owner)}`);
-            await d.query(`ROLLBACK PREPARED ${d.escapeLiteral(x.gid)}`);
-          });
-          done.prepared++;
-        } catch (err) {
-          left.push(
-            `prepared transaction ${x.gid} in database ${x.database}: ${(err as Error).message}`,
-          );
-        }
-      }
-
-      const { rows: databases } = await c.query<{ datname: string }>(
-        `SELECT DISTINCT d.datname::text AS datname
-           FROM pg_shdepend s JOIN pg_database d ON d.oid = s.dbid
-          WHERE s.refclassid = 'pg_authid'::regclass
-            AND (s.refobjid = (SELECT oid FROM pg_roles WHERE rolname = $1)
-                 OR (s.refobjid = (SELECT oid FROM pg_roles WHERE rolname = $2) AND s.deptype = 'o'))
-         UNION SELECT current_database()::text
-         ORDER BY 1`,
-        [role, COUNTS_READER_ROLE],
-      );
-      for (const { datname } of databases) {
-        try {
-          await withOwner(inDatabase(ownerUrl, datname), async (d) => {
-            await d.query("BEGIN");
-            await d.query(`DROP OWNED BY ${name}`);
-            const { rows: owns } = await d.query(
-              `SELECT 1 FROM pg_shdepend
-                WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-                  AND refclassid = 'pg_authid'::regclass AND deptype = 'o'
-                  AND refobjid = (SELECT oid FROM pg_roles WHERE rolname = $1) LIMIT 1`,
-              [COUNTS_READER_ROLE],
-            );
-            if (owns.length) {
-              await d.query(`DROP OWNED BY ${reader}`);
-              const { rows: counts } = await d.query(
-                `SELECT 1 FROM pg_namespace WHERE nspname = $1`,
-                [COUNTS_SCHEMA],
-              );
-              if (counts.length) {
-                const schema = d.escapeIdentifier(COUNTS_SCHEMA);
-                await d.query(`GRANT USAGE ON SCHEMA ${schema} TO ${reader}`);
-                await d.query(`GRANT SELECT ON ALL TABLES IN SCHEMA ${schema} TO ${reader}`);
-              }
-            }
-            await d.query("COMMIT");
-          });
-          done.databases.push(datname);
-        } catch (err) {
-          left.push(`database ${datname}: ${(err as Error).message}`);
-        }
-      }
-
-      if (!left.length) {
-        try {
-          await c.query(`DROP ROLE ${name}`);
-          dropped = true;
-        } catch (err) {
-          left.push(`the role itself: ${(err as Error).message}`);
-        }
-      }
-    } finally {
-      await c.query(`REVOKE ${reader} FROM CURRENT_USER`).catch(() => undefined);
-      if (!dropped) await c.query(`REVOKE ${name} FROM CURRENT_USER`).catch(() => undefined);
-    }
-  });
-  if (left.length) {
-    throw new Error(
-      `The old login ${role} is cut off (it cannot log in, and its sessions were ended), but what it left could not all be removed, so no new login was made:\n${left.join("\n")}\nFix that as the database owner and run this again.`,
-    );
-  }
-  return done;
-}
-
-/**
- * Make the login role that reads the views, from nothing, and return its connection string:
- * the owner's, with this role's name and password. Run as the database owner. The role is
- * made with SQL, never on the Roles page of Neon's console: Neon makes every role created
- * there a member of `neon_superuser`, which reads all data.
- *
- * When the role exists (a rotation), `removeCountsLogin` first takes it away with all it
- * left behind, so the old password is dead whatever follows. Then, in one transaction, it
- * makes the role with its password and connection limit, grants it `counts_reader`, and
- * proves `countsRoleExcess` is empty; otherwise it rolls back and throws, leaving no login.
- * Then it connects as the role and proves it is refused `public.users` and reads every
- * view; if that fails, it removes the new login again and throws with the cause. Only then
- * does it return the string.
+ * First creation only: when the role exists it refuses and changes nothing (rotation is
+ * #410). In one transaction it makes the role with its password and connection limit,
+ * grants it `counts_reader`, and proves `countsRoleExcess` is empty; otherwise it rolls back
+ * and throws, leaving no role. Then it connects as the role and proves it is refused
+ * `public.users` and reads every view; if that fails, it drops the role it just made and
+ * throws with the cause. Only then does it return the string.
  */
 export async function createCountsLogin(
   ownerUrl: string,
@@ -441,10 +309,17 @@ export async function createCountsLogin(
   if (!ROLE_NAME.test(role)) throw new Error(`Not a role name: ${role}`);
   const password = options.password ?? randomBytes(32).toString("hex");
 
-  await removeCountsLogin(ownerUrl, role);
   await withOwner(ownerUrl, async (owner) => {
     try {
       await owner.query("BEGIN");
+      const { rows: existing } = await owner.query(`SELECT 1 FROM pg_roles WHERE rolname = $1`, [
+        role,
+      ]);
+      if (existing.length) {
+        throw new Error(
+          `Role ${role} already exists, so nothing was changed. Making it again (rotation) is not supported yet: https://github.com/krmrn42/shoko/issues/410. If its credential may have leaked, tell the owner (kb/infra.md, "Read production counts").`,
+        );
+      }
       const name = owner.escapeIdentifier(role);
       await owner.query(
         `CREATE ROLE ${name} WITH LOGIN CONNECTION LIMIT ${COUNTS_CONNECTION_LIMIT} PASSWORD ${owner.escapeLiteral(password)}`,
@@ -456,7 +331,7 @@ export async function createCountsLogin(
       const excess = await countsRoleExcess(owner, role);
       if (excess.length) {
         throw new Error(
-          `Role ${role} would be able to do more than read the counts views, so no login was made (any earlier one is gone). Take away what it would have (a grant to counts_reader or PUBLIC reaches every role in it) and run this again. It would have:\n${excess.join("\n")}`,
+          `Role ${role} would be able to do more than read the counts views, so it was not made. Take away what it would have (a grant to counts_reader or PUBLIC reaches every role in it) and run this again. It would have:\n${excess.join("\n")}`,
         );
       }
       await owner.query("COMMIT");
@@ -474,9 +349,11 @@ export async function createCountsLogin(
     await refusedTable(readerUrl, "users");
     await readCounts(readerUrl);
   } catch (err) {
-    await removeCountsLogin(ownerUrl, role);
+    // The role was made a moment ago and nobody else knows its password: dropping it leaves
+    // nothing behind but what this check could not prove.
+    await withOwner(ownerUrl, (c) => c.query(`DROP ROLE ${c.escapeIdentifier(role)}`));
     throw new Error(
-      `The check as the new role failed: ${(err as Error).message}. The new login was removed again, so the counts job fails until this command succeeds.`,
+      `The check as the new role failed: ${(err as Error).message}. The role was dropped again, so run this again once that is fixed.`,
       { cause: err },
     );
   }
