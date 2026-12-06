@@ -83,3 +83,19 @@ Price line (use beside the pillars, not as one): "100 MB and 3 libraries free. T
 | `page.tsx` Pricing section | No $5 minimum, no "when you pay" | Add "$5 monthly minimum" and "You pay when you need a 4th library, more than 100 MB, or hourly sync." |
 | `page.tsx` | No client named | Add "Tested with Claude Code." near the paste-this prompt. |
 | `kb/launch/copy.md` (four rows removed 2026-11-27) | Billing caveat, slow-sync caveat, Show HN draft, 150-word and one-line lead, claims table | ✅ Done in `copy.md` (Stripe live, GitHub app, "every repo" lead, claims table updated); checked 2026-11-27 |
+
+## Under D33 (not live yet)
+
+D33 (2026-12-05, `kb/billing-model.md`) is decided, not built. Everything above stays in force until switch day; never say these terms in public before it. Triggers, the line-by-line list and the order: [drafts/2026-12-06-d33-switch-plan.md](drafts/2026-12-06-d33-switch-plan.md).
+
+| Message | Today (D5, D6) | Under D33 (`billing-model.md` line) | Verdict |
+|---|---|---|---|
+| Price | Per GB, three rates, a minimum, a spending limit | One flat price per team, paid in advance, no overage, no usage line (14-16, 24, 125) | Stronger: one number, nothing to compute or cap |
+| Seats | "No seats" on every plan | Free has up to 2 members (18); #381 removes "No seats" from every page | Weaker on Free. Say "priced per team"; on Team, "any number of members" |
+| Freshness | Daily on free | Every 5 minutes on every plan (22) | Stronger: a free trial gets the real freshness. Still never "live" until webhooks exist |
+| Searches | "Searches not metered" | Throughput counted per team; past it search slows, never stops (19, 51). Owner on #381: "fair use, a number will be published before it applies" | Weaker as a line. Say "not billed per search; fair use". Quote no number before it is published |
+| Why pay | 4th library, more than 100 MB, hourly sync | A third member, a 4th library, more text or more changes a month than Free holds, a second team (18-21, 36-37, 52-53) | Stronger for segment 1 (inference: a team of three pays). Sync is no longer a reason to pay |
+| Size | "100 MB", "per GB" | Pages first, GB second (28); a page is an assumed 3 KB, so always "about" | New wording rule |
+| Alternatives | Bedrock "same $5/GB"; Glean "Shoko has no seats" | Bedrock: drop the price match. Glean: "priced per team" | Both rows change on switch day |
+
+Inference, not checked: the entry price rises from the $5 minimum (D5) to the Team price for the smallest paying team, which may lower the share that pays and raises the revenue of each. Measure it from switch day; it is not a reason to change the words.
