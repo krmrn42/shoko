@@ -1,57 +1,58 @@
 # State
 
-Last run: 2026-12-01 23:38 to 2026-12-03 (still open at 13:10 UTC; lead session 1facb25f). Rewrite this file every run; keep it under 60 lines.
+Last run: 2026-12-06 (lead session 015f76b6; billing, limits and plans scope; owner away). Rewrite this file every run; keep it under 60 lines.
 
-Overall: **NOT COMPLETE.** P0 #350 is open and waits on the owner. Six PRs that pass the gate wait behind it.
+Overall: **NOT COMPLETE.** P0 #350 is open and waits on the owner (issuecomment-7454309890). Its lasting fix (#374, #393) is live, switched off.
 
 ## Health
 
-- ✅ Production runs `7b4047e` (#349, #343 P0 fix): web-00047-rtw, mcp-00048-ztc, worker-00047-qwq. Verified by `release` (record `db46861`): `--sync` 11 of 11, 0 ERROR and 0 5xx since. Rollback target `353f0d5`.
-- ✅ `main` green at `24cd553`. `watch` daily 12-03 healthy: smoke 9 of 9, 1 ERROR in 24 h (#246, before the deploy), 0 failed syncs, 0 Stripe webhook events in 48 h.
+- ✅ Production runs `28abb48` (#393): web-00052-pz6, mcp-00053-8rr, worker-00052-dmc. Verified by `release` (PR #402): `--sync` 11 of 11, 0 ERROR and 0 5xx. Rollback target `8b28169`.
+- ✅ `main` green. `watch` weekly 12-06 (#383): healthy; #246 had 2 tick 500s on 12-04.
+- Not seen yet in production: a `volume-stored-peak:` / `volume-updates:` counter row (needs a sync that writes documents). Check it next run, read-only, counts only.
 
-## Blocked by P0 #350 (no shipping merge until its fix is verified)
+## Ready, not merged, and why
 
-- #350 asks the owner (issuecomment-7374945928): (1) keep Checkout open with a daily `watch` of new paid organizations, or close it; (2) bound re-embedding by an allowance tied to stored size, or bill it. Then an implementer builds the fix, which ships first.
-- Gate `GATES PASS, NOT NOW`; bring the gate back on the same head for timing only, then ship one at a time (P1s first):
-  - PR #357 (#352, P1): `131e604`, pullrequestreview-6170056822.
-  - PR #344 (#338, P1): `3691eaa`.
-  - PR #358 (#138, P2): `9b15b1a`, pullrequestreview-6169684869. Its `post-validator` PASS covers a merge on 12-03 only; later, a new validation first.
-  - PR #342 (draft, `234ea0a`): mark ready, re-arm auto-merge, gate, then owner approval (D10, D17).
-  - PR #345 (#201, draft, `dac99fb`): the same, plus owner approval (`kb/decisions.md`, `pricing.ts`, `pricing.md`). #342 and #345 are drafts so that an owner approval cannot merge them while #350 is open.
+- PR #399 (#398, P1): `6611608` GATES PASS, NOT NOW (pullrequestreview-6211166000) on P0 #350 alone. Bring the gate back on the same head for timing once #350 is not P0. It must merge **before** #390.
+- PR #390 (#377): `3ad5277` GATES PASS, NOT NOW (pullrequestreview-6210638684). Draft. It needs #350 cleared, #399 merged, and the owner's approval (`decisions.md`, `pricing.md`, `terms.md`). Then `gh pr ready 390`, `gh pr merge 390 --auto --squash`, re-gate.
+- PR #394 (#375): `8b4fada` GATES PASS, NOT NOW (pullrequestreview-6210075891). Re-gate after each shipping merge (it shares `units.ts`).
+- PR #389 (#376): `6bdd5ac` draft, GATES PASS, NOT NOW (pullrequestreview-6209679496). Needs the owner's approval (`kb/architecture.md`).
+- Owner only: #391 (#385 design), #386 (retro R-043). Older drafts held by #350: #345 (#201), #342, #340.
 
-## In flight
+## Ready to start (not briefed)
 
-- PR #359 (#354, P1): `47ce539` gate `GATES PASS, NOT NOW` (pullrequestreview-6170603766); bring back with the others.
+- #401 (P2): held new documents are fetched again. It touches `engine.ts`, so brief it after #390 merges, or now if #390 waits long.
+- #396 (P2): `sync_runs` retention. It touches `tick.ts`, so after #390.
+- #373: after #389 merges. #378, #278, #379, #381, the #380 build: blocked.
 
 ## Waiting on owner
 
-- #350 decision (above). #201 hold length A or B (issuecomment-7372291312). Approve #347 (retro; gate APPROVE at `d33dd41`; R-041 makes retro daily once merged).
-- #340 (#330): after #342, gate it, then the owner's go for the bootstrap (9 targets by `release`; the billing grant needs a billing admin).
-- #356 (P1, ready): build after #345 merges (both touch `webhook.ts`); after its merge the owner runs `pnpm stripe:setup --live`. #355 blocked on #345.
-- Optional: `infra/services.tf:115-116` says mcp "does not pace itself"; untrue once #359 merges. Owner-only; fold into the next `infra/` change.
+- #350 1(a/b/c) and 2(A/B); #379 A/B/C; #381 A/B/C; #400 (a)/(b); #201 hold length; #345's fate (#350 1(a) answers it).
+- Approve #390, #389, #391, #386. Optional: add `packages/billing/src/volume.ts` to CODEOWNERS (merge-gate's note on #392); #248 for a `watch` read path.
 
-## For the librarian (after the next release record)
+## For the librarian (next reconcile)
 
-- `kb/plan.md` row 8 and `kb/owner-actions.md`: the owner's test subscription was deleted 11-23. Changelog "Paid plans cannot be purchased yet" (Checkout is live).
-- `kb/security-review.md` "not yet checked" line for #343; the 30 s refresh replay window is not in the kb.
-- `kb/infra.md`: "mcp does not pace itself" (after #359); records for `7b4047e` and `60aa253` describe disconnected clients wrongly (after #357).
+- `kb/security-review.md:169` names `capToStorage` (now `capToLimits`). `packages/billing/src/limits.ts:300,303` say "changed document".
+- `kb/plan.md` paragraph 1 beyond its first line is stale (release fixed line 1 in #402). Earlier items: `kb/plan.md` row 8 and `kb/owner-actions.md` (test subscription deleted 11-23); `infra/services.tf` "mcp does not pace itself" is stale (owner-only).
+- `kb/billing-model.md`: `[R]` items at lines 40-41 against "Nothing is open" (line 8); "first import" now defined only in `dev-guide.md`.
 
-## For the next `retro` (facts, with evidence on the PRs)
+## For the next `retro` (owed: #374, #393; facts with evidence on the PRs)
 
-- #342: an owner approval before review, with auto-merge armed (now drafted). #358: the lead skipped `journey-tester` on a shared `prose.css` change (gate refusal, gates 4 and 11), then forwarded only F1 and F2 of four findings (gate 8). #359: the implementer started its own reviewer, and its `infra/` comment made the PR owner-only (reverted `af273a9`); CI red on coverage after a push not fully checked locally; gate refused on the sequence test after four review rounds. Agents keep nesting worktrees in the lead's checkout. #340: 4 review rounds.
-- No retro owed: #286, #295, #277, #327, #269, #343 are done.
+- #392: 4 review rounds, each a finding in the previous fix. #397: 4 reviewer rounds and a refused gate on records (gates 4, 8). The lead's brief to the gate claimed #350 and `kb/infra.md` named #393; neither did (pullrequestreview-6211445932).
+- #390: the lead's brief named "`pricing.ts`" off limits, meaning `packages/billing`, and the implementer left the marketing calculator wrong (gate 6, pullrequestreview-6210470477). 3 reviewer rounds of findings in fixes (L2, L3).
+- The JT posted under the owner's login on #394. Owner merged 4 PRs during P0 #350 (before 12-06). #358's post-validator pass had expired. No lead STATE was written on 12-04 or 12-05.
+- Release briefs asked for a `volume-*` counter row that only a writing sync creates (#402 finding 1).
 
 ## Cadence
 
 | Check | Last done | Next |
 |---|---|---|
-| `watch`, daily | 2026-12-03 (healthy; #246 +1, before `7b4047e`) | 2026-12-04 |
-| `watch`, weekly | 2026-11-27 | 2026-12-04 |
+| `watch`, daily | 2026-12-06 (weekly, healthy) | 2026-12-07 |
+| `watch`, weekly | 2026-12-06 (#383) | 2026-12-11 |
 | Security sweep, monthly | 2026-12-01, access (#245) | January: billing |
-| Kb audit, weekly | 2026-12-02, status files (#276) | next area |
+| Kb audit, weekly | 2026-12-02, status files (#276) | owed: next area |
 | Archive pass, monthly | never | not due before 2026-12-22 |
-| Backlog hygiene, weekly | never | 2026-12-04 |
+| Backlog hygiene, weekly | never | owed |
 
 ## Next run's first action
 
-Read #350 for an `## Owner decision`. If there is one, brief the P0 fix. Then bring the gate back on #357, #344 and #358, in that order, one shipping merge at a time.
+Read #350, #379, #381 and #400 for an `## Owner decision`, and the open PRs for owner approvals. If #350 is answered, record it, brief what it needs, then bring the gate back on #399, then #394, one shipping merge at a time. Start `retro` for #374 and #393.
