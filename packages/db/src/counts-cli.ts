@@ -20,8 +20,8 @@ export interface CliIo {
 }
 
 const USAGE =
-  "Usage: <connection string on stdin> | counts-cli read\n" +
-  "       <the owner's connection string on stdin> | counts-cli login <file>";
+  "Usage: <connection string on stdin> | pnpm --silent --filter @shoko/db counts\n" +
+  "       <the owner's connection string on stdin> | pnpm --silent --filter @shoko/db counts:login <file>";
 
 /** `role` is `counts_agent` in production; tests pass their own (roles are cluster-wide). */
 export async function runCountsCli(
@@ -64,19 +64,4 @@ export function redact(message: string, url: string): string {
     // Not a URL: only the whole string is removed.
   }
   return out;
-}
-
-async function stdin(): Promise<string> {
-  if (process.stdin.isTTY) return "";
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks).toString("utf8");
-}
-
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const io: CliIo = {
-    out: (t) => process.stdout.write(`${t}\n`),
-    err: (t) => process.stderr.write(`${t}\n`),
-  };
-  process.exitCode = await runCountsCli(process.argv.slice(2), await stdin(), io);
 }

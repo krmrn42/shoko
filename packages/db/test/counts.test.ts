@@ -1,7 +1,9 @@
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -432,6 +434,20 @@ describe("counts: what agents may read in production", () => {
     }
     expect(await runCountsCli(["read"], "  \n", io)).toBe(2);
     expect(err.at(-1)).toMatch(/^Usage:/);
+  });
+
+  it("the package script reads stdin: pnpm --filter @shoko/db counts", () => {
+    const dir = fileURLToPath(new URL("..", import.meta.url));
+    const tsx = path.join(dir, "../../node_modules/.bin/tsx");
+    const run = (input: string) =>
+      spawnSync(tsx, ["scripts/counts.ts", "read"], { cwd: dir, input, encoding: "utf8" });
+    const ok = run(readerUrl);
+    expect(ok.status).toBe(0);
+    expect(ok.stdout).toContain("counts.migrations (1 row)\n  applied=");
+    expect(ok.stdout + ok.stderr).not.toContain(new URL(readerUrl).password);
+    const empty = run("");
+    expect(empty.status).toBe(2);
+    expect(empty.stderr).toMatch(/^Usage: /);
   });
 
   it("redacts a connection string and its password from a message", () => {
