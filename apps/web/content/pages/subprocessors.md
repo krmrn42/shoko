@@ -27,7 +27,7 @@ Shoko has no advertising vendors, and PostHog is its only analytics vendor. Your
 
 - **Voyage AI.** Voyage does not train its models on the text Shoko sends for embedding, because Shoko has opted out of training on its Voyage account. Voyage's terms say that content from an opted-out account is deleted immediately after it is processed.
 - **Resend.** Its data processing agreement says it deletes customer data within 90 days of account termination and does not address model training. Its subprocessor list includes AI providers.
-- **PostHog.** Its pricing page says events are kept for 1 year on the free plan, which Shoko uses, and that data older than that may be deleted. Its data processing agreement says it does not let third parties, its subprocessors included, use the data to train AI models.
+- **PostHog.** Its pricing page says events are kept for 1 year on its free plan, the one Shoko's analytics is limited to, and that data older than that may be deleted. Its data processing agreement says it does not let third parties, its subprocessors included, use the data to train AI models.
 - **turbopuffer, Neon, Google Cloud.** See their own terms, linked below where available.
 
 If a vendor changes its own subprocessors, its list applies: see [turbopuffer's subprocessors](https://turbopuffer.com/docs/security/subprocessors).

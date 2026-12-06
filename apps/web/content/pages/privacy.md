@@ -76,7 +76,7 @@ Hosting is on Google Cloud in us-central1, in the United States. Other subproces
 
 ## How long we keep it
 
-Source content and tokens are deleted when you delete the library, usually within minutes. Account data is kept while your account is open and deleted when you delete your account in Settings or ask us to close it (search indexes of organizations deleted with it go within minutes), except records we must keep by law, such as invoices. Database backups kept by our provider expire on their own schedule. PostHog keeps analytics events for 1 year on the plan we use, and may delete them after that; because no event is linked to your account, deleting your account does not delete them.
+Source content and tokens are deleted when you delete the library, usually within minutes. Account data is kept while your account is open and deleted when you delete your account in Settings or ask us to close it (search indexes of organizations deleted with it go within minutes), except records we must keep by law, such as invoices. Database backups kept by our provider expire on their own schedule. PostHog keeps analytics events for 1 year on its free plan, the one our analytics is limited to, and may delete them after that; because no event is linked to your account, deleting your account does not delete them.
 
 ## Your rights
 
