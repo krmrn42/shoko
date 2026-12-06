@@ -119,8 +119,8 @@ const ROLE_NAME = /^[a-z_][a-z0-9_]{0,62}$/;
 /**
  * Connections the login role may hold at once (`CONNECTION LIMIT`). The `counts` job uses
  * one; `createCountsLogin` uses one to check it. A leaked credential can hold no more of
- * production's connections than this. (Its read-only default and statement timeout are
- * session settings the role can change, so they bound nothing.)
+ * production's connections than this, in any database of the cluster. (Its read-only default
+ * and statement timeout are session settings the role can change, so they bound nothing.)
  */
 export const COUNTS_CONNECTION_LIMIT = 2;
 
@@ -162,11 +162,93 @@ async function privileges(client: pg.ClientBase, role: string): Promise<Set<stri
 }
 
 /**
+ * Every grant in this database's catalogs and the cluster's shared ones whose grantee is
+ * `role` or a role it is a member of (columns, large objects, foreign servers and data
+ * wrappers, parameters, default privileges, types, languages, tablespaces and databases
+ * included), and every grant to PUBLIC on a relation or column outside the system schemas,
+ * except the two that make `counts_reader`: `USAGE` on `counts` and `SELECT` on its views.
+ * `has_table_privilege` and its kin miss grants on columns only and on large objects, and a
+ * comparison with a role without grants hides what PUBLIC holds; this reads the grants.
+ */
+async function grantsBeyondCounts(client: pg.ClientBase, role: string): Promise<string[]> {
+  const { rows } = await client.query<{ g: string }>(
+    `WITH members AS (
+       SELECT r.oid FROM pg_roles r WHERE pg_has_role($1, r.oid, 'MEMBER')
+     ), objects (kind, name, nsp, relkind, acl) AS (
+       SELECT 'relation', format('%I.%I', n.nspname, c.relname), n.nspname, c.relkind::text, c.relacl
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       UNION ALL
+       SELECT 'column', format('%I.%I (%I)', n.nspname, c.relname, a.attname), n.nspname, NULL, a.attacl
+         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE a.attacl IS NOT NULL
+       UNION ALL
+       SELECT 'schema', format('%I', nspname), nspname, NULL, nspacl FROM pg_namespace
+       UNION ALL
+       SELECT 'function', format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)), n.nspname, NULL, p.proacl
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+       UNION ALL
+       SELECT 'large object', oid::text, NULL, NULL, lomacl FROM pg_largeobject_metadata
+       UNION ALL
+       SELECT 'foreign server', format('%I', srvname), NULL, NULL, srvacl FROM pg_foreign_server
+       UNION ALL
+       SELECT 'foreign data wrapper', format('%I', fdwname), NULL, NULL, fdwacl FROM pg_foreign_data_wrapper
+       UNION ALL
+       SELECT 'parameter', parname, NULL, NULL, paracl FROM pg_parameter_acl
+       UNION ALL
+       SELECT 'database', format('%I', datname), NULL, NULL, datacl FROM pg_database
+       UNION ALL
+       SELECT 'type', t.oid::regtype::text, NULL, NULL, t.typacl FROM pg_type t WHERE t.typacl IS NOT NULL
+       UNION ALL
+       SELECT 'language', format('%I', lanname), NULL, NULL, lanacl FROM pg_language
+       UNION ALL
+       SELECT 'tablespace', format('%I', spcname), NULL, NULL, spcacl FROM pg_tablespace
+       UNION ALL
+       SELECT 'default privileges', format('of %s in %s on %s', d.defaclrole::regrole,
+                coalesce(quote_ident(n.nspname), 'every schema'), d.defaclobjtype), NULL, NULL, d.defaclacl
+         FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace
+     )
+     SELECT DISTINCT format('%s on %s %s to %s', e.privilege_type, o.kind, o.name,
+                     CASE WHEN e.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(r.rolname) END) AS g
+       FROM objects o, aclexplode(o.acl) e
+       LEFT JOIN pg_roles r ON r.oid = e.grantee
+      WHERE (e.grantee IN (SELECT oid FROM members)
+             OR (e.grantee = 0 AND o.kind IN ('relation', 'column')
+                 AND o.nsp NOT IN ('pg_catalog', 'information_schema')))
+        AND NOT (coalesce(r.rolname = $2, false) AND o.kind = 'schema' AND o.nsp = $3 AND e.privilege_type = 'USAGE')
+        AND NOT (coalesce(r.rolname = $2, false) AND o.kind = 'relation' AND o.nsp = $3 AND o.relkind = 'v'
+                 AND e.privilege_type = 'SELECT')
+      ORDER BY 1`,
+    [role, COUNTS_READER_ROLE, COUNTS_SCHEMA],
+  );
+  const out = rows.map((r) => r.g);
+  // With lo_compat_privileges on, large objects ignore their grants.
+  const { rows: lo } = await client.query<{ on: string }>(
+    `SELECT current_setting('lo_compat_privileges') AS on`,
+  );
+  if (lo[0]?.on !== "off") out.push("lo_compat_privileges is on: every large object is readable");
+  // A function outside the system schemas it may call (SECURITY DEFINER would read for it).
+  const { rows: fns } = await client.query<{ f: string }>(
+    `SELECT format('EXECUTE on function %I.%I(%s), callable', n.nspname, p.proname,
+                   pg_get_function_identity_arguments(p.oid)) AS f
+       FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_'
+        AND has_schema_privilege($1, n.oid, 'USAGE') AND has_function_privilege($1, p.oid, 'EXECUTE')
+      ORDER BY 1`,
+    [role],
+  );
+  return [...out, ...fns.map((r) => r.f)];
+}
+
+/**
  * What `role` can do beyond reading the `counts` views, as the owner sees it. Empty when it
  * holds nothing a role without any grant would not hold, except `SELECT` on the views of
- * `counts`, `USAGE` on that schema and membership of `counts_reader`; owns nothing and holds
- * no grant in any database; has no special attribute; and is limited to
- * `COUNTS_CONNECTION_LIMIT` connections. Run as the owner, inside a transaction: it makes a
+ * `counts`, `USAGE` on that schema and membership of `counts_reader`; no grant reaches it or a
+ * role it is in, and PUBLIC holds none on a relation or column, beyond those two
+ * (`grantsBeyondCounts`); it can call no function outside the system schemas; owns nothing
+ * and holds no grant of its own in any database; has no special attribute; and is limited
+ * to `COUNTS_CONNECTION_LIMIT` connections. It reads this database's catalogs and the
+ * cluster's shared ones: a grant to `counts_reader` inside another database is not seen. Run as the owner, inside a transaction: it makes a
  * role without grants to compare with, and drops it.
  */
 export async function countsRoleExcess(client: pg.ClientBase, role: string): Promise<string[]> {
@@ -203,6 +285,7 @@ export async function countsRoleExcess(client: pg.ClientBase, role: string): Pro
   } finally {
     await client.query(`DROP ROLE ${client.escapeIdentifier(baseline)}`);
   }
+  out.push(...(await grantsBeyondCounts(client, role)));
   return out;
 }
 
@@ -215,8 +298,9 @@ export async function countsRoleExcess(client: pg.ClientBase, role: string): Pro
  *
  * In one transaction it sets the role's password and connection limit and grants it
  * `counts_reader`, then proves `countsRoleExcess` is empty; otherwise it rolls everything
- * back and throws. Then it connects as the role and proves it reads every view and is
- * refused `public.users`. Only then does it return the string.
+ * back and throws. Then it connects as the role and proves it is refused `public.users` (if
+ * not, it takes the role's login away and throws) and reads every view. Only then does it
+ * return the string.
  */
 export async function createCountsLogin(
   ownerUrl: string,
@@ -245,7 +329,7 @@ export async function createCountsLogin(
     const excess = await countsRoleExcess(owner, role);
     if (excess.length) {
       throw new Error(
-        `Role ${role} can do more than read the counts views, so nothing was changed. Drop it and run this again. It has:\n${excess.join("\n")}`,
+        `Role ${role} can do more than read the counts views, so nothing was changed. Take away what it has (a grant to counts_reader or PUBLIC reaches every role in it), or drop the role, and run this again. It has:\n${excess.join("\n")}`,
       );
     }
     await owner.query("COMMIT");
@@ -260,9 +344,30 @@ export async function createCountsLogin(
   url.username = role;
   url.password = password;
   const readerUrl = url.toString();
+  // After the commit the new password is in effect. Should the role still read a table (a
+  // path the check above does not know), it loses its login: the job then fails, which is
+  // better than a credential that reads customer data.
+  try {
+    await refusedTable(readerUrl, "users");
+  } catch (err) {
+    await withOwner(ownerUrl, (c) => c.query(`ALTER ROLE ${c.escapeIdentifier(role)} NOLOGIN`));
+    throw new Error(
+      `${(err as Error).message} Its login was taken away (NOLOGIN), so the counts job fails until this command succeeds.`,
+      { cause: err },
+    );
+  }
   await readCounts(readerUrl);
-  await refusedTable(readerUrl, "users");
   return readerUrl;
+}
+
+async function withOwner<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+  const c = new pg.Client({ connectionString: url });
+  await c.connect();
+  try {
+    return await fn(c);
+  } finally {
+    await c.end();
+  }
 }
 
 /** Throws unless the role behind `url` is refused a select on `public.<table>`. */
@@ -277,7 +382,5 @@ async function refusedTable(url: string, table: string): Promise<void> {
   } finally {
     await client.end();
   }
-  throw new Error(
-    `The new role can read public.${table}; it must not. Drop it and check its grants.`,
-  );
+  throw new Error(`The new role can read public.${table}; it must not. Check its grants.`);
 }

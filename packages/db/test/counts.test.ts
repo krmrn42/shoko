@@ -24,12 +24,12 @@ import { TEST_DATABASE_URL } from "../src/testing";
  * login role whose one membership is `counts_reader`. The properties, each tested below:
  *
  * - (a) the role reads every view, and the views answer #152's questions and #350's;
- * - (b) it is refused every table, every write and every temporary object, and holds at most
- *   `COUNTS_CONNECTION_LIMIT` connections;
+ * - (b) in its database it is refused every table, every write and every temporary object,
+ *   and holds at most `COUNTS_CONNECTION_LIMIT` connections;
  * - (c) every column of every view is a number, a boolean, a date or a time, and is on the
  *   list below; a view with a text column fails here, and `readCounts` refuses to read it;
- * - (d) no view describes one organization: values over organizations are aggregates, and
- *   null while fewer than 5 contribute;
+ * - (d) no view describes one organization: values over organizations are aggregates, null
+ *   while fewer than 5 contribute, and sizes are coarse, never exact sums;
  * - (e) `counts:login` writes a connection string only for a role that can do nothing a role
  *   without grants cannot, except read these views;
  * - (f) no entry point prints the connection string.
@@ -52,9 +52,8 @@ const ALLOWED_COLUMNS: Record<string, string[]> = {
     "paid_indexed_over_stored",
     "paid_indexed_over_twice_stored",
     "organizations_indexing_7d",
-    "indexed_bytes_7d",
     "organizations_storing",
-    "stored_bytes",
+    "indexed_7d_percent_of_stored",
   ],
   migrations: ["applied", "latest_when"],
   oauth_clients: [
@@ -377,9 +376,8 @@ describe("counts: what agents may read in production", () => {
         paid_indexed_over_stored: null,
         paid_indexed_over_twice_stored: null,
         organizations_indexing_7d: 4,
-        indexed_bytes_7d: null,
         organizations_storing: 4,
-        stored_bytes: null,
+        indexed_7d_percent_of_stored: null,
       },
     ]);
 
@@ -394,11 +392,48 @@ describe("counts: what agents may read in production", () => {
         paid_indexed_over_stored: 2, // o2 (1.5x) and o3 (2.5x)
         paid_indexed_over_twice_stored: 1, // o3
         organizations_indexing_7d: 5,
-        indexed_bytes_7d: 4_000_000 + 500 + 1500 + 2500 + 100 + 900,
         organizations_storing: 5,
-        stored_bytes: 5000,
+        // 4,005,500 indexed against 5,000 stored is 80,110%: rounded down to 50,000.
+        indexed_7d_percent_of_stored: 50_000,
       },
     ]);
+    // No exact sum: a sixth organization that stores 1,000 bytes and indexes nothing moves
+    // the ratio to 66,758%, still shown as 50,000, so the two reads do not give its size.
+    await withClient(ownerUrl, (c) =>
+      c.query(
+        `INSERT INTO organizations (id, name, slug, created_at) VALUES ('o6', 'o6', 'o6', now())`,
+      ),
+    );
+    await library("o6", 1000);
+    expect(await indexing()).toEqual([
+      expect.objectContaining({ organizations_storing: 6, indexed_7d_percent_of_stored: 50_000 }),
+    ]);
+    // The steps: 1, 2 and 5 times a power of ten, and 0 under 1%.
+    const step = async (indexedBytes: number, storedBytes: number) =>
+      rolledBack(async (c) => {
+        // o1 indexes `indexedBytes` today, o2 to o5 one byte each; all libraries store
+        // `storedBytes` together.
+        await c.query(`DELETE FROM usage_days`);
+        await c.query(
+          `INSERT INTO usage_days (organization_id, day, ingested_bytes)
+           SELECT o, (now() AT TIME ZONE 'UTC')::date, CASE WHEN o = 'o1' THEN $1::bigint ELSE 1 END
+             FROM unnest(ARRAY['o1', 'o2', 'o3', 'o4', 'o5']) o`,
+          [indexedBytes],
+        );
+        await c.query(`UPDATE libraries SET stored_bytes = 1`);
+        await c.query(`UPDATE libraries SET stored_bytes = $1 - 5 WHERE organization_id = 'o1'`, [
+          storedBytes,
+        ]);
+        const { rows } = await c.query(
+          `SELECT indexed_7d_percent_of_stored AS pct FROM counts.indexing`,
+        );
+        return Number(rows[0].pct);
+      });
+    expect(await step(0, 100_000)).toBe(0);
+    expect(await step(1_500, 100_000)).toBe(1);
+    expect(await step(4_900, 100_000)).toBe(2);
+    expect(await step(9_000, 100_000)).toBe(5);
+    expect(await step(250_000, 100_000)).toBe(200);
     // Every other view counts rows, not organizations.
     const { rows } = await withClient(readerUrl, (c) =>
       c.query(
@@ -420,9 +455,12 @@ describe("counts: what agents may read in production", () => {
     );
     const refused = createCountsLogin(ownerUrl, { role: granted });
     await expect(refused).rejects.toThrow(
-      `Role ${granted} can do more than read the counts views, so nothing was changed. Drop it and run this again. It has:\n` +
+      `Role ${granted} can do more than read the counts views, so nothing was changed. Take away what it has (a grant to counts_reader or PUBLIC reaches every role in it), or drop the role, and run this again. It has:\n` +
         `owns, or holds a grant of its own on, 3 objects\n` +
-        `SELECT public.accounts\nSELECT public.connections\nSELECT public.sessions`,
+        `SELECT public.accounts\nSELECT public.connections\nSELECT public.sessions\n` +
+        `SELECT on relation public.accounts to ${granted}\n` +
+        `SELECT on relation public.connections to ${granted}\n` +
+        `SELECT on relation public.sessions to ${granted}`,
     );
     const { rows: member } = await admin((c) =>
       c.query(`SELECT pg_has_role($1, 'counts_reader', 'MEMBER') AS member`, [granted]),
@@ -452,6 +490,39 @@ describe("counts: what agents may read in production", () => {
     // A privilege inherited through counts_reader.
     expect(await excess(`GRANT SELECT ON users TO ${COUNTS_READER_ROLE}`)).toEqual([
       "SELECT public.users",
+      "SELECT on relation public.users to counts_reader",
+    ]);
+    // Grants the privilege functions miss, or a comparison with a role without grants hides
+    // (the second review's proofs): columns only, PUBLIC, a large object, default
+    // privileges, and a function it could call.
+    expect(await excess(`GRANT SELECT (email) ON users TO ${COUNTS_READER_ROLE}`)).toEqual([
+      "SELECT on column public.users (email) to counts_reader",
+    ]);
+    expect(await excess(`GRANT SELECT ON accounts TO PUBLIC`)).toEqual([
+      "SELECT on relation public.accounts to PUBLIC",
+    ]);
+    expect(await excess(`GRANT SELECT (password) ON accounts TO PUBLIC`)).toEqual([
+      "SELECT on column public.accounts (password) to PUBLIC",
+    ]);
+    expect(
+      await excess(
+        `SELECT lo_from_bytea(424242, 'secret'); GRANT SELECT ON LARGE OBJECT 424242 TO ${COUNTS_READER_ROLE}`,
+      ),
+    ).toEqual(["SELECT on large object 424242 to counts_reader"]);
+    expect(
+      await excess(
+        `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO ${COUNTS_READER_ROLE}`,
+      ),
+    ).toEqual([
+      expect.stringMatching(/^SELECT on default privileges of .+ in public on r to counts_reader$/),
+    ]);
+    expect(
+      await excess(
+        `CREATE FUNCTION public.emails() RETURNS SETOF text LANGUAGE sql SECURITY DEFINER AS 'SELECT email FROM users'`,
+      ),
+    ).toEqual(["EXECUTE on function public.emails(), callable"]);
+    expect(await excess(`SET LOCAL lo_compat_privileges = on`)).toEqual([
+      "lo_compat_privileges is on: every large object is readable",
     ]);
     // A role inherited through counts_reader.
     expect(await excess(`GRANT pg_read_all_data TO ${COUNTS_READER_ROLE}`)).toEqual(
@@ -476,7 +547,13 @@ describe("counts: what agents may read in production", () => {
          GRANT TEMPORARY ON DATABASE "${dbName}" TO ${COUNTS_READER_ROLE};
          ALTER ROLE "${loginRole}" CONNECTION LIMIT -1`,
       ),
-    ).toEqual(["connection limit -1, not 2", "TEMPORARY database", "USAGE schema drizzle"]);
+    ).toEqual([
+      "connection limit -1, not 2",
+      "TEMPORARY database",
+      "USAGE schema drizzle",
+      `TEMPORARY on database ${dbName} to counts_reader`,
+      "USAGE on schema drizzle to counts_reader",
+    ]);
     // A special attribute.
     expect(await excess(`ALTER ROLE "${loginRole}" CREATEDB`)).toEqual([
       "a special attribute (superuser, createrole, createdb, bypassrls or replication)",
@@ -487,6 +564,23 @@ describe("counts: what agents may read in production", () => {
     await expect(createCountsLogin(ownerUrl, { role: "Robert'); DROP" })).rejects.toThrow(
       "Not a role name",
     );
+
+    // End to end, committed (the second review's proof): a column of users granted to
+    // counts_reader. Making the login again is refused before the commit, so the password
+    // the job holds still works.
+    await withClient(ownerUrl, (c) =>
+      c.query(`GRANT SELECT (email) ON users TO ${COUNTS_READER_ROLE}`),
+    );
+    try {
+      await expect(createCountsLogin(ownerUrl, { role: loginRole })).rejects.toThrow(
+        /so nothing was changed\. .*\nSELECT on column public\.users \(email\) to counts_reader$/s,
+      );
+      await expect(readCounts(readerUrl)).resolves.toHaveProperty("migrations");
+    } finally {
+      await withClient(ownerUrl, (c) =>
+        c.query(`REVOKE SELECT (email) ON users FROM ${COUNTS_READER_ROLE}`),
+      );
+    }
   });
 
   it("making the login again gives it a new password; the old one stops working", async () => {

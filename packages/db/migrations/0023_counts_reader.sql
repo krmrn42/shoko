@@ -76,10 +76,13 @@ SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexnam
 --> statement-breakpoint
 -- #350: whether paid organizations index more than they store, as aggregates only. A value
 -- over organizations is null while fewer than 5 contribute to it: with fewer, it could
--- describe one customer. `indexed` is `usage_days.ingested_bytes` (new and changed documents,
--- not billed) since the first UTC day of the organization's Stripe period; `stored` is its
--- libraries now. Below 5 paid organizations, the last 7 days of every organization, free and
--- paid, still show re-indexing far above what is stored.
+-- describe one customer. No exact sum is shown: the difference between two reads would give
+-- the size of the one organization that joined between them. The 7-day ratio is rounded down
+-- to 1, 2 or 5 times a power of ten (percent). `indexed` is `usage_days.ingested_bytes` (new
+-- and changed documents, not billed) since the first UTC day of the organization's Stripe
+-- period; `stored` is its libraries now. Below 5 paid organizations, the last 7 days of every
+-- organization, free and paid, against what all of them store, still show re-indexing far
+-- above what is stored.
 CREATE VIEW "counts"."indexing" AS
 WITH paid AS (
   SELECT s.organization_id,
@@ -111,9 +114,15 @@ SELECT n.paid::bigint AS paid_organizations,
        CASE WHEN n.paid >= 5 THEN (SELECT count(*) FROM paid_use WHERE indexed > stored) END::bigint AS paid_indexed_over_stored,
        CASE WHEN n.paid >= 5 THEN (SELECT count(*) FROM paid_use WHERE indexed > 2 * stored) END::bigint AS paid_indexed_over_twice_stored,
        n.indexing::bigint AS organizations_indexing_7d,
-       CASE WHEN n.indexing >= 5 THEN (SELECT sum(indexed) FROM week) END::bigint AS indexed_bytes_7d,
        n.storing::bigint AS organizations_storing,
-       CASE WHEN n.storing >= 5 THEN (SELECT sum(stored) FROM storing) END::bigint AS stored_bytes
+       CASE WHEN n.indexing >= 5 AND n.storing >= 5 THEN
+         (SELECT CASE WHEN r.pct < 1 THEN 0
+                      ELSE (CASE WHEN r.pct >= 5 * r.step THEN 5 WHEN r.pct >= 2 * r.step THEN 2 ELSE 1 END) * r.step
+                 END
+            FROM (SELECT x.pct, power(10::numeric, floor(log(10::numeric, greatest(x.pct, 1)))) AS step
+                    FROM (SELECT 100 * coalesce((SELECT sum(indexed) FROM week), 0)::numeric
+                                 / (SELECT sum(stored) FROM storing) AS pct) x) r)
+       END::bigint AS indexed_7d_percent_of_stored
   FROM n;
 --> statement-breakpoint
 GRANT USAGE ON SCHEMA "counts" TO counts_reader;
@@ -121,8 +130,9 @@ GRANT USAGE ON SCHEMA "counts" TO counts_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA "counts" TO counts_reader;
 --> statement-breakpoint
 -- Nobody but the database's owner (the services' role) may create temporary tables or
--- functions: PUBLIC's default TEMP would let a reader write and hold compute. The owner keeps
--- every privilege on its database.
+-- functions in this database: PUBLIC's default TEMP would let a reader make them. The owner
+-- keeps every privilege on its database. This holds for this database only (others on the
+-- cluster keep their own grants), and does not stop temporary files from large sorts.
 DO $$
 BEGIN
   EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
