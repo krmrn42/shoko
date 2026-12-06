@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseConfig, SERVICE_ENV, services, type Service } from "../src/index";
 
@@ -395,5 +395,30 @@ describe("infra/services.tf", () => {
       expect(plain(service)).not.toContain("POSTHOG_PROJECT_KEY");
     }
     for (const service of services) expect(secrets(service)).not.toContain("POSTHOG_PROJECT_KEY");
+  });
+});
+
+/**
+ * Issue #248 (D34): `database-url-readonly` exists for `release` and `watch`, who read it
+ * with the owner's login. No service mounts it and no service account may read it.
+ */
+describe("infra: database-url-readonly", () => {
+  const dir = new URL("../../../infra/", import.meta.url);
+  const files = readdirSync(dir).filter((f) => f.endsWith(".tf"));
+  const all = files.map((f) => readFileSync(new URL(f, dir), "utf8")).join("\n");
+
+  it("is one secret container with no accessor and no mount", () => {
+    expect(all.match(/"database-url-readonly"/g)).toHaveLength(1);
+    expect(all).toMatch(
+      /resource "google_secret_manager_secret" "database_url_readonly" \{\s*secret_id = "database-url-readonly"/,
+    );
+    // Nothing refers to the resource: no IAM member, no secret_key_ref, no mount.
+    expect(all.match(/google_secret_manager_secret\.database_url_readonly/g)).toBeNull();
+    // Not one of the secrets whose readers are derived from what services mount.
+    const ids = all.slice(all.indexOf("secret_ids = ["), all.indexOf("secrets = {"));
+    expect(ids).not.toContain("readonly");
+    for (const service of services) {
+      expect(SERVICE_ENV[service]).not.toContain("DATABASE_URL_READONLY");
+    }
   });
 });
