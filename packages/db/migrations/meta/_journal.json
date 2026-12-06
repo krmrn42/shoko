@@ -162,6 +162,13 @@
       "when": 1796204584734,
       "tag": "0022_budget_alerts",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796545619842,
+      "tag": "0023_plan_limits",
+      "breakpoints": true
     }
   ]
 }

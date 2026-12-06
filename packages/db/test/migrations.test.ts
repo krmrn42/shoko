@@ -171,6 +171,7 @@ describe("migration chain", () => {
       "0020_counters_key_prefix",
       "0021_consent_return_addresses",
       "0022_budget_alerts",
+      "0023_plan_limits",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -778,6 +779,53 @@ describe("migration chain", () => {
       // Deleting the person or the organization removes their rows.
       await c.query(`DELETE FROM users WHERE id = 'u-a'`);
       expect((await c.query(`SELECT * FROM budget_alerts`)).rows).toEqual([]);
+    } finally {
+      await c.end();
+      await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
+    }
+  });
+
+  it("0023 adds plan_limits with a row per plan and no daily limit, beside a paid organization; N is a positive number or unset", async () => {
+    const name = dbName("mig_step22");
+    await recreate(name);
+    await migrateTo(urlFor(fresh), migrationsFolder);
+    const through0022 = folderThrough("0022_budget_alerts");
+    tmpDirs.push(through0022);
+    await migrateTo(urlFor(name), through0022);
+    const c = new pg.Client({ connectionString: urlFor(name) });
+    await c.connect();
+    try {
+      await c.query(
+        `INSERT INTO organizations (id, name, slug, created_at) VALUES ('o-a', 'A', 'a', now())`,
+      );
+      await c.query(
+        `INSERT INTO subscriptions (id, organization_id, plan, state) VALUES ('s-a', 'o-a', 'paid', 'active')`,
+      );
+      await migrateTo(urlFor(name), migrationsFolder);
+      expect(await schemaOf(urlFor(name))).toEqual(await schemaOf(urlFor(fresh)));
+      // Shipped unset: no plan has a daily limit, so nothing is paced (issue #376).
+      const { rows } = await c.query(
+        `SELECT plan, daily_operations, paced_operations_per_minute FROM plan_limits ORDER BY plan`,
+      );
+      expect(rows).toEqual([
+        { plan: "free", daily_operations: null, paced_operations_per_minute: 10 },
+        { plan: "paid", daily_operations: null, paced_operations_per_minute: 10 },
+      ]);
+      expect((await c.query(`SELECT id FROM subscriptions`)).rows).toEqual([{ id: "s-a" }]);
+      // Setting N is an update of a row.
+      await c.query(`UPDATE plan_limits SET daily_operations = 1000 WHERE plan = 'free'`);
+      await expect(
+        c.query(`UPDATE plan_limits SET daily_operations = 0 WHERE plan = 'free'`),
+      ).rejects.toThrow(/plan_limits_daily_operations_positive/);
+      await expect(
+        c.query(`UPDATE plan_limits SET paced_operations_per_minute = 0 WHERE plan = 'free'`),
+      ).rejects.toThrow(/plan_limits_paced_operations_range/);
+      await expect(
+        c.query(`UPDATE plan_limits SET paced_operations_per_minute = 301 WHERE plan = 'free'`),
+      ).rejects.toThrow(/plan_limits_paced_operations_range/);
+      await expect(c.query(`INSERT INTO plan_limits (plan) VALUES ('free')`)).rejects.toThrow(
+        /plan_limits_pkey/,
+      );
     } finally {
       await c.end();
       await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
