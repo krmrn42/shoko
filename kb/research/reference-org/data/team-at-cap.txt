@@ -1,0 +1,19 @@
+$20 team, 8 developers x 176 ops/day: monthly cost, margin
+stored GB | re-indexed 0.022 GB/mo | re-indexed 0.100 GB/mo | re-indexed 0.250 GB/mo | re-indexed 0.500 GB/mo | re-indexed 1.000 GB/mo | re-indexed 2.000 GB/mo
+     0.07 | $  1.91   90%    | $  2.82   86%    | $  4.58   77%    | $  7.50   62%    | $ 13.35   33%    | $ 25.05  -25%   
+     0.50 | $  2.35   88%    | $  3.27   84%    | $  5.02   75%    | $  7.95   60%    | $ 13.80   31%    | $ 25.50  -27%   
+     1.00 | $  2.93   85%    | $  3.84   81%    | $  5.60   72%    | $  8.52   57%    | $ 14.37   28%    | $ 26.07  -30%   
+     2.00 | $  4.08   80%    | $  4.99   75%    | $  6.75   66%    | $  9.67   52%    | $ 15.52   22%    | $ 27.22  -36%   
+     5.00 | $  7.54   62%    | $  8.45   58%    | $ 10.21   49%    | $ 13.13   34%    | $ 18.98    5%    | $ 30.68  -53%   
+
+operations at 0.07 GB, measured                     0.04 M/month: $   0.56
+operations at 0.07 GB, upper bound 587/dev/day      0.14 M/month: $   1.88
+operations at 0.07 GB, org rate limit, sustained   12.96 M/month: $ 173.33
+operations at 5.00 GB, measured                     0.04 M/month: $   1.26
+operations at 5.00 GB, upper bound 587/dev/day      0.14 M/month: $   4.20
+operations at 5.00 GB, org rate limit, sustained   12.96 M/month: $ 386.70
+
+5 GB imported ($58.50 once), then 0.022 GB/mo re-indexed: $12.46/month, repaid in 5 months
+5 GB imported ($58.50 once), then 0.25 GB/mo re-indexed: $9.79/month, repaid in 6 months
+5 GB imported ($58.50 once), then 0.5 GB/mo re-indexed: $6.87/month, repaid in 9 months
+5 GB imported ($58.50 once), then 1.0 GB/mo re-indexed: $1.02/month, repaid in 57 months

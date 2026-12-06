@@ -111,6 +111,8 @@ Unit costs come from `kb/unit-economics.md`, central case:
 - **At 5 GB, indexing is 46–68% of cost:** each team's import, then 32% churn on everything stored.
 - **Isolated namespaces cut operation cost by about a third (total cost by 15%),** because each query scans one team's index instead of the whole organization's.
 
+**One $20 team up to the 5 GB cap** (`tools/team_at_cap.py`, output in `data/team-at-cap.txt`): re-indexing, not storage, drives the cost. At 5 GB stored, the margin is 62% with documentation-like churn (22 MB a month), 34% at 0.5 GB re-indexed a month, and negative past about 1 GB. Agent operations cost about $1 a month at measured use, and up to $387 at today's sustained organization rate limit.
+
 ## Method and limits
 
 - **Volumes and churn:** `tools/repo_churn.py <checkouts>` replays the first-parent history.

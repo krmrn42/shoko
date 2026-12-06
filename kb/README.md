@@ -13,6 +13,7 @@ Shoko (stillshoko.com) gives AI agents read-only search over a team's data sourc
 | [owner-actions.md](owner-actions.md) | Things only the owner can do (accounts, keys, purchases), ordered by what blocks the launch. |
 | [launch-checklist.md](launch-checklist.md) | The owner's ordered runbook from today's state to public launch. |
 | [launch/](launch/) | The first launch kit: where to list and what each listing needs (`listings.md`), ready-to-paste copy (`copy.md`), the first-week plan with the numbers to watch (`first-week.md`). The registry `server.json` is at the repository root. |
+| [billing-model.md](billing-model.md) | The pricing model (D33): tiers, limits, alerts, guardrails, what each team costs us, the tickets it changes, and the open questions. |
 | [spend.md](spend.md) | Money spent and the monthly run rate. |
 | [research/](research/) | Cited research behind the decisions. |
 | [reliability.md](reliability.md) | Reliability targets, the weekly numbers, incidents and escaped defects. Weekly numbers by the `watch` agent, the rest by the `librarian`. |
