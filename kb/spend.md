@@ -22,7 +22,7 @@ Total spent so far: **about $15.45**; about $14.55 left of the $30 launch cap. â
 | turbopuffer Launch plan minimum | 16.00 | Confirmed by the owner on 2026-11-22: Launch plan, $16 a month (owner action 2) |
 | Domain, spread over the year | 1.25 | |
 | Route 53 hosted zone | 0.50 | Created with the registration |
-| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.93 | 18 enabled secret versions (counted 2026-12-01 23:14 UTC), 12 above the free 6: 12 x $0.06 = $0.72, plus Scheduler at most $0.10 and the registry: 1.60 GB on 2026-12-06 15:34 UTC, (1.60 - 0.5) x $0.10 = about $0.11, growing with every deploy because no cleanup rule deletes a tagged image (infra.md, "What exists in GCP"). No billing data in the CLI |
+| Google Cloud (Cloud Run, Secret Manager, Artifact Registry, Scheduler) | about 0.93 | 18 enabled secret versions (counted 2026-12-01 23:14 UTC), 12 above the free 6: 12 x $0.06 = $0.72, plus Scheduler at most $0.10 and the registry: 1.63 GB on 2026-12-06 20:45 UTC, (1.63 - 0.5) x $0.10 = about $0.11, growing with every deploy because no cleanup rule deletes a tagged image (infra.md, "What exists in GCP"). No billing data in the CLI |
 | Neon, Resend free tiers | 0.00 | |
 | **Total** | **about 18.68** | Against the $20 a month cap: about $1.32 of headroom |
 
