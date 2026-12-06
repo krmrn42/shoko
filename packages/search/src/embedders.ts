@@ -432,6 +432,8 @@ export function embedderResolver(
     retry?: Partial<RetryOptions>;
     /** Document embedding in the worker: respect the account's rate limit. */
     rateLimit?: RateLimitOptions;
+    /** The HTTP client (tests fake the provider at this edge). */
+    fetch?: Fetch;
   } = {},
 ): (spec: EmbeddingSpec) => Embedder {
   const cache = new Map<string, Embedder>();
@@ -452,6 +454,7 @@ export function embedderResolver(
         model: spec.model,
         dimensions: spec.dimensions,
         retry: extra.retry,
+        ...(extra.fetch ? { fetch: extra.fetch } : {}),
         ...(extra.rateLimit ? { rateLimit: extra.rateLimit } : {}),
       });
     } else {
@@ -466,6 +469,7 @@ export function embedderResolver(
         model: spec.model,
         dimensions: spec.dimensions,
         retry: extra.retry,
+        ...(extra.fetch ? { fetch: extra.fetch } : {}),
       });
     }
     cache.set(key, embedder);

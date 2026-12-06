@@ -7,6 +7,8 @@ import {
   embedderResolver,
   EmbeddingError,
   EmbeddingRateLimitedError,
+  QUERY_EMBED_RETRY,
+  queryEmbedderResolver,
   RateWindow,
   SearchUnavailableError,
 } from "../src/index";
@@ -75,6 +77,38 @@ describe("Voyage embedder", () => {
     expect(calls).toHaveLength(3);
     expect(delays[0]).toBe(2000);
     expect(delays[1]).toBeGreaterThan(0);
+  });
+
+  it("query embedding sends one request and never retries, 429 or 5xx (issue #354)", async () => {
+    const rateLimited = mockFetch(
+      () => new Response("rate limited", { status: 429, headers: { "retry-after": "7" } }),
+    );
+    const resolve = queryEmbedderResolver(
+      {
+        provider: "voyage",
+        apiKey: "k",
+        model: "voyage-4-lite",
+        dimensions: 512,
+        requestsPerMinute: null,
+        tokensPerMinute: null,
+      },
+      { fetch: rateLimited.fetch },
+    );
+    const err = await resolve({ provider: "voyage", model: "voyage-4-lite", dimensions: 512 })
+      .embed(["q"], "query")
+      .catch((x: unknown) => x);
+    expect(err).toBeInstanceOf(EmbeddingRateLimitedError);
+    expect((err as EmbeddingRateLimitedError).retryAfterMs).toBe(7000);
+    expect(rateLimited.calls).toHaveLength(1);
+
+    const failing = mockFetch(() => new Response("oops", { status: 503 }));
+    const e = createVoyageEmbedder({
+      apiKey: "k",
+      fetch: failing.fetch,
+      retry: { ...QUERY_EMBED_RETRY, ...noSleep },
+    });
+    await expect(e.embed(["q"], "query")).rejects.toThrow(/503/);
+    expect(failing.calls).toHaveLength(1);
   });
 
   it("fails fast on 4xx without leaking the key", async () => {
