@@ -73,8 +73,10 @@ export function Calculator() {
           </>
         )}
         <p className="mt-4 text-xs text-muted">
-          An estimate for a {pricing.daysPerMonth}-day month. The paid plan has no free part: the $
-          {pricing.minimumMonthly} minimum covers the first GB at daily sync.
+          An estimate for a {pricing.daysPerMonth}-day month.{" "}
+          {result.free
+            ? `Past ${pricing.freeMegabytes} MB you need the paid plan, from $${pricing.minimumMonthly} a month.`
+            : `The paid plan has no free part: the $${pricing.minimumMonthly} minimum covers the first GB at daily sync.`}
         </p>
       </div>
     </form>
