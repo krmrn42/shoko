@@ -279,25 +279,25 @@ describe("what a held sync says (wording: shoko-docs)", () => {
 
   it("free: the limit, its use, that search goes on, the reset day and the upgrade", () => {
     expect(updatesHeldMessage(volume("free"), 1)).toBe(
-      "The free plan updates up to 100 MB of changed text a month, and 99.5 MB of it is used, so this sync did not index 1 document. Changed documents count, and so does new text that takes the place of text deleted this month, such as a renamed, moved or re-added document. A changed document keeps its indexed version, searchable; the others are not searchable until they go in. Deletions are still applied. They go in by themselves within a day after the limit resets on 1 December 2026, or after an upgrade.",
+      "The free plan updates up to 100 MB of text a month, and 99.5 MB of it is used, so this sync did not index 1 document. Updates are changed documents, and new text that replaces text deleted this month, such as renamed or moved files or a library deleted and added back. Changed documents stay searchable as they were; the others are not searchable until they go in. Deletions are applied. Nothing needs doing: everything waiting goes in by itself within a day after the limit resets on 1 December 2026, or sooner once an owner upgrades in Settings, Billing.",
     );
     expect(updatesHeldMessage(volume("free", { shared: true }), 2)).toMatch(
-      /^The free plan updates up to 100 MB of changed text a month across the free organizations created by the same person, .* did not index 2 documents\./,
+      /^The free plan updates up to 100 MB of text a month across the free organizations created by the same person, .* did not index 2 documents\./,
     );
   });
 
   it("team: the period's reset only", () => {
     expect(updatesHeldMessage(volume("team"), 3)).toMatch(
-      /^The Team plan updates up to 1 GB of changed text a billing period, and 1 GB of it is used, so this sync did not index 3 documents\. .* deleted this billing period, .* resets on 1 December 2026\.$/,
+      /^The Team plan updates up to 1 GB of text a billing period, and 1 GB of it is used, so this sync did not index 3 documents\. .* deleted this billing period, .* resets on 1 December 2026\.$/,
     );
   });
 
   it("metered: rule A says how the limit rises, rule B does not", () => {
     expect(updatesHeldMessage(volume("metered", { risesWithStored: true }), 1)).toMatch(
-      /^Your paid plan updates up to 1 GB of changed text a billing period, the larger of 1 GB and the most text your organization stored in it, .* or once the limit rises with the text your organization stores\.$/,
+      /^Your paid plan updates up to 1 GB of text a billing period, the larger of 1 GB and the most text your organization stored in it, .* or sooner once the limit rises with the text your organization stores\.$/,
     );
     expect(updatesHeldMessage(volume("metered"), 1)).toMatch(
-      /^Your paid plan updates up to 1 GB of changed text a billing period, and .* resets on 1 December 2026\.$/,
+      /^Your paid plan updates up to 1 GB of text a billing period, and .* resets on 1 December 2026\.$/,
     );
   });
 

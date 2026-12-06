@@ -242,7 +242,8 @@ export default async function LibraryPage({
       />
 
       <div className="space-y-12">
-        {query.created ? (
+        {/* Until the first sync is done: after it, the status says how it went. */}
+        {query.created && !library.lastSyncedAt ? (
           library.lastError ? null : (
             <Notice tone="success" title="Library added.">
               The first sync is queued. This page updates by itself.
@@ -259,6 +260,16 @@ export default async function LibraryPage({
                 </ActionButton>
               </div>
             ) : null}
+          </Notice>
+        ) : library.status === "limit_reached" && library.lastError && !stoppedMessage ? (
+          // D33: not an error. The library is searchable and syncs; a limit held part of it.
+          // One paragraph per limit (the worker's message), in body text.
+          <Notice title="A limit left documents out of this sync.">
+            {library.lastError.split("\n\n").map((paragraph) => (
+              <p key={paragraph} className="mt-2 first:mt-0">
+                {paragraph}
+              </p>
+            ))}
           </Notice>
         ) : library.lastError || stoppedMessage ? (
           // A stopped connection is said here even before a sync ran into it.

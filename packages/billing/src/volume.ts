@@ -283,30 +283,33 @@ export function formatResetDay(at: Date): string {
 const documents = (n: number) => `${n} document${n === 1 ? "" : "s"}`;
 
 function whoseUpdates(volume: VolumeLimits): string {
+  const limit = formatBytes(volume.updates.limitBytes);
   switch (volume.plan) {
     case "free":
-      return `The free plan updates up to ${formatBytes(volume.updates.limitBytes)} of changed text a month${volume.updates.shared ? " across the free organizations created by the same person" : ""}`;
+      return `The free plan updates up to ${limit} of text a month${volume.updates.shared ? " across the free organizations created by the same person" : ""}`;
     case "team":
-      return `The Team plan updates up to ${formatBytes(volume.updates.limitBytes)} of changed text a billing period`;
+      return `The Team plan updates up to ${limit} of text a billing period`;
     case "metered":
-      return `Your paid plan updates up to ${formatBytes(volume.updates.limitBytes)} of changed text a billing period${volume.updates.risesWithStored ? `, the larger of ${formatBytes(TEAM_VOLUME_BYTES)} and the most text your organization stored in it` : ""}`;
+      return `Your paid plan updates up to ${limit} of text a billing period${volume.updates.risesWithStored ? `, the larger of ${formatBytes(TEAM_VOLUME_BYTES)} and the most text your organization stored in it` : ""}`;
   }
 }
 
 /**
- * The sync's message when the updates limit held `held` documents back: which limit, its
- * number and its use, what counts as an update (#393: new text that takes the place of text
- * deleted in the period, such as a renamed, moved or re-added document), what stays
- * searchable, and when the wait ends.
+ * The sync's message when the updates limit held `held` documents back, for whoever opens the
+ * library (an owner or a member): which limit, its number and its use; what counts as an
+ * update (#393: new text that replaces text deleted in the period, such as renamed files or
+ * a library deleted and added back); what stays searchable; that nothing needs doing and when
+ * the wait ends; and, where there is one, the way to end it sooner and who can take it (on
+ * Free, an owner: only owners change billing).
  */
 export function updatesHeldMessage(volume: VolumeLimits, held: number): string {
   const reset = formatResetDay(volume.updates.period.end);
   const period = volume.plan === "free" ? "this month" : "this billing period";
-  const raise =
+  const sooner =
     volume.plan === "free"
-      ? ", or after an upgrade"
+      ? ", or sooner once an owner upgrades in Settings, Billing"
       : volume.updates.risesWithStored
-        ? ", or once the limit rises with the text your organization stores"
+        ? ", or sooner once the limit rises with the text your organization stores"
         : "";
-  return `${whoseUpdates(volume)}, and ${formatBytes(volume.updates.usedBytes)} of it is used, so this sync did not index ${documents(held)}. Changed documents count, and so does new text that takes the place of text deleted ${period}, such as a renamed, moved or re-added document. A changed document keeps its indexed version, searchable; the others are not searchable until they go in. Deletions are still applied. They go in by themselves within a day after the limit resets on ${reset}${raise}.`;
+  return `${whoseUpdates(volume)}, and ${formatBytes(volume.updates.usedBytes)} of it is used, so this sync did not index ${documents(held)}. Updates are changed documents, and new text that replaces text deleted ${period}, such as renamed or moved files or a library deleted and added back. Changed documents stay searchable as they were; the others are not searchable until they go in. Deletions are applied. Nothing needs doing: everything waiting goes in by itself within a day after the limit resets on ${reset}${sooner}.`;
 }

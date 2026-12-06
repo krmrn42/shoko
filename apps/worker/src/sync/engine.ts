@@ -819,8 +819,9 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
             )
           ).updatesMessage(held)
         : null;
+    // One paragraph per limit: the library page shows each apart.
     const limitMessage =
-      [capped > 0 ? limits.capMessage(capped) : null, heldMessage].filter(Boolean).join(" ") ||
+      [capped > 0 ? limits.capMessage(capped) : null, heldMessage].filter(Boolean).join("\n\n") ||
       null;
     // Where the next delta starts: this run's start. Documents the storage cap left out are
     // offered again by the next full sync (daily, or Sync now on a `limit_reached`
@@ -1330,8 +1331,9 @@ async function markSeenWithVersions(
  * - The scope's highest stored total in the period is raised, in the same transaction, to
  *   the most the batch takes the stored total to (and to the stored total itself at the
  *   period's first check).
- *   What is taken and raised is reserved in the same transaction; `refund` gives back the
- *   share of the documents the batch then did not embed (see upsertBatch).
+ *
+ * What is reserved, taken and raised is written in the same transaction. A batch that then
+ * fails stores nothing, so `failed` undoes it (see upsertBatch).
  */
 async function capToLimits(
   p: PageContext,
@@ -1340,8 +1342,8 @@ async function capToLimits(
   accepted: Pending[];
   capped: Pending[];
   held: Pending[];
-  /** Give back what `notEmbedded` (accepted documents) took and raised. */
-  refund: (notEmbedded: Pending[]) => Promise<void>;
+  /** The batch failed, having embedded `embedded` (source ids) of it. See upsertBatch. */
+  failed: (embedded: Set<string>) => Promise<void>;
 }> {
   const { db } = p.deps;
   const orgId = p.library.organizationId;
@@ -1409,13 +1411,40 @@ async function capToLimits(
     const giveUpdates = await take(updates.counter, taken);
     // Under the lock, so the row is exactly `recordedPeak` until this adds to it.
     const givePeak = await take(updates.storedPeak.counter, peak - recordedPeak);
-    const refund = async (notEmbedded: Pending[]) => {
-      const sum = (k: "taken" | "raised") =>
-        notEmbedded.reduce((n, a) => n + (shares.get(a)?.[k] ?? 0), 0);
-      await giveUpdates(sum("taken"));
-      await givePeak(sum("raised"));
+    const reserved = p.libStored + growth;
+    const failed = async (embedded: Set<string>) => {
+      let updatesBack = 0;
+      let peakBack = 0;
+      let paidFor = 0;
+      for (const a of accepted) {
+        const share = shares.get(a)!;
+        // Nothing of the batch is stored: every raise of the highest stored total goes back.
+        peakBack += share.raised;
+        if (!embedded.has(a.doc.sourceId)) updatesBack += share.taken;
+        // A new document the provider embedded was paid for, yet its retry is a first import
+        // again: the part that was free is counted as an update instead.
+        else if (!a.previous) paidFor += share.raised;
+      }
+      // The growth reserved on the library goes too, unless a slice that took the lease since
+      // reserved its own (N10).
+      await db
+        .update(schema.libraries)
+        .set({ storedBytes: p.libStored })
+        .where(
+          and(eq(schema.libraries.id, p.library.id), eq(schema.libraries.storedBytes, reserved)),
+        );
+      await giveUpdates(updatesBack);
+      await givePeak(peakBack);
+      if (paidFor > 0) {
+        await consumeCounter(db, {
+          ...updates.counter,
+          max: Number.MAX_SAFE_INTEGER,
+          amount: paidFor,
+          now: new Date(p.now()),
+        });
+      }
     };
-    return { accepted, capped, held, refund };
+    return { accepted, capped, held, failed };
   });
 }
 
@@ -1439,7 +1468,7 @@ export function updateCost(
 async function upsertBatch(p: PageContext, pending: Pending[]) {
   // Storage cap and updates limit (see capToLimits). The run carries on, so the complete
   // listing still deletes what the source deleted.
-  const { accepted, capped, held, refund } = await capToLimits(p, pending);
+  const { accepted, capped, held, failed } = await capToLimits(p, pending);
   /** Not seen by this run before (see processPage on exact counters). */
   const firstSeen = (item: Pending) => item.previous?.lastSeenRunId !== p.runId;
   /** Counted only once this batch is settled, so a rate-limit hand-off does not count twice. */
@@ -1460,25 +1489,31 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
   };
 
   // What counts is what the provider embedded: the index reports each document any of whose
-  // text a request embedded (paid for, whatever fails after). A batch that fails gives back
-  // the updates, and the raise of the period's highest stored total, of every document it did
-  // not report: all of them when it was refused before the index (free budget, lost lease) or
-  // when no request succeeded (a rate limit or an outage), so retries count nothing more and
-  // a first import stays one. A document embedded in part stays counted whole, and its retry
-  // counts it again (a new one as an update, the raise it made being kept): counted bytes,
-  // with the first import's, exceed embedded ones by exactly the part not embedded of the
-  // documents a failed call embedded in part.
+  // text a request embedded (paid for, whatever fails after). A batch that fails stores
+  // nothing, so it gives back its growth reserved on the library and every raise of the
+  // period's highest stored total, which so only ever records text stored or in flight; and
+  // it gives back the updates of every document it did not report: all of them when it was
+  // refused before the index (free budget, lost lease) or no request succeeded (a rate limit,
+  // an outage, an unexpected error), so retries count nothing more and a first import stays
+  // one. A document embedded in part stays counted whole (a new one: the part that was free
+  // is counted instead), and its retry counts it again or is a first import again: counted
+  // bytes, with the first import's, exceed embedded ones by exactly the part not embedded of
+  // the documents a failed call embedded in part.
   const embedded = new Set<string>();
   let settled = false;
-  const refundUnembedded = async () => {
+  const settleFailed = async () => {
     if (settled) return;
     settled = true;
-    await refund(accepted.filter((a) => !embedded.has(a.doc.sourceId)));
+    await failed(embedded);
+  };
+  // Once the manifest holds the batch, it is stored: what follows cannot undo it.
+  const stored = () => {
+    settled = true;
   };
   try {
-    await writeAccepted(p, accepted, firstSeen, embedded, refundUnembedded);
+    await writeAccepted(p, accepted, firstSeen, embedded, settleFailed, stored);
   } catch (error) {
-    await refundUnembedded();
+    await settleFailed();
     throw error;
   }
   await settleLeftOut();
@@ -1490,8 +1525,10 @@ async function writeAccepted(
   firstSeen: (item: Pending) => boolean,
   /** Filled with the documents the provider embedded (see upsertBatch). */
   embedded: Set<string>,
-  /** Give back the updates of the documents not embedded. */
-  refundUnembedded: () => Promise<void>,
+  /** The batch failed: undo what capToLimits reserved, took and raised for it. */
+  settleFailed: () => Promise<void>,
+  /** The manifest holds the batch: a failure after this is not the batch's. */
+  stored: () => void,
 ) {
   if (accepted.length && p.limits.plan === "free" && p.deps.reserveFreeEmbedBytes) {
     const bytes = accepted.reduce((s, a) => s + a.bytes, 0);
@@ -1548,7 +1585,7 @@ async function writeAccepted(
       });
       if (item.previous) await markSeen(p.deps.db, p.library.id, p.runId, [item.doc.sourceId]);
       if (firstSeen(item)) p.counters.seen++;
-      await refundUnembedded();
+      await settleFailed();
       return;
     }
     const results = new Map(indexed.map((r) => [r.sourceId, r]));
@@ -1592,6 +1629,7 @@ async function writeAccepted(
           updatedAt: indexedAt,
         },
       });
+    stored();
     let ingested = 0;
     for (const [i, item] of accepted.entries()) {
       const stored = rows[i]!.bytes;

@@ -18,7 +18,7 @@
  *
  * `Date` is faked, so the engine, @shoko/billing and the counters see the same instant.
  */
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   loadOrgLimits,
@@ -33,6 +33,7 @@ import {
 import { schema, type Database } from "@shoko/db";
 import { consumeCounter } from "@shoko/db/counters";
 import { setupTestDatabase } from "@shoko/db/testing";
+import { EmbeddingRateLimitedError } from "@shoko/search";
 import { MemoryLibraryIndex } from "../src/memory-index";
 import { runSyncSlice, updateCost, type SyncDeps } from "../src/sync/engine";
 import { engineDeps, FakeSource, makeLibrary, makeOrg } from "./support";
@@ -428,12 +429,13 @@ describe("a new document past an enforced updates limit waits (criterion 2)", ()
     const l = await library(lib.id);
     expect(l.status).toBe("limit_reached");
     expect(l.lastError).toBe(
-      "The Team plan updates up to 1 GB of changed text a billing period, and 1 GB of it is used, " +
-        "so this sync did not index 3 documents. Changed documents count, and so does new text " +
-        "that takes the place of text deleted this billing period, such as a renamed, moved or " +
-        "re-added document. A changed document keeps its indexed version, searchable; the others " +
-        "are not searchable until they go in. Deletions are still applied. They go in by " +
-        "themselves within a day after the limit resets on 5 December 2026.",
+      "The Team plan updates up to 1 GB of text a billing period, and 1 GB of it is used, " +
+        "so this sync did not index 3 documents. Updates are changed documents, and new text " +
+        "that replaces text deleted this billing period, such as renamed or moved files or a " +
+        "library deleted and added back. Changed documents stay searchable as they were; the " +
+        "others are not searchable until they go in. Deletions are applied. Nothing needs " +
+        "doing: everything waiting goes in by itself within a day after the limit resets on " +
+        "5 December 2026.",
     );
     const [last] = await db
       .select()
@@ -656,6 +658,219 @@ describe("honest use is not charged (criterion 4)", () => {
     expect(index.documents(lib.id)).toHaveLength(3);
     expect(await used(org)).toBe(0);
   });
+});
+
+/** A deterministic random sequence (mulberry32). */
+function seeded(seed: number) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * An index whose calls can fail part-way: each document is split into 1 to 4 embedding
+ * requests, reported as the real index does (`onEmbedded`); `fail(n)` picks the request that
+ * fails (null: none) and how: the provider's rate limit, or an unexpected error of ours.
+ * Counts the bytes embedded, and the part not embedded of each document a failed call
+ * embedded in part.
+ */
+function failingIndex(
+  rand: () => number,
+  fail: (requests: number) => { at: number; kind: "rate" | "error" } | null,
+) {
+  const index = new MemoryLibraryIndex();
+  const upsert = index.upsertDocuments.bind(index);
+  const stats = { embedded: 0, partial: 0, failures: { rate: 0, error: 0 } };
+  index.upsertDocuments = async (id, docs, options) => {
+    const requests = docs.flatMap((d) => {
+      const bytes = Buffer.byteLength(d.content);
+      const n = 1 + Math.floor(rand() * 4);
+      return Array.from({ length: n }, (_, k) => ({
+        id: d.sourceId,
+        bytes: Math.floor((bytes * (k + 1)) / n) - Math.floor((bytes * k) / n),
+      }));
+    });
+    const failure = fail(requests.length);
+    const done = new Map<string, number>();
+    for (const [i, r] of requests.entries()) {
+      if (failure && i === failure.at) {
+        for (const d of docs) {
+          const got = done.get(d.sourceId) ?? 0;
+          const total = Buffer.byteLength(d.content);
+          if (got > 0 && got < total) stats.partial += total - got;
+        }
+        stats.failures[failure.kind]++;
+        if (failure.kind === "rate") throw new EmbeddingRateLimitedError("slow down", 1_000);
+        throw new Error("index unavailable (injected)");
+      }
+      stats.embedded += r.bytes;
+      done.set(r.id, (done.get(r.id) ?? 0) + r.bytes);
+      options?.onEmbedded?.([r.id]);
+    }
+    return upsert(id, docs, options);
+  };
+  return { index, stats };
+}
+
+describe("a batch that fails stores nothing, so it leaves no trace in the highest stored total", () => {
+  // The property: the period's highest stored total only ever records text that is stored
+  // or in a batch still in flight, and every exit from a failed batch gives back the growth it
+  // reserved on the library. So first imports that fail, of any library of the scope, in any
+  // order, are counted only for what the provider embedded and was not stored: counted bytes
+  // plus stored bytes exceed embedded bytes by exactly the part not embedded of documents a
+  // failed call embedded in part.
+
+  const storedRows = async (org: string) => {
+    const libs = await db
+      .select({ id: schema.libraries.id, row: schema.libraries.storedBytes })
+      .from(schema.libraries)
+      .where(eq(schema.libraries.organizationId, org));
+    const docs = await db
+      .select({ lib: schema.documents.libraryId, bytes: schema.documents.bytes })
+      .from(schema.documents)
+      .where(eq(schema.documents.organizationId, org));
+    return libs.map((l) => ({
+      row: l.row,
+      documents: docs.filter((d) => d.lib === l.id).reduce((s, d) => s + d.bytes, 0),
+    }));
+  };
+
+  it("the reviewer's PoC B: A's first write fails unexpectedly, B imports, A's retry counts nothing", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: START + HOUR });
+    const org = await paidOrg();
+    const index = new MemoryLibraryIndex();
+    const [a, b] = [githubShaped(10, 1_000), githubShaped(10, 1_000)];
+    const libs = await Promise.all(
+      [a, b].map(() => makeLibrary(db, org, { status: "pending", sourceType: "github" })),
+    );
+    const deps = [a, b].map((g) =>
+      engineDeps(db, g.source, { loadLimits: teamLimits, index, batchDocs: 10 }),
+    );
+    const req = (i: number, trigger: "initial" | "scheduled") => ({
+      organizationId: org,
+      libraryId: libs[i]!.id,
+      trigger,
+    });
+    index.failUpserts = 1;
+    await expect(drain(deps[0]!, req(0, "initial"))).rejects.toThrow(/index unavailable/);
+    // Nothing of A is stored, and nothing of it is reserved any more.
+    expect(await storedRows(org)).toContainEqual({ row: 0, documents: 0 });
+    expect((await drain(deps[1]!, req(1, "initial"))).outcome).toBe("succeeded");
+    vi.setSystemTime(START + 2 * HOUR);
+    expect((await drain(deps[0]!, req(0, "scheduled"))).outcome).toBe("succeeded");
+    expect(await used(org)).toBe(0);
+    const v = await loadVolumeLimits(db, org, new Date());
+    expect(v.updates.storedPeak.recordedBytes).toBe(20_000);
+  });
+
+  it("a failure after the manifest holds the batch keeps it stored: its raise stays, and a re-add counts", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: START + HOUR });
+    const org = await paidOrg();
+    const g = githubShaped(5, 1_000);
+    const lib = await makeLibrary(db, org, { status: "pending", sourceType: "github" });
+    const deps = engineDeps(db, g.source, { loadLimits: teamLimits, batchDocs: 5 });
+    const req = (trigger: "initial" | "scheduled") => ({
+      organizationId: org,
+      libraryId: lib.id,
+      trigger,
+    });
+    // The day's usage row is written after the manifest: make that write fail once.
+    await db.execute(
+      sql.raw(`create or replace function fail_usage() returns trigger language plpgsql as
+        $$ begin raise exception 'usage unavailable (injected)'; end $$;
+        create trigger fail_usage before insert on usage_days
+        for each row execute function fail_usage();`),
+    );
+    try {
+      await expect(drain(deps, req("initial"))).rejects.toThrow(/usage_days/);
+    } finally {
+      await db.execute(
+        sql.raw("drop trigger fail_usage on usage_days; drop function fail_usage();"),
+      );
+    }
+    const v = await loadVolumeLimits(db, org, new Date());
+    expect(await scopeStored(org)).toBe(5_000);
+    expect(v.updates.storedPeak.recordedBytes).toBe(5_000);
+    expect(v.updates.usedBytes).toBe(0);
+    // The run carries on and ends; then four files go and come back. The stored total they
+    // bring back was reached, so they count. (One stays: a sync that lists nothing deletes
+    // nothing.)
+    let hour = 1;
+    const sync = async () => {
+      vi.setSystemTime(START + ++hour * HOUR);
+      expect((await drain(deps, req("scheduled"))).outcome).toBe("succeeded");
+    };
+    await sync();
+    for (let i = 0; i < 4; i++) g.source.docs.delete(`g0/file-${i}.md`);
+    await sync();
+    expect(await scopeStored(org)).toBe(1_000);
+    g.restore();
+    await sync();
+    expect(await scopeStored(org)).toBe(5_000);
+    expect(await used(org)).toBe(4_000);
+  });
+
+  it("over random failures of two libraries' first imports, the counted bytes are what was paid for and not stored", async () => {
+    let failures = { rate: 0, error: 0 };
+    let partialSeen = 0;
+    for (let seed = 1; seed <= 12; seed++) {
+      await truncateAll();
+      vi.useFakeTimers({ toFake: ["Date"], now: START + HOUR });
+      const rand = seeded(seed);
+      const { index, stats } = failingIndex(rand, (n) =>
+        rand() < 0.5 ? { at: Math.floor(rand() * n), kind: rand() < 0.5 ? "rate" : "error" } : null,
+      );
+      const org = await paidOrg();
+      const sources = [githubShaped(6, 1_000), githubShaped(6, 1_000)];
+      const libs = await Promise.all(
+        sources.map(() => makeLibrary(db, org, { status: "pending", sourceType: "github" })),
+      );
+      const deps = sources.map((g) =>
+        engineDeps(db, g.source, { loadLimits: teamLimits, index, batchDocs: 3 }),
+      );
+      const done = [false, false];
+      for (let round = 0; round < 40 && !(done[0] && done[1]); round++) {
+        for (const i of [0, 1]) {
+          if (done[i]) continue;
+          vi.setSystemTime(START + HOUR + round * HOUR + i * MINUTE);
+          const outcome = await drain(deps[i]!, {
+            organizationId: org,
+            libraryId: libs[i]!.id,
+            trigger: round === 0 ? "initial" : "scheduled",
+          }).catch(() => null);
+          if (outcome?.outcome === "succeeded") {
+            const docs = await db
+              .select({ id: schema.documents.id })
+              .from(schema.documents)
+              .where(eq(schema.documents.libraryId, libs[i]!.id));
+            done[i] = docs.length === 6;
+          }
+          // No slice is running: every library's row says what it stores.
+          for (const r of await storedRows(org)) expect(r.row, `seed ${seed}`).toBe(r.documents);
+        }
+      }
+      expect(done, `seed ${seed}`).toEqual([true, true]);
+      const v = await loadVolumeLimits(db, org, new Date());
+      const stored = await scopeStored(org);
+      expect(stored).toBe(12_000);
+      expect(v.updates.storedPeak.recordedBytes, `seed ${seed}`).toBe(stored);
+      expect(v.updates.usedBytes + stored - stats.embedded, `seed ${seed}`).toBe(stats.partial);
+      failures = {
+        rate: failures.rate + stats.failures.rate,
+        error: failures.error + stats.failures.error,
+      };
+      partialSeen += stats.partial;
+    }
+    // The sequences reach both kinds of failure, and documents embedded in part.
+    expect(failures.rate).toBeGreaterThan(0);
+    expect(failures.error).toBeGreaterThan(0);
+    expect(partialSeen).toBeGreaterThan(0);
+  }, 120_000);
 });
 
 describe("updateCost", () => {
