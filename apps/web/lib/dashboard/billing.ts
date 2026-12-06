@@ -195,6 +195,7 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     prices: PRICE_CENTS_PER_GB_MONTH,
     notices: billingNotices({
       state,
+      canBuy,
       storedBytes: pool?.storedBytes ?? storedBytes,
       limit,
       now,
@@ -213,6 +214,8 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
 /** What the owner must know now, most urgent first. Shown on Billing and as a banner. */
 export function billingNotices(input: {
   state: BillingState;
+  /** A paid plan can be bought now (#350): only then is Upgrade offered. */
+  canBuy: boolean;
   storedBytes: number;
   /** Where the projection stands against the limit in force (`limitStanding`); null on the free plan. */
   limit: Pick<LimitStanding, "projectionReached" | "cappedLibraries" | "share"> | null;
@@ -249,7 +252,7 @@ export function billingNotices(input: {
       notices.push({
         tone: "error",
         title: `Over the free plan's ${free}. Nothing new is indexed.`,
-        body: `Everything indexed stays searchable, and deletions at the source are still applied. Upgrade, or delete libraries until the total is under ${free}.`,
+        body: `Everything indexed stays searchable, and deletions at the source are still applied. ${input.canBuy ? "Upgrade, or delete" : "Delete"} libraries until the total is under ${free}.`,
       });
     }
     return notices;

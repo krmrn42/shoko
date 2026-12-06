@@ -5,6 +5,7 @@ import { neutralizeUntrustedName } from "@shoko/auth/invitation-email";
 import {
   budgetStatus,
   ceilingMessage,
+  loadBillingState,
   loadOrgLimits,
   type MeterEventInput,
   type WebhookDeps,
@@ -19,6 +20,7 @@ import { billingAvailable, checkoutOpen, parseConfig, type Config } from "@shoko
 import { createLogger } from "@shoko/config/logger";
 import { schema } from "@shoko/db";
 import {
+  billingNotices,
   billingSummary,
   confirmCheckout,
   openPortal,
@@ -303,6 +305,25 @@ describe("paid plans not on sale (#350)", () => {
       available: false,
       canBuy: false,
     });
+  });
+
+  it("over the free plan, offers deleting libraries, and the upgrade only when on sale", async () => {
+    const t = await team();
+    const state = await loadBillingState(db, t.orgId);
+    const over = (canBuy: boolean) =>
+      billingNotices({ state, storedBytes: 150_000_000, limit: null, canBuy });
+    expect(over(false)).toEqual([
+      {
+        tone: "error",
+        title: "Over the free plan's 100 MB. Nothing new is indexed.",
+        body: "Everything indexed stays searchable, and deletions at the source are still applied. Delete libraries until the total is under 100 MB.",
+      },
+    ]);
+    expect(over(true)[0]!.body).toBe(
+      "Everything indexed stays searchable, and deletions at the source are still applied. Upgrade, or delete libraries until the total is under 100 MB.",
+    );
+    // billingSummary passes what Billing can sell: nothing, as merged.
+    expect((await billingSummary(t.asOwner)).canBuy).toBe(false);
   });
 
   it("leaves an existing subscription's billing alone: portal and Checkout's return", async () => {

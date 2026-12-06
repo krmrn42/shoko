@@ -73,6 +73,9 @@ export function fill(text: string, onSale: boolean = PAID_PLANS_ON_SALE): string
       ? ""
       : "**Paid plans cannot be purchased yet.** Everyone is on the free plan for now, and **Settings**, **Billing** has no **Upgrade**. What this page says about the paid plan applies once it can be bought.",
     orUpgrade: onSale ? ", or upgrade" : "",
+    upgradeStep: onSale
+      ? "the owner presses **Upgrade** in **Settings**, **Billing** and enters a card on Stripe's page. The plan changes as soon as Stripe confirms."
+      : "not yet. Paid plans cannot be purchased, so **Settings**, **Billing** has no **Upgrade**.",
   };
   return text.replace(/\{\{(\w+)\}\}/g, (m, k: string) => values[k] ?? m);
 }

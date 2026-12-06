@@ -62,6 +62,10 @@ describe("the help", () => {
     expect(content.getDoc("troubleshooting")!.markdown).toContain(
       "the plan is full. Delete a library. See",
     );
+    expect(billing).toContain(
+      "- **Upgrade**: not yet. Paid plans cannot be purchased, so **Settings**, **Billing** has no **Upgrade**.",
+    );
+    expect(billing).not.toContain("presses **Upgrade**");
   });
 
   it("on sale, has no note and offers the upgrade", () => {
@@ -70,5 +74,8 @@ describe("the help", () => {
       "Delete a library, or upgrade.",
     );
     expect(content.fill("Delete a library{{orUpgrade}}.", false)).toBe("Delete a library.");
+    expect(content.fill("{{upgradeStep}}", true)).toBe(
+      "the owner presses **Upgrade** in **Settings**, **Billing** and enters a card on Stripe's page. The plan changes as soon as Stripe confirms.",
+    );
   });
 });

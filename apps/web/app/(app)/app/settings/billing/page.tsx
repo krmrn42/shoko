@@ -291,7 +291,9 @@ export default async function BillingPage({
             <li>
               Not paid in the end: when Stripe gives up and the paid plan ends, the owners get an
               email. Libraries over the free plan stop being searchable 14 days after the failed
-              payment and are deleted after 30. Upgrade again before then to keep them.
+              payment and are deleted after 30.
+              {/* #350: no upgrade is offered while paid plans are not on sale. */}
+              {b.canBuy ? " Upgrade again before then to keep them." : null}
             </li>
             <li>
               Cancelled: the paid plan runs to the end of the period, then the free plan applies.
