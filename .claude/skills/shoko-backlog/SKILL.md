@@ -31,7 +31,7 @@ A finding from `reviewer`, `journey-tester` or `merge-gate` is a review comment 
 | Out of scope | Answer `Out of scope: <why, in one line>`. It is dropped: not filed, not listed under "Not done" |
 | Out of scope, and a defect that cannot wait: users or data are harmed in production now, a security finding rated Medium or above, or `main` is red | File it (`Filed by: <agent>, <PR link>`), answer with the issue link. It is triaged like any issue |
 
-Only a High or Medium, or a criterion not met, starts another full review round. A Low is fixed in the same push or answered. When gate 5 needs a `reviewer`, the push that settles a review gets its check of that diff alone, started with the push's CI. A finding in the previous round's fix means a property was missing: state it and test it (`shoko-testing`) instead of patching the case.
+Only a High or Medium, or a criterion not met, starts another full review round. A Low is fixed in the push that settles its review, or answered; a Low the check of that push finds is answered, not pushed. Each examiner whose gate (4 or 5) that push touches checks its diff alone, started with its CI. A finding in the previous round's fix means a property was missing: state it and test it (`shoko-testing`) instead of patching the case.
 
 `merge-gate` checks the calls: a finding answered out of scope that the criteria need fails gate 1, and an unanswered finding or a dropped defect that cannot wait fails gate 8. What `main` already had is out of scope unless the criteria need it.
 
