@@ -210,7 +210,11 @@ describe("scrubEvent", () => {
         note: "anything",
       },
     };
-    const scrubbed = scrubEvent(event, at("/pricing?utm_source=hn&ref=sidebar&gclid=G"), "Pricing")!;
+    const scrubbed = scrubEvent(
+      event,
+      at("/pricing?utm_source=hn&ref=sidebar&gclid=G"),
+      "Pricing",
+    )!;
     expect(scrubbed.properties).toEqual({
       $current_url: `${ORIGIN}/pricing?utm_source=hn&ref=sidebar`,
       $pathname: "/pricing",

@@ -8,6 +8,8 @@ import { urlCarriesCredential } from "../credential-urls";
  *   own fixed title, never one built from customer data. An app path this table does not
  *   know is sent as `/app/[other]`.
  * - The query is dropped except `utm_*` and `ref`; the fragment always.
+ * - An event carries only the properties `EVENT_PROPERTIES` names, and `utm_*` (issue #420):
+ *   no click id, no search keyword, nothing the SDK adds that we have not named.
  * - A page whose URL carries a credential sends nothing at all.
  * - Public pages (the marketing site, docs) keep their path and title.
  * - An error carries no text of the page's: a built-in name, no message, and only our own
@@ -168,6 +170,84 @@ function rewriteValue(value: unknown, key: string, rewrite: (s: string) => strin
   return value;
 }
 
+/**
+ * Issue #420: the only properties an event may carry, besides `utm_*`. The SDK copies
+ * campaign and click parameters out of the link (`gclid`, `fbclid`, any name in
+ * `custom_campaign_params`) and the search a referrer carried (`ph_keyword`) into properties of
+ * their own, and keeps them for the rest of the tab, so a property is sent because it is named
+ * here, never because it was not caught. Each one names the browser, the page or the SDK, and
+ * none carries a value of a query parameter: the URLs are rewritten, `$pathname` is a path.
+ * A property the SDK adds in a new version is dropped until it is named here, with a test.
+ */
+export const EVENT_PROPERTIES: ReadonlySet<string> = new Set([
+  // The device and browser (posthog-js `getEventProperties`).
+  "$os",
+  "$os_version",
+  "$browser",
+  "$browser_version",
+  "$browser_language",
+  "$browser_language_prefix",
+  "$webview_app",
+  "$webview_app_version",
+  "$device",
+  "$device_type",
+  "$raw_user_agent",
+  "$screen_height",
+  "$screen_width",
+  "$viewport_height",
+  "$viewport_width",
+  "$timezone",
+  "$timezone_offset",
+  // The page, and where the visitor came from: rewritten by `scrubEvent`.
+  "$current_url",
+  "$host",
+  "$pathname",
+  "$title",
+  "title",
+  "$referrer",
+  "$referring_domain",
+  "$search_engine",
+  // One page view and the one before it.
+  "$pageview_id",
+  "$prev_pageview_id",
+  "$prev_pageview_pathname",
+  "$prev_pageview_duration",
+  "$prev_pageview_last_scroll",
+  "$prev_pageview_last_scroll_percentage",
+  "$prev_pageview_max_scroll",
+  "$prev_pageview_max_scroll_percentage",
+  "$prev_pageview_last_content",
+  "$prev_pageview_last_content_percentage",
+  "$prev_pageview_max_content",
+  "$prev_pageview_max_content_percentage",
+  // Cookieless, with no person: what tells PostHog to count without a profile.
+  "distinct_id",
+  "$device_id",
+  "$cookieless_mode",
+  "$process_person_profile",
+  "$is_identified",
+  // The SDK and the event itself; `token` is replaced by ours in `forward.ts`.
+  "token",
+  "$lib",
+  "$lib_version",
+  "$lib_custom_api_host",
+  "$lib_rate_limit_remaining_tokens",
+  "$sdk_dist_channel",
+  "$sdk_debug_extensions_init_method",
+  "$sdk_debug_extensions_init_time_ms",
+  "$sdk_debug_retry_queue_size",
+  "$config_defaults",
+  "$initialization_time",
+  "$insert_id",
+  "$time",
+  // An error, as `allowException` rebuilds it.
+  "$exception_list",
+  "$exception_level",
+]);
+
+/** `utm_*` is allowed by D31, from the link the visitor opened and on the pages after it. */
+const allowedProperty = (name: string) => EVENT_PROPERTIES.has(name) || name.startsWith("utm_");
+
 interface EventLike {
   event?: string;
   properties: Record<string, unknown>;
@@ -310,10 +390,14 @@ export function scrubEvent<E extends EventLike>(
     return null;
   }
   const { $set: _set, $set_once: _setOnce, ...rest } = event;
+  const named = Object.fromEntries(
+    Object.entries(event.properties).filter(([name]) => allowedProperty(name)),
+  );
   // Every URL inside any string, at any depth: a referrer, an exception, a stack frame's file.
-  const properties = rewriteValue(event.properties, "", (s) =>
-    rewriteText(s, location.origin),
-  ) as Record<string, unknown>;
+  const properties = rewriteValue(named, "", (s) => rewriteText(s, location.origin)) as Record<
+    string,
+    unknown
+  >;
   if (event.event === "$exception" || "$exception_list" in properties) {
     allowException(properties, location.origin);
   }
