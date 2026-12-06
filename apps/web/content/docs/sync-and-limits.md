@@ -46,7 +46,7 @@ Each library shows when it last synced, and `list_libraries` returns the same ti
 
 ## When a sync fails
 
-The library shows the error and keeps what it had indexed; agents can still search it. A temporary error at the source, such as an outage or a rate limit, is retried after 15 minutes, or later if the source asks. Other errors, such as an expired token, wait for the next scheduled sync (a day later on the free plan), or for you to fix the cause and press **Sync now**. Replacing a token starts a sync.
+The library shows the error and keeps what it had indexed; agents can still search it. A temporary error at the source, such as an outage or a rate limit, is retried after 15 minutes, or later if the source asks, but never more than a day later. Other errors, such as an expired token, wait for the next scheduled sync (a day later on the free plan), or for you to fix the cause and press **Sync now**. Replacing a token starts a sync.
 
 If the source suddenly returns nothing for a library that had documents, Shoko keeps the existing index and fails the sync instead of emptying it. Usually the token, or the GitHub App installation, lost access. To empty a library on purpose, delete it.
 

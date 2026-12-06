@@ -444,6 +444,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
    * `retry`: a transient failure. The source is not asked again before `retry.at` (its own
    * retry time) nor within 15 minutes, whatever the plan or interval: a 5-minute interval,
    * paid or free, must not ask a rate-limited or failing source again sooner (#377 review L2).
+   * Nor later than a day, so a far retry time cannot stop a library being scheduled (L3).
    * `retry.until`: not before then, whatever the interval (a free budget renews at 00:00
    * UTC; a free library's 5-minute interval must not retry it all day, #377).
    * No `retry`: nothing changes until someone acts (the plan, a credential, the source), so a
@@ -454,8 +455,12 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     log.warn("sync failed", { error: message, retryable: Boolean(retry) });
     await checkpoint({ status: "failed", error: message, finishedAt: new Date(now()) });
     const paid = limits?.plan === "paid";
+    // Never more than a day: a source's retry time has no ceiling of its own (#377 review L3).
     const delay = retry
-      ? Math.max(RETRY_AFTER_TRANSIENT_MS, (retry.at?.getTime() ?? 0) - now())
+      ? Math.min(
+          SYNC_INTERVAL_MS.daily,
+          Math.max(RETRY_AFTER_TRANSIENT_MS, (retry.at?.getTime() ?? 0) - now()),
+        )
       : undefined;
     const until =
       retry?.until ?? (!retry && !paid ? new Date(now() + SYNC_INTERVAL_MS.daily) : undefined);

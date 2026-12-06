@@ -494,8 +494,9 @@ describe("sync engine", () => {
     expect(inMinutes).toBeLessThan(16);
   });
 
-  // #377 review L2. Property: after a transient failure the source is not asked again before
-  // its own retry time, nor within 15 minutes, whatever the plan or the interval.
+  // #377 review L2 and L3. Property: after a transient failure the next sync is no sooner than
+  // max(15 minutes, the source's retry time) and no later than a day, whatever the plan or
+  // the interval.
   it.each([
     { plan: "free", frequency: "live", paid: false },
     { plan: "paid, every 5 minutes", frequency: "live", paid: true },
@@ -528,6 +529,11 @@ describe("sync engine", () => {
       retryAt: new Date(t + 2 * MIN),
     });
     expect(await after(soon)).toBe(15);
+    // Asked to wait a century (#377 review L3): a day at most, so it stays scheduled.
+    const far = new ConnectorError("rate_limited", "Rate limited.", {
+      retryAt: new Date(t + 100 * 365 * 24 * 60 * MIN),
+    });
+    expect(await after(far)).toBe(24 * 60);
   });
 
   it("fails clearly when the stored token cannot be decrypted, and decrypts a good one", async () => {
