@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { POSTHOG_EU_INGEST_HOST } from "@shoko/config/analytics";
-import { ANALYTICS_PATH, analyticsAllowed } from "../lib/analytics/client";
+import { ANALYTICS_PATH, analyticsAllowed, startAnalytics } from "../lib/analytics/client";
 import { ERROR_MESSAGE_NOT_SENT, PRIVATE_ROUTES, rewriteUrl } from "../lib/analytics/pages";
 
 const pages = path.resolve(import.meta.dirname, "..", "content", "pages");
@@ -72,8 +72,15 @@ describe("the privacy page's analytics section", () => {
     expect(new URL(POSTHOG_EU_INGEST_HOST).hostname).toBe("eu.i.posthog.com");
   });
 
-  it("names the two signals that turn it off, and each does", () => {
-    expect(analytics).toContain("Global Privacy Control or Do Not Track");
+  it("names the two signals that turn it off, and with either the code does not start", () => {
+    // The chunk is still fetched (app/analytics.tsx imports it before asking), so the page
+    // says the code does not start, not that it is not loaded (merge-gate on PR #419).
+    expect(analytics).toContain(
+      "Global Privacy Control or Do Not Track, the analytics code does not start",
+    );
+    for (const signals of [{ gpc: true }, { dnt: "1" }, { windowDnt: "1" }]) {
+      expect(startAnalytics("phc_TestProjectKey0123456789", browser(signals))).toBeNull();
+    }
     expect(analyticsAllowed(browser({}))).toBe(true);
     expect(analyticsAllowed(browser({ gpc: true }))).toBe(false);
     expect(analyticsAllowed(browser({ dnt: "1" }))).toBe(false);
@@ -99,6 +106,13 @@ describe("the subprocessors page", () => {
     const row = subprocessors.split("\n").find((line) => line.startsWith("| PostHog "));
     expect(row).toBeDefined();
     expect(row).toContain("European Union (PostHog's EU cloud, Frankfurt, Germany)");
+  });
+
+  it("never says PostHog itself does not train on the data: by default its terms let it", () => {
+    for (const page of [privacy, subprocessors]) {
+      expect(page).not.toMatch(/PostHog (does not|doesn't|never) (train|use)/i);
+    }
+    expect(subprocessors).toContain("PostHog itself may");
   });
 
   it("no longer says there is no analytics vendor", () => {

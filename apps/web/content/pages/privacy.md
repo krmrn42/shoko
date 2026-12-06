@@ -58,9 +58,9 @@ These are the only analytics events, with everything each can contain:
 
 **How it travels.** Your browser sends events only to stillshoko.com. Our server checks their size and forwards them to PostHog's EU servers with your IP address and user agent, and nothing else of your request: no cookie. Milestones go from our servers to PostHog and carry no address of yours.
 
-**What PostHog keeps.** Nothing is stored on your device: no cookie, and nothing in local or session storage. To count visitors without that, PostHog computes a hash of your IP address and user agent, with our project, the site's name and a random value that it changes every day and deletes once that day's events are processed. The hash cannot be turned back into your address, and the same browser counts as a new visitor each day. Your IP address is then discarded: it is not stored with the events and no location is derived from it. PostHog keeps no profile of you, and no event is linked to your account.
+**What PostHog keeps.** Nothing is stored on your device: no cookie, and nothing in local or session storage. To count visitors without that, PostHog computes a hash of your IP address and user agent, with our project, the site's name and a random value that it changes every day and deletes once that day's events are processed. The hash cannot be turned back into your address, and the same browser counts as a new visitor each day. Your IP address is then discarded: it is not stored with the events and no location is derived from it. PostHog keeps no profile of you, and no event is linked to your account. PostHog's terms let PostHog use its customers' data, aggregated or de-identified, to develop and train its own products and machine learning models unless the customer opts out in its settings; Shoko opts out before any data is sent to PostHog. See the [subprocessors page](/subprocessors).
 
-**Turning it off.** If your browser sends Global Privacy Control or Do Not Track, the pages do not load the analytics code and send no page views or errors. Milestones come from our servers and do not depend on your browser.
+**Turning it off.** If your browser sends Global Privacy Control or Do Not Track, the analytics code does not start, and the pages send no page views or errors. Milestones come from our servers and do not depend on your browser.
 
 ## Why we use it
 
@@ -72,7 +72,7 @@ We use the subprocessors listed on the [subprocessors page](/subprocessors) for 
 
 ## Where it is processed
 
-Hosting is on Google Cloud in us-central1, in the United States. Other subprocessors are listed with their regions. If you are outside the United States, your data is transferred there. Analytics events pass through our servers in the United States to PostHog's EU cloud in Frankfurt; PostHog's data processing agreement allows it to transfer them outside the EU, including to the United States, as its own subprocessor list shows.
+Hosting is on Google Cloud in us-central1, in the United States. Other subprocessors are listed with their regions. If you are outside the United States, your data is transferred there. Analytics events pass through our servers in the United States to PostHog's EU cloud in Frankfurt; PostHog, Inc. is a United States company, and its data processing agreement allows it to process them outside the EU, including in the United States, as its own subprocessor list shows. The agreement includes the EU standard contractual clauses, and in it PostHog states that it takes part in the EU-US Data Privacy Framework.
 
 ## How long we keep it
 
