@@ -475,32 +475,44 @@ function seeded(seed: number) {
 }
 
 /**
- * An index whose embedding requests can fail: two requests per document (half its text
- * each), in order, reported as the real index does (`onEmbedded`). `failAt` picks, per call,
- * the request the provider refuses (null: none). Counts what was embedded, and what was in
- * flight at each refusal.
+ * An index whose embedding requests can fail: `parts(doc)` requests per document (its text
+ * split evenly), in order, reported as the real index does (`onEmbedded`). `failAt` picks,
+ * per call, the request the provider refuses (null: none). Counts what was embedded, and the
+ * part not embedded of each document a failed call embedded in part (`partial`).
  */
-function failingIndex(failAt: (requests: number) => number | null) {
+function failingIndex(failAt: (requests: number) => number | null, parts: () => number = () => 2) {
   const index = new MemoryLibraryIndex();
   const upsert = index.upsertDocuments.bind(index);
-  const stats = { embedded: 0, inFlight: 0, armed: false };
+  /** `deepest`: the most requests of a document a refusal found embedded in part. */
+  const stats = { embedded: 0, partial: 0, deepest: 0, armed: false };
   index.upsertDocuments = async (id, docs, options) => {
     if (!stats.armed) return upsert(id, docs, options);
     const requests = docs.flatMap((d) => {
       const bytes = Buffer.byteLength(d.content);
-      const half = Math.floor(bytes / 2);
-      return [
-        { id: d.sourceId, bytes: half },
-        { id: d.sourceId, bytes: bytes - half },
-      ];
+      const n = parts();
+      return Array.from({ length: n }, (_, k) => ({
+        id: d.sourceId,
+        of: n,
+        bytes: Math.floor((bytes * (k + 1)) / n) - Math.floor((bytes * k) / n),
+      }));
     });
     const at = failAt(requests.length);
+    const done = new Map<string, number>();
     for (const [i, r] of requests.entries()) {
       if (i === at) {
-        stats.inFlight += r.bytes;
+        for (const d of docs) {
+          const embedded = done.get(d.sourceId) ?? 0;
+          const total = Buffer.byteLength(d.content);
+          if (embedded > 0 && embedded < total) {
+            stats.partial += total - embedded;
+            const of = requests.find((q) => q.id === d.sourceId)!.of;
+            stats.deepest = Math.max(stats.deepest, of);
+          }
+        }
         throw new EmbeddingRateLimitedError("slow down", 1_000);
       }
       stats.embedded += r.bytes;
+      done.set(r.id, (done.get(r.id) ?? 0) + r.bytes);
       options?.onEmbedded?.([r.id]);
     }
     return upsert(id, docs, options);
@@ -524,15 +536,21 @@ function rewrittenSource(count: number, bytes: number) {
 
 describe("what is counted is what the provider embedded", () => {
   // The property, for a scope and a period: counted bytes are at least the bytes the
-  // provider embedded for updates, and the excess is at most what was in flight when a
-  // request was refused. An outage, however long and however many retries, adds nothing.
+  // provider embedded for updates, and the excess is exactly the part not embedded of the
+  // documents a failed call embedded in part (counted whole). An outage, however long and
+  // however many retries, adds nothing.
 
-  it("over random refusals, counted is never below embedded nor above it by more than was in flight", async () => {
+  it("over random refusals, counted exceeds embedded only by the rest of documents embedded in part", async () => {
+    let deepest = 0;
     for (let seed = 1; seed <= 20; seed++) {
       await truncateAll();
       vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
       const rand = seeded(seed);
-      const { index, stats } = failingIndex((n) => (rand() < 0.5 ? Math.floor(rand() * n) : null));
+      // One to four requests per document, so a refusal can land anywhere inside one.
+      const { index, stats } = failingIndex(
+        (n) => (rand() < 0.5 ? Math.floor(rand() * n) : null),
+        () => 1 + Math.floor(rand() * 4),
+      );
       const org = await freeOrg();
       const { source, change } = rewrittenSource(4, 1_000);
       const { run } = await indexed(org, source, OFF, { index });
@@ -543,11 +561,12 @@ describe("what is counted is what the provider embedded", () => {
         await run();
         const counted = await used(org);
         expect(counted, `seed ${seed}, sync ${sync}`).toBeGreaterThanOrEqual(stats.embedded);
-        expect(counted - stats.embedded, `seed ${seed}, sync ${sync}`).toBeLessThanOrEqual(
-          stats.inFlight,
-        );
+        expect(counted - stats.embedded, `seed ${seed}, sync ${sync}`).toBe(stats.partial);
       }
+      deepest = Math.max(deepest, stats.deepest);
     }
+    // The sequences reach a refusal inside a document of three or more requests.
+    expect(deepest).toBeGreaterThanOrEqual(3);
   });
 
   it("an outage counts nothing, however many syncs and retries run into it", async () => {

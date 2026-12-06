@@ -1419,7 +1419,8 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
   // the updates of every document it did not report: all of them when it was refused before
   // the index (free budget, lost lease) or when no request succeeded (a rate limit or an
   // outage), so retries count nothing more. A document embedded in part stays counted whole,
-  // and its retry counts it again: the excess is at most what was in flight when it failed.
+  // and its retry counts it again: counted bytes exceed embedded ones by exactly the part not
+  // embedded of the documents a failed call embedded in part.
   const embedded = new Set<string>();
   let settled = false;
   const refundUnembedded = async () => {

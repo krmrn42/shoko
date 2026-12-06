@@ -4,9 +4,10 @@ import { EMBEDDING_DIMENSIONS } from "@shoko/config";
 export type EmbedKind = "document" | "query";
 
 /**
- * Called after each provider request that returned vectors, with the indices (into the
- * `texts` of the call) it embedded. Those are embedded and paid for whatever fails after,
- * so a caller that counts embedding knows what a call that fails part way spent.
+ * Called after each provider request that was answered, with the indices (into the `texts`
+ * of the call) it embedded. Those are embedded and paid for whatever fails after, so a
+ * caller that counts embedding knows what a call that fails part way spent. Every call
+ * happens before `embed()` settles, never after.
  */
 export type OnEmbedded = (indices: number[]) => void;
 

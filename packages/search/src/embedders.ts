@@ -294,13 +294,14 @@ export function createVoyageEmbedder(options: VoyageOptions): Embedder {
               }
             : undefined,
         )) as { data?: Array<{ embedding: unknown; index: number }> };
+        // Answered: embedded and paid for, even if the vectors then fail the checks.
+        onEmbedded?.(batch);
         if (!res.data || res.data.length !== batch.length) {
           throw new EmbeddingError("Voyage embeddings returned the wrong number of vectors");
         }
         for (const item of res.data) {
           out[batch[item.index]!] = checkVector(item.embedding, dimensions, "Voyage");
         }
-        onEmbedded?.(batch);
       }
       return out;
     },
@@ -353,8 +354,9 @@ export function createVertexEmbedder(options: VertexOptions): Embedder {
     async embed(texts: string[], kind: EmbedKind, onEmbedded?: OnEmbedded) {
       const out = new Array<number[]>(texts.length);
       let next = 0;
+      let failed = false;
       const work = async () => {
-        while (next < texts.length) {
+        while (!failed && next < texts.length) {
           const i = next++;
           const res = (await postJson(
             fetchImpl,
@@ -372,6 +374,8 @@ export function createVertexEmbedder(options: VertexOptions): Embedder {
             retry,
             "Vertex embeddings",
           )) as { predictions?: Array<{ embeddings?: { values?: unknown } }> };
+          // Answered: embedded and paid for, even if the vector then fails the check.
+          onEmbedded?.([i]);
           const values = checkVector(
             res.predictions?.[0]?.embeddings?.values,
             dimensions,
@@ -379,10 +383,20 @@ export function createVertexEmbedder(options: VertexOptions): Embedder {
           );
           // Truncated (MRL) gemini vectors are not unit length; normalise for cosine.
           out[i] = normalize(values);
-          onEmbedded?.([i]);
         }
       };
-      await Promise.all(Array.from({ length: Math.min(concurrency, texts.length) }, work));
+      // On a failure no worker starts another request, and the call settles only once the
+      // requests in flight have: each is reported before the caller learns of the failure,
+      // and nothing is reported after (`OnEmbedded`).
+      const workers = Array.from({ length: Math.min(concurrency, texts.length) }, () =>
+        work().catch((error: unknown) => {
+          failed = true;
+          throw error;
+        }),
+      );
+      const settled = await Promise.allSettled(workers);
+      const rejected = settled.find((r) => r.status === "rejected");
+      if (rejected) throw rejected.reason;
       return out;
     },
   };
