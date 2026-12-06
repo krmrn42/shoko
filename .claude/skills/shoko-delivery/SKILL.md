@@ -46,7 +46,7 @@ flowchart LR
 
 ## Briefing an agent
 
-State the goal and why it matters, the issue, what is already known or ruled out and where you read it, the paths only it may touch, those it must not, and what to report. Do not prescribe steps or restate the agent's own rules; its definition and the skills carry them. Ask for verified facts apart from inferences.
+State the goal and why it matters, the issue, what is already known or ruled out and where you read it, the paths only it may touch, what it must not touch, and what to report. Do not prescribe steps or restate the agent's own rules; its definition and the skills carry them. Ask for verified facts apart from inferences.
 
 A brief that ends in a PR names at most one issue and asks for nothing beyond its criteria or against the agent's own definition: other work gets its own issue and PR, and a step another agent owns goes to that agent. Write no closing keyword in a brief, not even negated: the author quotes the brief in its PR, and GitHub reads "do not close #<n>" as closing issue n.
 
