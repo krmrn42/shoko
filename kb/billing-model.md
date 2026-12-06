@@ -5,7 +5,7 @@
 - **Decided by the owner, not yet built** ([D33](decisions.md); #370, owner decisions [1](https://github.com/krmrn42/shoko/issues/370#issuecomment-7451801894), [2](https://github.com/krmrn42/shoko/issues/370#issuecomment-7453150775), [3](https://github.com/krmrn42/shoko/issues/370#issuecomment-7453289388), [4](https://github.com/krmrn42/shoko/issues/370#issuecomment-7453686133), [5](https://github.com/krmrn42/shoko/issues/370#issuecomment-7453851675), [6](https://github.com/krmrn42/shoko/issues/370#issuecomment-7453931204)): a flat price per team, three tiers, limits by size of text, sync close to live on every tier.
 - **Production still runs the per-GB model** of D5, D6 and D18 until the build replaces it.
 - **The numbers behind it** are in [research/reference-org.md](research/reference-org.md).
-- **Nothing is open** but Enterprise's limits, designed later.
+- **Nothing is open** but Enterprise's limits, designed later. The build is in the tickets under "Build".
 
 Legend: **[M]** measured, **[A]** assumed, **[I]** inferred from the numbers, **[R]** recommended, waiting for the owner.
 
@@ -176,14 +176,19 @@ The $5 minimum becomes the $20 Team price. A price paid in advance has no arrear
 | #373 | New: our cost per operation, tracked per tool and reported weekly; the input to the throughput numbers |
 | #139, #318, #367, #362 (marketing) | Their pricing lines (per GB, sync by plan, spending limit) stay true until the build ships; the pricing page and every page that quotes plans change with it |
 
-## Build, to file as tickets once this page is merged
+## Build
 
-1. **Teams and organizations:** an organization above teams, unlocked by a paid team; free teams unlocked per paid team; 2 members on a free team.
-2. **Stripe:** one $20 licensed price per team; remove the meter, the thresholds and the credit tiers.
-3. **Cost per operation tracked per tool** (#373), so the throughput numbers can be set from data.
-4. **Limits** in `@shoko/billing` and the sync engine: text stored and updates a month (100 MB, 1 GB), the queue where waiting changes sit, and throughput per team in `@shoko/mcp-tools` (slow down, not stop).
-5. **Sync every 5 minutes on every tier:** remove daily-only Free, the frequency multiplier and the billable floors; check the free queue (`sync-jobs-free`, one at a time) keeps up.
-6. **Alerts** at 80, 90, 95 and 99%, and at the limit, by the worker's tick.
-7. **Dashboard:** each limit against its use, per team (#278).
-8. **Pricing page, terms and help text** (`shoko-docs`).
-9. **Migrating paying organizations**, if any, from the metered price.
+Filed 2026-12-05. Order: #374 before #379, so a paid team is never unbounded; #377 can ship first.
+
+| Ticket | What |
+|---|---|
+| #374 | One volume limit per team: text stored and updates a month, with a queue past it (the lasting fix for #350) |
+| #375 | A Free team has at most 2 members |
+| #376 | Throughput per team: N operations a day; search slows down past it |
+| #377 | Free libraries sync every 5 minutes |
+| #378 | Alerts at 80, 90, 95 and 99% of each limit and when it is reached |
+| #379 | Team at $20 paid in advance; the meter, spending limit, credit tiers, frequency multiplier and billable floors removed; paying organizations moved |
+| #380 | Organizations above teams; one free team per paid team |
+| #381 | Pricing page, terms and help text |
+| #373 | Our cost per operation, tracked per tool; it sets N |
+| #278 | Dashboard: each limit against its use, per team |
