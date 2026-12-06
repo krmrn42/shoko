@@ -790,19 +790,21 @@ describe("capToLimits' invariant across reserve, embed, store and fail", () => {
       libraryId: lib.id,
       trigger,
     });
-    // The day's usage row is written after the manifest: make that write fail once.
-    await db.execute(
-      sql.raw(`create or replace function fail_usage() returns trigger language plpgsql as
+    // The day's usage row is written after the manifest: make that write fail once. (Dropped
+    // first too: a run that timed out never reached its `finally`.)
+    const dropFailUsage =
+      "drop trigger if exists fail_usage on usage_days; drop function if exists fail_usage();";
+    try {
+      await db.execute(
+        sql.raw(`${dropFailUsage}
+        create function fail_usage() returns trigger language plpgsql as
         $$ begin raise exception 'usage unavailable (injected)'; end $$;
         create trigger fail_usage before insert on usage_days
         for each row execute function fail_usage();`),
-    );
-    try {
+      );
       await expect(drain(deps, req("initial"))).rejects.toThrow(/usage_days/);
     } finally {
-      await db.execute(
-        sql.raw("drop trigger fail_usage on usage_days; drop function fail_usage();"),
-      );
+      await db.execute(sql.raw(dropFailUsage));
     }
     const v = await loadVolumeLimits(db, org, new Date());
     expect(await scopeStored(org)).toBe(5_000);
@@ -932,14 +934,18 @@ describe("capToLimits' invariant across reserve, embed, store and fail", () => {
       };
       const depsA = engineDeps(db, a.source, { loadLimits: teamLimits, index });
       const depsB = engineDeps(db, b.source, { loadLimits: stallB, index });
-      // Any decrement of a counter sleeps, so B's check falls inside A's give-back.
-      await db.execute(
-        sql.raw(`create or replace function slow_refund() returns trigger language plpgsql as
+      // Any decrement of a counter sleeps, so B's check falls inside A's give-back. (Dropped
+      // first too: a run that timed out never reached its `finally`.)
+      const dropSlowRefund =
+        "drop trigger if exists slow_refund on counters; drop function if exists slow_refund();";
+      try {
+        await db.execute(
+          sql.raw(`${dropSlowRefund}
+        create function slow_refund() returns trigger language plpgsql as
         $$ begin if new.count < old.count then perform pg_sleep(1.5); end if; return new; end $$;
         create trigger slow_refund before update on counters
         for each row execute function slow_refund();`),
-      );
-      try {
+        );
         aDone = drain(depsA, {
           organizationId: org,
           libraryId: libA!.id,
@@ -951,7 +957,11 @@ describe("capToLimits' invariant across reserve, embed, store and fail", () => {
         let inGiveBack = false;
         for (let i = 0; i < 300 && !inGiveBack; i++) {
           const { rows } = await db.execute<{ n: string }>(
-            sql`select count(*)::text as n from pg_stat_activity where wait_event = 'PgSleep'`,
+            // A's own give-back: its refund, asleep, in this database (only A refunds here,
+            // and B has not started). Under the lock, which A then holds.
+            sql`select count(*)::text as n from pg_stat_activity
+                 where datname = current_database() and pid <> pg_backend_pid()
+                   and wait_event = 'PgSleep' and query like '%UPDATE counters SET count = GREATEST%'`,
           );
           inGiveBack = Number(rows[0]!.n) > 0;
           if (!inGiveBack) await new Promise((r) => setTimeout(r, 10));
@@ -966,11 +976,7 @@ describe("capToLimits' invariant across reserve, embed, store and fail", () => {
         expect(bDone.outcome).toBe("succeeded");
         expect(stalled).toBe(betweenReads);
       } finally {
-        await db.execute(
-          sql.raw(
-            "drop trigger if exists slow_refund on counters; drop function if exists slow_refund();",
-          ),
-        );
+        await db.execute(sql.raw(dropSlowRefund));
       }
       const v = await loadVolumeLimits(db, org, new Date());
       expect(await scopeStored(org)).toBe(15_000);

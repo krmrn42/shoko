@@ -259,7 +259,7 @@ The cap is enforced per batch under a transaction-scoped advisory lock on the po
 | Updates state (any plan, its switch on) | New documents: first import (above the period's highest stored total) | New documents below it (renamed, moved, re-added, a re-created library) | Deletions | Changed documents | Library ends |
 |---|---|---|---|---|---|
 | Under the limit | by the storage rules below, not counted | indexed, their bytes below the highest counted | applied | updated, their bytes counted | `ready` |
-| Room for some | same | indexed while they fit, in batch order with changed ones; the rest held, no manifest row | applied | updated while they fit; the rest held | `limit_reached`, "did not index N documents", what counts, the limit, its use and the reset day |
+| Room for some | same | indexed while they fit, in batch order with changed ones; the rest held, no manifest row | applied | updated while they fit; the rest held | `limit_reached`, "The updates limit held back N documents", what counts, the limit, its use and the reset day |
 | At or over the limit | same | held, no manifest row (not searchable until they go in) | applied | held, their indexed version searchable | same |
 | The period reset, or the limit rose (upgrade) | same | the next full sync indexes what waited, no Sync now | applied | the next full sync updates what waited, no Sync now | `ready` |
 | Any, switch off | same | indexed, counted | applied | updated, their bytes counted | `ready` |
