@@ -22,7 +22,7 @@ import { getDashboardContext } from "@/lib/dashboard/server";
 import { getLibrary, libraryGroups, readersOf } from "@/lib/dashboard/libraries";
 import { libraryConnection } from "@/lib/connections/manage";
 import { libraryInstallation } from "@/lib/github/link";
-import { allowedFrequencies, planFor } from "@/lib/dashboard/plan";
+import { allowedFrequencies, planFor, volumeFacts } from "@/lib/dashboard/plan";
 import { describeSourceConfig, sourceDefinition, sourceLabel } from "@/lib/dashboard/sources";
 import { FREQUENCY_LABEL, formatBytes, formatDateTime, formatRelative } from "@/lib/format";
 import { ActionButton } from "../../_components/action";
@@ -86,6 +86,12 @@ export default async function LibraryPage({
     planFor(ctx.db, ctx.actor.organizationId),
   ]);
 
+  // D33, #374: a limit holds the library: each limit's number and the organization's use.
+  const volume =
+    canManage && library.status === "limit_reached"
+      ? await volumeFacts(ctx.db, ctx.actor.organizationId)
+      : [];
+
   // D24: which installation of the Shoko GitHub App this library reads through.
   const installation =
     library.githubInstallationId !== null
@@ -126,6 +132,7 @@ export default async function LibraryPage({
     },
     { label: "Documents", value: library.documentCount.toLocaleString("en") },
     { label: "Size", value: formatBytes(library.storedBytes) },
+    ...volume,
     // What it syncs at: every 5 minutes on Free, whatever was chosen while paid (#377).
     {
       label: "Sync",

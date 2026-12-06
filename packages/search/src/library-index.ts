@@ -24,6 +24,14 @@ export interface IndexedDocumentResult {
   chunkCount: number;
 }
 
+export interface UpsertOptions {
+  /**
+   * Called as soon as a provider request embedded any text of these documents (paid for,
+   * whatever fails after). A call that fails part way has reported what it spent.
+   */
+  onEmbedded?: (sourceIds: string[]) => void;
+}
+
 export interface LibraryIndex {
   /**
    * Replace every chunk of each document (old chunks of the same `sourceId` are removed,
@@ -32,6 +40,7 @@ export interface LibraryIndex {
   upsertDocuments(
     libraryId: string,
     documents: IndexableDocument[],
+    options?: UpsertOptions,
   ): Promise<IndexedDocumentResult[]>;
   /** Remove every chunk of the given documents. Unknown ids are ignored. */
   deleteDocuments(libraryId: string, sourceIds: string[]): Promise<void>;

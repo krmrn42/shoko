@@ -155,6 +155,39 @@ describe("LibraryIndex", () => {
     expect(reports.reduce((n, r) => n + r.documents, 0)).toBe(30);
   });
 
+  it("reports the documents a request embedded, even when a later request fails", async () => {
+    const docs = Array.from({ length: 30 }, (_, i) => ({
+      sourceId: `bulk-${i}`,
+      path: `bulk/${i}.txt`,
+      content: `${"lorem ipsum ".repeat(400)}\n`.repeat(3),
+    }));
+    const fake = createFakeEmbedder();
+    let requests = 0;
+    const failing = createLibraryIndex({
+      client: tp,
+      embedder: {
+        ...fake,
+        embed: async (texts, kind, onEmbedded) => {
+          if (++requests > 1) throw new Error("provider down");
+          return fake.embed(texts, kind, onEmbedded);
+        },
+      },
+      maxRequestBytes: 200_000,
+    });
+    const embedded = new Set<string>();
+    await expect(
+      failing.upsertDocuments(LIB, docs, {
+        onEmbedded: (ids) => ids.forEach((id) => embedded.add(id)),
+      }),
+    ).rejects.toThrow("provider down");
+    // The first request's documents, each once, and none of the rest.
+    expect(embedded.size).toBeGreaterThan(0);
+    expect(embedded.size).toBeLessThan(30);
+    expect(
+      [...embedded].every((id) => docs.slice(0, embedded.size).some((d) => d.sourceId === id)),
+    ).toBe(true);
+  });
+
   it("deletes documents and libraries, tolerating missing ones", async () => {
     await index().deleteDocuments(LIB, ["a", "nope"]);
     expect((await search.glob(LIB, "**")).entries.map((e) => e.path)).toEqual([

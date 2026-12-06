@@ -7,7 +7,9 @@ import {
   MAX_FILE_BYTES,
   recordIngestedBytes,
   SYNC_INTERVAL_MS,
+  type VolumeSwitches,
 } from "@shoko/billing";
+import { consumeCounter, refundCounter } from "@shoko/db/counters";
 import { FREE_PERSON_DAILY_EMBED_BYTES } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
 import {
@@ -142,6 +144,11 @@ export interface SyncDeps {
   freeSliceMs?: number;
   /** Free-plan slices end after fetching this much text (default FREE_SLICE_FETCH_BYTES). */
   freeSliceFetchBytes?: number;
+  /**
+   * D33, #374: which volume limits are enforced (default `VOLUME_SWITCHES` in
+   * @shoko/billing, what production runs). Tests turn a switch on here.
+   */
+  volumeSwitches?: VolumeSwitches;
   /** Upsert batch bounds. */
   batchDocs?: number;
   batchBytes?: number;
@@ -189,6 +196,12 @@ interface EngineCursor {
    * fetches them again; the library ends `limit_reached`.
    */
   capped?: number;
+  /**
+   * Changed documents this run held back because of the updates limit (D33, #374; counted
+   * in earlier slices). They keep their indexed version and old source version, so the next
+   * full sync fetches them again; the library ends `limit_reached`.
+   */
+  held?: number;
   /**
    * Ids on the page at `listCursor` that this run already skipped and counted (too big,
    * blank, gone, invalid, or left out by the storage cap). A resumed slice re-lists that
@@ -277,6 +290,8 @@ interface Counters {
   skipped: number;
   /** Of `skipped`: left out by the storage cap (see EngineCursor.capped). */
   capped: number;
+  /** Of `skipped`: held back by the updates limit (see EngineCursor.held). */
+  held: number;
   bytesIngested: number;
 }
 
@@ -381,6 +396,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     deleted: 0,
     skipped: 0,
     capped: 0,
+    held: 0,
     bytesIngested: 0,
   };
   let limits: OrgLimits | undefined;
@@ -412,6 +428,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     state.deferred = [...deferred].slice(0, MAX_DEFERRED_IDS);
     state.pageSkipped = [...pageSkipped];
     state.capped = (state.capped ?? 0) + counters.capped;
+    state.held = (state.held ?? 0) + counters.held;
     await db
       .update(r)
       .set({
@@ -433,6 +450,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       deleted: 0,
       skipped: 0,
       capped: 0,
+      held: 0,
       bytesIngested: 0,
     });
   };
@@ -521,7 +539,13 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
 
   try {
     // 3. Limits, credential, connector.
-    limits = await loadLimits(db, library.organizationId, library.id);
+    limits = await loadLimits(
+      db,
+      library.organizationId,
+      library.id,
+      new Date(now()),
+      deps.volumeSwitches,
+    );
     if (limits.blocked) return await fail(limits.blocked);
     if (run.slices >= MAX_SLICES) {
       return await fail(
@@ -790,6 +814,24 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     // The storage cap left documents out: the run still did all it could (deletions,
     // updates that fit), so it succeeds and the library says what is missing.
     const capped = (state.capped ?? 0) + counters.capped;
+    // D33, #374: changed documents the updates limit held back keep their indexed version;
+    // the next full sync offers them again. Said with the use as it is now.
+    const held = (state.held ?? 0) + counters.held;
+    const heldMessage =
+      held > 0
+        ? (
+            await loadLimits(
+              db,
+              library.organizationId,
+              library.id,
+              new Date(now()),
+              deps.volumeSwitches,
+            )
+          ).updatesMessage(held)
+        : null;
+    const limitMessage =
+      [capped > 0 ? limits.capMessage(capped) : null, heldMessage].filter(Boolean).join(" ") ||
+      null;
     // Where the next delta starts: this run's start. Documents the storage cap left out are
     // offered again by the next full sync (daily, or Sync now on a `limit_reached`
     // library), or by a delta when they change again.
@@ -802,8 +844,8 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     };
     await checkpoint({ status: "succeeded", finishedAt: new Date(now()), cursor: null });
     await release({
-      status: capped > 0 ? "limit_reached" : "ready",
-      lastError: capped > 0 ? limits.capMessage(capped) : null,
+      status: limitMessage ? "limit_reached" : "ready",
+      lastError: limitMessage,
       lastSyncedAt: new Date(now()),
       nextSyncAt: nextSyncAt(limits.plan === "paid"),
       deltaState: nextState as unknown as Record<string, unknown>,
@@ -814,6 +856,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
       kind: state.kind,
       ...(state.reason ? { reason: state.reason } : {}),
       ...(capped > 0 ? { notAddedForCap: capped } : {}),
+      ...(held > 0 ? { heldForUpdatesLimit: held } : {}),
     });
     return { outcome: "succeeded", runId };
   } catch (error) {
@@ -1281,36 +1324,61 @@ async function markSeenWithVersions(
 }
 
 /**
- * Storage cap, decided atomically per free pool or paid organization (second security
- * review N10): under a transaction-scoped advisory lock on the pool, the limits are read
- * again (`loadOrgLimits` in @shoko/billing, which also computes the spending-limit
- * allowance) with every other library's current bytes, the batch is cut to what fits, and
- * the growth it may add is reserved at once on this library's `stored_bytes`, so a library
- * of the same pool syncing at the same moment sees it. Release writes the real total.
+ * Both volume limits (D33, #374), decided atomically per free pool or paid organization
+ * (second security review N10): under a transaction-scoped advisory lock on the pool, the
+ * limits are read again (`loadOrgLimits` in @shoko/billing, which also computes the
+ * spending-limit allowance and the updates used in the period) with every other library's
+ * current bytes, and the batch is cut to what fits.
  *
- * A new document, or a change that grows one, is left out when it does not fit; changes
- * that keep or shrink the size always go through.
+ * - Storage: a new document, or a change that grows one, is left out (`capped`) when it
+ *   does not fit; changes that keep or shrink the size always go through. The growth the
+ *   batch may add is reserved at once on this library's `stored_bytes`, so a library of the
+ *   same pool syncing at the same moment sees it. Release writes the real total.
+ * - Updates: every document already indexed that is written again takes its bytes from the
+ *   period's updates counter (`counters`). Past the limit, when it is enforced, it is held
+ *   back (`held`) and keeps its indexed version. Switched off, the bytes are only counted.
+ *   What is taken is reserved in the same transaction; `refund` gives back what the batch
+ *   then did not spend (see upsertBatch).
  */
-async function capToStorage(
+async function capToLimits(
   p: PageContext,
   pending: Pending[],
-): Promise<{ accepted: Pending[]; capped: Pending[] }> {
+): Promise<{
+  accepted: Pending[];
+  capped: Pending[];
+  held: Pending[];
+  /** Give back `amount` of what the batch took (at most all of it). */
+  refund: (amount: number) => Promise<void>;
+}> {
   const { db } = p.deps;
   const orgId = p.library.organizationId;
   return db.transaction(async (tx) => {
     const key = p.limits.plan === "free" ? await freePoolKey(tx, orgId) : `org:${orgId}`;
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`storage:${key}`}))`);
-    p.limits = await loadLimits(tx, orgId, p.library.id, new Date(p.now()));
+    const at = new Date(p.now());
+    p.limits = await loadLimits(tx, orgId, p.library.id, at, p.deps.volumeSwitches);
+    const updates = p.limits.volume.updates;
     const accepted: Pending[] = [];
     const capped: Pending[] = [];
+    const held: Pending[] = [];
     const max = p.limits.maxOrgBytes;
     let projected = p.limits.otherLibrariesBytes + p.libStored;
     let growth = 0;
+    let room = updates.enforced ? updates.limitBytes - updates.usedBytes : Infinity;
+    let taken = 0;
     for (const item of pending) {
       const delta = item.bytes - (item.previous?.bytes ?? 0);
       if (max !== null && delta > 0 && projected + delta > max) {
         capped.push(item);
         continue;
+      }
+      if (item.previous) {
+        if (item.bytes > room) {
+          held.push(item);
+          continue;
+        }
+        room -= item.bytes;
+        taken += item.bytes;
       }
       projected += delta;
       if (delta > 0) growth += delta;
@@ -1320,33 +1388,84 @@ async function capToStorage(
       .update(schema.libraries)
       .set({ storedBytes: p.libStored + growth })
       .where(eq(schema.libraries.id, p.library.id));
-    return { accepted, capped };
+    let refund = async (_amount: number) => {};
+    if (taken > 0) {
+      const { key: counterKey, windowMs } = updates.counter;
+      const { resetAt } = await consumeCounter(tx, {
+        key: counterKey,
+        windowMs,
+        max: Number.MAX_SAFE_INTEGER,
+        amount: taken,
+        now: at,
+      });
+      refund = async (amount) => {
+        const back = Math.min(amount, taken);
+        if (back > 0) await refundCounter(db, { key: counterKey, windowMs, resetAt, amount: back });
+      };
+    }
+    return { accepted, capped, held, refund };
   });
 }
 
 async function upsertBatch(p: PageContext, pending: Pending[]) {
-  // Storage cap (see capToStorage). The run carries on, so the complete listing still
-  // deletes what the source deleted.
-  const { accepted, capped } =
-    p.limits.maxOrgBytes !== null
-      ? await capToStorage(p, pending)
-      : { accepted: pending, capped: [] as Pending[] };
+  // Storage cap and updates limit (see capToLimits). The run carries on, so the complete
+  // listing still deletes what the source deleted.
+  const { accepted, capped, held, refund } = await capToLimits(p, pending);
   /** Not seen by this run before (see processPage on exact counters). */
   const firstSeen = (item: Pending) => item.previous?.lastSeenRunId !== p.runId;
   /** Counted only once this batch is settled, so a rate-limit hand-off does not count twice. */
-  const settleCapped = async () => {
-    if (!capped.length) return;
-    p.counters.seen += capped.filter(firstSeen).length;
-    p.counters.skipped += capped.length;
+  const settleLeftOut = async () => {
+    const left = [...capped, ...held];
+    if (!left.length) return;
+    p.counters.seen += left.filter(firstSeen).length;
+    p.counters.skipped += left.length;
     p.counters.capped += capped.length;
-    for (const c of capped) p.pageSkipped.add(c.doc.sourceId);
-    // An indexed document that grew keeps its indexed version: seen, so the deletion step
-    // keeps it, but with its old source version, so the next sync fetches it again. A new
-    // one gets no manifest row, so the next sync sees it as new.
-    const kept = capped.filter((c) => c.previous).map((c) => c.doc.sourceId);
+    p.counters.held += held.length;
+    for (const c of left) p.pageSkipped.add(c.doc.sourceId);
+    // An indexed document that grew, or changed past the updates limit, keeps its indexed
+    // version: seen, so the deletion step keeps it, but with its old source version, so the
+    // next full sync fetches it again. A new one gets no manifest row, so the next sync sees
+    // it as new.
+    const kept = left.filter((c) => c.previous).map((c) => c.doc.sourceId);
     await markSeen(p.deps.db, p.library.id, p.runId, kept);
   };
 
+  // What counts is what the provider embedded: the index reports each document any of whose
+  // text a request embedded (paid for, whatever fails after). A batch that fails gives back
+  // the updates of every document it did not report: all of them when it was refused before
+  // the index (free budget, lost lease) or when no request succeeded (a rate limit or an
+  // outage), so retries count nothing more. A document embedded in part stays counted whole,
+  // and its retry counts it again: counted bytes exceed embedded ones by exactly the part not
+  // embedded of the documents a failed call embedded in part.
+  const embedded = new Set<string>();
+  let settled = false;
+  const refundUnembedded = async () => {
+    if (settled) return;
+    settled = true;
+    const amount = accepted.reduce(
+      (n, a) => (a.previous && !embedded.has(a.doc.sourceId) ? n + a.bytes : n),
+      0,
+    );
+    await refund(amount);
+  };
+  try {
+    await writeAccepted(p, accepted, firstSeen, embedded, refundUnembedded);
+  } catch (error) {
+    await refundUnembedded();
+    throw error;
+  }
+  await settleLeftOut();
+}
+
+async function writeAccepted(
+  p: PageContext,
+  accepted: Pending[],
+  firstSeen: (item: Pending) => boolean,
+  /** Filled with the documents the provider embedded (see upsertBatch). */
+  embedded: Set<string>,
+  /** Give back the updates of the documents not embedded. */
+  refundUnembedded: () => Promise<void>,
+) {
   if (accepted.length && p.limits.plan === "free" && p.deps.reserveFreeEmbedBytes) {
     const bytes = accepted.reduce((s, a) => s + a.bytes, 0);
     const owner =
@@ -1377,13 +1496,17 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
     // Still the lease holder, and nobody asked for deletion: only then write (N2, I-5).
     await p.heartbeat();
     try {
-      indexed = await p.deps.index.upsertDocuments(p.library.id, docs);
+      indexed = await p.deps.index.upsertDocuments(p.library.id, docs, {
+        onEmbedded: (ids) => ids.forEach((id) => embedded.add(id)),
+      });
+      for (const a of accepted) embedded.add(a.doc.sourceId);
     } catch (error) {
       if (!(error instanceof EmbeddingRateLimitedError)) throw error;
       if (accepted.length > 1) {
-        // Nothing of this batch was written. Hand off; the next slice re-lists the page and
-        // retries these documents once the provider's window has room again, in batches half
-        // this size, so a batch the limit can never take does not block the run.
+        // The manifest records none of this batch (the index may have written a first part:
+        // it embeds and writes request by request). Hand off; the next slice re-lists the page
+        // and retries these documents once the provider's window has room again, in batches
+        // half this size, so a batch the limit can never take does not block the run.
         p.shrinkBatches(accepted.length);
         throw new StopSlice("rate_limited", error.retryAfterMs);
       }
@@ -1398,7 +1521,7 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
       });
       if (item.previous) await markSeen(p.deps.db, p.library.id, p.runId, [item.doc.sourceId]);
       if (firstSeen(item)) p.counters.seen++;
-      await settleCapped();
+      await refundUnembedded();
       return;
     }
     const results = new Map(indexed.map((r) => [r.sourceId, r]));
@@ -1455,5 +1578,4 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
     await recordIngestedBytes(p.deps.db, p.library.organizationId, ingested, new Date(p.now()));
     p.growBatches();
   }
-  await settleCapped();
 }
