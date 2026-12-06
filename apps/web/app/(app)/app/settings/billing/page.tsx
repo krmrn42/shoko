@@ -103,7 +103,7 @@ export default async function BillingPage({
           title={free ? "Paid plan" : "Payment"}
           description={
             free
-              ? `Pay per GB with no size limit, hourly and 5-minute sync, any number of libraries. $${b.minimumCents / 100} a month minimum.`
+              ? `Pay per GB with no size limit and any number of libraries. $${b.minimumCents / 100} a month minimum.`
               : "Invoices, card and cancelling are in Manage billing, on Stripe."
           }
           actions={
@@ -150,7 +150,7 @@ export default async function BillingPage({
                 detail={`${b.freeAllowance?.libraries ?? b.usage.libraries} of ${b.limits.maxLibraries}`}
               />
               <p className="text-sm text-muted">
-                Sync runs once a day on the free plan. Each person may also index up to{" "}
+                Libraries sync every 5 minutes on the free plan. Each person may also index up to{" "}
                 {formatBytes(FREE_PERSON_DAILY_EMBED_BYTES)} of text and add up to{" "}
                 {FREE_LIBRARY_CREATIONS_PER_DAY} libraries a day (UTC), across the free
                 organizations they created; deleting a library gives neither back.

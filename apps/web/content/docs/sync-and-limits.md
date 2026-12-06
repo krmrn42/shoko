@@ -9,7 +9,7 @@ Shoko keeps a copy of the text from your sources and searches that copy. The cop
 
 ## Frequency
 
-Each library syncs on a schedule you choose:
+On the free plan, every library syncs every 5 minutes, and there is nothing to choose. On a paid plan, each library syncs on a schedule you choose, and you pay by it:
 
 | Frequency       | Syncs           | Price per GB per month |
 | --------------- | --------------- | ---------------------- |
@@ -17,7 +17,7 @@ Each library syncs on a schedule you choose:
 | Hourly          | Every hour      | ${{rateHourly}}        |
 | Every 5 minutes | Every 5 minutes | ${{rateLive}}          |
 
-The free plan syncs daily. Hourly and every 5 minutes need a paid plan; without one, a library syncs daily whatever its setting says. Owners and admins can also start a sync from the library's page with **Sync now**: once an hour per library on the free plan, every 5 minutes on a paid plan. The page shows when the next one is possible. Replacing a token starts a sync too, unless a manual sync ran within that time; then the next scheduled sync uses the new token.
+When an organization upgrades, its libraries keep syncing every 5 minutes, billed at that rate, until you choose another frequency on the library's page. When a paid plan ends, every library syncs every 5 minutes again from its next scheduled sync. Owners and admins can also start a sync from the library's page with **Sync now**: once an hour per library on the free plan, every 5 minutes on a paid plan. The page shows when the next one is possible. Replacing a token starts a sync too, unless a manual sync ran within that time; then the next scheduled sync uses the new token.
 
 The first sync starts as soon as you add a library. The library is searchable while it runs, and agents see a note that results may be incomplete until it finishes. Large libraries sync in slices, so the first sync can take a while.
 
@@ -56,7 +56,7 @@ If the source suddenly returns nothing for a library that had documents, Shoko k
 | --------------------------- | ----------------------------------------------------------------- |
 | Free plan size              | {{freeMb}} MB (100,000,000 bytes) of extracted text               |
 | Free plan libraries         | {{freeLibraries}}                                                 |
-| Free plan sync frequency    | Daily                                                             |
+| Free plan sync frequency    | Every 5 minutes                                                   |
 | Free plan text indexed      | {{freeDailyMb}} MB a day (UTC) per person                         |
 | Free plan libraries added   | {{freeAddsPerDay}} a day (UTC) per person                         |
 | Largest document indexed    | 1 MB (1,000,000 bytes) of text                                    |

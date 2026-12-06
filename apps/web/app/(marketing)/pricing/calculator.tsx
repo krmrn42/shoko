@@ -54,7 +54,7 @@ export function Calculator() {
           <>
             <p className="text-3xl font-semibold tracking-tight">$0 per month</p>
             <p className="mt-2 text-sm text-muted">
-              Inside the free tier: up to {pricing.freeMegabytes} MB with daily sync.
+              Inside the free tier: up to {pricing.freeMegabytes} MB, synced every 5 minutes.
             </p>
           </>
         ) : (

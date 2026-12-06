@@ -93,7 +93,7 @@ async function noticeFor(
   const owners = members.filter((m) => parseRoles(m.role).includes("owner"));
   const over = await librariesOverFreeAllowance(db, row.organizationId, row.endedForNonpaymentAt!);
   const billing = `${webUrl.replace(/\/+$/, "")}/app/settings/billing`;
-  const free = `${formatBytes(FREE_TIER.maxStoredBytes)} and ${FREE_TIER.maxLibraries} libraries, synced daily`;
+  const free = `${formatBytes(FREE_TIER.maxStoredBytes)} and ${FREE_TIER.maxLibraries} libraries, synced every 5 minutes`;
   // N5 (issue #277 review, L1): names typed by owners and admins stay out of the subject,
   // and are quoted, labelled and defused in the body.
   const lines = [
