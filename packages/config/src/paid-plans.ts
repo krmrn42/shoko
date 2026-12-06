@@ -10,6 +10,8 @@
  * plans cannot be bought yet. Existing subscriptions are not touched either way: the
  * webhook, the portal, usage reports and the non-payment steps work as before.
  *
- * Closing Checkout again is this one line. No imports, so any package or page can read it.
+ * Closing Checkout again is this one line, in a forward commit; never by reverting or rolling
+ * back the change that switched the bound on, which would leave organizations that subscribed
+ * meanwhile without it (D18). No imports, so any package or page can read it.
  */
 export const PAID_PLANS_ON_SALE: boolean = true;

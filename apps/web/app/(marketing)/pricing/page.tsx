@@ -35,7 +35,7 @@ const faqs: { q: string; a: string }[] = [
   },
   {
     q: "Is there a limit on updates?",
-    a: "On the paid plan, yes: each billing period an organization may update up to the larger of 1 GB and the most text it stored in that period, at no extra charge. Updates are changed documents, indexed again in full, and new text that replaces text deleted in the period; a first import does not count. Past the limit, changed documents keep their indexed version, searchable, until the period resets.",
+    a: "On the paid plan, yes: each billing period an organization may update up to the larger of 1 GB and the most text it stored in that period, at no extra charge. Updates are changed documents, indexed again in full, and new text that replaces text deleted in the period; a first import does not count. Past the limit, changed documents keep their indexed version, searchable, until the period resets. Moved, renamed or re-added text is not searchable until then: its old path is removed and the new one waits.",
   },
   {
     q: "Is there a smallest size for fast syncs?",
@@ -87,7 +87,8 @@ export default function PricingPage() {
           ))}
         </dl>
         <p className="mt-4 text-sm text-muted">
-          Paid plans have a ${pricing.minimumMonthly} monthly minimum.
+          Paid plans have a ${pricing.minimumMonthly} monthly minimum. Each billing period they
+          update up to the larger of 1 GB and the most text stored, at no extra charge.
         </p>
         {paidPlansCanBeBought() ? null : (
           <Notice className="mt-6 max-w-text" title="Paid plans cannot be purchased yet.">

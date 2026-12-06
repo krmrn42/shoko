@@ -5,7 +5,7 @@ export const changelog: { date: string; title: string; body: string[] }[] = [
     title: "Paid plans can be bought again, with an updates limit",
     body: [
       "The paid plan is on sale again in Settings, Billing. It now has an updates limit: each billing period an organization may update up to the larger of 1 GB and the most text it stored in that period, at no extra charge. A first import does not count.",
-      "Past the limit, changed documents keep their indexed version, searchable, and go in by themselves after the period resets. Billing shows the updates used this period, the limit and the day it resets.",
+      "Past the limit, changed documents keep their indexed version, searchable, and go in by themselves after the period resets; moved, renamed or re-added text is not searchable until then. Billing shows the updates used this period, the limit and the day it resets.",
     ],
   },
   {
