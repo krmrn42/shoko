@@ -20,7 +20,7 @@ Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PR #412 (R-044, R-0
 
 ## Decided this run
 
-- R-044 and R-045 (#412, -5 words, 21,754 to 21,749). No issue filed.
+- R-044 and R-045 (#412, head `895b322` after `merge-gate`'s REQUEST_CHANGES 6213202697: gates 6 and 10 on R-044, a Low on R-045; -6 words, 21,754 to 21,748; D29 amended). No issue filed.
 - Progress: R-008, R-012, R-018 (session 2 of 3, met); R-021 (3 of 3, result 2026-12-22); R-036 (3 of 3: (a) 2, (b) 2; result 2026-12-31); R-040 (6 PRs, 2 above 2); R-043 merged; R-010, R-023, R-029 to R-031, R-033 to R-035, R-041 noted.
 
 ## Due next
