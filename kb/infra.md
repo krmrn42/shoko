@@ -149,7 +149,7 @@ IAM besides secrets: `web` and `worker` are Cloud Tasks enqueuers on both queues
 |---|---|
 | Project | `damp-shape-40885855`, region `aws-us-east-2`, Postgres 18, org `org-empty-truth-18795370`, plan **free** (`subscription_type: free_v3`) |
 | Branch | `production` (`br-raspy-wildflower-be47vfsq`), default and primary |
-| Database / role | `neondb` / `neondb_owner` (the defaults; the project is dedicated to Shoko, so no separate database or role) |
+| Database / role | `neondb` / `neondb_owner` (the defaults; the project is dedicated to Shoko, so no separate database or role for the services). Agents read as `counts_agent`, which sees only the views of the `counts` schema, once the owner has made it ("Read production counts", D34) |
 | Endpoint | `ep-aged-hat-be0sezjo`, read-write, 0.25 to 2 CU autoscaling. The app connects to the **pooled** host `ep-aged-hat-be0sezjo-pooler.c-9.us-east-2.aws.neon.tech` (PgBouncer, transaction mode) |
 | Scale to zero | on: `suspend_timeout_seconds: 0` means the plan default (5 minutes idle); the free plan cannot turn it off. Measured resume: first query on an idle endpoint about 1.2 s from this machine, 0.45 s warm |
 | Free-plan limits seen through the API | 1 GiB logical size per branch (`branch_logical_size_limit_bytes: 1073741824`), 10 branches, 6 h history (point-in-time restore window), max 2 CU. Neon's published free allowance also caps compute hours per month; the API does not report it |
@@ -181,6 +181,7 @@ Values never pass through Terraform or its state. Each has exactly one enabled v
 | `worker-shared-secret` | WORKER_SHARED_SECRET | not mounted | generated (v1). Local dev and CI only: in production Cloud Run IAM consumes the Authorization header before the worker sees it, so the worker is reached only through Cloud Tasks or Scheduler OIDC |
 | `smoke-test-password` | — | not mounted, no reader binding | v2, 2026-11-23 08:02 UTC, stored by the owner after rotating the password; sign-in with it proven 08:22 (`scripts/smoke-prod.sh --sync`); v1 destroyed. The standing smoke-test account's password ("Production smoke test") |
 | `smoke-test-agent-key` | — | not mounted; `deployer` has `secretAccessor` (`deployer_reads_smoke_key`, since 2026-11-30), for the Deploy workflow's smoke test | v3, 2026-11-23: the `shk_` key of that account's agent `release-smoke`, moved from the page into the secret by `scripts/smoke-prod-browser.mjs` |
+| `database-url-readonly` | — | not mounted, no accessor binding; read by `release` and `watch` through gcloud with the owner's login, piped into `pnpm --filter @shoko/db counts` | the connection string of `counts_agent` ("Read production counts"). In Terraform since #248's PR as its own resource (`google_secret_manager_secret.database_url_readonly`), outside the Deploy workflow's targeted applies. ❌ Not created yet and no version: `release` creates it, the owner adds version 1 |
 | `smoke-test-github-pat` | — | not mounted, no reader binding | version 1 since 2026-12-01 22:54 UTC (container 2026-11-23 08:19 UTC): `stillshokobot`'s classic `repo` token, the same as its file in `~/.config/shoko/github/`; replaced in both places. Lets `scripts/smoke-prod.sh --webhook` add and remove a repository on the `testshoko` installation |
 
 Not created: `EDGE_SECRET` (only for the Cloudflare fallback in D19; when set, mcp answers 404 to anything without the header).
@@ -409,6 +410,67 @@ export TOKEN_ENCRYPTION_KEY="$(gcloud secrets versions access latest --secret to
 NODE_ENV=production SHOKO_SERVICE=worker EMBEDDING_PROVIDER=voyage TURBOPUFFER_REGION=gcp-us-central1 \
   TURBOPUFFER_NAMESPACE_PREFIX=lib_ pnpm --filter @shoko/worker orphans
 ```
+
+## Read production counts
+
+Issue #248, D34. Agents read the production database only as `counts_agent`, a login role whose one membership is `counts_reader` (migration `0023_counts_reader`). That role may use the schema `counts` and select from its views, and nothing else: no table, no other schema, no write. A view runs with its owner's rights, so the reader sees what a view returns and never the table under it. Every column is a number, a boolean, a date or a time (`packages/db/test/counts.test.ts` fails on any other, and the command below refuses to read a schema that breaks the rule). `counts_agent`'s sessions are read-only by default, with a 30-second statement timeout. Its connection string is the secret `database-url-readonly`, which no service mounts.
+
+```sh
+# Every view (what release and watch run, exactly; the URL goes from Secret Manager into the command and is never printed):
+gcloud secrets versions access latest --secret database-url-readonly --project stillshoko | pnpm --silent --filter @shoko/db counts
+
+# One question with psql, from a person's shell:
+export PGSSLROOTCERT=system   # psql only: verify-full needs a root store
+psql "$(gcloud secrets versions access latest --secret database-url-readonly --project stillshoko)"
+#   begin read only;
+#   select * from counts.oauth_clients;
+#   commit;
+```
+
+Which view answers which of #152's questions (its body and its comment of 2026-11-28), and #350's:
+
+| Question | View: columns |
+|---|---|
+| Migration rows | `counts.migrations`: `applied` (expect the number of entries in `packages/db/migrations/meta/_journal.json`), `latest_when` (the last entry's `when`) |
+| `accounts` by `provider_id`; `google-moved` rows | `counts.accounts`: `accounts`, `credential`, `google`, `google_moved` (expect 0), `other_provider` |
+| Google identities: all, removed | `counts.google_identities`: `identities`, `removed` (identities should cover each `google` account) |
+| Clients named "Release check", "Release check two orgs", "Release check one org" | `counts.oauth_clients`: `release_check`, `release_check_two_orgs`, `release_check_one_org` (expect 0 each) |
+| Clients created 2026-11-28 from 02:08 to 02:11 UTC | `counts.oauth_clients_created`: one row per UTC minute with a client; add `clients` of the minutes 02:08, 02:09 and 02:10 (expect 0) |
+| Clients whose user is gone | `counts.oauth_clients`: `user_gone` (expect 0: `user_id` cascades) |
+| The indexes #152 names | `counts.indexes`: `counters_key_prefix_idx` and `google_identities_user_identity_unique` (expect true), `accounts_one_google_per_user` (expect false) |
+| #350: what each paid organization re-indexes against what it stores | `counts.paid_indexing`: one row per paid organization, with no id: `period_start` and `period_end` (the Stripe period, UTC days), `stored_bytes` (its libraries now), `indexed_bytes` (new and changed documents indexed since the period's first UTC day; not billed) |
+
+A number no view gives is a new view: a migration that creates it in `counts` and grants `SELECT` on it to `counts_reader`, and its columns on the list in `packages/db/test/counts.test.ts`.
+
+### Making the role and the secret (owner, once)
+
+After the PR of #248 has merged and its deploy has applied `0023_counts_reader`:
+
+1. **The secret's container.** `release`, on your word, or you: `terraform -chdir=infra apply -target=google_secret_manager_secret.database_url_readonly` with the image tags running now (`-var web_image_tag=… -var mcp_image_tag=… -var worker_image_tag=…`, as in "Deploy"). The plan must show exactly one resource to add.
+2. **The role and its connection string**, from a checkout of `main` after `pnpm install`:
+
+   ```sh
+   umask 077 && mkdir -p ~/.config/shoko
+   gcloud secrets versions access latest --secret database-url --project stillshoko | pnpm --silent --filter @shoko/db counts:login ~/.config/shoko/database-url-readonly
+   ```
+
+   It connects as `neondb_owner` and makes `counts_agent` with SQL, with a random password of 64 hex characters. Not on the Roles page of Neon's console: Neon makes every role created there, or through its API or CLI, a member of `neon_superuser`, which reads and writes all data (https://neon.com/docs/manage/roles, "The neon_superuser role"). It then connects as `counts_agent`, reads every view and checks that `public.users` is refused, and only then writes the role's connection string to the file (mode 600). It prints `Role ready: …` and never the string. If the role already exists with more rights than `counts_reader`'s, it changes nothing and says so.
+3. **Version 1 of the secret**, then the file goes:
+
+   ```sh
+   gcloud secrets versions add database-url-readonly --project stillshoko --data-file="$HOME/.config/shoko/database-url-readonly"
+   shred -u ~/.config/shoko/database-url-readonly
+   ```
+
+4. **Check:** the first command of this section prints the views (`counts.migrations` shows `applied=24` or more).
+5. **Claude Code's permission rules**, in your `~/.claude/settings.json`, under `permissions.allow` (the repository has no `.claude/settings.json`). The first reads exactly that secret's latest version and nothing else; the second is the one command its value may go to:
+
+   ```json
+   "Bash(gcloud secrets versions access latest --secret database-url-readonly --project stillshoko)",
+   "Bash(pnpm --silent --filter @shoko/db counts)"
+   ```
+
+**Rotate:** run step 2 again (the same role gets a new password), step 3 adds version 2, then `gcloud secrets versions destroy 1 --secret database-url-readonly --project stillshoko`. **Take it away:** as `neondb_owner`, `drop role counts_agent;`, and destroy the secret's version.
 
 ## Production smoke test
 
