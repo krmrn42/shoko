@@ -2,10 +2,10 @@
 
 **Current state (2026-12-05).**
 
-- **Decided by the owner, not yet built** ([D33](decisions.md); #370, owner decisions [1](https://github.com/krmrn42/shoko/issues/370#issuecomment-7451801894), [2](https://github.com/krmrn42/shoko/issues/370#issuecomment-7453150775), [3](https://github.com/krmrn42/shoko/issues/370#issuecomment-7453289388), [4](https://github.com/krmrn42/shoko/issues/370#issuecomment-7453686133)): a flat price per team, three tiers, limits by size of text, sync close to live on every tier.
+- **Decided by the owner, not yet built** ([D33](decisions.md); #370, owner decisions [1](https://github.com/krmrn42/shoko/issues/370#issuecomment-7451801894), [2](https://github.com/krmrn42/shoko/issues/370#issuecomment-7453150775), [3](https://github.com/krmrn42/shoko/issues/370#issuecomment-7453289388), [4](https://github.com/krmrn42/shoko/issues/370#issuecomment-7453686133), [5](https://github.com/krmrn42/shoko/issues/370#issuecomment-7453851675)): a flat price per team, three tiers, limits by size of text, sync close to live on every tier.
 - **Production still runs the per-GB model** of D5, D6 and D18 until the build replaces it.
 - **The numbers behind it** are in [research/reference-org.md](research/reference-org.md).
-- **Open questions** are listed at the end of this page. Their answers become D33 details.
+- **One open question** is at the end of this page: the re-indexing allowance.
 
 Legend: **[M]** measured, **[A]** assumed, **[I]** inferred from the numbers, **[R]** recommended, waiting for the owner.
 
@@ -16,7 +16,7 @@ Legend: **[M]** measured, **[A]** assumed, **[I]** inferred from the numbers, **
 | Price | $0 | $20 a team a month, paid in advance | Contact us; custom |
 | Text stored | 100 MB, about 33,000 pages | 1 GB, about 330,000 pages | Custom |
 | Members | Up to 2 | No limit | Custom |
-| Agent throughput | A line on the plan table; numbers open (open question 2) | Higher; numbers open | Custom |
+| Agent throughput | N operations a day per team | A higher N | Custom |
 | Libraries | 3 (D6) | No limit | Custom |
 | Re-indexing a month | **[R]** Up to the text cap | **[R]** Up to the text cap | Custom |
 | Sync | Every 5 minutes; live once webhooks exist | Same | Same |
@@ -25,6 +25,7 @@ Legend: **[M]** measured, **[A]** assumed, **[I]** inferred from the numbers, **
 
 - **The unit is text stored**, the extracted text Shoko keeps (the number the dashboard shows today), not the size of a repository: the reference org's repositories weigh gigabytes on GitHub, and their text is 70 MB [M].
 - **Pages first, GB second.** "1 GB" reads small; the plan table leads with pages. A page is taken as 3 KB of text [A].
+- **Throughput numbers come from real usage.** "Free throughput is limited at N operations a day per team" is the statement; N is a setting, chosen once users' usage and our cost per operation (#373) are measured.
 - **Units stay decimal:** 1 GB is 10⁹ bytes (D5 details).
 - **Sync is close to live on every tier**, because freshness is the product: "with daily sync we won't convert customers". A sync that finds no change costs about $0.09 to $0.20 per library a month at every 5 minutes, whatever its size (`unit-economics.md`, "with deltas").
 
@@ -32,9 +33,11 @@ Legend: **[M]** measured, **[A]** assumed, **[I]** inferred from the numbers, **
 
 - **A team** is today's organization: the tenant boundary, with its own libraries, agents, groups, members and plan. One team's agents never read another team's libraries.
 - **Without a paid team, an account has one team.**
-- **One paid team unlocks the organization:** a company that pays for at least one team can create more teams under one organization. Each new team is $20, or Free within a limit on free teams: **[R]** each paid team unlocks one free team (open question 1).
+- **One paid team unlocks the organization:** a company that pays for at least one team can create more teams under one organization. Each new team is $20, or Free within a limit on free teams: each paid team unlocks one free team.
 - **Why free teams are not a loophole.** Splitting content into free teams costs the customer isolation: one agent reads one team's libraries, so an agent that needs a set of documents needs them in one team, or someone juggles tokens. Each free team also has its own 2-member and throughput limits.
-- **Starting values can tighten.** The number of free teams starts generous and is lowered for new sign-ups if we see drift.
+- **Starting values can tighten.** The number of free teams a paid team unlocks is a setting, lowered for new sign-ups if we see drift.
+- **[R]** Inside an organization each free team has its own 100 MB. D6's pool per person (100 MB and 3 libraries across the free organizations one person created) applies only outside a paying organization.
+- **[R]** When the last paid team ends, the free teams it unlocked stay searchable and adding to them waits until a team pays again.
 
 ## Limits are clear, and warn before they bite
 
@@ -74,7 +77,7 @@ Measured on a real engineering organization, the reference org ([research](resea
 - **The allowance sets the floor.** With re-indexing capped at the text cap, the worst full team keeps 24%. Without it, a team that rewrites its content costs without bound (#350).
 - **Importing 1 GB costs $11.70 once**, repaid in one to two and a half months.
 - **A Free team** at 100 MB, 2 developers at 587 operations a day, 3 libraries: about $1.56 a month at the reference org's turnover (46 MB re-indexed), $2.19 with its allowance used up, and $1.17 once for the import.
-- **Agent operations are cheap at measured use and open-ended at the rate limit.** 8 developers: $0.56 to $2.17 a month. Today's sustained organization rate limit (5 calls a second, `DEFAULT_ORG_RATE_LIMIT`): 13 M operations, about $200 a month. The cost per operation is assumed, not measured; `watch` can measure it as Cloud Run instance-seconds per MCP request. That measurement sets the throughput lines.
+- **Agent operations are cheap at measured use and open-ended at the rate limit.** 8 developers: $0.56 to $2.17 a month. Today's sustained organization rate limit (5 calls a second, `DEFAULT_ORG_RATE_LIMIT`): 13 M operations, about $200 a month. The cost per operation is assumed here. It changes as tools change, so it is tracked continuously, per tool, and `watch` reports it weekly (#373).
 
 ## Guardrails not on the plan table
 
@@ -121,9 +124,9 @@ stateDiagram-v2
 - **Upgrade.** Checkout charges $20 at once and the limits rise immediately; what waited in the queue proceeds. Renewals are charged in advance, with no proration and no usage line.
 - **Payment failure** (D18, unchanged): 7 days of grace with syncing, then syncing stops and search keeps working.
 - **Ending for non-payment** (D18 and N7, unchanged except for the allowance): the owner is emailed; at day 14, libraries over 100 MB (oldest kept first) stop being searchable; at day 30 they are deleted.
-- **Cancel.** The team returns to Free at the end of the paid month. Today nothing is deleted and everything stays searchable; a cancelled full team costs us about $1 a month plus its syncs (open question 4).
+- **Cancel.** The team returns to Free at the end of the paid month. Its content over 100 MB stays searchable for 30 days, then follows the non-payment schedule (hidden, then deleted), after an email. Today, before the build, nothing is deleted and everything stays searchable.
 - **Downgrade below a limit.** Adding waits; nothing is deleted while the team is in good standing.
-- **A paid team ends in an organization with free teams.** The free teams it unlocked stay searchable; adding to them waits until a team pays again (open question 1).
+- **A paid team ends in an organization with free teams.** **[R]** The free teams it unlocked stay searchable; adding to them waits until a team pays again.
 
 ## What goes away from today's billing
 
@@ -150,7 +153,7 @@ The $5 minimum becomes the $20 Team price. A price paid in advance has no arrear
 | An agent fleet loops on search | Throughput line: search slows down |
 | A company wants 50 GB, SSO, audit or invoicing | Enterprise, by contact |
 | The card fails | Grace, then hide, then delete over 100 MB (D18) |
-| The owner cancels | Free at the end of the month (open question 4) |
+| The owner cancels | Free at the end of the month; content over 100 MB searchable for 30 days, then hidden and deleted after an email |
 | The owner deletes the team | Subscription cancelled first, with no final usage invoice (D18, N8, simplified) |
 | Refund or dispute | No credit tiers to corrupt. A dispute ends the subscription as non-payment (D18) |
 | ACH confirms days later | #43 still applies: the plan must follow the invoice, not only the status |
@@ -169,31 +172,27 @@ The $5 minimum becomes the $20 Team price. A price paid in advance has no arrear
 | #50 | The meter goes away. The check becomes "a paying team's $20 invoice and its limits in production" |
 | #175 | Unchanged: our own costs and budget alerts, not the customer's |
 | #165 | Simpler: deletion cancels a flat subscription, with no usage to report |
+| #373 | New: our cost per operation, tracked per tool and reported weekly; the input to the throughput numbers |
 | #139, #318, #367, #362 (marketing) | Their pricing lines (per GB, sync by plan, spending limit) stay true until the build ships; the pricing page and every page that quotes plans change with it |
 
-## Open questions for the owner
+## Open question for the owner
 
-Each has a recommendation **[R]**. Answers go to #370 as `## Owner decision` and into D33.
+**The re-indexing allowance.** The behaviour at the limit is decided (changes wait in the queue for the period or a higher limit); whether this limit exists, and its size, are not.
 
-1. **Free teams a paid team unlocks** ("+1 free team limit, or something like that").
-   - **[R]** One free team per paid team, as a setting lowered for new sign-ups if we see drift.
-   - **[R]** Inside an organization each free team has its own 100 MB. D6's pool per person (100 MB and 3 libraries across the free organizations one person created) applies only outside a paying organization.
-   - **[R]** When the last paid team ends, its free teams stay searchable and adding to them waits.
-2. **Throughput lines.**
-   - **[R]** Free sized for 2 heavy engineers: about 1,200 operations a day per team (2 × 587 [M]). Team's number, and how fast "slows down" is, set once `watch` has measured the cost per operation.
-3. **Re-indexing allowance.** The behaviour is decided (changes wait for the period or a higher limit).
-   - **[R]** The allowance equals the text cap: 100 MB a month on Free, 1 GB on Team, after the first import. The worst full team keeps 24%; the reference org uses about 3% of it.
-4. **Content of a cancelled team over 100 MB.**
-   - Today: kept and searchable forever, about $1 a month per full team plus its syncs.
-   - **[R]** Searchable for 30 days, then the hide-and-delete schedule of non-payment, after an email.
+- **What it is.** Text stored caps what a team *has*. It does not cap how often that text *changes*, and every change is re-embedded and re-written, our largest cost ($11.70 per GB). The allowance is how much changed text a team's syncs may re-index in a month.
+- **Why it is needed.** A source that rewrites itself (generated files, a timestamp in every file, bulk moves) can re-index its whole size at every 5-minute sync: up to 8,640 times a month. At 1 GB that is about $100,000 a month, against $20 (#350).
+- **Who would meet it.** Almost nobody: the reference org re-indexes about 32 MB a month at 5-minute sync, 3% of a 1 GB allowance [M].
+- **[R]** Keep it off the plan table, as fair use, equal to the text cap (100 MB a month on Free, 1 GB on Team, after the first import), with the same alerts. The worst full team then keeps 24% margin.
+- **It shrinks if changed-chunk indexing ships** (#350 option C): a rewritten file whose paragraphs did not change would then cost nothing.
 
 ## Build, to file once the questions are answered
 
 1. **Teams and organizations:** an organization above teams, unlocked by a paid team; free teams unlocked per paid team; 2 members on a free team.
 2. **Stripe:** one $20 licensed price per team; remove the meter, the thresholds and the credit tiers.
-3. **Limits** in `@shoko/billing` and the sync engine: text stored (100 MB, 1 GB), the re-indexing allowance, the queue where waiting changes sit, and throughput per team in `@shoko/mcp-tools` (slow down, not stop).
-4. **Sync every 5 minutes on every tier:** remove daily-only Free, the frequency multiplier and the billable floors; check the free queue (`sync-jobs-free`, one at a time) keeps up.
-5. **Alerts** at 80, 90, 95 and 99%, and at the limit, by the worker's tick.
-6. **Dashboard:** each limit against its use, per team (#278).
-7. **Pricing page, terms and help text** (`shoko-docs`).
-8. **Migrating paying organizations**, if any, from the metered price.
+3. **Cost per operation tracked per tool** (#373), so the throughput numbers can be set from data.
+4. **Limits** in `@shoko/billing` and the sync engine: text stored (100 MB, 1 GB), the re-indexing allowance, the queue where waiting changes sit, and throughput per team in `@shoko/mcp-tools` (slow down, not stop).
+5. **Sync every 5 minutes on every tier:** remove daily-only Free, the frequency multiplier and the billable floors; check the free queue (`sync-jobs-free`, one at a time) keeps up.
+6. **Alerts** at 80, 90, 95 and 99%, and at the limit, by the worker's tick.
+7. **Dashboard:** each limit against its use, per team (#278).
+8. **Pricing page, terms and help text** (`shoko-docs`).
+9. **Migrating paying organizations**, if any, from the metered price.
