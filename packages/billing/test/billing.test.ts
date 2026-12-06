@@ -16,6 +16,7 @@ import {
   closedDays,
   dailyUnits,
   dayCloseInstant,
+  effectiveFrequency,
   formatBytes,
   frequencyWeight,
   invoiceCents,
@@ -49,6 +50,16 @@ describe("units: decimal everywhere (D5, D6)", () => {
     expect(formatBytes(1_000_000_000)).toBe("1 GB");
     // 1 GiB is 1.07 GB, not "1 GB".
     expect(formatBytes(1024 ** 3)).toBe("1.1 GB");
+  });
+});
+
+describe("sync frequency by plan (D6, D33, #377)", () => {
+  it("syncs a free organization every 5 minutes whatever is stored, a paid one as stored", () => {
+    for (const stored of ["daily", "hourly", "live"] as const) {
+      expect(effectiveFrequency(false, stored)).toBe("live");
+      expect(effectiveFrequency(true, stored)).toBe(stored);
+    }
+    expect(FREE_TIER.allowedFrequencies).toEqual(["live"]);
   });
 });
 

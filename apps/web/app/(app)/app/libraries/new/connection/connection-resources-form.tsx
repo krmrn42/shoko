@@ -216,7 +216,7 @@ export function ConnectionResourcesForm({
                 ? null
                 : over
                   ? `The free plan has room for ${more(room)}: untick ${selected.size - room}. Nothing is added until the selection fits.`
-                  : `The free plan has room for ${more(room)}, synced once a day.`}
+                  : `The free plan has room for ${more(room)}, synced every 5 minutes.`}
             </p>
             <SubmitButton
               pending={pending}

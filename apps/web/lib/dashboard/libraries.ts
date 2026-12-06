@@ -466,12 +466,13 @@ export async function librarySettings(
   input: Pick<CreateLibraryInput, "syncFrequency" | "groupIds" | "everyone">,
 ) {
   const plan = await planFor(ctx.db, ctx.actor.organizationId);
-  const frequency = (input.syncFrequency || "daily") as SyncFrequency;
+  // The free plan has no frequency to choose (#377): its forms post none, and a page loaded
+  // before that changed may still post "daily". Every 5 minutes, whatever was posted.
+  const frequency = (
+    plan === "paid" ? input.syncFrequency || "daily" : allowedFrequencies(plan)[0]
+  ) as SyncFrequency;
   if (!FREQUENCIES.includes(frequency))
     throw new ValidationError({ syncFrequency: "Choose how often to sync." });
-  if (!allowedFrequencies(plan).includes(frequency)) {
-    throw new ValidationError({ syncFrequency: "The free plan syncs once a day." });
-  }
   const groupIds = await assertGroupsInOrg(ctx, input.groupIds ?? []);
   return { plan, frequency, groupIds, everyone: Boolean(input.everyone) };
 }
@@ -840,7 +841,7 @@ export async function updateLibrary(
       throw new ValidationError({ syncFrequency: "Choose how often to sync." });
     const plan = await planFor(ctx.db, ctx.actor.organizationId);
     if (!allowedFrequencies(plan).includes(frequency)) {
-      throw new ValidationError({ syncFrequency: "The free plan syncs once a day." });
+      throw new ValidationError({ syncFrequency: "The free plan syncs every 5 minutes." });
     }
     set.syncFrequency = frequency;
     if (library.lastSyncedAt) {

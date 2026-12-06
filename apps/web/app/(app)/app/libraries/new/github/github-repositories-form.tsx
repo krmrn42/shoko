@@ -140,7 +140,7 @@ export function GithubRepositoriesForm({
               {room !== null ? (
                 <span className={over ? "font-semibold" : "text-muted"}>
                   The free plan has room for {room} more {room === 1 ? "library" : "libraries"}
-                  {over ? `. Untick ${count - limit} to continue.` : ", synced once a day."}
+                  {over ? `. Untick ${count - limit} to continue.` : ", synced every 5 minutes."}
                 </span>
               ) : over ? (
                 <span className="font-semibold">

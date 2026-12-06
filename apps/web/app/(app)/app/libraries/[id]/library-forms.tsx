@@ -35,37 +35,26 @@ export function RenameForm({ action, name }: { action: FormAction; name: string 
   );
 }
 
+/** Paid plans only: the free plan has no frequency to choose (#377). */
 export function FrequencyForm({
   action,
   current,
   allowed,
-  free,
 }: {
   action: FormAction;
   current: string;
   allowed: string[];
-  free: boolean;
 }) {
   return (
     <ActionForm action={action} className="flex flex-wrap items-start gap-3" label="Sync frequency">
       {({ fieldErrors, pending }) => (
         <>
           <div className="min-w-field flex-1">
-            <Field
-              label="Sync"
-              htmlFor="frequency"
-              hint={
-                free
-                  ? "The free plan syncs once a day. Faster syncs come with the paid plan."
-                  : undefined
-              }
-              error={fieldErrors.syncFrequency}
-            >
+            <Field label="Sync" htmlFor="frequency" error={fieldErrors.syncFrequency}>
               <Select id="frequency" name="syncFrequency" defaultValue={current}>
                 {FREQUENCIES.map((f) => (
                   <option key={f.value} value={f.value} disabled={!allowed.includes(f.value)}>
                     {f.label}
-                    {allowed.includes(f.value) ? "" : " (paid plan)"}
                   </option>
                 ))}
               </Select>

@@ -50,7 +50,7 @@ describe("tick", () => {
     const org = await makeOrg(db);
     const due = await makeLibrary(db, org, {
       nextSyncAt: new Date(Date.now() - 1000),
-      syncFrequency: "hourly", // free plan: treated as daily
+      syncFrequency: "hourly", // free plan: every 5 minutes whatever is stored (#377)
       status: "ready",
     });
     const fresh = await makeLibrary(db, org, { status: "pending" });
@@ -60,7 +60,7 @@ describe("tick", () => {
     });
     await makeLibrary(db, org, { nextSyncAt: new Date(Date.now() + 60_000) });
     await makeLibrary(db, org, { nextSyncAt: new Date(0), status: "paused" });
-    // At the storage cap it still syncs daily, so deletions at the source are applied.
+    // At the storage cap it still syncs, so deletions at the source are applied.
     const full = await makeLibrary(db, org, {
       nextSyncAt: new Date(Date.now() - 1000),
       status: "limit_reached",
@@ -83,11 +83,77 @@ describe("tick", () => {
       ].sort(),
     );
     const next = (await library(due.id))!.nextSyncAt!.getTime() - Date.now();
-    expect(next).toBeGreaterThan(23 * 3600_000);
+    expect(next).toBeGreaterThan(4 * 60_000);
+    expect(next).toBeLessThanOrEqual(5 * 60_000);
     expect((await library(fresh.id))!.nextSyncAt).toBeNull();
 
     // A second tick finds nothing due.
     expect((await runTick(deps)).enqueued).toBe(0);
+  });
+
+  it("syncs a free organization's libraries every 5 minutes whatever is stored, and stores it (#377)", async () => {
+    const t0 = Date.now();
+    let t = t0;
+    const free = await makeOrg(db);
+    const cancelled = await makeOrg(db);
+    await db
+      .insert(schema.subscriptions)
+      .values({ organizationId: cancelled, plan: "paid", state: "canceled" });
+    const paidOrg = await makeOrg(db);
+    await db.insert(schema.subscriptions).values({ organizationId: paidOrg, plan: "paid" });
+    const pastDue = await makeOrg(db);
+    await db
+      .insert(schema.subscriptions)
+      .values({ organizationId: pastDue, plan: "paid", state: "past_due" });
+
+    const dueAt = new Date(t0 - 1000);
+    const freeLibs = [
+      await makeLibrary(db, free, { nextSyncAt: dueAt, syncFrequency: "daily" }),
+      await makeLibrary(db, free, { nextSyncAt: dueAt, syncFrequency: "hourly" }),
+      await makeLibrary(db, free, { nextSyncAt: dueAt, syncFrequency: "live" }),
+      // A paid plan that ended: the free plan applies, whatever the owner chose then.
+      await makeLibrary(db, cancelled, { nextSyncAt: dueAt, syncFrequency: "daily" }),
+    ];
+    const paidDaily = await makeLibrary(db, paidOrg, { nextSyncAt: dueAt, syncFrequency: "daily" });
+    const pastDueHourly = await makeLibrary(db, pastDue, {
+      nextSyncAt: dueAt,
+      syncFrequency: "hourly",
+    });
+    // Not due yet (a library added on the old daily schedule): left alone until it is.
+    const later = new Date(t0 + 20 * 3600_000);
+    const notDue = await makeLibrary(db, free, { nextSyncAt: later, syncFrequency: "daily" });
+
+    const jobs: SyncJob[] = [];
+    const deps = {
+      db,
+      logger: silentLogger,
+      enqueue: async (j: SyncJob) => void jobs.push(j),
+      sliceBudgetMs: 900_000,
+      now: () => t,
+    };
+    expect((await runTick(deps)).enqueued).toBe(6);
+    for (const lib of freeLibs) {
+      const row = (await library(lib.id))!;
+      expect(row.nextSyncAt!.getTime()).toBe(t0 + 5 * 60_000);
+      expect(row.syncFrequency).toBe("live");
+    }
+    // Paid organizations keep the frequency their owner chose, and its interval.
+    expect(await library(paidDaily.id)).toMatchObject({
+      syncFrequency: "daily",
+      nextSyncAt: new Date(t0 + 24 * 3600_000),
+    });
+    expect(await library(pastDueHourly.id)).toMatchObject({
+      syncFrequency: "hourly",
+      nextSyncAt: new Date(t0 + 3600_000),
+    });
+    expect(await library(notDue.id)).toMatchObject({ syncFrequency: "daily", nextSyncAt: later });
+
+    // Five minutes later the free libraries are due again (their runs finished meanwhile).
+    await db.update(schema.syncRuns).set({ status: "succeeded", finishedAt: new Date(t0) });
+    t = t0 + 5 * 60_000;
+    jobs.length = 0;
+    expect((await runTick(deps)).enqueued).toBe(4);
+    expect(jobs.map((j) => j.libraryId).sort()).toEqual(freeLibs.map((l) => l.id).sort());
   });
 
   it("uses the paid frequency for paid organizations and restores the due time if enqueue fails", async () => {

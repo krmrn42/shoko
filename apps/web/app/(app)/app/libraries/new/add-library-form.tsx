@@ -82,21 +82,23 @@ export function AddLibraryForm({
               maxLength={80}
               error={fieldErrors.name}
             />
-            <Field
-              label="Sync"
-              htmlFor="f-syncFrequency"
-              hint={plan === "free" ? "The free plan syncs once a day." : undefined}
-              error={fieldErrors.syncFrequency}
-            >
-              <Select id="f-syncFrequency" name="syncFrequency" defaultValue="daily">
-                {FREQUENCIES.map((f) => (
-                  <option key={f.value} value={f.value} disabled={!frequencies.includes(f.value)}>
-                    {f.label}
-                    {frequencies.includes(f.value) ? "" : " (paid plan)"}
-                  </option>
-                ))}
-              </Select>
-            </Field>
+            {plan === "paid" ? (
+              <Field label="Sync" htmlFor="f-syncFrequency" error={fieldErrors.syncFrequency}>
+                <Select id="f-syncFrequency" name="syncFrequency" defaultValue="daily">
+                  {FREQUENCIES.map((f) => (
+                    <option key={f.value} value={f.value} disabled={!frequencies.includes(f.value)}>
+                      {f.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            ) : (
+              // #377: nothing to choose on the free plan.
+              <div className="space-y-1.5">
+                <p className="text-sm font-medium">Sync</p>
+                <p className="text-sm">Every 5 minutes</p>
+              </div>
+            )}
           </fieldset>
 
           <fieldset className="max-w-form space-y-3">

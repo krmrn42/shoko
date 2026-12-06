@@ -14,7 +14,8 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
 /**
  * The 5-minute tick (D14), called by Cloud Scheduler:
  * 1. enqueue libraries whose next sync is due, advancing `next_sync_at` first so two
- *    overlapping ticks never enqueue the same library twice;
+ *    overlapping ticks never enqueue the same library twice (a free organization's library
+ *    by 5 minutes, storing that frequency on it, #377);
  * 2. resume runs that stopped without a successor (lost task, crashed instance), and fail
  *    the ones that have been stuck too long;
  * 3. write today's `usage_days` storage snapshot for every organization with libraries;
@@ -157,12 +158,17 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     .limit(deps.batch ?? 100);
 
   for (const lib of due) {
-    const interval =
-      SYNC_INTERVAL_MS[effectiveFrequency(await paid(lib.organizationId), lib.syncFrequency)];
-    const next = new Date(now() + interval);
+    const frequency = effectiveFrequency(await paid(lib.organizationId), lib.syncFrequency);
+    const next = new Date(now() + SYNC_INTERVAL_MS[frequency]);
     const claimed = await db
       .update(L)
-      .set({ nextSyncAt: next })
+      // #377: a free organization's library syncs every 5 minutes whatever was stored (one
+      // added before, or left by a paid plan that ended), and the library says so from now
+      // on: on its page, to agents, and as the frequency it keeps once the organization pays.
+      .set({
+        nextSyncAt: next,
+        ...(frequency !== lib.syncFrequency ? { syncFrequency: frequency } : {}),
+      })
       .where(
         and(
           eq(L.id, lib.id),

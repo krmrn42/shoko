@@ -499,9 +499,9 @@ describe("the repository checklist (D25)", () => {
 
     const rows = await libraries(alice.organizationId);
     expect(rows.map((r) => [r.name, r.githubInstallationId, r.syncFrequency])).toEqual([
-      ["acme/r1", 11, "daily"],
-      ["acme/r3", 11, "daily"],
-      ["alice-gh/notes", 22, "daily"],
+      ["acme/r1", 11, "live"],
+      ["acme/r3", 11, "live"],
+      ["alice-gh/notes", 22, "live"],
     ]);
     // Both accounts are linked to the one Shoko organization: two connections.
     const links = await h.db.select().from(schema.githubInstallations);
@@ -620,7 +620,7 @@ describe("the repository checklist (D25)", () => {
     );
   });
 
-  it("refuses hourly on the free plan, and a suspended installation", async () => {
+  it("adds at every 5 minutes on the free plan whatever is posted, and refuses a suspended installation (#377)", async () => {
     const alice = await person("Susp");
     const view: GithubView = {
       login: "alice-gh",
@@ -632,12 +632,15 @@ describe("the repository checklist (D25)", () => {
     const ctx = ctxOf(alice, github(view));
     const flowId = await link(ctx);
     await expect(
-      createGithubLibraries(ctx, { flowId, repositories: tick(11, 501), syncFrequency: "hourly" }),
-    ).rejects.toMatchObject({ fieldErrors: { syncFrequency: expect.any(String) } });
-    await expect(
       createGithubLibraries(ctx, { flowId, repositories: tick(33, 1) }),
     ).rejects.toMatchObject({ fieldErrors: { repositories: expect.stringMatching(/suspended/) } });
     expect(await libraries(alice.organizationId)).toEqual([]);
+    await createGithubLibraries(ctx, {
+      flowId,
+      repositories: tick(11, 501),
+      syncFrequency: "daily",
+    });
+    expect((await libraries(alice.organizationId)).map((r) => r.syncFrequency)).toEqual(["live"]);
   });
 });
 

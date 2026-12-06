@@ -579,17 +579,29 @@ describe("scheduling", () => {
     expect(await db.select().from(schema.syncRuns)).toHaveLength(1);
   });
 
-  it("keeps free libraries daily, and so always full", async () => {
+  it("syncs free libraries every 5 minutes, changes only, with one full sync a day (#377)", async () => {
     const org = await makeOrg(db);
-    const lib = await makeLibrary(db, org, { syncFrequency: "live" });
+    // Stored daily, as every library added on the free plan before #377 is.
+    const lib = await makeLibrary(db, org, { syncFrequency: "daily" });
     const source = new FakeSource();
     source.put("a", "a");
-    let t = Date.now();
-    const deps = engineDeps(db, source, { now: () => t });
-    await runSyncSlice(deps, req(lib));
-    const l = await library(lib.id);
-    expect(l.nextSyncAt!.getTime() - t).toBe(FULL_SYNC_INTERVAL_MS);
-    t = l.nextSyncAt!.getTime();
+    const c = clock();
+    const deps = engineDeps(db, source, { now: c.now });
+    expect((await runOf(runId(await runSyncSlice(deps, req(lib))))).kind).toBe("full");
+    const fullAt = c.now();
+    let l = await library(lib.id);
+    expect(l.nextSyncAt!.getTime() - c.now()).toBe(5 * 60_000);
+
+    // Every run until the day is over is a delta, due again 5 minutes after it.
+    for (let i = 0; i < 3; i++) {
+      c.advance(l.nextSyncAt!.getTime() - c.now());
+      source.put("a", `a${i}`, `v${i}`);
+      const run = await runOf(runId(await runSyncSlice(deps, req(lib))));
+      expect(run).toMatchObject({ kind: "delta", status: "succeeded", documentsUpdated: 1 });
+      l = await library(lib.id);
+      expect(l.nextSyncAt!.getTime() - c.now()).toBe(5 * 60_000);
+    }
+    c.advance(fullAt + FULL_SYNC_INTERVAL_MS - c.now());
     expect((await runOf(runId(await runSyncSlice(deps, req(lib))))).kind).toBe("full");
   });
 });

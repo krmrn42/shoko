@@ -433,12 +433,13 @@ export default async function LibraryPage({
             <Section id="settings" title="Settings">
               <div className="max-w-form space-y-8">
                 <RenameForm action={renameLibraryAction.bind(null, id)} name={library.name} />
-                <FrequencyForm
-                  action={setFrequencyAction.bind(null, id)}
-                  current={library.syncFrequency}
-                  allowed={[...allowedFrequencies(plan ?? "free")]}
-                  free={plan !== "paid"}
-                />
+                {plan === "paid" ? (
+                  <FrequencyForm
+                    action={setFrequencyAction.bind(null, id)}
+                    current={library.syncFrequency}
+                    allowed={[...allowedFrequencies(plan)]}
+                  />
+                ) : null}
                 {def?.credential ? (
                   <CredentialForm
                     action={replaceCredentialAction.bind(null, id)}
