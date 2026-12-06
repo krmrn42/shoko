@@ -494,6 +494,42 @@ describe("sync engine", () => {
     expect(inMinutes).toBeLessThan(16);
   });
 
+  // #377 review L2. Property: after a transient failure the source is not asked again before
+  // its own retry time, nor within 15 minutes, whatever the plan or the interval.
+  it.each([
+    { plan: "free", frequency: "live", paid: false },
+    { plan: "paid, every 5 minutes", frequency: "live", paid: true },
+    { plan: "paid, hourly", frequency: "hourly", paid: true },
+    { plan: "paid, daily", frequency: "daily", paid: true },
+  ] as const)("waits for the source after a transient failure: $plan", async (c) => {
+    const MIN = 60_000;
+    const org = await makeOrg(db);
+    if (c.paid) await db.insert(schema.subscriptions).values({ organizationId: org, plan: "paid" });
+    const lib = await makeLibrary(db, org, { syncFrequency: c.frequency, status: "ready" });
+    const source = new FakeSource();
+    source.put("a", "a");
+    const t = Date.now();
+    const deps = engineDeps(db, source, { now: () => t });
+    const after = async (error: ConnectorError) => {
+      source.listError = error;
+      await runSyncSlice(deps, req(lib));
+      return ((await library(lib.id)).nextSyncAt!.getTime() - t) / MIN;
+    };
+
+    // No retry time from the source: 15 minutes.
+    expect(await after(new ConnectorError("unavailable", "GitHub is down."))).toBe(15);
+    // Rate limited for an hour: an hour, even past a 5-minute or hourly interval.
+    const hour = new ConnectorError("rate_limited", "Rate limited.", {
+      retryAt: new Date(t + 60 * MIN),
+    });
+    expect(await after(hour)).toBe(60);
+    // Asked to wait 2 minutes: still 15.
+    const soon = new ConnectorError("rate_limited", "Rate limited.", {
+      retryAt: new Date(t + 2 * MIN),
+    });
+    expect(await after(soon)).toBe(15);
+  });
+
   it("fails clearly when the stored token cannot be decrypted, and decrypts a good one", async () => {
     const org = await makeOrg(db);
     const key = { key: randomBytes(32), keyId: "k1" };

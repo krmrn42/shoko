@@ -437,13 +437,13 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     });
   };
 
-  const nextSyncAt = (paid: boolean, delayMs?: number) => {
-    const interval = SYNC_INTERVAL_MS[effectiveFrequency(paid, library.syncFrequency)];
-    return new Date(now() + Math.min(interval, delayMs ?? interval));
-  };
+  const nextSyncAt = (paid: boolean) =>
+    new Date(now() + SYNC_INTERVAL_MS[effectiveFrequency(paid, library.syncFrequency)]);
 
   /**
-   * `retry.at`: try again then, or at the library's next interval if that is sooner.
+   * `retry`: a transient failure. The source is not asked again before `retry.at` (its own
+   * retry time) nor within 15 minutes, whatever the plan or interval: a 5-minute interval,
+   * paid or free, must not ask a rate-limited or failing source again sooner (#377 review L2).
    * `retry.until`: not before then, whatever the interval (a free budget renews at 00:00
    * UTC; a free library's 5-minute interval must not retry it all day, #377).
    * No `retry`: nothing changes until someone acts (the plan, a credential, the source), so a
@@ -462,7 +462,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     await release({
       status: "error",
       lastError: message,
-      nextSyncAt: until ?? nextSyncAt(paid, delay),
+      nextSyncAt: until ?? (delay !== undefined ? new Date(now() + delay) : nextSyncAt(paid)),
       ...(await totals(db, library.id)),
     });
     return { outcome: "failed" as const, runId, error: message };
