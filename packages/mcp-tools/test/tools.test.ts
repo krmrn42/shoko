@@ -673,7 +673,7 @@ describe("service behaviour", () => {
       expect(res.isError).toBe(false);
       expect(res.text).toContain("handbook:docs/setup.md:3:Install with pnpm.");
       expect(res.text).toContain(
-        "Note: handbook reached its plan's storage limit; some new or changed documents are not indexed.",
+        "Note: handbook reached a limit of its plan; some new or changed documents are not indexed.",
       );
     } finally {
       await t.db

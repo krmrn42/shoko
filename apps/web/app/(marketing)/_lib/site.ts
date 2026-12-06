@@ -64,7 +64,7 @@ export const siteConfig = {
       "These terms are governed by the laws of the State of Washington, United States, without regard to its conflict-of-laws rules. The state and federal courts located in Spokane County, Washington, have exclusive jurisdiction over any dispute arising from these terms or the service, and you and we consent to their jurisdiction.",
     privacyContact: "security@stillshoko.com",
     /** Date the legal drafts were last edited (ISO). Bump when the text changes. */
-    lastUpdated: "2026-11-27",
+    lastUpdated: "2026-12-06",
     /** Notice period for subprocessor changes, in days. */
     subprocessorNoticeDays: 30,
   },

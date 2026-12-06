@@ -1,6 +1,6 @@
 ---
 title: Sync and limits
-description: How often libraries sync, what is skipped, what happens at the free limit, and how deletion works.
+description: How often libraries sync, what is skipped, what happens at the free limit and at a paid plan's limits, and how deletion works.
 ---
 
 # Sync and limits
@@ -59,6 +59,7 @@ If the source suddenly returns nothing for a library that had documents, Shoko k
 | Free plan sync frequency    | Daily                                                             |
 | Free plan text indexed      | {{freeDailyMb}} MB a day (UTC) per person                         |
 | Free plan libraries added   | {{freeAddsPerDay}} a day (UTC) per person                         |
+| Paid plan updates           | The larger of 1 GB and the most text stored, per billing period   |
 | Largest document indexed    | 1 MB (1,000,000 bytes) of text                                    |
 | Tool calls                  | About 60 in a burst, then 1 per second, per person or agent       |
 | Tool calls per organization | About 300 in a burst, then 5 per second; 2 `grep` calls at a time |
@@ -97,6 +98,8 @@ If the free organizations you created hold more than {{freeMb}} MB, which can on
 ## On the paid plan
 
 There is no size limit, only the monthly spending limit the owner sets in **Settings**, **Billing** ($50 to start). When the projected bill for the month would pass it, a sync adds only what fits and the library shows **Limit reached**, the same way as at the free plan's {{freeMb}} MB. Raise the limit to index the rest.
+
+Each billing period a paid organization may also update up to the larger of 1 GB and the most text it stored in that period: a library of 300 MB may be updated 1 GB a period, an organization storing 4 GB may update 4 GB. Updates are changed documents, re-indexed whole, and new text that replaces text deleted in the period (renamed or moved files, a library deleted and added back); a first import and deletions do not count. When the updates are used up, changed documents keep their indexed version, searchable, and wait; deletions and new text still go in; the library shows **Limit reached** with the limit, its use and the day it resets. After the period resets, the daily full sync picks up what waited, within a day; nothing needs doing. See [Billing](/docs/billing#updates-limit).
 
 Hourly libraries are billed as at least {{minHourlyMb}} MB and every-5-minutes libraries as at least {{minLiveMb}} MB, whatever they hold. See [Billing](/docs/billing).
 

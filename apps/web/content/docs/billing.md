@@ -18,7 +18,7 @@ Per GB of extracted text per month, multiplied only by how often it syncs:
 | Every 5 minutes | ${{rateLive}}    |
 
 - Free plan: {{freeMb}} MB and {{freeLibraries}} libraries with daily sync. No card. The allowance is yours, not each organization's: it is shared by all the free organizations you create (up to 3).
-- Paid plan: ${{minimum}} monthly minimum, no size limit, any frequency, any number of libraries.
+- Paid plan: ${{minimum}} monthly minimum, no size limit, any frequency, any number of libraries. Each billing period it updates up to the larger of 1 GB and the most text the organization stored in that period (see [Updates limit](#updates-limit)).
 - No seat fees. Searches are not metered, though fair-use rate limits apply.
 
 The paid plan has no free part. The ${{minimum}} minimum includes what 1 GB at daily sync uses in 30 days; usage above that is billed at the rates above.
@@ -42,6 +42,14 @@ You pay by card. The ${{minimum}} minimum is charged when you upgrade and at the
 A paid organization has a monthly spending limit, $50 to start. The owner changes it in **Settings**, **Billing**. A new paid organization can raise it to at most $50 until its first monthly invoice is paid, then to at most $500 until three are paid, then to any amount up to $100,000. Only invoices that charged for usage above what the minimum includes, paid in full, count: the payment at upgrade and a month that cost only the minimum do not. While a payment is failing the limit is at most $50, and after a paid plan ends because it was not paid, the count starts again. Once a month's usage reaches $500 ($50 before the first monthly invoice is paid), Stripe invoices it straight away instead of waiting for the end of the month. When the projected bill for the month would pass the limit, syncs add only what fits, the same way as at the free plan's {{freeMb}} MB: deletions and changes that do not grow a document are still applied, new and growing content waits, and the library shows **Limit reached**. Everything indexed stays searchable. Billing says so. Raise the limit to index the rest.
 
 Each owner of the organization gets an email, at most one a month, the first time the projected bill reaches the limit or the limit holds back new content. It gives the limit, the projected bill, what the next month would cost if the indexed text stays at today's size, what happens now, and a link to **Settings**, **Billing** to raise the limit. It names no library.
+
+## Updates limit
+
+Each billing period a paid organization may update up to the larger of 1 GB and the most text it stored in that period. An organization that stores 300 MB may update 1 GB a period; one that stores 4 GB may update 4 GB. There is no charge for updates, and no overage.
+
+Updates are documents already indexed that a sync writes again because they changed (counted whole, at their new size), and new text that replaces text deleted in the same period, such as renamed or moved files, or a library deleted and added back. A first import does not count: text that takes the organization above the most it stored in the period is new, and only the spending limit applies to it. Deletions do not count.
+
+When the period's updates are used up, a sync still applies deletions and adds new text, but a changed document keeps its indexed version, searchable, and waits. The library shows **Limit reached** with a message giving the limit, its use and the day it resets. Nothing needs doing: after the period resets, the daily full sync picks up what waited, within a day. If the organization stores more text, the limit rises with it. **Settings**, **Billing** shows the updates used this period, the limit and the day it resets.
 
 ## Upgrade, manage, cancel
 

@@ -83,14 +83,15 @@ export function isToolResult(v: unknown): v is ToolResult {
 
 /**
  * Notes for libraries whose index may be incomplete because their first sync has not
- * finished, or because the plan's storage cap left documents out (`limit_reached`). Search
- * still runs on whatever is already indexed.
+ * finished, or because a limit of the plan left documents out (`limit_reached`: the text it
+ * stores, or on a paid plan the text it updates in a period, #350). Search still runs on
+ * whatever is already indexed.
  */
 export function syncNotes(libraries: LibraryTarget[]): string[] {
   return libraries.flatMap((l) => {
     if (l.status === "limit_reached") {
       return [
-        `Note: ${l.name} reached its plan's storage limit; some new or changed documents are not indexed.`,
+        `Note: ${l.name} reached a limit of its plan; some new or changed documents are not indexed.`,
       ];
     }
     if (l.lastSyncedAt === null && l.status !== "ready") {

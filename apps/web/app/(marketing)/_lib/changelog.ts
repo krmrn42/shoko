@@ -1,6 +1,14 @@
 /** Newest first. Never rewrite an old entry; add a new one. */
 export const changelog: { date: string; title: string; body: string[] }[] = [
   {
+    date: "2026-12-06",
+    title: "Paid plans can be bought again, with an updates limit",
+    body: [
+      "The paid plan is on sale again in Settings, Billing. It now has an updates limit: each billing period an organization may update up to the larger of 1 GB and the most text it stored in that period, at no extra charge. A first import does not count.",
+      "Past the limit, changed documents keep their indexed version, searchable, and go in by themselves after the period resets. Billing shows the updates used this period, the limit and the day it resets.",
+    ],
+  },
+  {
     date: "2026-11-27",
     title: "See and remove the Google accounts that sign in",
     body: [

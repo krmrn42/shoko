@@ -34,6 +34,10 @@ const faqs: { q: string; a: string }[] = [
     a: "Yes. Set a monthly spending limit in Settings, Billing ($50 to start). When the projected bill reaches it, new content waits, deletions are still applied, and what is indexed stays searchable.",
   },
   {
+    q: "Is there a limit on updates?",
+    a: "On the paid plan, yes: each billing period an organization may update up to the larger of 1 GB and the most text it stored in that period, at no extra charge. Updates are changed documents, indexed again in full, and new text that replaces text deleted in the period; a first import does not count. Past the limit, changed documents keep their indexed version, searchable, until the period resets.",
+  },
+  {
     q: "Is there a smallest size for fast syncs?",
     a: `Yes. Hourly libraries are billed as at least ${pricing.minHourlyMegabytes} MB and every-5-minutes libraries as at least ${pricing.minLiveMegabytes} MB, because each sync between the daily full syncs costs the same whatever the size. Daily libraries are billed at their size.`,
   },

@@ -82,7 +82,7 @@ Fix the cause, then press **Sync now** on the library's page (once an hour per l
 - It may have been skipped: binaries, lockfiles, vendored, build and generated files, and documents over 1 MB of text are not indexed. See the source page.
 - Try `grep` for exact strings, or `glob` to see whether the path is there. Paths are case-sensitive.
 - `semantic` mode can miss exact names. Use `hybrid` (the default) or `keyword`.
-- The library may show **Limit reached**: the free plan's size limit (or a paid plan's spending limit) is used up, so new documents and changes that make a document larger are not indexed until there is room. Deletions and other changes are still picked up. See [Sync and limits](/docs/sync-and-limits).
+- The library may show **Limit reached**: the free plan's size limit (or a paid plan's spending limit) is used up, so new documents and changes that make a document larger are not indexed until there is room. Deletions and other changes are still picked up. On a paid plan it can also be the updates limit (the larger of 1 GB and the most text stored, per billing period): changed documents keep their last indexed version until the period resets. The library's page says which. See [Sync and limits](/docs/sync-and-limits).
 
 ## A tool says it was rate limited
 
