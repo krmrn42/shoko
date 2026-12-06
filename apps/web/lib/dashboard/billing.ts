@@ -21,6 +21,7 @@ import {
   librariesOverFreeAllowance,
   limitStanding,
   loadBillingState,
+  loadVolumeLimits,
   projectWindow,
   remainingDays,
   tierCondition,
@@ -163,6 +164,17 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
           periodStart: window.start,
           projectedUnits: projection.units,
         });
+  // #350: a paid organization's updates limit (rule A in @shoko/billing's volume.ts), with
+  // its use and the day it resets. Free's is counted only (#381), so not shown.
+  const volume = paid ? await loadVolumeLimits(ctx.db, orgId, now) : null;
+  const updates =
+    volume && volume.updates.enforced
+      ? {
+          usedBytes: volume.updates.usedBytes,
+          limitBytes: volume.updates.limitBytes,
+          resetsAt: volume.updates.period.end,
+        }
+      : null;
   // N7: after an ending for non-payment, which libraries are over the free plan (names
   // only of those this viewer may see, L4).
   const nonPaymentOver =
@@ -183,6 +195,8 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     usage: { storedBytes, libraries: libs.length },
     /** Free plan only: the allowance's usage across the creator's free organizations. */
     freeAllowance: pool,
+    /** Paid plan only (#350): text updated this billing period, against its limit. */
+    updates,
     accruedCents: usageCents(accrued),
     projection,
     ceilingCents,

@@ -47,8 +47,13 @@ const stripeConfig: Config = parseConfig({
   STRIPE_PRICE_ID: "price_fixture",
   STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
 });
-/** The same Stripe configuration with paid plans on sale, as after #350's reopening line. */
+/** The same Stripe configuration with paid plans on sale, as merged since #350's reopening. */
 const onSaleConfig: Config = { ...stripeConfig, stripe: { ...stripeConfig.stripe!, onSale: true } };
+/** The same with paid plans not on sale (`PAID_PLANS_ON_SALE = false`, as from #406 to #350). */
+const closedConfig: Config = {
+  ...stripeConfig,
+  stripe: { ...stripeConfig.stripe!, onSale: false },
+};
 const CLOSED = "Paid plans cannot be purchased yet. Everyone is on the free plan for now.";
 const silent = createLogger("test", "error", {}, () => {});
 
@@ -128,7 +133,7 @@ async function team(options: { onSale?: boolean } = {}) {
   const stripe = fakeGateway();
   const withStripe = (ctx: DashboardContext): DashboardContext => ({
     ...ctx,
-    config: options.onSale ? onSaleConfig : stripeConfig,
+    config: options.onSale ? onSaleConfig : closedConfig,
     billing: stripe.gateway,
   });
   return {
@@ -159,6 +164,8 @@ describe("billing without Stripe configured", () => {
     const summary = await billingSummary(t.plain.member);
     expect(summary).toMatchObject({ available: false, plan: "free", canManage: false });
     expect(summary.limits.maxStoredBytes).toBe(100_000_000);
+    // Free's updates limit is counted only (#381): Billing shows none.
+    expect(summary.updates).toBeNull();
     await expect(startCheckout(t.plain.owner)).rejects.toThrow("Paid plans are not available yet.");
     await expect(openPortal(t.plain.owner)).rejects.toBeInstanceOf(ActionError);
     expect(await row(t.orgId)).toBeUndefined();
@@ -264,10 +271,12 @@ describe("authorization", () => {
 });
 
 describe("paid plans not on sale (#350)", () => {
-  it("as merged, Checkout is closed although Stripe is configured", () => {
+  it("as merged, Checkout is open where Stripe is configured; closed, billing stays on", () => {
     expect(billingAvailable(stripeConfig)).toBe(true);
-    expect(checkoutOpen(stripeConfig)).toBe(false);
+    expect(checkoutOpen(stripeConfig)).toBe(true);
     expect(checkoutOpen(onSaleConfig)).toBe(true);
+    expect(checkoutOpen(closedConfig)).toBe(false);
+    expect(billingAvailable(closedConfig)).toBe(true);
   });
 
   it("refuses Checkout on the server, asked directly, and creates nothing in Stripe", async () => {
@@ -322,7 +331,7 @@ describe("paid plans not on sale (#350)", () => {
     expect(over(true)[0]!.body).toBe(
       "Everything indexed stays searchable, and deletions at the source are still applied. Upgrade, or delete libraries until the total is under 100 MB.",
     );
-    // billingSummary passes what Billing can sell: nothing, as merged.
+    // billingSummary passes what Billing can sell: nothing, while closed.
     expect((await billingSummary(t.asOwner)).canBuy).toBe(false);
   });
 
@@ -583,6 +592,14 @@ describe("spending limit", () => {
     expect(s.accruedCents).toBeCloseTo(90, 4);
     expect(s.projection.cents).toBeGreaterThan(500);
     expect(s.notices.map((n) => n.title)).toContain("The monthly spending limit is reached.");
+    // #350: the updates limit this billing period, rule A: the larger of 1 GB and the most
+    // text stored in it (3 GB here), with its use and the day it resets.
+    expect(s.updates).toEqual({
+      usedBytes: 0,
+      limitBytes: 3_000_000_000,
+      resetsAt: new Date(now.getTime() + 27 * DAY),
+    });
+    expect(m.updates).toEqual(s.updates);
   });
 });
 

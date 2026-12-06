@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Facts, Meter, Notice, Section, TBody, THead, Table, Td, Th, Tr } from "@shoko/ui";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { NOT_ON_SALE, billingSummary, confirmCheckout } from "@/lib/dashboard/billing";
-import { MIN_BILLABLE_BYTES } from "@shoko/billing";
+import { MIN_BILLABLE_BYTES, TEAM_VOLUME_BYTES, formatResetDay } from "@shoko/billing";
 import { FREE_LIBRARY_CREATIONS_PER_DAY } from "@shoko/billing/units";
 import { FREE_PERSON_DAILY_EMBED_BYTES } from "@shoko/config/free-embedding";
 import { FREQUENCY_LABEL, formatBytes, formatCents, formatDate } from "@/lib/format";
@@ -103,7 +103,7 @@ export default async function BillingPage({
           title={free ? "Paid plan" : "Payment"}
           description={
             free
-              ? `Pay per GB with no size limit, hourly and 5-minute sync, any number of libraries. $${b.minimumCents / 100} a month minimum.`
+              ? `Pay per GB with no size limit, hourly and 5-minute sync, any number of libraries. Each billing period it updates up to the larger of ${formatBytes(TEAM_VOLUME_BYTES)} and the most text you stored in it. $${b.minimumCents / 100} a month minimum.`
               : "Invoices, card and cancelling are in Manage billing, on Stripe."
           }
           actions={
@@ -185,6 +185,23 @@ export default async function BillingPage({
             ) : null}
           </Section>
         )}
+
+        {b.updates ? (
+          <Section
+            id="updates"
+            title="Updates"
+            description={`Each billing period the paid plan updates up to the larger of ${formatBytes(TEAM_VOLUME_BYTES)} and the most text you stored in it. Updates are changed documents, and new text that replaces text deleted in the period; a first import does not count. At the limit, changed documents keep their indexed version, searchable, and go in by themselves after the limit resets.`}
+          >
+            <div className="max-w-form">
+              <Meter
+                label="Updates this billing period"
+                value={b.updates.usedBytes}
+                max={b.updates.limitBytes}
+                detail={`${formatBytes(b.updates.usedBytes)} of ${formatBytes(b.updates.limitBytes)}, resets on ${formatResetDay(b.updates.resetsAt)}`}
+              />
+            </div>
+          </Section>
+        ) : null}
 
         <Section
           id="by-library"
@@ -284,6 +301,11 @@ export default async function BillingPage({
               is added, and the library shows Limit reached. What is indexed stays searchable.
             </li>
             <li>Spending limit reached: the same. Raise the limit to index the rest.</li>
+            <li>
+              Updates limit reached (paid plan): changed documents keep their indexed version,
+              searchable, and wait with the other updates until the limit resets at the end of the
+              billing period. The library shows Limit reached. Deletions are still applied.
+            </li>
             <li>
               Payment failed: libraries keep syncing for 7 days, then stop until the card is fixed.
               Search keeps working.
