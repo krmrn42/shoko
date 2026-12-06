@@ -330,21 +330,27 @@ describe("Stripe settings (D18)", () => {
     );
   });
 
-  it("closes Checkout while paid plans are not on sale (#350), and keeps billing on", () => {
+  it("opens Checkout only while paid plans are on sale (#350), and keeps billing on", () => {
     const full = {
       ...base,
       STRIPE_SK: "sk_test_x",
       STRIPE_PRICE_ID: "price_x",
       STRIPE_WEBHOOK_SECRET: "whsec_x",
     };
-    // As merged: not on sale. Reopening is PAID_PLANS_ON_SALE = true (paid-plans.ts).
-    expect(PAID_PLANS_ON_SALE).toBe(false);
+    // As merged: on sale since the paid plan's updates bound is on (#350). Closing Checkout
+    // again is PAID_PLANS_ON_SALE = false (paid-plans.ts).
+    expect(PAID_PLANS_ON_SALE).toBe(true);
     const c = parseConfig(full);
-    expect(c.stripe?.onSale).toBe(false);
-    expect(checkoutOpen(c)).toBe(false);
-    expect(checkoutOpenFromEnv(full)).toBe(false);
-    // Existing subscriptions still have billing: webhook, portal, usage.
-    expect(billingAvailable(c)).toBe(true);
+    expect(c.stripe?.onSale).toBe(true);
+    expect(checkoutOpen(c)).toBe(true);
+    expect(checkoutOpenFromEnv(full)).toBe(true);
+
+    // Not on sale: closed, and existing subscriptions still have billing (webhook, portal,
+    // usage).
+    const closed = { ...c, stripe: { ...c.stripe!, onSale: false } };
+    expect(checkoutOpen(closed)).toBe(false);
+    expect(billingAvailable(closed)).toBe(true);
+    expect(checkoutOpenFromEnv(full, false)).toBe(false);
 
     // On sale: open exactly when billing is configured.
     const onSale = (config: typeof c) => ({

@@ -9,6 +9,7 @@ import { eq } from "drizzle-orm";
 import { schema } from "@shoko/db";
 import { consumeCounter } from "@shoko/db/counters";
 import { fixtures, setupTestDatabase } from "@shoko/db/testing";
+import { PAID_PLANS_ON_SALE } from "@shoko/config/paid-plans";
 import {
   billingStateFromRow,
   FREE_TIER,
@@ -47,8 +48,14 @@ const OFF: VolumeSwitches = {
 const ON: VolumeSwitches = { ...OFF, freeUpdatesEnforced: true, meteredUpdatesEnforced: true };
 
 describe("the two limits of each plan (D33)", () => {
-  it("ships with the Free and metered updates limits switched off, under rule A", () => {
-    expect(VOLUME_SWITCHES).toEqual(OFF);
+  it("ships with the metered updates limit on under rule A (#350), and Free's off (#381)", () => {
+    expect(VOLUME_SWITCHES).toEqual({ ...OFF, meteredUpdatesEnforced: true });
+  });
+
+  it("sells paid plans only while their updates limit is enforced (#350)", () => {
+    // Without the bound a paid organization could make Shoko re-embed without limit.
+    expect(!PAID_PLANS_ON_SALE || VOLUME_SWITCHES.meteredUpdatesEnforced).toBe(true);
+    expect(PAID_PLANS_ON_SALE).toBe(true);
   });
 
   it.each<[VolumePlan, VolumeSwitches, number, ReturnType<typeof volumeAmounts>]>([
@@ -287,8 +294,9 @@ describe("what a held sync says (wording: shoko-docs)", () => {
   });
 
   it("free while paid plans are not on sale (#350): no upgrade offered", () => {
-    const closed = updatesHeldMessage(volume("free"), 1);
-    expect(closed).toBe(updatesHeldMessage(volume("free"), 1, false));
+    // As merged, they are on sale.
+    expect(updatesHeldMessage(volume("free"), 1)).toBe(updatesHeldMessage(volume("free"), 1, true));
+    const closed = updatesHeldMessage(volume("free"), 1, false);
     expect(closed).toMatch(/ after the limit resets on 1 December 2026\.$/);
     expect(closed).not.toMatch(/upgrade/i);
   });

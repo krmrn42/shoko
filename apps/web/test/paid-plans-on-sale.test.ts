@@ -1,7 +1,8 @@
 /**
  * Issue #350: while paid plans are not on sale (`PAID_PLANS_ON_SALE`), the pricing page and
- * the help say so and offer no upgrade, also where Stripe is configured; once on sale they
- * read as before. The server's refusal and Billing are in billing.test.ts.
+ * the help say so and offer no upgrade, also where Stripe is configured; on sale, as merged
+ * since the paid plan's updates bound is on, they offer it. The server's refusal and Billing
+ * are in billing.test.ts.
  */
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -31,13 +32,19 @@ const NOT_YET = "Paid plans cannot be purchased yet. Everyone is on the free pla
 const START = "Start the paid plan in the dashboard, under Settings, Billing.";
 
 describe("the pricing page", () => {
-  it("as merged, says paid plans cannot be purchased although Stripe is configured", () => {
-    expect(PAID_PLANS_ON_SALE).toBe(false);
+  it("as merged, offers the paid plan where Stripe is configured", () => {
+    expect(PAID_PLANS_ON_SALE).toBe(true);
     stripeConfigured(true);
-    expect(site.paidPlansCanBeBought()).toBe(false);
+    expect(site.paidPlansCanBeBought()).toBe(true);
     const pricing = content.getText("pricing")!.markdown;
-    expect(pricing).toContain(NOT_YET);
-    expect(pricing).not.toContain(START);
+    expect(pricing).toContain(START);
+    expect(pricing).not.toContain(NOT_YET);
+  });
+
+  it("not on sale, says paid plans cannot be purchased although Stripe is configured", () => {
+    stripeConfigured(true);
+    expect(site.paidPlansCanBeBought(false)).toBe(false);
+    expect(content.fill("{{billingNote}}", false)).toBe(NOT_YET);
   });
 
   it("on sale, follows the Stripe configuration", () => {
@@ -51,21 +58,27 @@ describe("the pricing page", () => {
 });
 
 describe("the help", () => {
-  it("as merged, says so on Billing and offers no upgrade where room runs out", () => {
+  it("as merged, has no note on Billing and offers the upgrade where room runs out", () => {
     const billing = content.getDoc("billing")!.markdown;
-    expect(billing).toContain(
-      "**Paid plans cannot be purchased yet.** Everyone is on the free plan for now, and **Settings**, **Billing** has no **Upgrade**.",
-    );
+    expect(billing).not.toContain("cannot be purchased");
     expect(content.getDoc("sync-and-limits")!.markdown).toContain(
-      "To make room, delete a library or narrow this one to fewer repositories, projects, spaces or teams. Then press",
+      "To make room, delete a library or narrow this one to fewer repositories, projects, spaces or teams, or upgrade. Then press",
     );
     expect(content.getDoc("troubleshooting")!.markdown).toContain(
-      "the plan is full. Delete a library. See",
+      "the plan is full. Delete a library, or upgrade. See",
     );
     expect(billing).toContain(
-      "- **Upgrade**: not yet. Paid plans cannot be purchased, so **Settings**, **Billing** has no **Upgrade**.",
+      "- **Upgrade**: the owner presses **Upgrade** in **Settings**, **Billing** and enters a card on Stripe's page.",
     );
-    expect(billing).not.toContain("presses **Upgrade**");
+  });
+
+  it("not on sale, says so and offers no upgrade", () => {
+    expect(content.fill("{{paidPlansNote}}", false)).toBe(
+      "**Paid plans cannot be purchased yet.** Everyone is on the free plan for now, and **Settings**, **Billing** has no **Upgrade**. What this page says about the paid plan applies once it can be bought.",
+    );
+    expect(content.fill("{{upgradeStep}}", false)).toBe(
+      "not yet. Paid plans cannot be purchased, so **Settings**, **Billing** has no **Upgrade**.",
+    );
   });
 
   it("on sale, has no note and offers the upgrade", () => {

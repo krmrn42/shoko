@@ -21,7 +21,8 @@
  * Past the updates limit a changed document keeps its indexed version, searchable, and
  * waits: the next full sync (at most a day, D14a) offers it again, and it goes in once the
  * period resets or the limit rises. The Free and metered limits are counted always and
- * enforced only once their switch is on (below); Team's applies as soon as #379 creates it.
+ * enforced only once their switch is on (below): metered's is on since #350 (rule A), Free's
+ * is not yet (#381); Team's applies as soon as #379 creates it.
  *
  * The count lives in `counters` (no migration), one row per scope and period: the scope is
  * the free pool (`free:` and `freePoolKey`) on Free, the organization on a paid plan. So does
@@ -43,10 +44,10 @@ export type VolumePlan = "free" | "team" | "metered";
 export const TEAM_VOLUME_BYTES = 1 * BYTES_PER_GB;
 
 /**
- * Metered paid (D5) until #379 replaces it; the owner's answer on #350, part 2:
- * - `"larger-of-1gb-and-stored"` (A, recommended): the larger of 1 GB and the most text the
- *   organization stored in the period;
- * - `"1gb"` (B): 1 GB whatever it stores.
+ * Metered paid (D5) until #379 replaces it; the owner's answer on #350, part 2, was A:
+ * - `"larger-of-1gb-and-stored"` (A, decided 2026-12-06): the larger of 1 GB and the most text
+ *   the organization stored in the period;
+ * - `"1gb"` (B, not chosen): 1 GB whatever it stores.
  */
 export type MeteredUpdatesRule = "larger-of-1gb-and-stored" | "1gb";
 
@@ -57,9 +58,10 @@ export interface VolumeSwitches {
    */
   freeUpdatesEnforced: boolean;
   /**
-   * Metered paid's updates limit is enforced. Off: counted, never refused. Switched on only
-   * by the PR that acts on the owner's answer on #350 and states it in the terms, the
-   * pricing page and help, and changes D5 and N7.
+   * Metered paid's updates limit is enforced. Off: counted, never refused. On since #350,
+   * whose PR states it in the terms, the pricing page, help and Billing, and in D5 and N7; it
+   * is what lets paid plans be on sale (`PAID_PLANS_ON_SALE`), so switching it off closes
+   * Checkout in the same change.
    */
   meteredUpdatesEnforced: boolean;
   meteredUpdatesRule: MeteredUpdatesRule;
@@ -68,7 +70,7 @@ export interface VolumeSwitches {
 /** What production runs. Each switch is one line; see `VolumeSwitches`. */
 export const VOLUME_SWITCHES: VolumeSwitches = {
   freeUpdatesEnforced: false,
-  meteredUpdatesEnforced: false,
+  meteredUpdatesEnforced: true,
   meteredUpdatesRule: "larger-of-1gb-and-stored",
 };
 

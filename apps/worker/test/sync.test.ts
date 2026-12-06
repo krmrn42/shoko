@@ -380,8 +380,8 @@ describe("sync engine", () => {
     expect(l.lastError).toMatch(/free plan's 100 MB/);
     expect(l.lastError).toMatch(/2 new or grown documents/);
     expect(l.lastError).toMatch(/To make room, delete a library/);
-    // #350: no upgrade is offered while paid plans are not on sale.
-    expect(l.lastError).not.toMatch(/upgrade/i);
+    // #350: the upgrade is offered while paid plans are on sale, as merged.
+    expect(l.lastError).toMatch(/, or upgrade to a paid plan\./);
     expect(l.lastSyncedAt).not.toBeNull();
     expect(l.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000);
 

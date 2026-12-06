@@ -96,7 +96,7 @@ describe("volumeFacts", () => {
     ]);
   });
 
-  it("metered: the spending limit decides text stored, and updates are switched off: nothing", async () => {
+  it("metered: the spending limit decides text stored, and updates switched off show nothing", async () => {
     const id = await org(null, 3 * MB);
     await t.db.insert(schema.subscriptions).values({
       organizationId: id,
@@ -105,6 +105,21 @@ describe("volumeFacts", () => {
       currentPeriodStart: new Date("2026-11-05T09:30:00Z"),
       currentPeriodEnd: new Date("2026-12-05T09:30:00Z"),
     });
-    expect(await volumeFacts(t.db, id, NOW)).toEqual([]);
+    const off = { ...VOLUME_SWITCHES, meteredUpdatesEnforced: false };
+    expect(await volumeFacts(t.db, id, NOW, off)).toEqual([]);
+  });
+
+  it("metered, as production runs it (#350): updates with the larger of 1 GB and the most stored", async () => {
+    const id = await org(null, 1.5 * 1000 * MB);
+    await t.db.insert(schema.subscriptions).values({
+      organizationId: id,
+      plan: "paid",
+      state: "active",
+      currentPeriodStart: new Date("2026-11-05T09:30:00Z"),
+      currentPeriodEnd: new Date("2026-12-05T09:30:00Z"),
+    });
+    expect(await volumeFacts(t.db, id, NOW)).toEqual([
+      { label: "Updates this billing period", value: "0 MB of 1.5 GB, resets on 5 December 2026" },
+    ]);
   });
 });

@@ -45,7 +45,12 @@ const DAY = 24 * HOUR;
 const FREE_LIMIT = 100 * MB;
 const MID_MONTH = Date.parse("2026-11-10T12:00:00Z");
 
-const OFF: VolumeSwitches = VOLUME_SWITCHES;
+/** Both updates limits counted only: Free's as production runs it, metered's as before #350. */
+const OFF: VolumeSwitches = {
+  ...VOLUME_SWITCHES,
+  freeUpdatesEnforced: false,
+  meteredUpdatesEnforced: false,
+};
 const ON: VolumeSwitches = {
   ...VOLUME_SWITCHES,
   freeUpdatesEnforced: true,
@@ -205,8 +210,8 @@ describe.each(["full", "delta"] as const)("updates limit x %s sync", (kind) => {
           "that replaces text deleted this month, such as renamed or moved files or a library deleted and added back. " +
           "Of the documents held back, changed ones stay searchable as they were; the others are not searchable yet. " +
           "Deletions are applied. The documents held back go in by themselves within a day " +
-          // #350: no "sooner once an owner upgrades" while paid plans are not on sale.
-          "after the limit resets on 1 December 2026.",
+          // #350: paid plans are on sale, so an upgrade is offered.
+          "after the limit resets on 1 December 2026, or sooner once an owner upgrades in Settings, Billing.",
       );
       expect(o.after).toBe(before); // nothing taken
     },

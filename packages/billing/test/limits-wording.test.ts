@@ -37,8 +37,10 @@ describe("the free plan's full message (#350)", () => {
     expect(freeCapMessage(2, false, true)).toBe(
       "The free plan's 100 MB of indexed text is full for your organization, so this sync did not add 2 new or grown documents. Everything already indexed stays searchable, and deletions and changes that fit are still applied. To make room, delete a library or narrow this one to fewer repositories, projects, spaces or teams, or upgrade to a paid plan. The next sync adds what fits.",
     );
-    // As merged, paid plans are not on sale: the message offers only what can be done.
-    expect(freeCapMessage(1, true)).toBe(
+    // As merged, paid plans are on sale (#350): the upgrade is offered.
+    expect(freeCapMessage(1, true)).toBe(freeCapMessage(1, true, true));
+    // Not on sale: the message offers only what can be done.
+    expect(freeCapMessage(1, true, false)).toBe(
       "The free plan's 100 MB of indexed text is full across the free organizations created by the same person, so this sync did not add 1 new or grown document. Everything already indexed stays searchable, and deletions and changes that fit are still applied. To make room, delete a library or narrow this one to fewer repositories, projects, spaces or teams. The next sync adds what fits.",
     );
   });

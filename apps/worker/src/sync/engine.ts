@@ -7,6 +7,7 @@ import {
   MAX_FILE_BYTES,
   recordIngestedBytes,
   SYNC_INTERVAL_MS,
+  TEAM_VOLUME_BYTES,
   type VolumeSwitches,
 } from "@shoko/billing";
 import { consumeCounter, refundCounter } from "@shoko/db/counters";
@@ -251,8 +252,12 @@ const MAX_KEY_BYTES = 4000;
 export const FREE_BUDGET_PAUSED =
   "Free-plan indexing is paused until 00:00 UTC: today's shared capacity for free accounts is used up. What is already indexed stays searchable, and the sync resumes by itself after midnight UTC. Paid plans are not affected.";
 
-/** Library status when the person's own free daily allowance is used up (N3). */
-export const FREE_PERSON_PAUSED = `Indexing is paused until 00:00 UTC: the free plan indexes up to ${formatBytes(FREE_PERSON_DAILY_EMBED_BYTES)} of text a day per person, across the free organizations you created, and today's is used (deleting a library does not give it back). What is already indexed stays searchable, and the sync resumes by itself after midnight UTC. Paid plans have no daily limit.`;
+/**
+ * Library status when the person's own free daily allowance is used up (N3). What it says of
+ * paid plans is their updates limit (#350, rule A in `@shoko/billing`'s volume.ts), so that
+ * "no daily limit" does not read as no limit at all.
+ */
+export const FREE_PERSON_PAUSED = `Indexing is paused until 00:00 UTC: the free plan indexes up to ${formatBytes(FREE_PERSON_DAILY_EMBED_BYTES)} of text a day per person, across the free organizations you created, and today's is used (deleting a library does not give it back). What is already indexed stays searchable, and the sync resumes by itself after midnight UTC. Paid plans have no daily limit; each billing period they may update the larger of ${formatBytes(TEAM_VOLUME_BYTES)} and the most text they stored in it.`;
 
 /**
  * Second security review N3: free-plan syncs share one queue slot (`TASKS_QUEUE_FREE`,

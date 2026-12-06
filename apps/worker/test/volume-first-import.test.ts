@@ -55,7 +55,12 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-const OFF: VolumeSwitches = VOLUME_SWITCHES;
+/** Both updates limits counted only: Free's as production runs it, metered's as before #350. */
+const OFF: VolumeSwitches = {
+  ...VOLUME_SWITCHES,
+  freeUpdatesEnforced: false,
+  meteredUpdatesEnforced: false,
+};
 const ON: VolumeSwitches = {
   ...VOLUME_SWITCHES,
   freeUpdatesEnforced: true,
@@ -372,13 +377,16 @@ describe.each(Object.entries(PLANS))(
   },
 );
 
-describe("switch off (metered paid today): renamed text is counted, nothing is held", () => {
+describe("switch off (metered paid before #350): renamed text is counted, nothing is held", () => {
   it("a day of hourly renames: everything embedded, every rename counted, ready", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: START + HOUR });
     const org = await paidOrg();
     const meter = meteredIndex(org);
     const g = githubShaped(FILES, FILE);
-    const { lib, deps, run } = await indexed(org, g.source, { index: meter.index });
+    const { lib, deps, run } = await indexed(org, g.source, {
+      index: meter.index,
+      volumeSwitches: OFF,
+    });
     for (let h = 1; h <= 23; h++) {
       vi.setSystemTime(START + HOUR + h * HOUR);
       g.rename();
