@@ -2,6 +2,14 @@
 
 Newest first. At most 6 lines an entry; keep 14 days (README.md, "Memory").
 
+## 2026-12-06 (billing, limits and plans; owner away)
+
+- Delivered (`## Live`): #338, #352, #354, #138 (`b4c3332`); #374 (`8b28169`, P0 #350's lasting fix, switched off); #393 (`28abb48`). Retro done for the first four; #374, #393 owed.
+- Built and gated, waiting on #350 or the owner: #399 (#398), #390 (#377), #394 (#375), #389 (#376), #391 (#385 design). Filed and triaged: #393, #396, #398, #400, #401.
+- Result: 4 review rounds each on #392 and #397, every round a finding in the last fix; the gate refused #390 (my brief's ambiguity) and #397 (evidence).
+- Decided (owner): none this session; questions on #350, #379, #381, #400.
+- Next: STATE.md, "Next run's first action".
+
 ## 2026-12-02 to 12-03 (same session)
 
 - Delivered (`## Live`): #295, #286, #277 (`353f0d5`, after a Deploy failed before any change, #327), #269, #343 (P0, `7b4047e`). Retros for each.
