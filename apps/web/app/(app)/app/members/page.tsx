@@ -93,7 +93,15 @@ export default async function MembersPage() {
         ) : null}
 
         {canManage && invitations.length > 0 ? (
-          <Section id="pending" title={`Pending invitations (${invitations.length})`}>
+          <Section
+            id="pending"
+            title={`Pending invitations (${invitations.length})`}
+            description={
+              memberLimit.reached && memberLimit.limit !== null
+                ? `Nobody can accept these while this organization has ${memberLimit.limit} members or more.`
+                : undefined
+            }
+          >
             <Table>
               <THead>
                 <Tr>
