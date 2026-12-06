@@ -297,7 +297,8 @@ function whoseUpdates(volume: VolumeLimits): string {
 
 /**
  * The sync's message when the updates limit held `held` documents back, for whoever opens the
- * library (an owner or a member). It says what happened, then what an update is (#393: also
+ * library (an owner or a member). It says what this limit held back (named so, apart from
+ * what the storage cap's paragraph beside it did not add), then what an update is (#393: also
  * new text that replaces text deleted in the period, such as renamed files or a library
  * deleted and added back), what stays searchable, and when the held documents go in: by
  * themselves after the reset, or sooner where there is a way and who can take it (on Free, an
@@ -318,5 +319,5 @@ export function updatesHeldMessage(volume: VolumeLimits, held: number): string {
       : u.risesWithStored
         ? ", or sooner once the limit rises with the text your organization stores"
         : "";
-  return `This sync did not index ${documents(held)}, because ${whoseUpdates(volume)} updates are used up: ${formatBytes(u.usedBytes)} of ${formatBytes(u.limitBytes)} so far ${period}${shared}.${rises} Updates are changed documents, and new text that replaces text deleted ${period}, such as renamed or moved files or a library deleted and added back. Changed documents stay searchable as they were; the others are not searchable yet. Deletions are applied. These documents go in by themselves within a day after the limit resets on ${reset}${sooner}.`;
+  return `The updates limit held back ${documents(held)}: ${whoseUpdates(volume)} updates are used up, ${formatBytes(u.usedBytes)} of ${formatBytes(u.limitBytes)} so far ${period}${shared}.${rises} Updates are changed documents, and new text that replaces text deleted ${period}, such as renamed or moved files or a library deleted and added back. Of the documents held back, changed ones stay searchable as they were; the others are not searchable yet. Deletions are applied. The documents held back go in by themselves within a day after the limit resets on ${reset}${sooner}.`;
 }

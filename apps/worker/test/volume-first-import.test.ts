@@ -298,7 +298,7 @@ describe.each(Object.entries(PLANS))(
         expect(meter.embedded.get("next")).toBeGreaterThan(TEAM_VOLUME_BYTES);
         const l = await library(lib.id);
         expect(l.status).toBe("limit_reached");
-        expect(l.lastError).toMatch(/did not index 25 documents,/);
+        expect(l.lastError).toMatch(/held back 25 documents:/);
       },
       3_600_000,
     );
@@ -429,12 +429,13 @@ describe("a new document past an enforced updates limit waits (criterion 2)", ()
     const l = await library(lib.id);
     expect(l.status).toBe("limit_reached");
     expect(l.lastError).toBe(
-      "This sync did not index 3 documents, because the Team plan's updates are used up: " +
+      "The updates limit held back 3 documents: the Team plan's updates are used up, " +
         "1 GB of 1 GB so far this billing period. Updates are changed documents, and new text " +
         "that replaces text deleted this billing period, such as renamed or moved files or a " +
-        "library deleted and added back. Changed documents stay searchable as they were; the " +
-        "others are not searchable yet. Deletions are applied. These documents go in by " +
-        "themselves within a day after the limit resets on 5 December 2026.",
+        "library deleted and added back. Of the documents held back, changed ones stay " +
+        "searchable as they were; the others are not searchable yet. Deletions are applied. " +
+        "The documents held back go in by themselves within a day after the limit resets on " +
+        "5 December 2026.",
     );
     const [last] = await db
       .select()
@@ -478,7 +479,7 @@ describe("a new document past an enforced updates limit waits (criterion 2)", ()
       "g0/file-0.md:x", // its indexed version
       "g0/file-2.md:x",
     ]);
-    expect((await library(lib.id)).lastError).toMatch(/did not index 2 documents,/);
+    expect((await library(lib.id)).lastError).toMatch(/held back 2 documents:/);
   });
 
   it("new text above the period's highest stored total still goes in at the limit", async () => {
@@ -883,64 +884,101 @@ describe("capToLimits' invariant across reserve, embed, store and fail", () => {
     expect(runs.some((r) => r.skipped > 0)).toBe(true);
   });
 
-  it("the reviewer's PoC E: A's give-back is atomic for B's check under the scope's lock", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: START + HOUR });
-    const org = await paidOrg();
-    const [a, b] = [githubShaped(10, 1_000), githubShaped(15, 1_000)];
-    const index = new MemoryLibraryIndex();
-    const upsert = index.upsertDocuments.bind(index);
-    const [libA, libB] = await Promise.all(
-      [a, b].map(() => makeLibrary(db, org, { status: "pending", sourceType: "github" })),
-    );
-    let failA = 1;
-    index.upsertDocuments = async (id, docs, options) => {
-      if (id === libA!.id && failA-- > 0) throw new Error("index unavailable (injected)");
-      return upsert(id, docs, options);
-    };
-    const [depsA, depsB] = [a, b].map((g) =>
-      engineDeps(db, g.source, { loadLimits: teamLimits, index }),
-    );
-    // Any decrement of a counter sleeps, so B's check falls inside A's give-back.
-    await db.execute(
-      sql.raw(`create or replace function slow_refund() returns trigger language plpgsql as
+  // The reviewer's PoC E and E2: A's first write fails before anything is embedded, and B's
+  // check of the same scope meets A's give-back. E: B's check starts while the give-back is
+  // under way. E2: the give-back commits between B's read of the highest stored total and its
+  // read of the libraries' bytes. Only the scope's lock in `failed` keeps E2 consistent.
+  it.each([
+    ["E: B's check starts during A's give-back", false],
+    ["E2: A's give-back commits between two reads of B's check", true],
+  ])(
+    "the reviewer's PoC %s: B's first import counts nothing",
+    async (_, betweenReads) => {
+      vi.useFakeTimers({ toFake: ["Date"], now: START + HOUR });
+      const org = await paidOrg();
+      const [a, b] = [githubShaped(10, 1_000), githubShaped(15, 1_000)];
+      const index = new MemoryLibraryIndex();
+      const upsert = index.upsertDocuments.bind(index);
+      const [libA, libB] = await Promise.all(
+        [a, b].map(() => makeLibrary(db, org, { status: "pending", sourceType: "github" })),
+      );
+      let failA = 1;
+      index.upsertDocuments = async (id, docs, options) => {
+        if (id === libA!.id && failA-- > 0) throw new Error("index unavailable (injected)");
+        return upsert(id, docs, options);
+      };
+      let aDone: Promise<string> = Promise.resolve("");
+      let stalled = false;
+      // E2: B's check under capToLimits' transaction (not the slice's first read, on `db`)
+      // waits, after reading the highest stored total, until A's slice has ended.
+      const stallB: NonNullable<SyncDeps["loadLimits"]> = (tx, ...rest) => {
+        if (!betweenReads || (tx as unknown) === db) return teamLimits(tx, ...rest);
+        const proxied = new Proxy(tx, {
+          get(target, prop, receiver) {
+            const v = Reflect.get(target, prop, receiver);
+            if (prop !== "execute") return typeof v === "function" ? v.bind(target) : v;
+            return async (q: unknown) => {
+              const r = await (v as (q: unknown) => Promise<unknown>).call(target, q);
+              const text = JSON.stringify((q as { queryChunks?: unknown }).queryChunks ?? "");
+              if (!stalled && text.includes("volume-stored-peak")) {
+                stalled = true;
+                await aDone;
+              }
+              return r;
+            };
+          },
+        });
+        return teamLimits(proxied, ...rest);
+      };
+      const depsA = engineDeps(db, a.source, { loadLimits: teamLimits, index });
+      const depsB = engineDeps(db, b.source, { loadLimits: stallB, index });
+      // Any decrement of a counter sleeps, so B's check falls inside A's give-back.
+      await db.execute(
+        sql.raw(`create or replace function slow_refund() returns trigger language plpgsql as
         $$ begin if new.count < old.count then perform pg_sleep(1.5); end if; return new; end $$;
         create trigger slow_refund before update on counters
         for each row execute function slow_refund();`),
-    );
-    try {
-      const aDone = drain(depsA!, {
-        organizationId: org,
-        libraryId: libA!.id,
-        trigger: "initial",
-      }).catch((e: Error) => e.message);
-      let inGiveBack = false;
-      for (let i = 0; i < 300 && !inGiveBack; i++) {
-        const { rows } = await db.execute<{ n: string }>(
-          sql`select count(*)::text as n from pg_stat_activity where wait_event = 'PgSleep'`,
-        );
-        inGiveBack = Number(rows[0]!.n) > 0;
-        if (!inGiveBack) await new Promise((r) => setTimeout(r, 10));
-      }
-      expect(inGiveBack).toBe(true);
-      const bDone = await drain(depsB!, {
-        organizationId: org,
-        libraryId: libB!.id,
-        trigger: "initial",
-      });
-      expect(await aDone).toMatch(/index unavailable/);
-      expect(bDone.outcome).toBe("succeeded");
-    } finally {
-      await db.execute(
-        sql.raw(
-          "drop trigger if exists slow_refund on counters; drop function if exists slow_refund();",
-        ),
       );
-    }
-    const v = await loadVolumeLimits(db, org, new Date());
-    expect(await scopeStored(org)).toBe(15_000);
-    expect(v.updates.usedBytes).toBe(0);
-    expect(v.updates.storedPeak.recordedBytes).toBe(15_000);
-  }, 30_000);
+      try {
+        aDone = drain(depsA, {
+          organizationId: org,
+          libraryId: libA!.id,
+          trigger: "initial",
+        }).then(
+          (o) => o.outcome,
+          (e: Error) => e.message,
+        );
+        let inGiveBack = false;
+        for (let i = 0; i < 300 && !inGiveBack; i++) {
+          const { rows } = await db.execute<{ n: string }>(
+            sql`select count(*)::text as n from pg_stat_activity where wait_event = 'PgSleep'`,
+          );
+          inGiveBack = Number(rows[0]!.n) > 0;
+          if (!inGiveBack) await new Promise((r) => setTimeout(r, 10));
+        }
+        expect(inGiveBack).toBe(true);
+        const bDone = await drain(depsB, {
+          organizationId: org,
+          libraryId: libB!.id,
+          trigger: "initial",
+        });
+        expect(await aDone).toMatch(/index unavailable/);
+        expect(bDone.outcome).toBe("succeeded");
+        expect(stalled).toBe(betweenReads);
+      } finally {
+        await db.execute(
+          sql.raw(
+            "drop trigger if exists slow_refund on counters; drop function if exists slow_refund();",
+          ),
+        );
+      }
+      const v = await loadVolumeLimits(db, org, new Date());
+      expect(await scopeStored(org)).toBe(15_000);
+      expect(v.updates.usedBytes).toBe(0);
+      expect(v.updates.storedPeak.recordedBytes).toBe(15_000);
+    },
+    30_000,
+  );
 
   it("over random failures, renames and re-adds of two libraries, enforced near the limit, the bound holds after every slice", async () => {
     const LEFT = 5_000;
