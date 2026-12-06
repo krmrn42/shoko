@@ -51,7 +51,7 @@ The workflow never rolls back; `release` does. It applies only the migrate job a
 
 1. `merge-gate` said `MERGE` for the current head commit, and the PR is not "Owner only".
 2. `main` is green and the previous deploy has finished and been verified. One at a time, so a failure has one cause. The exception is the PR that fixes or reverts a failed deploy: it is the one thing that merges while this does not hold.
-3. No `P0` is being worked, unless this PR is its fix. A `P0` whose next step is the owner's holds nothing.
+3. No `P0` is open whose next step is an agent's, unless this PR is its fix.
 4. **It is safe as it stands.** It needs nothing in production that is not there yet: no secret, vendor setting or owner step. A change that needs one ships switched off, and says how it is switched on; otherwise it waits for the step. Until the step is reported done it is a draft (`gh pr ready <n> --undo`: by its author when its body names the step, by the lead when only `merge-gate`'s review does), so no approval can merge it early; after the report the lead runs `gh pr ready <n>` and arms auto-merge again. #307 was not a draft and merged before its IAM step (#327).
 5. **Its migration is safe.** Append-only and last in the journal; the code running now works on the new schema, because it serves during the rollout and a rollback returns to it. A migration that needs a look at production first has that check written in the PR and done by `release` before the merge. One that drops or rewrites customer data is the owner's.
 6. A change to billing or the Stripe webhook has its `scripts/e2e-stripe-test.sh` `PASSED` on the head (`shoko-testing`).
