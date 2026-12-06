@@ -47,6 +47,10 @@ describe("units: decimal everywhere (D5, D6)", () => {
     expect(formatBytes(100_000_000)).toBe("100 MB");
     expect(formatBytes(1_500_000_000)).toBe("1.5 GB");
     expect(formatBytes(1_000_000_000)).toBe("1 GB");
+    // Rounding up to 1000 of a unit shows the next unit.
+    expect(formatBytes(999_999_900)).toBe("1 GB");
+    expect(formatBytes(999_499_999)).toBe("999 MB");
+    expect(formatBytes(999_600)).toBe("1 MB");
     // 1 GiB is 1.07 GB, not "1 GB".
     expect(formatBytes(1024 ** 3)).toBe("1.1 GB");
   });

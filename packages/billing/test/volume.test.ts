@@ -127,6 +127,44 @@ describe("the period updates are counted over", () => {
     expect(updatesPeriod(billingStateFromRow(row, now), now).start).toEqual(new Date(start));
   });
 
+  it.each([
+    // Review of #417, L1: Stripe's renewal webhook not yet in; the next period began at the end.
+    [
+      "at its end, the webhook not yet in",
+      "2026-12-05T09:30:00Z",
+      "2026-12-05T09:30:00Z",
+      "2027-01-04T09:30:00Z",
+    ],
+    ["a day past its end", "2026-12-06T09:30:00Z", "2026-12-05T09:30:00Z", "2027-01-04T09:30:00Z"],
+    [
+      "more than a period past its end",
+      "2027-01-10T00:00:00Z",
+      "2027-01-04T09:30:00Z",
+      "2027-02-03T09:30:00Z",
+    ],
+  ])("paid: the next period, of the last one's length, %s", (_, at, start, end) => {
+    const now = new Date(at);
+    const row = paidRow("2026-11-05T09:30:00Z", "2026-12-05T09:30:00Z");
+    expect(updatesPeriod(billingStateFromRow(row, now), now)).toEqual({
+      start: new Date(start),
+      end: new Date(end),
+    });
+  });
+
+  it("paid, the webhook in late: the gap's count and the period's are one counter", () => {
+    const gap = new Date("2026-12-06T09:30:00Z");
+    const before = updatesPeriod(
+      billingStateFromRow(paidRow("2026-11-05T09:30:00Z", "2026-12-05T09:30:00Z"), gap),
+      gap,
+    );
+    const after = updatesPeriod(
+      billingStateFromRow(paidRow("2026-12-05T09:30:00Z", "2027-01-05T09:30:00Z"), gap),
+      gap,
+    );
+    expect(updatesCounter("org:o1", before).key).toBe(updatesCounter("org:o1", after).key);
+    expect(storedPeakCounter("org:o1", before).key).toBe(storedPeakCounter("org:o1", after).key);
+  });
+
   it("one counter per scope and period, whose window outlasts the period", () => {
     const nov = { start: new Date("2026-11-01T00:00:00Z"), end: new Date("2026-12-01T00:00:00Z") };
     const dec = { start: new Date("2026-12-01T00:00:00Z"), end: new Date("2027-01-01T00:00:00Z") };

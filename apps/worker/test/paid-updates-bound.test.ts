@@ -109,7 +109,16 @@ async function drain(deps: ReturnType<typeof engineDeps>, req: Parameters<typeof
  * organization stores (rule A: the limit rises with them). Returns the bytes embedded in each
  * period after the first import, the most a period reached at any write, and the counts.
  */
-async function rewritten(opts: { from: number; to: number; every: number; otherStored?: number }) {
+async function rewritten(opts: {
+  from: number;
+  to: number;
+  every: number;
+  otherStored?: number;
+  /** When the renewal webhook lands (default: at the period's end). */
+  renewAt?: number;
+  /** Called before each sync with the organization, e.g. to read its limits. */
+  probe?: (org: string, t: number) => Promise<void>;
+}) {
   vi.useFakeTimers({ toFake: ["Date"], now: opts.from - HOUR });
   const org = await paidOrg();
   if (opts.otherStored) {
@@ -154,14 +163,16 @@ async function rewritten(opts: { from: number; to: number; every: number; otherS
   let syncs = 0;
   let renewed = false;
   let firstUsed: number | null = null;
+  const renewAt = opts.renewAt ?? END;
   for (let t = opts.from; t < opts.to; t += opts.every) {
     vi.setSystemTime(t);
-    if (!renewed && t >= END) {
+    if (!renewed && t >= renewAt) {
       // The first period's count, read while its subscription period is still the current one.
-      firstUsed = await usedAt(org, END - 1);
+      if (renewAt === END) firstUsed = await usedAt(org, END - 1);
       await renew(org);
       renewed = true;
     }
+    await opts.probe?.(org, t);
     rewrite();
     expect((await run("scheduled")).outcome).toBe("succeeded");
     syncs++;
@@ -227,6 +238,29 @@ describe("a paid library rewritten at every sync (#350, PoC D), production switc
     expect(o.embedded.next).toBe(o.nextUsed);
     expect(o.embedded.next).toBeGreaterThan(TEAM_VOLUME_BYTES - LIBRARY);
     expect(o.lib.status).toBe("limit_reached");
+  }, 600_000);
+
+  it("the renewal webhook a day late: the gap counts in the new period, never a second limit", async () => {
+    // Review of #417, L1: the period no longer falls back to the calendar month in the gap.
+    const resets: number[] = [];
+    const o = await rewritten({
+      from: END,
+      to: END + 2 * DAY,
+      every: 5 * MINUTE,
+      renewAt: END + DAY,
+      probe: async (org, t) => {
+        if (t === END + HOUR || t === END + DAY + HOUR) {
+          resets.push((await loadVolumeLimits(db, org, new Date(t))).updates.period.end.getTime());
+        }
+      },
+    });
+    // 576 rewrites of 5 MB could be 2.88 GB; the period's limit is 1 GB, gap included.
+    expect(o.peak.next).toBeLessThanOrEqual(TEAM_VOLUME_BYTES);
+    expect(o.embedded.next).toBe(o.nextUsed);
+    expect(o.embedded.next).toBeGreaterThan(TEAM_VOLUME_BYTES - LIBRARY);
+    // In the gap the reset day is estimated from the last period's length (30 days); once the
+    // webhook lands it is the subscription's.
+    expect(resets).toEqual([END + (END - START), NEXT_END]);
   }, 600_000);
 
   it.runIf(process.env.SHOKO_VOLUME_WHOLE_PERIOD === "1")(

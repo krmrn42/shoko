@@ -153,6 +153,11 @@ export function formatBytes(bytes: number): string {
     unit += 1;
   }
   if (unit === 0) return `${value} bytes`;
+  // 999,999,900 bytes is "1 GB", not "1000 MB" (journey test of #417).
+  if (Math.round(value) >= 1000 && unit < BYTE_UNITS.length - 1) {
+    value /= 1000;
+    unit += 1;
+  }
   const shown = value >= 100 || unit === 1 ? String(Math.round(value)) : trim(value.toFixed(1));
   return `${shown} ${BYTE_UNITS[unit]}`;
 }

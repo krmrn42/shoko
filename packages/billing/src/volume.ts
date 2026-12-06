@@ -119,13 +119,30 @@ export function volumePlan(billing: Pick<BillingState, "plan">): VolumePlan {
   return billing.plan === "paid" ? "metered" : "free";
 }
 
-/** The updates period: the subscription's on a paid plan, the UTC calendar month on Free. */
-export function updatesPeriod(billing: Pick<BillingState, "plan" | "row">, now: Date) {
+/**
+ * The updates period: the subscription's on a paid plan, the UTC calendar month on Free.
+ *
+ * Review of #417, L1: past the subscription's period end, before Stripe's renewal webhook
+ * has written the next period, the next period has already begun at that end (Stripe's
+ * periods are contiguous). It is counted from there, under the key the webhook's period will
+ * have, so a late webhook never opens a second count; its end is estimated from the last
+ * period's length until the webhook says. (`billingWindow` falls back to the calendar month
+ * there, which is right for the bill but would restart the count.)
+ */
+export function updatesPeriod(
+  billing: Pick<BillingState, "plan" | "row">,
+  now: Date,
+): BillingWindow {
   const row = billing.plan === "paid" ? billing.row : null;
-  return billingWindow(
-    now,
-    row ? { start: row.currentPeriodStart, end: row.currentPeriodEnd } : null,
-  );
+  const start = row?.currentPeriodStart;
+  const end = row?.currentPeriodEnd;
+  if (start && end && start <= now && end <= now && end > start) {
+    const length = end.getTime() - start.getTime();
+    const passed = Math.floor((now.getTime() - end.getTime()) / length);
+    const from = end.getTime() + passed * length;
+    return { start: new Date(from), end: new Date(from + length) };
+  }
+  return billingWindow(now, row ? { start: start ?? null, end: end ?? null } : null);
 }
 
 export interface UpdatesCounter {
