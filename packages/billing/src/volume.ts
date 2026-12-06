@@ -6,7 +6,9 @@
  *   scope's stored total above the highest it reached in the period (#393). That part is the
  *   first import. So a renamed or moved document (on GitHub its id is its path), one deleted
  *   and added back, or a library deleted and added back is an update, and what a scope embeds
- *   in a period is at most its highest stored total plus its updates limit.
+ *   in a period is at most its highest stored total plus its updates limit. (The highest
+ *   stored total counts text a failed batch embedded and did not store: paid for, its retry
+ *   is an update. See `capToLimits` in the worker for the invariant.)
  * Deletions are not updates. Updates are our largest cost (`kb/billing-model.md`), and before
  * this nothing bounded them on a paid plan (#350).
  *
@@ -283,33 +285,38 @@ export function formatResetDay(at: Date): string {
 const documents = (n: number) => `${n} document${n === 1 ? "" : "s"}`;
 
 function whoseUpdates(volume: VolumeLimits): string {
-  const limit = formatBytes(volume.updates.limitBytes);
   switch (volume.plan) {
     case "free":
-      return `The free plan updates up to ${limit} of text a month${volume.updates.shared ? " across the free organizations created by the same person" : ""}`;
+      return "the free plan's";
     case "team":
-      return `The Team plan updates up to ${limit} of text a billing period`;
+      return "the Team plan's";
     case "metered":
-      return `Your paid plan updates up to ${limit} of text a billing period${volume.updates.risesWithStored ? `, the larger of ${formatBytes(TEAM_VOLUME_BYTES)} and the most text your organization stored in it` : ""}`;
+      return "your paid plan's";
   }
 }
 
 /**
  * The sync's message when the updates limit held `held` documents back, for whoever opens the
- * library (an owner or a member): which limit, its number and its use; what counts as an
- * update (#393: new text that replaces text deleted in the period, such as renamed files or
- * a library deleted and added back); what stays searchable; that nothing needs doing and when
- * the wait ends; and, where there is one, the way to end it sooner and who can take it (on
- * Free, an owner: only owners change billing).
+ * library (an owner or a member). It says what happened, then what an update is (#393: also
+ * new text that replaces text deleted in the period, such as renamed files or a library
+ * deleted and added back), what stays searchable, and when the held documents go in: by
+ * themselves after the reset, or sooner where there is a way and who can take it (on Free, an
+ * owner: only owners change billing). It promises nothing about documents another limit left
+ * out: the storage cap's message, beside it, says what that one needs.
  */
 export function updatesHeldMessage(volume: VolumeLimits, held: number): string {
-  const reset = formatResetDay(volume.updates.period.end);
+  const u = volume.updates;
+  const reset = formatResetDay(u.period.end);
   const period = volume.plan === "free" ? "this month" : "this billing period";
+  const shared = u.shared ? " across the free organizations created by the same person" : "";
+  const rises = u.risesWithStored
+    ? ` The limit is the larger of ${formatBytes(TEAM_VOLUME_BYTES)} and the most text your organization stored ${period}.`
+    : "";
   const sooner =
     volume.plan === "free"
       ? ", or sooner once an owner upgrades in Settings, Billing"
-      : volume.updates.risesWithStored
+      : u.risesWithStored
         ? ", or sooner once the limit rises with the text your organization stores"
         : "";
-  return `${whoseUpdates(volume)}, and ${formatBytes(volume.updates.usedBytes)} of it is used, so this sync did not index ${documents(held)}. Updates are changed documents, and new text that replaces text deleted ${period}, such as renamed or moved files or a library deleted and added back. Changed documents stay searchable as they were; the others are not searchable until they go in. Deletions are applied. Nothing needs doing: everything waiting goes in by itself within a day after the limit resets on ${reset}${sooner}.`;
+  return `This sync did not index ${documents(held)}, because ${whoseUpdates(volume)} updates are used up: ${formatBytes(u.usedBytes)} of ${formatBytes(u.limitBytes)} so far ${period}${shared}.${rises} Updates are changed documents, and new text that replaces text deleted ${period}, such as renamed or moved files or a library deleted and added back. Changed documents stay searchable as they were; the others are not searchable yet. Deletions are applied. These documents go in by themselves within a day after the limit resets on ${reset}${sooner}.`;
 }

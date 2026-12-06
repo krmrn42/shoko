@@ -1332,8 +1332,21 @@ async function markSeenWithVersions(
  *   the most the batch takes the stored total to (and to the stored total itself at the
  *   period's first check).
  *
- * What is reserved, taken and raised is written in the same transaction. A batch that then
- * fails stores nothing, so `failed` undoes it (see upsertBatch).
+ * The invariant (#393 criterion 3; review rounds of PR #397). Every write to the scope's
+ * stored bytes and two counters happens in a transaction under the scope's lock, here or in
+ * `failed`, so a check never sees half of one. Each accepted document keeps a share, `taken`
+ * from the updates count and `raised` on the highest stored total, whose sum covers its
+ * bytes (a new one: `taken + raised = bytes`; an indexed one: `taken = bytes`), and the room
+ * check is passed before anything is embedded. A share is given back only for a document of
+ * which the provider embedded nothing. So, for every order of reserve, embed, store and
+ * fail:
+ *
+ * - embedded bytes ≤ the updates counted + the highest stored total recorded, and with the
+ *   limit enforced, the updates counted ≤ the limit;
+ * - the highest stored total records text that is stored, reserved by a batch in flight, or
+ *   embedded by a batch that failed (paid for, not stored: its retry is charged against the
+ *   room and held past the limit, never free again);
+ * - a batch that failed leaves no reservation: its growth on the library is given back.
  */
 async function capToLimits(
   p: PageContext,
@@ -1349,7 +1362,8 @@ async function capToLimits(
   const orgId = p.library.organizationId;
   return db.transaction(async (tx) => {
     const key = p.limits.plan === "free" ? await freePoolKey(tx, orgId) : `org:${orgId}`;
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`storage:${key}`}))`);
+    const lock = sql`select pg_advisory_xact_lock(hashtext(${`storage:${key}`}))`;
+    await tx.execute(lock);
     const at = new Date(p.now());
     p.limits = await (p.deps.loadLimits ?? loadLimits)(
       tx,
@@ -1396,16 +1410,16 @@ async function capToLimits(
       .set({ storedBytes: p.libStored + growth })
       .where(eq(schema.libraries.id, p.library.id));
     const take = async (counter: { key: string; windowMs: number }, amount: number) => {
-      if (amount <= 0) return async (_back: number) => {};
+      if (amount <= 0) return async (_tx: typeof tx, _back: number) => {};
       const { resetAt } = await consumeCounter(tx, {
         ...counter,
         max: Number.MAX_SAFE_INTEGER,
         amount,
         now: at,
       });
-      return async (back: number) => {
+      return async (backTx: typeof tx, back: number) => {
         const bounded = Math.min(back, amount);
-        if (bounded > 0) await refundCounter(db, { ...counter, resetAt, amount: bounded });
+        if (bounded > 0) await refundCounter(backTx, { ...counter, resetAt, amount: bounded });
       };
     };
     const giveUpdates = await take(updates.counter, taken);
@@ -1413,36 +1427,21 @@ async function capToLimits(
     const givePeak = await take(updates.storedPeak.counter, peak - recordedPeak);
     const reserved = p.libStored + growth;
     const failed = async (embedded: Set<string>) => {
-      let updatesBack = 0;
-      let peakBack = 0;
-      let paidFor = 0;
-      for (const a of accepted) {
-        const share = shares.get(a)!;
-        // Nothing of the batch is stored: every raise of the highest stored total goes back.
-        peakBack += share.raised;
-        if (!embedded.has(a.doc.sourceId)) updatesBack += share.taken;
-        // A new document the provider embedded was paid for, yet its retry is a first import
-        // again: the part that was free is counted as an update instead.
-        else if (!a.previous) paidFor += share.raised;
-      }
-      // The growth reserved on the library goes too, unless a slice that took the lease since
-      // reserved its own (N10).
-      await db
-        .update(schema.libraries)
-        .set({ storedBytes: p.libStored })
-        .where(
-          and(eq(schema.libraries.id, p.library.id), eq(schema.libraries.storedBytes, reserved)),
-        );
-      await giveUpdates(updatesBack);
-      await givePeak(peakBack);
-      if (paidFor > 0) {
-        await consumeCounter(db, {
-          ...updates.counter,
-          max: Number.MAX_SAFE_INTEGER,
-          amount: paidFor,
-          now: new Date(p.now()),
-        });
-      }
+      const notEmbedded = accepted.filter((a) => !embedded.has(a.doc.sourceId));
+      const sum = (k: "taken" | "raised") => notEmbedded.reduce((n, a) => n + shares.get(a)![k], 0);
+      await db.transaction(async (back) => {
+        await back.execute(lock);
+        // Nothing of the batch is stored: its reserved growth goes, unless a slice that took
+        // the lease since reserved its own (N10).
+        await back
+          .update(schema.libraries)
+          .set({ storedBytes: p.libStored })
+          .where(
+            and(eq(schema.libraries.id, p.library.id), eq(schema.libraries.storedBytes, reserved)),
+          );
+        await giveUpdates(back, sum("taken"));
+        await givePeak(back, sum("raised"));
+      });
     };
     return { accepted, capped, held, failed };
   });
@@ -1488,17 +1487,16 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
     await markSeen(p.deps.db, p.library.id, p.runId, kept);
   };
 
-  // What counts is what the provider embedded: the index reports each document any of whose
-  // text a request embedded (paid for, whatever fails after). A batch that fails stores
-  // nothing, so it gives back its growth reserved on the library and every raise of the
-  // period's highest stored total, which so only ever records text stored or in flight; and
-  // it gives back the updates of every document it did not report: all of them when it was
-  // refused before the index (free budget, lost lease) or no request succeeded (a rate limit,
-  // an outage, an unexpected error), so retries count nothing more and a first import stays
-  // one. A document embedded in part stays counted whole (a new one: the part that was free
-  // is counted instead), and its retry counts it again or is a first import again: counted
-  // bytes, with the first import's, exceed embedded ones by exactly the part not embedded of
-  // the documents a failed call embedded in part.
+  // What counts is what the provider embedded (see capToLimits for the invariant): the index
+  // reports each document any of whose text a request embedded (paid for, whatever fails
+  // after). A batch that fails stores nothing, so it gives back the growth it reserved on the
+  // library; and it gives back the share (updates and raise) of every document it did not
+  // report: all of them when it was refused before the index (free budget, lost lease) or no
+  // request succeeded (a rate limit, an outage, an unexpected error), so retries count nothing
+  // more and a first import stays one. A document embedded in part keeps its share whole, and
+  // its retry is charged again (a new one as an update, held past the limit): counted bytes,
+  // with the first import's, exceed embedded ones by exactly the part not embedded of the
+  // documents a failed call embedded in part.
   const embedded = new Set<string>();
   let settled = false;
   const settleFailed = async () => {

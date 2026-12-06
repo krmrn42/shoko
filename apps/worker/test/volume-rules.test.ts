@@ -200,11 +200,11 @@ describe.each(["full", "delta"] as const)("updates limit x %s sync", (kind) => {
       expect(contents(o.deps.index, o.lib.id)).toEqual(HELD);
       expect(o.l.status).toBe("limit_reached");
       expect(o.l.lastError).toBe(
-        "The free plan updates up to 100 MB of text a month, and 100 MB of it is used, " +
-          "so this sync did not index 2 documents. Updates are changed documents, and new text " +
+        "This sync did not index 2 documents, because the free plan's updates are used up: " +
+          "100 MB of 100 MB so far this month. Updates are changed documents, and new text " +
           "that replaces text deleted this month, such as renamed or moved files or a library deleted and added back. " +
-          "Changed documents stay searchable as they were; the others are not searchable until they go in. " +
-          "Deletions are applied. Nothing needs doing: everything waiting goes in by itself within a day " +
+          "Changed documents stay searchable as they were; the others are not searchable yet. " +
+          "Deletions are applied. These documents go in by themselves within a day " +
           "after the limit resets on 1 December 2026, or sooner once an owner upgrades in Settings, Billing.",
       );
       expect(o.after).toBe(before); // nothing taken
@@ -238,7 +238,7 @@ describe.each(["full", "delta"] as const)("updates limit x %s sync", (kind) => {
     const l = await library(lib.id);
     expect(l.status).toBe("limit_reached");
     expect(l.lastError).toMatch(
-      /^Your paid plan updates up to 1 GB of text a billing period, the larger of 1 GB and the most text your organization stored in it, and 1 GB of it is used, so this sync did not index 2 documents\..* resets on 5 December 2026, or sooner once the limit rises with the text your organization stores\.$/,
+      /^This sync did not index 2 documents, because your paid plan's updates are used up: 1 GB of 1 GB so far this billing period\. The limit is the larger of 1 GB and the most text your organization stored this billing period\. .* resets on 5 December 2026, or sooner once the limit rises with the text your organization stores\.$/,
     );
     // The paid plan's own message: the spending limit's alert does not take it for its own.
     expect(l.lastError).not.toMatch(/spending limit/);
@@ -321,15 +321,19 @@ describe.each(["full", "delta"] as const)("text stored x %s sync, with each swit
       // shrink fits it but is an update, and the updates are used up.
       expect(o.docs).toEqual(["a:40", "c:40"]);
       expect(o.l.lastError).toMatch(
-        /^The free plan's 100 MB of indexed text is full .* did not add 2 new or grown documents\. .*\n\nThe free plan updates up to 100 MB of text a month, .* did not index 1 document\./,
+        /^The free plan's 100 MB of indexed text is full .* did not add 2 new or grown documents\. .*\n\nThis sync did not index 1 document, because the free plan's updates are used up/,
       );
+      // Each paragraph says what its limit needs: the held documents go in by themselves; the
+      // storage cap needs room made.
+      expect(o.l.lastError).toMatch(/To make room, .*\n\n.*These documents go in by themselves/);
+      expect(o.l.lastError).not.toMatch(/Nothing needs doing|everything waiting/);
     } else {
       // b's deletion comes first: d fits in its room; a and c are updates, both held. (d
       // is not an update: the other library's bytes reached the database without a check,
       // so the period's highest stored total starts at this sync's, after b went.)
       expect(o.docs).toEqual(["a:40", "c:40", "d:40"]);
       expect(o.l.lastError).toMatch(
-        /^The free plan updates up to 100 MB of text a month, .* did not index 2 documents\./,
+        /^This sync did not index 2 documents, because the free plan's updates are used up/,
       );
     }
     expect(o.used).toBe(FREE_LIMIT);
@@ -574,7 +578,8 @@ describe("what is counted is what the provider embedded", () => {
     }
     // The sequences reach a refusal inside a document of three or more requests.
     expect(deepest).toBeGreaterThanOrEqual(3);
-  });
+    // 20 seeded runs against Postgres: about 3 s alone, near the 5 s default under load.
+  }, 30_000);
 
   it("an outage counts nothing, however many syncs and retries run into it", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
