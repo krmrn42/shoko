@@ -186,7 +186,7 @@ describe.each(["full", "delta"] as const)("updates limit x %s sync", (kind) => {
       "d:" + "d".repeat(40),
     ]);
     expect(o.l.status).toBe("limit_reached");
-    expect(o.l.lastError).toMatch(/did not update 1 changed document\b/);
+    expect(o.l.lastError).toMatch(/did not index 1 document\b/);
     expect(o.after).toBe(FREE_LIMIT);
   });
 
@@ -201,9 +201,11 @@ describe.each(["full", "delta"] as const)("updates limit x %s sync", (kind) => {
       expect(o.l.status).toBe("limit_reached");
       expect(o.l.lastError).toBe(
         "The free plan updates up to 100 MB of changed text a month, and 100 MB of it is used, " +
-          "so this sync did not update 2 changed documents. " +
-          "Their indexed versions stay searchable, and new documents and deletions are still applied. " +
-          "They are updated by themselves within a day after the limit resets on 1 December 2026, or after an upgrade.",
+          "so this sync did not index 2 documents. Changed documents count, and so does new text " +
+          "that takes the place of text deleted this month, such as a renamed, moved or re-added document. " +
+          "A changed document keeps its indexed version, searchable; the others are not searchable until they go in. " +
+          "Deletions are still applied. " +
+          "They go in by themselves within a day after the limit resets on 1 December 2026, or after an upgrade.",
       );
       expect(o.after).toBe(before); // nothing taken
     },
@@ -236,7 +238,7 @@ describe.each(["full", "delta"] as const)("updates limit x %s sync", (kind) => {
     const l = await library(lib.id);
     expect(l.status).toBe("limit_reached");
     expect(l.lastError).toMatch(
-      /^Your paid plan updates up to 1 GB of changed text a billing period, the larger of 1 GB and the most text your organization stored in it, and 1 GB of it is used, so this sync did not update 2 changed documents\..* resets on 5 December 2026, or once the limit rises with the text your organization stores\.$/,
+      /^Your paid plan updates up to 1 GB of changed text a billing period, the larger of 1 GB and the most text your organization stored in it, and 1 GB of it is used, so this sync did not index 2 documents\..* resets on 5 December 2026, or once the limit rises with the text your organization stores\.$/,
     );
     // The paid plan's own message: the spending limit's alert does not take it for its own.
     expect(l.lastError).not.toMatch(/spending limit/);
@@ -307,7 +309,7 @@ describe.each(["full", "delta"] as const)("text stored x %s sync, with each swit
         expect(o.l.lastError).toMatch(/did not add 1 new or grown document\b/);
       }
       expect(o.l.status).toBe("limit_reached");
-      expect(o.l.lastError).not.toMatch(/did not update/);
+      expect(o.l.lastError).not.toMatch(/did not index/);
     },
   );
 
@@ -319,13 +321,15 @@ describe.each(["full", "delta"] as const)("text stored x %s sync, with each swit
       // shrink fits it but is an update, and the updates are used up.
       expect(o.docs).toEqual(["a:40", "c:40"]);
       expect(o.l.lastError).toMatch(
-        /^The free plan's 100 MB of indexed text is full .* did not add 2 new or grown documents\. .* The free plan updates up to 100 MB of changed text a month, .* did not update 1 changed document\./,
+        /^The free plan's 100 MB of indexed text is full .* did not add 2 new or grown documents\. .* The free plan updates up to 100 MB of changed text a month, .* did not index 1 document\./,
       );
     } else {
-      // b's deletion comes first: d fits in its room; a and c are updates, both held.
+      // b's deletion comes first: d fits in its room; a and c are updates, both held. (d
+      // is not an update: the other library's bytes reached the database without a check,
+      // so the period's highest stored total starts at this sync's, after b went.)
       expect(o.docs).toEqual(["a:40", "c:40", "d:40"]);
       expect(o.l.lastError).toMatch(
-        /^The free plan updates up to 100 MB of changed text a month, .* did not update 2 changed documents\./,
+        /^The free plan updates up to 100 MB of changed text a month, .* did not index 2 documents\./,
       );
     }
     expect(o.used).toBe(FREE_LIMIT);
@@ -372,21 +376,24 @@ describe("what counts as an update", () => {
 
     source.put("a", "café ☕", "v2"); // 6 characters, 9 bytes
     source.docs.delete("b");
-    source.put("c", "brand new document");
+    source.put("c", "brand new document"); // 18 bytes
     vi.setSystemTime(MID_MONTH + HOUR);
     await run();
-    expect(await used(org)).toBe(9);
+    // a's 9 bytes; and c's first 5, which take the place of b's text deleted this month
+    // (#393: the stored total was 14, then 9 after b went and a grew): the rest of c is a
+    // first import.
+    expect(await used(org)).toBe(9 + 5);
 
     // Moved without a change of text: written again (and re-embedded), so it counts too.
     source.put("a", "café ☕", "v3", "moved/a.md");
     vi.setSystemTime(MID_MONTH + 2 * HOUR);
     await run();
-    expect(await used(org)).toBe(18);
+    expect(await used(org)).toBe(23);
 
     // Unchanged: nothing written, nothing counted.
     vi.setSystemTime(MID_MONTH + DAY + 3 * HOUR);
     await run();
-    expect(await used(org)).toBe(18);
+    expect(await used(org)).toBe(23);
   });
 
   it("free: one count across the free organizations the same person created (D6); paid: its own", async () => {

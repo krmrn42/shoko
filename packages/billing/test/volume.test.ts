@@ -15,6 +15,7 @@ import {
   formatResetDay,
   loadOrgLimits,
   loadVolumeLimits,
+  storedPeakCounter,
   TEAM_VOLUME_BYTES,
   updatesCounter,
   updatesHeldMessage,
@@ -126,6 +127,15 @@ describe("the period updates are counted over", () => {
     expect(updatesCounter("user:u1", nov).key).not.toBe(updatesCounter("org:o1", nov).key);
     expect(updatesCounter("user:u1", nov).windowMs).toBe(30 * 24 * 60 * 60_000);
   });
+
+  it("#393: the highest stored total has its own counter per scope and period", () => {
+    const nov = { start: new Date("2026-11-01T00:00:00Z"), end: new Date("2026-12-01T00:00:00Z") };
+    const dec = { start: new Date("2026-12-01T00:00:00Z"), end: new Date("2027-01-01T00:00:00Z") };
+    expect(storedPeakCounter("org:o1", nov).key).not.toBe(updatesCounter("org:o1", nov).key);
+    expect(storedPeakCounter("org:o1", nov).key).not.toBe(storedPeakCounter("org:o1", dec).key);
+    expect(storedPeakCounter("org:o1", nov).key).not.toBe(storedPeakCounter("free:o1", nov).key);
+    expect(storedPeakCounter("org:o1", nov).windowMs).toBe(30 * 24 * 60 * 60_000);
+  });
 });
 
 describe("loadVolumeLimits: an organization's limits and their use", () => {
@@ -185,6 +195,32 @@ describe("loadVolumeLimits: an organization's limits and their use", () => {
     expect((await loadOrgLimits(t.db, a.id, lib.id, now, ON)).volume).toEqual(v);
   });
 
+  it("#393: the highest stored total recorded in the period, per scope; 0 before its first check", async () => {
+    const now = new Date("2026-11-20T12:00:00Z");
+    const [a, b] = [await f().organization(), await f().organization()];
+    for (const org of [a, b]) {
+      await t.db
+        .insert(schema.organizationStates)
+        .values({ organizationId: org.id, createdByUserId: "u9" });
+    }
+    await library(a.id, 30 * MB);
+    const v = await loadVolumeLimits(t.db, a.id, now);
+    expect(v.updates.storedPeak.recordedBytes).toBe(0);
+    await consumeCounter(t.db, {
+      ...v.updates.storedPeak.counter,
+      max: Number.MAX_SAFE_INTEGER,
+      amount: 42 * MB,
+      now,
+    });
+    // One pool: the other free organization of the same person reads the same row.
+    expect((await loadVolumeLimits(t.db, b.id, now)).updates.storedPeak.recordedBytes).toBe(
+      42 * MB,
+    );
+    // The next month starts again.
+    const december = new Date("2026-12-01T00:00:00Z");
+    expect((await loadVolumeLimits(t.db, a.id, december)).updates.storedPeak.recordedBytes).toBe(0);
+  });
+
   it("metered: per organization over its period; rule A takes the most stored in it", async () => {
     const now = new Date("2026-11-20T12:00:00Z");
     const org = await f().organization();
@@ -236,22 +272,23 @@ describe("what a held sync says (wording: shoko-docs)", () => {
         end: new Date("2026-12-01T00:00:00Z"),
       },
       counter: { key: "k", windowMs: 1 },
+      storedPeak: { recordedBytes: 0, counter: { key: "p", windowMs: 1 } },
       ...extra,
     },
   });
 
   it("free: the limit, its use, that search goes on, the reset day and the upgrade", () => {
     expect(updatesHeldMessage(volume("free"), 1)).toBe(
-      "The free plan updates up to 100 MB of changed text a month, and 99.5 MB of it is used, so this sync did not update 1 changed document. Their indexed versions stay searchable, and new documents and deletions are still applied. They are updated by themselves within a day after the limit resets on 1 December 2026, or after an upgrade.",
+      "The free plan updates up to 100 MB of changed text a month, and 99.5 MB of it is used, so this sync did not index 1 document. Changed documents count, and so does new text that takes the place of text deleted this month, such as a renamed, moved or re-added document. A changed document keeps its indexed version, searchable; the others are not searchable until they go in. Deletions are still applied. They go in by themselves within a day after the limit resets on 1 December 2026, or after an upgrade.",
     );
     expect(updatesHeldMessage(volume("free", { shared: true }), 2)).toMatch(
-      /^The free plan updates up to 100 MB of changed text a month across the free organizations created by the same person, .* 2 changed documents\./,
+      /^The free plan updates up to 100 MB of changed text a month across the free organizations created by the same person, .* did not index 2 documents\./,
     );
   });
 
   it("team: the period's reset only", () => {
     expect(updatesHeldMessage(volume("team"), 3)).toMatch(
-      /^The Team plan updates up to 1 GB of changed text a billing period, and 1 GB of it is used, so this sync did not update 3 changed documents\..* resets on 1 December 2026\.$/,
+      /^The Team plan updates up to 1 GB of changed text a billing period, and 1 GB of it is used, so this sync did not index 3 documents\. .* deleted this billing period, .* resets on 1 December 2026\.$/,
     );
   });
 
