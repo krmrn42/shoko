@@ -163,7 +163,7 @@ The $5 minimum becomes the $20 Team price. A price paid in advance has no arrear
 
 | Ticket | What changes |
 |---|---|
-| #350 (P0) | The monthly updates limit (the same volume as the text cap) is the lasting fix: changes past it wait for the next period. The interim choice for the live metered model is still open on the ticket |
+| #350 (P0) | The monthly updates limit (the same volume as the text cap) is the lasting fix: changes past it wait for the next period. For the live metered model the owner chose rule A (the larger of 1 GB and the most text stored in the period), enforced since #350's fix, which reopened Checkout (D5, "Updates a billing period") |
 | #354, PR #359 | Still needed: query embeddings are a cost under any price. Per team |
 | #201, PR #345 | The spending limit goes away with the meter. Keep production safe until then; no new spending-limit work beyond that |
 | #356 | Obsolete once the credit tiers are gone. Until then it protects the live model |
