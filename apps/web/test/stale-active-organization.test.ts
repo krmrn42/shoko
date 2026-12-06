@@ -8,9 +8,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { schema } from "@shoko/db";
-import type * as AuthModule from "@shoko/auth";
 import type * as ConfigModule from "@shoko/config";
 import type * as DbModule from "@shoko/db";
+import type * as WebAuthModule from "../lib/auth";
 import { setupDashboardTest } from "./helpers";
 
 type Harness = Awaited<ReturnType<typeof setupDashboardTest>>;
@@ -29,8 +29,8 @@ vi.mock("next/navigation", () => ({
   },
   unstable_rethrow: () => undefined,
 }));
-vi.mock("@shoko/auth", async (original) => ({
-  ...(await original<typeof AuthModule>()),
+vi.mock("../lib/auth", async (original) => ({
+  ...(await original<typeof WebAuthModule>()),
   getAuth: () => current.h!.auth,
 }));
 vi.mock("@shoko/db", async (original) => ({

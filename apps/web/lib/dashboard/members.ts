@@ -1,6 +1,11 @@
 import { and, asc, eq, gt, isNull, sql } from "drizzle-orm";
 import { parseRoles, type OrgRole } from "@shoko/access";
-import { currentRequestState, withEmailState, type InvitationEmailOutcome } from "@shoko/auth";
+import {
+  atMemberLimit,
+  currentRequestState,
+  withEmailState,
+  type InvitationEmailOutcome,
+} from "@shoko/auth";
 import { schema } from "@shoko/db";
 import { audit } from "./audit";
 import { ActionError, NotFoundError, ValidationError, type DashboardContext } from "./context";
@@ -108,11 +113,15 @@ export async function listMembers(ctx: DashboardContext) {
       ).map((i) => ({ ...i, link: invitationLink(ctx, i.id) }))
     : [];
 
+  // #375: the limit the server enforces, so the screen says it before anyone tries.
+  const limit = await ctx.auth.memberLimit(ctx.actor.organizationId);
+
   return {
     members: members.map((m) => ({ ...m, roles: parseRoles(m.role) })),
     invitations,
     me,
     owners: members.filter((m) => parseRoles(m.role).includes("owner")).length,
+    memberLimit: { limit, reached: atMemberLimit(members.length, limit) },
   };
 }
 

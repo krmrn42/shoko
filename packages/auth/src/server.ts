@@ -30,7 +30,7 @@ import {
   refusedRegistrationDescription,
   refusedRegistrationRedirect,
 } from "./registration-redirects";
-import { ensureEveryoneGroup, joinEveryoneGroup } from "@shoko/access";
+import { ensureEveryoneGroup, getMemberRoles, joinEveryoneGroup, rolesCan } from "@shoko/access";
 import { getConfig, type Config } from "@shoko/config";
 import { createLogger, type Logger } from "@shoko/config/logger";
 import { authSchema, getDb, schema, type Database } from "@shoko/db";
@@ -101,6 +101,14 @@ import {
   underSignUpEmailLimit,
 } from "./limits";
 import { canSendEmail, sendEmail, type EmailMessage } from "./email";
+import {
+  NO_MEMBER_LIMIT,
+  keepWithinMemberLimit,
+  memberLimitReached,
+  refuseAtMemberLimit,
+  reopenInvitation,
+  type MemberLimit,
+} from "./member-limit";
 import { createDisconnectToken } from "./reset-disconnect";
 import {
   CONSENT_ORGANIZATION_CHANGED,
@@ -427,6 +435,11 @@ export interface CreateAuthOptions {
    * Tests pass true to check it.
    */
   originCheck?: boolean;
+  /**
+   * #375 (D33): how many members an organization may have (member-limit.ts). Web passes
+   * the plan's (`@shoko/billing`). Default: no limit, on any plan.
+   */
+  memberLimit?: MemberLimit;
 }
 
 /**
@@ -435,7 +448,13 @@ export interface CreateAuthOptions {
  * verifies tokens with `@shoko/auth/verify` straight from the database.
  */
 export function createAuth(options: CreateAuthOptions = {}) {
-  const { config = getConfig(), db = getDb(), nextjs = true, logger } = options;
+  const {
+    config = getConfig(),
+    db = getDb(),
+    nextjs = true,
+    logger,
+    memberLimit = NO_MEMBER_LIMIT,
+  } = options;
   const webUrl = config.web.publicUrl;
   // Revocation inspects JWT access tokens with the same keys the MCP verifier uses.
   const tokens = createTokenVerifier({
@@ -1521,6 +1540,21 @@ export function createAuth(options: CreateAuthOptions = {}) {
               message: "Verify your email address before inviting people.",
             });
           }
+          // #375: an organization at its member limit takes no new invitation, nor one
+          // sent again (Better Auth's resend runs no organization hook; its re-invite would
+          // cancel the earlier invitation before any hook). Checked here, before Better
+          // Auth acts, and only for someone who may invite: anyone else gets Better Auth's
+          // own refusal and learns nothing about the organization.
+          const organizationId =
+            (ctx.body as { organizationId?: unknown } | undefined)?.organizationId ||
+            session?.session.activeOrganizationId;
+          if (session && typeof organizationId === "string") {
+            const roles = await getMemberRoles(db, session.user.id, organizationId);
+            if (roles && rolesCan(roles, "member.manage")) {
+              const reader = rolesCan(roles, "billing.manage") ? "owner" : "other";
+              await refuseAtMemberLimit(db, memberLimit, organizationId, reader);
+            }
+          }
         }
         // H2: the verification email can be asked for by anyone for any address; limit
         // how often one address receives it.
@@ -1817,6 +1851,10 @@ export function createAuth(options: CreateAuthOptions = {}) {
         // every path that creates one: sign-up, the dashboard and POST /organization/create.
         organizationLimit: async (user) =>
           (await organizationsCreatedBy(db, user.id)) >= MAX_ORGANIZATIONS_PER_USER,
+        // #375: members are limited by `memberLimit` (member-limit.ts) and nothing else.
+        // Better Auth's own default would cap every organization at 100 on accepting and on
+        // addMember, paid ones included; a paid organization has no member limit (D33).
+        membershipLimit: async () => Number.POSITIVE_INFINITY,
         invitationExpiresIn: 7 * 24 * 60 * 60,
         cancelPendingInvitationsOnReInvite: true,
         // N5: invitation emails are budgeted per recipient, sender and organization (and
@@ -1869,10 +1907,30 @@ export function createAuth(options: CreateAuthOptions = {}) {
           // add members: accepting an invitation, and the server-only addMember API
           // (createOrganization also fires afterAddMember, before Everyone exists, which
           // is a no-op). joinEveryoneGroup skips a person an admin took out of Everyone.
-          afterAcceptInvitation: async ({ member }) => {
+          // #375: both paths refuse a join that would pass the organization's member limit,
+          // before the member is written; and again after, under a lock, for joins at the
+          // same moment (member-limit.ts). The person accepting is not an owner of it.
+          beforeAcceptInvitation: async ({ organization: org }) => {
+            await refuseAtMemberLimit(db, memberLimit, org.id, "other");
+          },
+          beforeAddMember: async ({ organization: org }) => {
+            await refuseAtMemberLimit(db, memberLimit, org.id, "other");
+          },
+          afterAcceptInvitation: async ({ member, invitation, user }) => {
+            const refusedAt = await keepWithinMemberLimit(db, memberLimit, member);
+            if (refusedAt !== null) {
+              await reopenInvitation(db, {
+                invitationId: invitation.id,
+                organizationId: member.organizationId,
+                userId: user.id,
+              });
+              throw memberLimitReached(refusedAt, "other");
+            }
             await joinEveryoneGroup(db, member);
           },
           afterAddMember: async ({ member }) => {
+            const refusedAt = await keepWithinMemberLimit(db, memberLimit, member);
+            if (refusedAt !== null) throw memberLimitReached(refusedAt, "other");
             await joinEveryoneGroup(db, member);
           },
           // Group membership is polymorphic; drop a departed member's group rows here.
@@ -1984,14 +2042,13 @@ export function createAuth(options: CreateAuthOptions = {}) {
     );
   }
 
-  return auth;
+  // The member limit this instance enforces, for screens that say it before anyone tries
+  // (the Members page): the same function, so they can never disagree.
+  return Object.assign(auth, { memberLimit });
 }
 
+/**
+ * The instance web builds once (`apps/web/lib/auth.ts`, `getAuth`), with the plan's member
+ * limit: web is where `@shoko/auth` and `@shoko/billing` meet (#375).
+ */
 export type Auth = ReturnType<typeof createAuth>;
-
-let shared: Auth | undefined;
-
-export function getAuth(): Auth {
-  shared ??= createAuth();
-  return shared;
-}

@@ -1,10 +1,9 @@
 import { headers } from "next/headers";
 import { readableLibraries } from "@shoko/access";
-import { getAuth } from "@shoko/auth";
 import { getConfig } from "@shoko/config";
 import { getDb } from "@shoko/db";
 import { AuthFrame, Notice } from "@shoko/ui";
-import { requireSession } from "@/lib/auth";
+import { getAuth, requireSession } from "@/lib/auth";
 import { listMyOrganizations } from "@/lib/dashboard/organization";
 import { describeClient, verifiedConsentQuery } from "@/lib/consent";
 import { describeScopes, toQueryString } from "@/lib/oauth";

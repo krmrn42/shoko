@@ -5,6 +5,7 @@ import type { EmailMessage } from "@shoko/auth/email";
 import { parseConfig, type Config } from "@shoko/config";
 import { setupTestDatabase } from "@shoko/db/testing";
 import type { DashboardContext } from "../lib/dashboard/context";
+import { planMemberLimit } from "../lib/member-limit";
 
 export const WEB = "http://web.test";
 
@@ -29,8 +30,15 @@ export async function allowConsent(auth: Auth, cookie: string, oauthQuery: strin
   );
 }
 
-/** A real Postgres, a real Better Auth, and mocked jobs (the worker is not under test). */
-export async function setupDashboardTest(extraEnv: Record<string, string> = {}) {
+/**
+ * A real Postgres, a real Better Auth, and mocked jobs (the worker is not under test).
+ * `enforceMemberLimit` runs the plan's member limit (#375) as if its switch were on; without
+ * it, the limit is as production has it (`FREE_MEMBER_LIMIT_ON`).
+ */
+export async function setupDashboardTest(
+  extraEnv: Record<string, string> = {},
+  options: { enforceMemberLimit?: boolean } = {},
+) {
   const t = await setupTestDatabase();
   // Better Auth seeds the MCP resource row once per instance: clear tables first.
   await t.truncateAll();
@@ -52,6 +60,7 @@ export async function setupDashboardTest(extraEnv: Record<string, string> = {}) 
     sendEmail: async (message) => {
       outbox.push(message);
     },
+    memberLimit: planMemberLimit(t.db, options.enforceMemberLimit),
   });
   const jobs = {
     enqueueSync: vi.fn(async () => undefined),
