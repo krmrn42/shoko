@@ -205,7 +205,8 @@ describe.each(["full", "delta"] as const)("updates limit x %s sync", (kind) => {
           "that replaces text deleted this month, such as renamed or moved files or a library deleted and added back. " +
           "Of the documents held back, changed ones stay searchable as they were; the others are not searchable yet. " +
           "Deletions are applied. The documents held back go in by themselves within a day " +
-          "after the limit resets on 1 December 2026, or sooner once an owner upgrades in Settings, Billing.",
+          // #350: no "sooner once an owner upgrades" while paid plans are not on sale.
+          "after the limit resets on 1 December 2026.",
       );
       expect(o.after).toBe(before); // nothing taken
     },

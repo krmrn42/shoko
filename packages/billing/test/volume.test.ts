@@ -278,12 +278,19 @@ describe("what a held sync says (wording: shoko-docs)", () => {
   });
 
   it("free: the limit, its use, that search goes on, the reset day and the upgrade", () => {
-    expect(updatesHeldMessage(volume("free"), 1)).toBe(
+    expect(updatesHeldMessage(volume("free"), 1, true)).toBe(
       "The updates limit held back 1 document: the free plan's updates are used up, 99.5 MB of 100 MB so far this month. Updates are changed documents, and new text that replaces text deleted this month, such as renamed or moved files or a library deleted and added back. Of the documents held back, changed ones stay searchable as they were; the others are not searchable yet. Deletions are applied. The documents held back go in by themselves within a day after the limit resets on 1 December 2026, or sooner once an owner upgrades in Settings, Billing.",
     );
     expect(updatesHeldMessage(volume("free", { shared: true }), 2)).toMatch(
       /^The updates limit held back 2 documents: the free plan's updates are used up, .* so far this month across the free organizations created by the same person\. Updates/,
     );
+  });
+
+  it("free while paid plans are not on sale (#350): no upgrade offered", () => {
+    const closed = updatesHeldMessage(volume("free"), 1);
+    expect(closed).toBe(updatesHeldMessage(volume("free"), 1, false));
+    expect(closed).toMatch(/ after the limit resets on 1 December 2026\.$/);
+    expect(closed).not.toMatch(/upgrade/i);
   });
 
   it("team: the period's reset only", () => {

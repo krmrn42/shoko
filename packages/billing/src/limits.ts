@@ -1,5 +1,6 @@
 import { and, asc, eq, gte, isNull, lte, sql } from "drizzle-orm";
 import { schema, type Database } from "@shoko/db";
+import { PAID_PLANS_ON_SALE } from "@shoko/config/paid-plans";
 import {
   BILLING_DAYS_PER_MONTH,
   FREE_TIER,
@@ -322,8 +323,13 @@ const notAdded = (n: number) => `${n} new or grown document${n === 1 ? "" : "s"}
 const STILL_APPLIED =
   "Everything already indexed stays searchable, and deletions and changes that fit are still applied.";
 
-export function freeCapMessage(notAddedCount: number, shared = false): string {
-  return `The free plan's ${formatBytes(FREE_TIER.maxStoredBytes)} of indexed text is full ${shared ? "across the free organizations created by the same person" : "for your organization"}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} To make room, delete a library or narrow this one to fewer repositories, projects, spaces or teams, or upgrade to a paid plan. The next sync adds what fits.`;
+/** What a free sync says at the size cap. It offers the upgrade only while paid plans are on sale (#350). */
+export function freeCapMessage(
+  notAddedCount: number,
+  shared = false,
+  onSale = PAID_PLANS_ON_SALE,
+): string {
+  return `The free plan's ${formatBytes(FREE_TIER.maxStoredBytes)} of indexed text is full ${shared ? "across the free organizations created by the same person" : "for your organization"}, so this sync did not add ${notAdded(notAddedCount)}. ${STILL_APPLIED} To make room, delete a library or narrow this one to fewer repositories, projects, spaces or teams${onSale ? ", or upgrade to a paid plan" : ""}. The next sync adds what fits.`;
 }
 
 export const WITHHELD_MESSAGE =
