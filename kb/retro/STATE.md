@@ -19,7 +19,7 @@ Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PR #386 (R-043) nee
 
 ## Decided this run
 
-- R-043 (#386): a `P0` whose next step is the owner's holds no merge. -31 words (21,790 to 21,759). No issue filed.
+- R-043 (#386, head `e09f16a` after `merge-gate`'s F1): only a `P0` whose next step is an agent's holds merges. -36 words (21,790 to 21,754). No issue filed.
 - Measured: R-001 did not (1 of 5 above 3), kept within R-040; R-002 worked (0 of 5). Progress: R-008, R-012, R-018 (1facb25f whole, session 1 of 3), R-021 (2 of 3), R-023, R-036 (1 of 3), R-041, R-042 (1 of 3).
 
 ## Due next
