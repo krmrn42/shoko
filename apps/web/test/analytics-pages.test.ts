@@ -12,6 +12,7 @@ import {
   pageSends,
   rewriteUrl,
   ERROR_MESSAGE_NOT_SENT,
+  EVENT_PROPERTIES,
   MAX_EXCEPTION_FRAMES,
   scrubEvent,
 } from "../lib/analytics/pages";
@@ -177,7 +178,61 @@ describe("scrubEvent", () => {
     expect(JSON.stringify(scrubbed)).not.toContain(LIBRARY);
   });
 
-  it("rewrites our URLs wherever they appear, at any depth", () => {
+  // Issue #420: the SDK copies campaign and click parameters out of the link into properties
+  // of their own, keeps them for the rest of the tab, and its list grows with each release. So
+  // an event keeps only the properties `EVENT_PROPERTIES` names, and `utm_*`.
+  it("keeps only the properties it names and utm_*, whatever else the SDK adds", () => {
+    const event = {
+      event: "$pageview",
+      properties: {
+        $current_url: `${ORIGIN}/pricing?utm_source=hn&ref=sidebar&gclid=G`,
+        $pathname: "/pricing",
+        $browser: "Chrome",
+        $lib: "web",
+        distinct_id: "$posthog_cookieless",
+        $cookieless_mode: true,
+        $process_person_profile: false,
+        $search_engine: "google",
+        utm_source: "hn",
+        utm_medium: null,
+        // Click ids the SDK knows, one it was told to collect, a search keyword from the
+        // referrer, and the same values under the SDK's own prefixes.
+        gclid: "G",
+        fbclid: "F",
+        msclkid: "M",
+        xyzclid: "X",
+        ph_keyword: "salary review",
+        $session_entry_gclid: "G",
+        $initial_gclid: "G",
+        $session_entry_url: `${ORIGIN}/pricing?gclid=G`,
+        $set_once: { $initial_gclid: "G" },
+        // A property no code of ours names.
+        note: "anything",
+      },
+    };
+    const scrubbed = scrubEvent(event, at("/pricing?utm_source=hn&ref=sidebar&gclid=G"), "Pricing")!;
+    expect(scrubbed.properties).toEqual({
+      $current_url: `${ORIGIN}/pricing?utm_source=hn&ref=sidebar`,
+      $pathname: "/pricing",
+      $browser: "Chrome",
+      $lib: "web",
+      distinct_id: "$posthog_cookieless",
+      $cookieless_mode: true,
+      $process_person_profile: false,
+      $search_engine: "google",
+      utm_source: "hn",
+      utm_medium: null,
+      $title: "Pricing",
+    });
+  });
+
+  it("names only properties that carry no value of a query parameter but utm_* and ref", () => {
+    for (const name of EVENT_PROPERTIES) {
+      expect(name).not.toMatch(/^(\$initial_|\$session_entry_)|clid|keyword|campaign|^utm_/i);
+    }
+  });
+
+  it("rewrites our URLs in every property it keeps", () => {
     const event = {
       event: "$pageview",
       properties: {
@@ -185,18 +240,21 @@ describe("scrubEvent", () => {
         $initial_current_url: `${ORIGIN}/app/agents/ag_secret?tab=keys`,
         $session_entry_pathname: "/app/agents/ag_secret",
         $prev_pageview_pathname: "/app/members/m_secret",
-        nested: [
-          { note: `from ${ORIGIN}/app/agents/ag_secret?x=1 (see ${ORIGIN}/app/members/m_secret)` },
-        ],
-        count: 2,
-        nothing: null,
+        $raw_user_agent: `Bot/1.0 (+${ORIGIN}/app/agents/ag_secret?x=1)`,
+        $viewport_width: 2,
+        $device_id: null,
       },
     };
-    const text = JSON.stringify(scrubEvent(event, at("/app/agents/ag_secret"), ""));
-    expect(text).not.toContain("secret");
-    expect(text).toContain(`from ${ORIGIN}/app/agents/[id] (see ${ORIGIN}/app/members/[id])`);
-    expect(text).toContain('"$prev_pageview_pathname":"/app/members/[id]"');
-    expect(text).toContain('"count":2');
+    const scrubbed = scrubEvent(event, at("/app/agents/ag_secret"), "")!;
+    expect(JSON.stringify(scrubbed)).not.toContain("secret");
+    expect(scrubbed.properties).toEqual({
+      $current_url: `${ORIGIN}/app/agents/[id]`,
+      $prev_pageview_pathname: "/app/members/[id]",
+      $raw_user_agent: `Bot/1.0 (+${ORIGIN}/app/agents/[id])`,
+      $viewport_width: 2,
+      $device_id: null,
+      $title: "Agent",
+    });
   });
 
   it("rewrites the page's own URL whole, wherever the browser left brackets unencoded", () => {
@@ -205,17 +263,15 @@ describe("scrubEvent", () => {
       event: "$pageview",
       properties: {
         $current_url: `${ORIGIN}${href}`,
-        $initial_current_url: `${ORIGIN}${href}`,
         // The fragment ends in a bracket, put back after the rewritten URL.
-        note: `opened ${ORIGIN}${href} from ${encodeURIComponent(`${ORIGIN}${href}`)}.`,
+        $raw_user_agent: `opened ${ORIGIN}${href} from ${encodeURIComponent(`${ORIGIN}${href}`)}.`,
       },
     };
     const scrubbed = scrubEvent(event, at(href), "")!;
     expect(JSON.stringify(scrubbed)).not.toMatch(/SECRET|contracts|tab|x=1/);
     expect(scrubbed.properties).toMatchObject({
       $current_url: `${ORIGIN}/app/libraries/[id]`,
-      $initial_current_url: `${ORIGIN}/app/libraries/[id]`,
-      note: `opened ${ORIGIN}/app/libraries/[id]) from ${encodeURIComponent(`${ORIGIN}/app/libraries/[id]`)}).`,
+      $raw_user_agent: `opened ${ORIGIN}/app/libraries/[id]) from ${encodeURIComponent(`${ORIGIN}/app/libraries/[id]`)}).`,
     });
   });
 
@@ -225,14 +281,12 @@ describe("scrubEvent", () => {
       properties: {
         $current_url: `${ORIGIN}/docs`,
         $referrer: "https://intranet.acme.example/projects/secret-merger?id=42",
-        $initial_referrer: "https://intranet.acme.example/projects/secret-merger?id=42",
         $referring_domain: "intranet.acme.example",
       },
     };
     expect(scrubEvent(event, at("/docs"), "Docs")!.properties).toEqual({
       $current_url: `${ORIGIN}/docs`,
       $referrer: "https://intranet.acme.example/",
-      $initial_referrer: "https://intranet.acme.example/",
       $referring_domain: "intranet.acme.example",
       $title: "Docs",
     });
