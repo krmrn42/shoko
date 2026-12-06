@@ -248,6 +248,22 @@ One rule set for full syncs and deltas (`loadOrgLimits` in `@shoko/billing`, enf
 
 The cap is enforced per batch under a transaction-scoped advisory lock on the pool (the free allowance's owner, or the paid organization): the engine re-reads `loadOrgLimits` (which also turns the spending limit into bytes), cuts the batch to what fits and reserves the growth on its library's `stored_bytes` before the lock goes, so libraries of one pool syncing at once cannot overshoot together (second security review N10). Under a cap, documents already indexed are fetched first; new ones are no longer fetched once the run left one out or no room is left (only requests already in flight complete).
 
+**Updates a period** (D33, #374; `packages/billing/src/volume.ts`, tested in `apps/worker/test/volume-rules.test.ts`). An update is a document already indexed that a sync writes again (its text or its path or title changed, so it is re-embedded), counted by the UTF-8 bytes of its new text; a first indexing and a deletion are not. `loadVolumeLimits` gives the organization's two limits and their use, for the worker (through `loadOrgLimits`) and the library page alike. The count is a `counters` row per scope and period (`volume-updates:<scope>:<period start>`): the scope is the free pool (`free:` and its key) on Free and the organization on a paid plan; the period is the UTC calendar month on Free and the subscription's period on a paid plan. Under the same lock as the cap, each update takes its bytes from the count; past the limit, when it is enforced, it is held: it keeps its indexed version, searchable, and its old source version, so the next full sync (at most a day, D14a) fetches it again and it goes in once the period resets or the limit rises. What stays counted is what the provider embedded: the index reports, as each embedding request returns vectors, the documents it embedded any text of (`UpsertOptions.onEmbedded`, from `Embedder.embed`'s `onEmbedded`). A batch that fails gives back the bytes of every document it did not report: all of them when it was refused before the index (free budget, lost lease) or no request succeeded (a rate limit, an outage), so an outage counts nothing however long it lasts or however often it is retried. A document embedded in part stays counted whole and its retry counts it again, so counted bytes are never below embedded bytes and exceed them by exactly the part not embedded of the documents a failed call embedded in part (at most one such document per embedding request in flight when the call failed). An embedder reports each request as soon as the provider answered it, and before `embed()` settles, never after (Vertex's concurrent requests included). Each switch is a constant in `VOLUME_SWITCHES`; switching one on changes D5 or D6, the terms, the pricing page and help in the same PR.
+
+| Plan | Text stored | Updates a period | Enforced |
+|---|---|---|---|
+| Free | 100 MB over the pool | 100 MB over the pool, UTC calendar month | no (`freeUpdatesEnforced`, #381): counted only |
+| Team (#379) | 1 GB | 1 GB, the subscription's period | yes, from the day #379 creates it |
+| Metered paid (D5) | the spending limit (below) | rule A: the larger of 1 GB and the most text stored in the period (`usage_days` and now); rule B: 1 GB (`meteredUpdatesRule`, the owner's answer on #350) | no (`meteredUpdatesEnforced`): counted only |
+
+| Updates state (any plan, its switch on) | New documents | Deletions | Changed documents | Library ends |
+|---|---|---|---|---|
+| Under the limit | by the storage rules below | applied | updated, their bytes counted | `ready` |
+| Room for some | same | applied | updated while they fit, in batch order; the rest held | `limit_reached`, "did not update N changed documents", the limit, its use and the reset day |
+| At or over the limit | same | applied | held | same |
+| The period reset, or the limit rose (upgrade) | same | applied | the next full sync updates what waited, no Sync now | `ready` |
+| Any, switch off | same | applied | updated, their bytes counted | `ready` |
+
 | Plan state | Syncs? | New and grown documents | Deletions, same-size and shrinking changes | Library ends | Queue, frequency, Sync now |
 |---|---|---|---|---|---|
 | Free, within the allowance | yes, in slices of at most 3 minutes or 25 MB fetched | indexed; each batch first takes bytes from the person's daily allowance, then the global daily free budget | applied | `ready` | `sync-jobs-free`, daily, Sync now once an hour; 10 libraries added per person per UTC day |
@@ -262,7 +278,7 @@ The cap is enforced per batch under a transaction-scoped advisory lock on the po
 | Paid, payment failed for more than 7 days | no | none | none | `error`, "Payment failed" | same |
 | Ended for non-payment, library over the free allowance, 14 days after the failed payment (N7) | no; not searchable; deleted by the tick at 30 days | none | none | `error`, "payment failed" | as free |
 
-Billing: hourly libraries count at least 10 MB and every-5-minutes libraries at least 20 MB (`MIN_BILLABLE_BYTES`); daily ones count their size. Sync now on a `limit_reached` library is a full sync (it offers the left-out documents again).
+Billing: hourly libraries count at least 10 MB and every-5-minutes libraries at least 20 MB (`MIN_BILLABLE_BYTES`); daily ones count their size. Sync now on a `limit_reached` library is a full sync (it offers the left-out and held documents again). Text stored, after an upgrade: the next full sync adds what the cap left out, no Sync now needed.
 
 ## Adding a connector
 

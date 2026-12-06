@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import type { IndexableDocument, IndexedDocumentResult, LibraryIndex } from "@shoko/search";
+import type {
+  IndexableDocument,
+  IndexedDocumentResult,
+  LibraryIndex,
+  UpsertOptions,
+} from "@shoko/search";
 
 /**
  * An in-memory `LibraryIndex` for tests and for local development without turbopuffer.
@@ -19,12 +24,15 @@ export class MemoryLibraryIndex implements LibraryIndex {
   async upsertDocuments(
     libraryId: string,
     documents: IndexableDocument[],
+    options?: UpsertOptions,
   ): Promise<IndexedDocumentResult[]> {
     this.calls.push({ op: "upsert", libraryId, ids: documents.map((d) => d.sourceId) });
     if (this.failUpserts > 0) {
       this.failUpserts--;
       throw new Error("index unavailable (injected)");
     }
+    // Embedded as one request, like the fake embedder: all of it or nothing.
+    options?.onEmbedded?.(documents.map((d) => d.sourceId));
     const lib = this.libraries.get(libraryId) ?? new Map();
     this.libraries.set(libraryId, lib);
     return documents.map((d) => {
