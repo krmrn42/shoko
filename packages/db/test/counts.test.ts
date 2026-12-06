@@ -444,41 +444,26 @@ describe("counts: what agents may read in production", () => {
     expect(rows.map((r) => r.view)).toEqual(Object.keys(ALLOWED_COLUMNS).sort());
   });
 
-  it("(e) counts:login refuses a role that can do more than read the views, and changes nothing", async () => {
-    // A direct grant on tables (the first review's proof): refused, and the grant and
-    // password are as they were.
-    const granted = `counts_agent_g${suffix}`;
-    rolesToDrop.push(granted);
-    await admin((c) => c.query(`CREATE ROLE "${granted}" LOGIN`));
-    await withClient(ownerUrl, (c) =>
-      c.query(`GRANT SELECT ON connections, accounts, sessions TO "${granted}"`),
-    );
-    const refused = createCountsLogin(ownerUrl, { role: granted });
-    await expect(refused).rejects.toThrow(
-      `Role ${granted} can do more than read the counts views, so nothing was changed. Take away what it has (a grant to counts_reader or PUBLIC reaches every role in it), or drop the role, and run this again. It has:\n` +
-        `is named in table accounts (${granted})\n` +
-        `is named in table connections (${granted})\n` +
-        `is named in table sessions (${granted})\n` +
-        `SELECT on relation public.accounts\n` +
-        `SELECT on relation public.connections\n` +
-        `SELECT on relation public.sessions`,
-    );
-    const { rows: member } = await admin((c) =>
-      c.query(`SELECT pg_has_role($1, 'counts_reader', 'MEMBER') AS member`, [granted]),
-    );
-    expect(member).toEqual([{ member: false }]);
-    await withClient(ownerUrl, (c) =>
-      c.query(`REVOKE ALL ON connections, accounts, sessions FROM "${granted}"`),
-    );
-
-    // A role made on Neon's Roles page is a member of neon_superuser, which reads all data;
-    // pg_read_all_data stands for it here.
-    const wide = `counts_agent_w${suffix}`;
-    rolesToDrop.push(wide);
-    await admin((c) => c.query(`CREATE ROLE "${wide}" LOGIN IN ROLE pg_read_all_data`));
-    await expect(createCountsLogin(ownerUrl, { role: wide })).rejects.toThrow(
-      /It has:\n(.*\n)*member of pg_read_all_data/,
-    );
+  it("(e) counts:login makes the login from nothing, and refuses one that could do more than read the views", async () => {
+    // An existing login with direct grants on tables (the first review's proof), or in
+    // pg_read_all_data (standing in for a role made on Neon's Roles page, a member of
+    // neon_superuser): it is removed with its grants and made again with none.
+    for (const [role, setup] of [
+      [
+        `counts_agent_g${suffix}`,
+        (r: string) => `GRANT SELECT ON connections, accounts, sessions TO "${r}"`,
+      ],
+      [`counts_agent_w${suffix}`, (r: string) => `GRANT pg_read_all_data TO "${r}"`],
+    ] as const) {
+      rolesToDrop.push(role);
+      await admin((c) => c.query(`CREATE ROLE "${role}" LOGIN`));
+      await withClient(ownerUrl, (c) => c.query(setup(role)));
+      const url = await createCountsLogin(ownerUrl, { role });
+      await withClient(url, async (c) => {
+        expect(await outcome(c, `SELECT 1 FROM public.accounts`)).toBe("42501");
+      });
+      await expect(rolledBack((c) => countsRoleExcess(c, role))).resolves.toEqual([]);
+    }
 
     // The other ways in, each in a transaction that is rolled back, so the shared
     // counts_reader is never changed for anyone else.
@@ -585,39 +570,62 @@ describe("counts: what agents may read in production", () => {
       "Not a role name",
     );
 
-    // A database counts_reader owns, anywhere on the cluster (third review): refused.
+    // Refused by the check, after the old login is gone (third review): a database
+    // counts_reader owns, and (the second review's proof, committed) a column of users
+    // granted to counts_reader. No login is left: the old password is dead either way.
     const owned = `${dbName}_owned`;
     dbsToDrop.push(owned);
-    await admin((c) => c.query(`CREATE DATABASE "${owned}" OWNER ${COUNTS_READER_ROLE}`));
-    try {
-      await expect(createCountsLogin(ownerUrl, { role: loginRole })).rejects.toThrow(
-        new RegExp(`\\nowns database ${owned} \\(counts_reader\\)\\n`),
-      );
-    } finally {
-      await admin((c) => c.query(`DROP DATABASE "${owned}" WITH (FORCE)`));
-    }
-
-    // End to end, committed (the second review's proof): a column of users granted to
-    // counts_reader. Making the login again is refused before the commit, so the password
-    // the job holds still works.
-    await withClient(ownerUrl, (c) =>
-      c.query(`GRANT SELECT (email) ON users TO ${COUNTS_READER_ROLE}`),
-    );
-    try {
-      await expect(createCountsLogin(ownerUrl, { role: loginRole })).rejects.toThrow(
-        /so nothing was changed\. .*\nSELECT on column public\.users \(email\)$/s,
-      );
-      await expect(readCounts(readerUrl)).resolves.toHaveProperty("migrations");
-    } finally {
-      await withClient(ownerUrl, (c) =>
-        c.query(`REVOKE SELECT (email) ON users FROM ${COUNTS_READER_ROLE}`),
-      );
+    for (const [setup, undo, listed] of [
+      [
+        () => admin((c) => c.query(`CREATE DATABASE "${owned}" OWNER ${COUNTS_READER_ROLE}`)),
+        () => admin((c) => c.query(`DROP DATABASE "${owned}" WITH (FORCE)`)),
+        `owns database ${owned} (counts_reader)`,
+      ],
+      [
+        () =>
+          withClient(ownerUrl, (c) =>
+            c.query(`GRANT SELECT (email) ON users TO ${COUNTS_READER_ROLE}`),
+          ),
+        () =>
+          withClient(ownerUrl, (c) =>
+            c.query(`REVOKE SELECT (email) ON users FROM ${COUNTS_READER_ROLE}`),
+          ),
+        "SELECT on column public.users (email)",
+      ],
+    ] as const) {
+      await setup();
+      try {
+        const refused = createCountsLogin(ownerUrl, { role: loginRole });
+        await expect(refused).rejects.toThrow(
+          `Role ${loginRole} would be able to do more than read the counts views, so no login was made (any earlier one is gone).`,
+        );
+        await expect(createCountsLogin(ownerUrl, { role: loginRole })).rejects.toThrow(listed);
+        await expect(readCounts(readerUrl)).rejects.toThrow();
+        const { rows: exists } = await admin((c) =>
+          c.query(`SELECT count(*)::int AS n FROM pg_roles WHERE rolname = $1`, [loginRole]),
+        );
+        expect(exists).toEqual([{ n: 0 }]);
+      } finally {
+        await undo();
+      }
+      readerUrl = await createCountsLogin(ownerUrl, { role: loginRole });
     }
   });
 
-  it("making the login again ends every earlier session and removes the large objects the role made", async () => {
-    // A leaked credential holding both connections, and writing a large object (any role
-    // may; it persists): the rotation still succeeds, ends both sessions and removes it.
+  it("a rotation takes effect whoever holds the old password, and nothing the old login made or set survives it", async () => {
+    // A leaked credential: it holds both connections, sets its own settings and default
+    // privileges, makes a large object (any role may; it persists), gives another to
+    // counts_reader, and makes one in a second database.
+    const second = `${dbName}_second`;
+    dbsToDrop.push(second);
+    await admin((c) => c.query(`CREATE DATABASE "${second}"`));
+    const elsewhere = new URL(readerUrl);
+    elsewhere.pathname = `/${second}`;
+    await withClient(elsewhere.toString(), async (c) => {
+      await c.query(`SET default_transaction_read_only = off`);
+      await c.query(`SELECT lo_from_bytea(818003, 'in another database')`);
+    });
+
     const held = [
       new pg.Client({ connectionString: readerUrl }),
       new pg.Client({ connectionString: readerUrl }),
@@ -626,28 +634,82 @@ describe("counts: what agents may read in production", () => {
       await c.connect();
       c.on("error", () => undefined);
     }
-    await held[0]!.query(`SET default_transaction_read_only = off`);
-    const { rows } = await held[0]!.query<{ oid: number }>(
-      `SELECT lo_from_bytea(0, 'written by the role') AS oid`,
-    );
-    const { rows: before } = await admin((c) =>
-      c.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1`, [loginRole]),
-    );
-    expect(before).toEqual([{ n: 2 }]);
-
+    const [h] = held as [pg.Client, pg.Client];
+    await h.query(`SET default_transaction_read_only = off`);
+    await h.query(`ALTER ROLE CURRENT_USER SET work_mem = '2GB'`);
+    await h.query(`ALTER ROLE CURRENT_USER SET lock_timeout = '1ms'`);
+    await h.query(`ALTER ROLE CURRENT_USER IN DATABASE "${second}" SET extra_float_digits = 0`);
+    await h.query(`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC`);
+    await h.query(`SELECT lo_from_bytea(818001, 'mine')`);
+    await h.query(`SELECT lo_from_bytea(818002, 'given away')`);
+    await h.query(`ALTER LARGE OBJECT 818002 OWNER TO ${COUNTS_READER_ROLE}`);
+    await h.query(`SET ROLE ${COUNTS_READER_ROLE}`);
+    await h.query(`ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO PUBLIC`);
+    await h.query(`RESET ROLE`);
     const again = await createCountsLogin(ownerUrl, { role: loginRole });
+
+    // The old password and its sessions are gone.
     for (const c of held) {
       await expect(c.query(`SELECT 1`)).rejects.toThrow();
       await c.end().catch(() => undefined);
     }
-    const { rows: lo } = await withClient(ownerUrl, (c) =>
-      c.query(`SELECT count(*)::int AS n FROM pg_largeobject_metadata WHERE oid = $1`, [
-        rows[0]!.oid,
+    await expect(readCounts(readerUrl)).rejects.toMatchObject({ code: "28P01" });
+    // Nothing it made or set is left, here or in the other database.
+    const left = (url: string) =>
+      withClient(url, async (c) => {
+        const { rows } = await c.query(
+          `SELECT (SELECT count(*)::int FROM pg_largeobject_metadata WHERE oid IN (818001, 818002, 818003)) AS lo,
+                  (SELECT count(*)::int FROM pg_default_acl) AS default_acl`,
+        );
+        return rows[0];
+      });
+    expect(await left(ownerUrl)).toEqual({ lo: 0, default_acl: 0 });
+    expect(await left(urlFor(second))).toEqual({ lo: 0, default_acl: 0 });
+    const { rows: settings } = await admin((c) =>
+      c.query(
+        `SELECT coalesce(d.datname, '*') AS db, s.setconfig
+           FROM pg_db_role_setting s LEFT JOIN pg_database d ON d.oid = s.setdatabase
+          WHERE s.setrole = (SELECT oid FROM pg_roles WHERE rolname = $1)`,
+        [loginRole],
+      ),
+    );
+    expect(settings).toEqual([
+      { db: "*", setconfig: ["default_transaction_read_only=on", "statement_timeout=30s"] },
+    ]);
+    // counts_reader still reads the views here, and the owner holds neither role's rights.
+    await expect(readCounts(again)).resolves.toHaveProperty("migrations");
+    const { rows: rights } = await withClient(ownerUrl, (c) =>
+      c.query(
+        `SELECT pg_has_role(current_user, $1, 'USAGE') AS login, pg_has_role(current_user, $2, 'USAGE') AS reader`,
+        [loginRole, COUNTS_READER_ROLE],
+      ),
+    );
+    expect(rights).toEqual([{ login: true, reader: true }]); // a superuser here; see the Neon case
+    readerUrl = again;
+  });
+
+  it("a rotation rolls back the old login's prepared transactions (when the server allows them)", async () => {
+    const { rows } = await admin((c) => c.query(`SHOW max_prepared_transactions`));
+    if (Number(rows[0]!.max_prepared_transactions) === 0) {
+      // Postgres' default, and CI's: a role cannot prepare a transaction at all.
+      await withClient(readerUrl, async (c) => {
+        await c.query(`BEGIN READ WRITE`);
+        expect(await outcome(c, `PREPARE TRANSACTION 'counts_t'`)).toBe("55000");
+      });
+      return;
+    }
+    await withClient(readerUrl, async (c) => {
+      await c.query(`BEGIN READ WRITE`);
+      await c.query(`SELECT * FROM counts.indexing`);
+      await c.query(`PREPARE TRANSACTION 'counts_t${suffix}'`);
+    });
+    readerUrl = await createCountsLogin(ownerUrl, { role: loginRole });
+    const { rows: prepared } = await admin((c) =>
+      c.query(`SELECT count(*)::int AS n FROM pg_prepared_xacts WHERE gid = $1`, [
+        `counts_t${suffix}`,
       ]),
     );
-    expect(lo).toEqual([{ n: 0 }]);
-    await expect(readCounts(again)).resolves.toHaveProperty("migrations");
-    readerUrl = again;
+    expect(prepared).toEqual([{ n: 0 }]);
   });
 
   it("making the login again gives it a new password; the old one stops working", async () => {
@@ -697,13 +759,41 @@ describe("counts: what agents may read in production", () => {
     session.on("error", () => undefined);
     await session.query(`SET default_transaction_read_only = off`);
     await session.query(`SELECT lo_from_bytea(737373, 'x')`);
+    await session.query(`SELECT lo_from_bytea(737374, 'y')`);
+    await session.query(`ALTER LARGE OBJECT 737374 OWNER TO ${COUNTS_READER_ROLE}`);
+    await session.query(`ALTER ROLE CURRENT_USER SET work_mem = '2GB'`);
     const rotated = await createCountsLogin(neonOwnerUrl, { role: login });
     await expect(session.query(`SELECT 1`)).rejects.toThrow();
     await session.end().catch(() => undefined);
     await expect(readCounts(rotated)).resolves.toHaveProperty("migrations");
+    await expect(readCounts(url)).rejects.toMatchObject({ code: "28P01" });
+
+    // What the old login left where this owner cannot reach (a database it may not connect
+    // to): the old login is still cut off, no new one is made, and the message says where.
+    const stuck = `${dbName}_stuck`;
+    dbsToDrop.unshift(stuck);
+    await admin((c) => c.query(`CREATE DATABASE "${stuck}"`));
+    const stuckUrl = new URL(rotated);
+    stuckUrl.pathname = `/${stuck}`;
+    await withClient(stuckUrl.toString(), async (c) => {
+      await c.query(`SET default_transaction_read_only = off`);
+      await c.query(`SELECT lo_from_bytea(0, 'out of reach')`);
+    });
+    await admin((c) => c.query(`REVOKE CONNECT ON DATABASE "${stuck}" FROM PUBLIC`));
+    await expect(createCountsLogin(neonOwnerUrl, { role: login })).rejects.toThrow(
+      new RegExp(
+        `The old login ${login} is cut off .*no new login was made:\\ndatabase ${stuck}: .*permission denied`,
+        "s",
+      ),
+    );
+    await expect(readCounts(rotated)).rejects.toThrow(/not permitted to log in/);
+    await admin((c) => c.query(`GRANT CONNECT ON DATABASE "${stuck}" TO PUBLIC`));
+    await expect(
+      readCounts(await createCountsLogin(neonOwnerUrl, { role: login })),
+    ).resolves.toHaveProperty("migrations");
     await withClient(neonOwnerUrl, async (c) => {
       const { rows } = await c.query(
-        `SELECT (SELECT count(*)::int FROM pg_largeobject_metadata WHERE oid = 737373) AS lo,
+        `SELECT (SELECT count(*)::int FROM pg_largeobject_metadata WHERE oid IN (737373, 737374)) AS lo,
                 pg_has_role(current_user, $1, 'USAGE') AS uses,
                 pg_has_role(current_user, $1, 'MEMBER WITH ADMIN OPTION') AS admin`,
         [login],
