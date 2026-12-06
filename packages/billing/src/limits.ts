@@ -22,7 +22,13 @@ import {
   remainingDays,
   type BillingWindow,
 } from "./pricing";
-import { freePoolLibraries } from "./free-allowance";
+import {
+  resolveVolume,
+  updatesHeldMessage,
+  VOLUME_SWITCHES,
+  type VolumeLimits,
+  type VolumeSwitches,
+} from "./volume";
 
 /**
  * What an organization may do, from its `subscriptions` row (D5, D6, D18). An
@@ -289,6 +295,27 @@ export interface OrgLimits {
   capMessage: (notAdded: number) => string;
   /** Null when this library may sync; otherwise why not. */
   blocked: string | null;
+  /**
+   * D33, #374: the organization's two volume limits and their use. The engine takes each
+   * changed document's bytes from `volume.updates` under the same lock as the storage cap.
+   */
+  volume: VolumeLimits;
+  /** The sync's message for `held` changed documents the updates limit held back. */
+  updatesMessage: (held: number) => string;
+}
+
+/**
+ * An organization's two volume limits and their use (D33, #374): the one rule the worker's
+ * sync (through `loadOrgLimits`) and the dashboard both read.
+ */
+export async function loadVolumeLimits(
+  db: DbOrTx,
+  organizationId: string,
+  now: Date = new Date(),
+  switches: VolumeSwitches = VOLUME_SWITCHES,
+): Promise<VolumeLimits> {
+  const billing = await loadBillingState(db, organizationId, now);
+  return (await resolveVolume(db, organizationId, billing, now, switches)).volume;
 }
 
 const notAdded = (n: number) => `${n} new or grown document${n === 1 ? "" : "s"}`;
@@ -337,13 +364,17 @@ export async function loadOrgLimits(
   organizationId: string,
   libraryId: string,
   now: Date = new Date(),
+  switches: VolumeSwitches = VOLUME_SWITCHES,
 ): Promise<OrgLimits> {
   const billing = await loadBillingState(db, organizationId, now);
+  const resolved = await resolveVolume(db, organizationId, billing, now, switches);
+  const { volume } = resolved;
+  const updatesMessage = (held: number) => updatesHeldMessage(volume, held);
 
   if (billing.plan === "free") {
     // The allowance is shared by every free organization the same person created, so
     // position and bytes are counted across that pool (security review H2).
-    const pool = await freePoolLibraries(db, organizationId);
+    const pool = resolved.pool!;
     const position = pool.findIndex((l) => l.id === libraryId);
     const shared = new Set(pool.map((l) => l.organizationId)).size > 1;
     // N7: a library withheld after a non-payment ending does not sync either.
@@ -358,12 +389,14 @@ export async function loadOrgLimits(
         : null;
     return {
       plan: "free",
-      maxOrgBytes: FREE_TIER.maxStoredBytes,
+      maxOrgBytes: volume.stored.limitBytes,
       otherLibrariesBytes: pool
         .filter((l) => l.id !== libraryId)
         .reduce((s, l) => s + l.storedBytes, 0),
       capMessage: (n) => freeCapMessage(n, shared),
       blocked,
+      volume,
+      updatesMessage,
     };
   }
 
@@ -407,5 +440,7 @@ export async function loadOrgLimits(
     otherLibrariesBytes,
     capMessage: (n) => ceilingMessage(ceiling, n, tierLimited),
     blocked,
+    volume,
+    updatesMessage,
   };
 }
