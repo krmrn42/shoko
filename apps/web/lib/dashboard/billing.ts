@@ -30,7 +30,7 @@ import {
   type LimitStanding,
   type SyncFrequency,
 } from "@shoko/billing";
-import { billingAvailable } from "@shoko/config";
+import { billingAvailable, checkoutOpen } from "@shoko/config";
 import { schema } from "@shoko/db";
 import { ActionError, ValidationError, type DashboardContext } from "./context";
 import { viewerLibraryScope } from "./groups";
@@ -39,7 +39,9 @@ import { requireManage, requireMember } from "./roles";
 /**
  * The Billing page and its actions (D5, D6, D18). Reading is open to every member;
  * changing anything (upgrade, portal, spending limit) is owner-only (`billing.manage`).
- * Without Stripe configured, every organization is free and the actions say so.
+ * Without Stripe configured, every organization is free and the actions say so. While paid
+ * plans are not on sale (#350, `PAID_PLANS_ON_SALE`), Upgrade is refused and not shown;
+ * everything an existing subscription needs works as before.
  */
 
 export interface LibraryBill {
@@ -76,6 +78,7 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
   const visible = (id: string) => !scope || scope.has(id);
   const orgId = ctx.actor.organizationId;
   const available = billingAvailable(ctx.config) && Boolean(ctx.billing);
+  const canBuy = available && checkoutOpen(ctx.config);
   const state = await loadBillingState(ctx.db, orgId, now);
   const paid = state.plan === "paid";
   const row = state.row;
@@ -169,7 +172,10 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
 
   return {
     canManage: me.can("billing.manage"),
+    /** Stripe is configured: an existing subscription can be managed. */
     available,
+    /** A new paid plan can be bought now (#350): Upgrade is shown. */
+    canBuy,
     plan: state.plan,
     state,
     window,
@@ -313,10 +319,16 @@ async function subscriptionRow(ctx: DashboardContext) {
   return row ?? null;
 }
 
+/** What Upgrade answers while paid plans are not on sale (#350); the pricing page says the same. */
+export const NOT_ON_SALE =
+  "Paid plans cannot be purchased yet. Everyone is on the free plan for now.";
+
 /** Upgrade: a Checkout session for this organization's own Stripe customer. Returns its URL. */
 export async function startCheckout(ctx: DashboardContext): Promise<string> {
   await requireManage(ctx, "billing.manage");
   const stripe = gateway(ctx);
+  // #350: refused here, not only by hiding the button, so no request can start a plan.
+  if (!checkoutOpen(ctx.config)) throw new ActionError(NOT_ON_SALE);
   const orgId = ctx.actor.organizationId;
   const state = await loadBillingState(ctx.db, orgId);
   if (state.plan === "paid")

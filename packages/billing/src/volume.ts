@@ -29,6 +29,7 @@
  */
 import { and, eq, gte, isNull, lte, sql } from "drizzle-orm";
 import { schema } from "@shoko/db";
+import { PAID_PLANS_ON_SALE } from "@shoko/config/paid-plans";
 import { peekCounter } from "@shoko/db/counters";
 import { BYTES_PER_GB, FREE_TIER, formatBytes } from "./units";
 import { billingWindow, usageDay, type BillingWindow } from "./pricing";
@@ -302,10 +303,14 @@ function whoseUpdates(volume: VolumeLimits): string {
  * new text that replaces text deleted in the period, such as renamed files or a library
  * deleted and added back), what stays searchable, and when the held documents go in: by
  * themselves after the reset, or sooner where there is a way and who can take it (on Free, an
- * owner: only owners change billing). It promises nothing about documents another limit left
+ * owner: only owners change billing; only while paid plans are on sale, #350). It promises nothing about documents another limit left
  * out: the storage cap's message, beside it, says what that one needs.
  */
-export function updatesHeldMessage(volume: VolumeLimits, held: number): string {
+export function updatesHeldMessage(
+  volume: VolumeLimits,
+  held: number,
+  onSale = PAID_PLANS_ON_SALE,
+): string {
   const u = volume.updates;
   const reset = formatResetDay(u.period.end);
   const period = volume.plan === "free" ? "this month" : "this billing period";
@@ -313,9 +318,12 @@ export function updatesHeldMessage(volume: VolumeLimits, held: number): string {
   const rises = u.risesWithStored
     ? ` The limit is the larger of ${formatBytes(TEAM_VOLUME_BYTES)} and the most text your organization stored ${period}.`
     : "";
+  // #350: no upgrade is offered while paid plans are not on sale.
   const sooner =
     volume.plan === "free"
-      ? ", or sooner once an owner upgrades in Settings, Billing"
+      ? onSale
+        ? ", or sooner once an owner upgrades in Settings, Billing"
+        : ""
       : u.risesWithStored
         ? ", or sooner once the limit rises with the text your organization stores"
         : "";

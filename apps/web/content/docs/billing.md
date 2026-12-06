@@ -5,6 +5,8 @@ description: How Shoko charges: per GB of extracted text per month, by sync freq
 
 # Billing
 
+{{paidPlansNote}}
+
 ## What you pay for
 
 Per GB of extracted text per month, multiplied only by how often it syncs:

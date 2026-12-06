@@ -15,7 +15,7 @@ import {
   type BillingGateway,
   type UnpaidInvoice,
 } from "@shoko/billing/stripe";
-import { billingAvailable, parseConfig, type Config } from "@shoko/config";
+import { billingAvailable, checkoutOpen, parseConfig, type Config } from "@shoko/config";
 import { createLogger } from "@shoko/config/logger";
 import { schema } from "@shoko/db";
 import {
@@ -45,6 +45,9 @@ const stripeConfig: Config = parseConfig({
   STRIPE_PRICE_ID: "price_fixture",
   STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
 });
+/** The same Stripe configuration with paid plans on sale, as after #350's reopening line. */
+const onSaleConfig: Config = { ...stripeConfig, stripe: { ...stripeConfig.stripe!, onSale: true } };
+const CLOSED = "Paid plans cannot be purchased yet. Everyone is on the free plan for now.";
 const silent = createLogger("test", "error", {}, () => {});
 
 const DAY = 86_400_000;
@@ -110,7 +113,9 @@ function subscription(
   } as unknown as Stripe.Subscription;
 }
 
-async function team() {
+/** An organization with an owner, an admin, a member, and an outsider. Paid plans are not
+ * on sale unless `onSale` (#350): Stripe is configured either way. */
+async function team(options: { onSale?: boolean } = {}) {
   const owner = await signUp("Owner");
   const admin = await signUp("Admin");
   const member = await signUp("Member");
@@ -121,7 +126,7 @@ async function team() {
   const stripe = fakeGateway();
   const withStripe = (ctx: DashboardContext): DashboardContext => ({
     ...ctx,
-    config: stripeConfig,
+    config: options.onSale ? onSaleConfig : stripeConfig,
     billing: stripe.gateway,
   });
   return {
@@ -189,7 +194,7 @@ describe("authorization", () => {
   });
 
   it("creates one customer per organization and a Checkout session for it", async () => {
-    const t = await team();
+    const t = await team({ onSale: true });
     const url = await startCheckout(t.asOwner);
     expect(url).toMatch(/^https:\/\/checkout\.stripe\.test\//);
     expect(t.stripe.gateway.createCustomer).toHaveBeenCalledWith({
@@ -215,8 +220,8 @@ describe("authorization", () => {
   });
 
   it("applies a completed Checkout only for the organization it was made for", async () => {
-    const t = await team();
-    const other = await team();
+    const t = await team({ onSale: true });
+    const other = await team({ onSale: true });
     await startCheckout(t.asOwner);
     const customer = (await row(t.orgId))!.stripeCustomerId!;
     t.stripe.subscriptions.set("sub_a", subscription("sub_a", customer, "active"));
@@ -239,7 +244,7 @@ describe("authorization", () => {
   });
 
   it("refuses a new Checkout while the last plan left invoices unpaid (F5)", async () => {
-    const t = await team();
+    const t = await team({ onSale: true });
     await startCheckout(t.asOwner);
     const customer = (await row(t.orgId))!.stripeCustomerId!;
     t.stripe.gateway.unpaidInvoices.mockResolvedValueOnce([
@@ -253,6 +258,74 @@ describe("authorization", () => {
     expect(t.stripe.gateway.createCheckoutSession).toHaveBeenCalledTimes(1);
     // Paid off: Checkout opens again.
     expect(await startCheckout(t.asOwner)).toMatch(/^https:\/\/checkout\.stripe\.test\//);
+  });
+});
+
+describe("paid plans not on sale (#350)", () => {
+  it("as merged, Checkout is closed although Stripe is configured", () => {
+    expect(billingAvailable(stripeConfig)).toBe(true);
+    expect(checkoutOpen(stripeConfig)).toBe(false);
+    expect(checkoutOpen(onSaleConfig)).toBe(true);
+  });
+
+  it("refuses Checkout on the server, asked directly, and creates nothing in Stripe", async () => {
+    const t = await team();
+    await expect(startCheckout(t.asOwner)).rejects.toThrow(new ActionError(CLOSED));
+    // Admins and members are still refused as such first.
+    await expect(startCheckout(t.asAdmin)).rejects.toBeInstanceOf(ForbiddenError);
+    expect(t.stripe.gateway.createCustomer).not.toHaveBeenCalled();
+    expect(t.stripe.gateway.unpaidInvoices).not.toHaveBeenCalled();
+    expect(t.stripe.gateway.createCheckoutSession).not.toHaveBeenCalled();
+    expect(await row(t.orgId)).toBeUndefined();
+  });
+
+  it("refuses an owner whose organization already has a Stripe customer", async () => {
+    const t = await team();
+    await db
+      .insert(schema.subscriptions)
+      .values({ organizationId: t.orgId, stripeCustomerId: "cus_earlier" });
+    await expect(startCheckout(t.asOwner)).rejects.toThrow(new ActionError(CLOSED));
+    expect(t.stripe.gateway.unpaidInvoices).not.toHaveBeenCalled();
+    expect(t.stripe.gateway.createCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it("tells Billing there is nothing to buy, and whether there is when on sale", async () => {
+    const closed = await team();
+    expect(await billingSummary(closed.asOwner)).toMatchObject({
+      available: true,
+      canBuy: false,
+      plan: "free",
+    });
+    const open = await team({ onSale: true });
+    expect(await billingSummary(open.asOwner)).toMatchObject({ available: true, canBuy: true });
+    const plain = await team();
+    expect(await billingSummary(plain.plain.owner)).toMatchObject({
+      available: false,
+      canBuy: false,
+    });
+  });
+
+  it("leaves an existing subscription's billing alone: portal and Checkout's return", async () => {
+    const t = await team();
+    await db
+      .insert(schema.subscriptions)
+      .values({ organizationId: t.orgId, stripeCustomerId: "cus_existing" });
+    expect(await openPortal(t.asOwner)).toMatch(/billing\.stripe\.test/);
+    expect(t.stripe.gateway.createPortalSession).toHaveBeenCalledWith({
+      customerId: "cus_existing",
+      returnUrl: "http://web.test/app/billing",
+    });
+    // A Checkout completed before the closure still applies on return.
+    t.stripe.subscriptions.set("sub_before", subscription("sub_before", "cus_existing", "active"));
+    t.stripe.sessions.set("cs_test_before", {
+      organizationId: t.orgId,
+      customerId: "cus_existing",
+      subscriptionId: "sub_before",
+      complete: true,
+    });
+    expect(await confirmCheckout(t.asOwner, "cs_test_before")).toBe(true);
+    expect(await row(t.orgId)).toMatchObject({ plan: "paid", stripeSubscriptionId: "sub_before" });
+    expect(await openPortal(t.asOwner)).toMatch(/billing\.stripe\.test/);
   });
 });
 

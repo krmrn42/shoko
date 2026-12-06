@@ -99,7 +99,7 @@ Fix the cause, then press **Sync now** on the library's page (once an hour per l
 
 On the free plan, one person can add up to {{freeAddsPerDay}} libraries a day (UTC), counting libraries deleted since. The limit resets at 00:00 UTC.
 
-- **Add library** shows no tiles, only "The free plan holds {{freeLibraries}} libraries. Delete one to add another.": the plan is full. Delete a library or upgrade. See [Sync and limits](/docs/sync-and-limits).
+- **Add library** shows no tiles, only "The free plan holds {{freeLibraries}} libraries. Delete one to add another.": the plan is full. Delete a library{{orUpgrade}}. See [Sync and limits](/docs/sync-and-limits).
 - "N more fit. You selected M: untick K. Nothing was added.": the GitHub repositories you ticked are more than the free plan still holds. Untick that many and add again; nothing was added in between.
 
 ## A library name is refused
