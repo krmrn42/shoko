@@ -210,7 +210,8 @@ async function abilities(
  * is `USAGE` on `counts`, `SELECT` on one of its views, membership of `counts_reader`, or
  * one a role without any grant has too; and when, besides: neither it nor a role it is in
  * owns anything in any database of the cluster, nor is given default privileges, nor holds
- * a special attribute; it holds no grant of its own anywhere; large objects keep their
+ * a special attribute; no role it is in may log in, and it can become none of them (`SET
+ * ROLE`); it holds no grant of its own anywhere; large objects keep their
  * grants (`lo_compat_privileges` off); and it is limited to `COUNTS_CONNECTION_LIMIT`
  * connections. Run as the owner, inside a transaction: it makes a role without grants to
  * compare with, and drops it. Not covered: what a grant inside another database of the
@@ -231,6 +232,25 @@ export async function countsRoleExcess(client: pg.ClientBase, role: string): Pro
   if (r.connlimit !== COUNTS_CONNECTION_LIMIT) {
     out.push(`connection limit ${r.connlimit}, not ${COUNTS_CONNECTION_LIMIT}`);
   }
+  // A role it is in may not log in or hold a special attribute, and it may not become one
+  // (SET ROLE), whose attributes it would then use: attributes are never inherited.
+  const { rows: others } = await client.query<{ o: string }>(
+    `SELECT format('%s %s', CASE WHEN pg_has_role($1, r.oid, 'SET') THEN 'can become' ELSE 'is in' END,
+                   quote_ident(r.rolname))
+            || CASE WHEN a.attrs <> '' THEN ', which has ' || a.attrs ELSE '' END AS o
+       FROM pg_roles r,
+            LATERAL (SELECT concat_ws(', ', CASE WHEN r.rolcanlogin THEN 'login' END,
+                                     CASE WHEN r.rolsuper THEN 'superuser' END,
+                                     CASE WHEN r.rolcreaterole THEN 'createrole' END,
+                                     CASE WHEN r.rolcreatedb THEN 'createdb' END,
+                                     CASE WHEN r.rolreplication THEN 'replication' END,
+                                     CASE WHEN r.rolbypassrls THEN 'bypassrls' END) AS attrs) a
+      WHERE r.rolname <> $1 AND pg_has_role($1, r.oid, 'MEMBER')
+        AND (pg_has_role($1, r.oid, 'SET') OR a.attrs <> '')
+      ORDER BY 1`,
+    [role],
+  );
+  out.push(...others.map((o) => o.o));
 
   // What it, or a role it is in, owns anywhere on the cluster, and every grant of its own.
   const { rows: held } = await client.query<{ h: string }>(
@@ -315,16 +335,21 @@ export async function createCountsLogin(
       const { rows: existing } = await owner.query(`SELECT 1 FROM pg_roles WHERE rolname = $1`, [
         role,
       ]);
-      if (existing.length) {
-        throw new Error(
-          `Role ${role} already exists, so nothing was changed. Making it again (rotation) is not supported yet: https://github.com/krmrn42/shoko/issues/410. If its credential may have leaked, tell the owner (kb/infra.md, "Read production counts").`,
-        );
-      }
+      if (existing.length) throw exists(role);
       const name = owner.escapeIdentifier(role);
+      await owner
+        .query(
+          `CREATE ROLE ${name} WITH LOGIN CONNECTION LIMIT ${COUNTS_CONNECTION_LIMIT} PASSWORD ${owner.escapeLiteral(password)}`,
+        )
+        .catch((err: { code?: string }) => {
+          // Made by someone else in the same moment: the unique index waited for them.
+          if (err.code === "23505" || err.code === "42710") throw exists(role);
+          throw err;
+        });
+      // Its rights, never its identity: SET FALSE, so the login cannot become counts_reader.
       await owner.query(
-        `CREATE ROLE ${name} WITH LOGIN CONNECTION LIMIT ${COUNTS_CONNECTION_LIMIT} PASSWORD ${owner.escapeLiteral(password)}`,
+        `GRANT ${owner.escapeIdentifier(COUNTS_READER_ROLE)} TO ${name} WITH INHERIT TRUE, SET FALSE`,
       );
-      await owner.query(`GRANT ${owner.escapeIdentifier(COUNTS_READER_ROLE)} TO ${name}`);
       // Defaults only (the role may change them), for a person reading with psql.
       await owner.query(`ALTER ROLE ${name} SET default_transaction_read_only = on`);
       await owner.query(`ALTER ROLE ${name} SET statement_timeout = '30s'`);
@@ -349,15 +374,47 @@ export async function createCountsLogin(
     await refusedTable(readerUrl, "users");
     await readCounts(readerUrl);
   } catch (err) {
-    // The role was made a moment ago and nobody else knows its password: dropping it leaves
-    // nothing behind but what this check could not prove.
-    await withOwner(ownerUrl, (c) => c.query(`DROP ROLE ${c.escapeIdentifier(role)}`));
-    throw new Error(
-      `The check as the new role failed: ${(err as Error).message}. The role was dropped again, so run this again once that is fixed.`,
-      { cause: err },
+    throw await dropCountsLogin(
+      ownerUrl,
+      role,
+      `The check as the new role failed: ${(err as Error).message}`,
+      err,
     );
   }
   return readerUrl;
+}
+
+function exists(role: string): Error {
+  return new Error(
+    `Role ${role} already exists, so nothing was changed. Making it again (rotation) is not supported yet: https://github.com/krmrn42/shoko/issues/410. If it was made by a run that failed to hand over its connection string, nobody holds its password: drop it as the database owner and run this again. If its credential may have leaked, tell the owner (kb/infra.md, "Read production counts").`,
+  );
+}
+
+/**
+ * Drops the login `createCountsLogin` has just made and not handed over (nobody else holds
+ * its password), and returns the error to throw: `cause` first, then what became of the
+ * role, whether or not the drop worked.
+ */
+export async function dropCountsLogin(
+  ownerUrl: string,
+  role: string,
+  cause: string,
+  err: unknown,
+): Promise<Error> {
+  try {
+    await withOwner(ownerUrl, (c) => c.query(`DROP ROLE ${c.escapeIdentifier(role)}`));
+    return new Error(
+      `${cause}. The role was dropped again, so run this again once that is fixed.`,
+      {
+        cause: err,
+      },
+    );
+  } catch (dropErr) {
+    return new Error(
+      `${cause}. Dropping the role failed too (${(dropErr as Error).message}), so drop ${role} as the database owner before you run this again.`,
+      { cause: err },
+    );
+  }
 }
 
 async function withOwner<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {

@@ -1,6 +1,6 @@
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { COUNTS_LOGIN_ROLE, createCountsLogin, readCounts } from "./counts";
+import { COUNTS_LOGIN_ROLE, createCountsLogin, dropCountsLogin, readCounts } from "./counts";
 
 /**
  * Issue #248 (D34). Two entry points, neither of which ever prints a connection string:
@@ -45,16 +45,26 @@ export async function runCountsJob(url: string | undefined, io: CliIo): Promise<
 const USAGE =
   "Usage: <the owner's connection string on stdin> | pnpm --silent --filter @shoko/db counts:login <file>";
 
+/** Writes `text` to `file`, readable by its owner only. */
+function writePrivate(file: string, text: string): void {
+  writeFileSync(file, text, { mode: 0o600 });
+  chmodSync(file, 0o600);
+}
+
 /**
  * The owner's step: make the login role and write its connection string to `file` (mode
  * 600). A relative `file` is taken from `cwd`, the directory the owner ran the command in.
- * `role` is `counts_agent` in production; tests pass their own (roles are cluster-wide).
+ * Before anything changes in the database, the file's folder is made (mode 700) if missing
+ * and the file is written empty, so a path that cannot be written stops it there. Should the
+ * write still fail once the role is made, the role is dropped: no role is left that was not
+ * handed over. `role` is `counts_agent` in production; tests pass their own (roles are
+ * cluster-wide), and may pass `write`.
  */
 export async function runCountsLogin(
   args: string[],
   input: string,
   io: CliIo,
-  options: { cwd: string; role?: string },
+  options: { cwd: string; role?: string; write?: (file: string, text: string) => void },
 ): Promise<number> {
   const url = input.trim();
   const [file] = args;
@@ -63,18 +73,40 @@ export async function runCountsLogin(
     return 2;
   }
   const target = path.resolve(options.cwd, file);
+  const role = options.role ?? COUNTS_LOGIN_ROLE;
+  const write = options.write ?? writePrivate;
   try {
-    const readerUrl = await createCountsLogin(url, { role: options.role ?? COUNTS_LOGIN_ROLE });
-    writeFileSync(target, readerUrl, { mode: 0o600 });
-    chmodSync(target, 0o600);
-    io.err(
-      `Role ready: it reads the counts views and nothing else. Its connection string is in ${target}.`,
-    );
-    return 0;
+    mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    write(target, "");
   } catch (err) {
+    io.err(`Cannot write ${target}, so nothing was changed: ${(err as Error).message}`);
+    return 1;
+  }
+  let readerUrl: string;
+  try {
+    readerUrl = await createCountsLogin(url, { role });
+  } catch (err) {
+    rmSync(target, { force: true });
     io.err(redact(err instanceof Error ? err.message : String(err), url));
     return 1;
   }
+  try {
+    write(target, readerUrl);
+  } catch (err) {
+    rmSync(target, { force: true });
+    const dropped = await dropCountsLogin(
+      url,
+      role,
+      `Writing ${target} failed: ${(err as Error).message}`,
+      err,
+    );
+    io.err(redact(redact(dropped.message, url), readerUrl));
+    return 1;
+  }
+  io.err(
+    `Role ready: it reads the counts views and nothing else. Its connection string is in ${target}.`,
+  );
+  return 0;
 }
 
 /** The message without the connection string or its password, whichever it holds. */

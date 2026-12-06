@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import {
   countsRoleExcess,
   countsViolations,
   createCountsLogin,
+  dropCountsLogin,
   readCounts,
 } from "../src/counts";
 import { redact, runCountsJob, runCountsLogin } from "../src/counts-cli";
@@ -535,6 +536,14 @@ describe("counts: what agents may read in production", () => {
         `CREATE FUNCTION public.emails() RETURNS SETOF text LANGUAGE sql SECURITY DEFINER AS 'SELECT email FROM users'`,
       ),
     ).toEqual(["EXECUTE on function public.emails()"]);
+    // A role it is in that may log in or holds a special attribute, or one it could become
+    // (sixth review: SET ROLE counts_reader would use that role's attributes).
+    expect(await excess(`ALTER ROLE ${COUNTS_READER_ROLE} LOGIN CREATEDB REPLICATION`)).toEqual([
+      "is in counts_reader, which has login, createdb, replication",
+    ]);
+    expect(
+      await excess(`GRANT ${COUNTS_READER_ROLE} TO "${loginRole}" WITH INHERIT TRUE, SET TRUE`),
+    ).toEqual(["can become counts_reader"]);
     expect(await excess(`SET LOCAL lo_compat_privileges = on`)).toEqual([
       "lo_compat_privileges is on: every large object is readable",
     ]);
@@ -576,6 +585,47 @@ describe("counts: what agents may read in production", () => {
     ]);
     await expect(createCountsLogin(ownerUrl, { role: "Robert'); DROP" })).rejects.toThrow(
       "Not a role name",
+    );
+
+    // The login has counts_reader's rights but cannot become it.
+    await withClient(readerUrl, async (c) => {
+      expect(await outcome(c, `SET ROLE ${COUNTS_READER_ROLE}`)).toBe("42501");
+    });
+
+    // Two runs at once: one makes the role, the other is told it exists.
+    const raced = `counts_agent_r${suffix}`;
+    rolesToDrop.push(raced);
+    const results = await Promise.allSettled([
+      createCountsLogin(ownerUrl, { role: raced }),
+      createCountsLogin(ownerUrl, { role: raced }),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(
+      (results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason.message,
+    ).toMatch(new RegExp(`^Role ${raced} already exists, so nothing was changed\\.`));
+
+    // A failure of the check as the new role, after the commit (a view with a text column
+    // passes the check before it, as SELECT on a view): the role is dropped, the cause kept.
+    const probed = `counts_agent_p${suffix}`;
+    rolesToDrop.push(probed);
+    await withClient(ownerUrl, (c) =>
+      c.query(
+        `CREATE VIEW counts.zz_names AS SELECT name FROM users; GRANT SELECT ON counts.zz_names TO ${COUNTS_READER_ROLE}`,
+      ),
+    );
+    try {
+      await expect(createCountsLogin(ownerUrl, { role: probed })).rejects.toThrow(
+        /^The check as the new role failed: The counts schema breaks its rule; nothing was read:\nzz_names\.name: type text is not allowed\. The role was dropped again/,
+      );
+    } finally {
+      await withClient(ownerUrl, (c) => c.query(`DROP VIEW counts.zz_names`));
+    }
+    await expect(
+      admin((c) => c.query(`SELECT 1 FROM pg_roles WHERE rolname = $1`, [probed])),
+    ).resolves.toMatchObject({ rowCount: 0 });
+    // When the drop fails too, both are said.
+    expect((await dropCountsLogin(ownerUrl, "no_such_role", "Cause", null)).message).toBe(
+      'Cause. Dropping the role failed too (role "no_such_role" does not exist), so drop no_such_role as the database owner before you run this again.',
     );
 
     // Refused by the check before the commit (third review): a database counts_reader owns,
@@ -689,13 +739,17 @@ describe("counts: what agents may read in production", () => {
     const out: string[] = [];
     const err: string[] = [];
     const io = { out: (t: string) => out.push(t), err: (t: string) => err.push(t) };
-    const dir = mkdtempSync(path.join(tmpdir(), "shoko-counts-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "counts-login-"));
     try {
       // In production the role is `counts_agent`; roles are cluster-wide, so a test run's own.
       const role = `counts_agent_c${suffix}`;
       rolesToDrop.unshift(role);
-      expect(await runCountsLogin(["readonly-url"], ownerUrl, io, { cwd: dir, role })).toBe(0);
-      const file = path.join(dir, "readonly-url");
+      // The runbook's folder may not exist yet: it is made, readable by its owner only.
+      expect(
+        await runCountsLogin(["config/shoko/readonly-url"], ownerUrl, io, { cwd: dir, role }),
+      ).toBe(0);
+      const file = path.join(dir, "config/shoko/readonly-url");
+      expect(statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
       const written = readFileSync(file, "utf8");
       expect(new URL(written).username).toBe(role);
       expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -712,6 +766,34 @@ describe("counts: what agents may read in production", () => {
       expect(err.at(-1)).toMatch(/password authentication failed/);
       expect(err.at(-1)).not.toContain("not-the-owners-password-42");
       expect(() => statSync(path.join(dir, "other"))).toThrow();
+
+      // A path that cannot be written stops it before the database changes.
+      const unwritten = `counts_agent_u${suffix}`;
+      rolesToDrop.unshift(unwritten);
+      const roleCount = async (r: string) =>
+        (
+          await admin((c) =>
+            c.query(`SELECT count(*)::int AS n FROM pg_roles WHERE rolname = $1`, [r]),
+          )
+        ).rows[0].n;
+      expect(await runCountsLogin(["."], ownerUrl, io, { cwd: dir, role: unwritten })).toBe(1);
+      expect(err.at(-1)).toMatch(new RegExp(`^Cannot write ${dir}, so nothing was changed: `));
+      expect(await roleCount(unwritten)).toBe(0);
+
+      // Should the write fail once the role is made, the role is dropped: none is left that
+      // was not handed over, and the message keeps the cause.
+      const write = (f: string, text: string) => {
+        if (text) throw new Error("disk full");
+        writeFileSync(f, text, { mode: 0o600 });
+      };
+      expect(
+        await runCountsLogin(["late"], ownerUrl, io, { cwd: dir, role: unwritten, write }),
+      ).toBe(1);
+      expect(err.at(-1)).toBe(
+        `Writing ${path.join(dir, "late")} failed: disk full. The role was dropped again, so run this again once that is fixed.`,
+      );
+      expect(await roleCount(unwritten)).toBe(0);
+      expect(() => statSync(path.join(dir, "late"))).toThrow();
 
       for (const args of [[], ["a", "b"]]) {
         expect(await runCountsLogin(args, ownerUrl, io, { cwd: dir, role })).toBe(2);
