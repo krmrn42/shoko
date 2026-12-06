@@ -31,10 +31,7 @@ Each is PASS, FAIL or N/A with evidence (`path:line`, check name, comment link, 
 
 ## Timing
 
-Because your approval merges, check also, at the moment you approve (`shoko-deploy`, "When a pull request merges", items 2, 3 and 7):
-- `main` is green, and the last deploy finished and was verified by `release` (or the last merge shipped nothing). The exception is the PR that fixes or reverts a failed deploy.
-- No `P0` is open, unless this PR is its fix.
-- The lead's brief says the session will stay to watch the deploy and brief `release`.
+Because your approval merges, check also, at the moment you approve, `shoko-deploy` "When a pull request merges" items 2, 3 and 7; for item 7, the lead's brief says the session stays to watch the deploy and brief `release`.
 
 If the gates pass but timing does not hold, do not approve: post a `COMMENT` review that says `GATES PASS, NOT NOW` and which item waits. The lead brings you back on the same head when it holds. You then check only timing and what merged to `main` since; a change on `main` that touches the same files sends you through gates 2, 7, 9 and 12 again.
 
