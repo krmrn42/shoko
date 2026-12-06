@@ -1,19 +1,35 @@
-$20 team, 8 developers x 176 ops/day: monthly cost, margin
-stored GB | re-indexed 0.022 GB/mo | re-indexed 0.100 GB/mo | re-indexed 0.250 GB/mo | re-indexed 0.500 GB/mo | re-indexed 1.000 GB/mo | re-indexed 2.000 GB/mo
-     0.07 | $  1.91   90%    | $  2.82   86%    | $  4.58   77%    | $  7.50   62%    | $ 13.35   33%    | $ 25.05  -25%   
-     0.50 | $  2.35   88%    | $  3.27   84%    | $  5.02   75%    | $  7.95   60%    | $ 13.80   31%    | $ 25.50  -27%   
-     1.00 | $  2.93   85%    | $  3.84   81%    | $  5.60   72%    | $  8.52   57%    | $ 14.37   28%    | $ 26.07  -30%   
-     2.00 | $  4.08   80%    | $  4.99   75%    | $  6.75   66%    | $  9.67   52%    | $ 15.52   22%    | $ 27.22  -36%   
-     5.00 | $  7.54   62%    | $  8.45   58%    | $ 10.21   49%    | $ 13.13   34%    | $ 18.98    5%    | $ 30.68  -53%   
+$20 team, 8 developers x 176 ops/day, 5 libraries syncing every 5 minutes: monthly cost, margin
+(the reference org stores 0.07 GB and re-indexes 0.032 GB a month at 5-minute sync, 46% of what it stores)
+stored GB | re-indexed 0.032 GB/mo | re-indexed 0.100 GB/mo | re-indexed 0.250 GB/mo | re-indexed 0.500 GB/mo | re-indexed 1.000 GB/mo | re-indexed 2.000 GB/mo
+     0.07 | $  2.78   86%    | $  3.57   82%    | $  5.33   73%    | $  8.25   59%    | $ 14.10   29%    | $ 25.80  -29%   
+     0.10 | $  2.81   86%    | $  3.60   82%    | $  5.36   73%    | $  8.28   59%    | $ 14.13   29%    | $ 25.83  -29%   
+     0.50 | $  3.22   84%    | $  4.02   80%    | $  5.77   71%    | $  8.70   57%    | $ 14.55   27%    | $ 26.25  -31%   
+     1.00 | $  3.80   81%    | $  4.59   77%    | $  6.35   68%    | $  9.27   54%    | $ 15.12   24%    | $ 26.82  -34%   
 
 operations at 0.07 GB, measured                     0.04 M/month: $   0.56
 operations at 0.07 GB, upper bound 587/dev/day      0.14 M/month: $   1.88
 operations at 0.07 GB, org rate limit, sustained   12.96 M/month: $ 173.33
-operations at 5.00 GB, measured                     0.04 M/month: $   1.26
-operations at 5.00 GB, upper bound 587/dev/day      0.14 M/month: $   4.20
-operations at 5.00 GB, org rate limit, sustained   12.96 M/month: $ 386.70
+operations at 1.00 GB, measured                     0.04 M/month: $   0.65
+operations at 1.00 GB, upper bound 587/dev/day      0.14 M/month: $   2.17
+operations at 1.00 GB, org rate limit, sustained   12.96 M/month: $ 200.08
 
-5 GB imported ($58.50 once), then 0.022 GB/mo re-indexed: $12.46/month, repaid in 5 months
-5 GB imported ($58.50 once), then 0.25 GB/mo re-indexed: $9.79/month, repaid in 6 months
-5 GB imported ($58.50 once), then 0.5 GB/mo re-indexed: $6.87/month, repaid in 9 months
-5 GB imported ($58.50 once), then 1.0 GB/mo re-indexed: $1.02/month, repaid in 57 months
+1 GB imported ($11.70 once), then 0.46 GB/mo re-indexed: $11.19/month left, import repaid in 1.0 months
+1 GB imported ($11.70 once), then 0.50 GB/mo re-indexed: $10.73/month left, import repaid in 1.1 months
+1 GB imported ($11.70 once), then 1.00 GB/mo re-indexed: $4.88/month left, import repaid in 2.4 months
+
+--- Free team: 100 MB cap, 2 heavy developers, 3 libraries
+$0 team, 2 developers x 587 ops/day, 3 libraries syncing every 5 minutes: monthly cost, margin
+(the reference org stores 0.07 GB and re-indexes 0.032 GB a month at 5-minute sync, 46% of what it stores)
+stored GB | re-indexed 0.032 GB/mo | re-indexed 0.100 GB/mo | re-indexed 0.200 GB/mo | re-indexed 0.250 GB/mo | re-indexed 0.500 GB/mo
+     0.01 | $  1.31          | $  2.10          | $  3.27          | $  3.86          | $  6.78         
+     0.05 | $  1.35          | $  2.14          | $  3.31          | $  3.90          | $  6.82         
+     0.07 | $  1.37          | $  2.16          | $  3.33          | $  3.92          | $  6.84         
+     0.10 | $  1.40          | $  2.19          | $  3.36          | $  3.95          | $  6.87         
+
+operations at 0.07 GB, measured                     0.04 M/month: $   0.47
+operations at 0.07 GB, upper bound 587/dev/day      0.04 M/month: $   0.47
+operations at 0.07 GB, org rate limit, sustained   12.96 M/month: $ 173.33
+operations at 0.10 GB, measured                     0.04 M/month: $   0.47
+operations at 0.10 GB, upper bound 587/dev/day      0.04 M/month: $   0.47
+operations at 0.10 GB, org rate limit, sustained   12.96 M/month: $ 173.33
+
