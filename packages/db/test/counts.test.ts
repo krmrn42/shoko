@@ -766,6 +766,17 @@ describe("counts: what agents may read in production", () => {
       expect(err.at(-1)).toMatch(/password authentication failed/);
       expect(err.at(-1)).not.toContain("not-the-owners-password-42");
       expect(() => statSync(path.join(dir, "other"))).toThrow();
+      writeFileSync(path.join(dir, "other"), "a file, not a folder");
+
+      // A file already at the target is refused and left as it was (seventh review): it may
+      // hold the string of a role made before. Here, the file the first run wrote.
+      expect(
+        await runCountsLogin(["config/shoko/readonly-url"], ownerUrl, io, { cwd: dir, role }),
+      ).toBe(1);
+      expect(err.at(-1)).toBe(
+        `${file} already exists, so nothing was changed. It may hold the connection string of a role made before: move it away, or name another file.`,
+      );
+      expect(readFileSync(file, "utf8")).toBe(written);
 
       // A path that cannot be written stops it before the database changes.
       const unwritten = `counts_agent_u${suffix}`;
@@ -776,15 +787,19 @@ describe("counts: what agents may read in production", () => {
             c.query(`SELECT count(*)::int AS n FROM pg_roles WHERE rolname = $1`, [r]),
           )
         ).rows[0].n;
-      expect(await runCountsLogin(["."], ownerUrl, io, { cwd: dir, role: unwritten })).toBe(1);
-      expect(err.at(-1)).toMatch(new RegExp(`^Cannot write ${dir}, so nothing was changed: `));
+      // Its folder would be a file (refused as any user, root included).
+      expect(await runCountsLogin(["other/url"], ownerUrl, io, { cwd: dir, role: unwritten })).toBe(
+        1,
+      );
+      expect(err.at(-1)).toMatch(
+        `Cannot write ${path.join(dir, "other/url")}, so nothing was changed: EEXIST`,
+      );
       expect(await roleCount(unwritten)).toBe(0);
 
       // Should the write fail once the role is made, the role is dropped: none is left that
-      // was not handed over, and the message keeps the cause.
-      const write = (f: string, text: string) => {
-        if (text) throw new Error("disk full");
-        writeFileSync(f, text, { mode: 0o600 });
+      // was not handed over, the message keeps the cause, and the file this run made is gone.
+      const write = () => {
+        throw new Error("disk full");
       };
       expect(
         await runCountsLogin(["late"], ownerUrl, io, { cwd: dir, role: unwritten, write }),

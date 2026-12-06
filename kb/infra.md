@@ -491,17 +491,18 @@ After the PR of #248 has merged and its deploy has applied `0023_counts_reader`,
 
 The job keeps the worker image of step 4 until the next full `infra/deploy.sh`, which the Deploy workflow does not run. It reads whatever views the database has, so an older image still reads views added later.
 
-**Rotate:** not supported yet: [#410](https://github.com/krmrn42/shoko/issues/410). `counts:login` refuses while `counts_agent` exists. If it made the role but could not write the file, it dropped the role again; if that drop failed too, its message says so: take the role away as below and run step 2 again.
+**Rotate:** not supported yet: [#410](https://github.com/krmrn42/shoko/issues/410). `counts:login` refuses while `counts_agent` exists. If it made the role but could not write the file, it dropped the role again; if that drop failed too, its message says so: take the role away as below and run step 2 of "Making the role" again.
 
 **If the credential may have leaked:** tell the owner, who, as `neondb_owner` in `neondb`:
 
 1. `alter role counts_agent nologin;` New logins are refused at once. Sessions already open (at most 2) keep running.
 2. `grant counts_agent to neondb_owner;` then `select pg_terminate_backend(pid) from pg_stat_activity where usename = 'counts_agent';` Ending another role's session needs that role's privileges, hence the grant.
-3. `gcloud secrets versions disable 1 --secret database-url-readonly --project stillshoko`, so the job stops failing on a login that is refused.
+3. `show max_prepared_transactions;` If it shows 0, skip this step: no transaction can be prepared. Otherwise `select gid, database from pg_prepared_xacts where owner = 'counts_agent';` and, for each row, connected to the database it names: `set role counts_agent; rollback prepared '<gid>'; reset role;`. A prepared transaction outlives its session, `nologin` and `drop role`: it holds its locks (a migration on a table under the views would wait) and keeps VACUUM from removing dead rows anywhere in the cluster. Only the role that prepared it, or a superuser, can end it, so it must go before `drop role`; after it, only Neon support can.
+4. `gcloud secrets versions disable 1 --secret database-url-readonly --project stillshoko`, so the job stops failing on a login that is refused.
 
-Until step 1 its holder can do what D34 accepts (read the counts views, hold at most 2 connections, use compute, write temporary files and large objects) and change the role's own password, which locks the job out, and its own settings such as `statement_timeout`. None of that reads more than the views. Steps 1, 2 and the take-away were run on Postgres 18 with an owner that, like `neondb_owner`, has CREATEROLE and is not a superuser; not yet on Neon.
+Until leak step 1 its holder can do what D34 accepts (read the counts views, hold at most 2 connections, use compute, write temporary files and large objects) and change the role's own password, which locks the job out, and its own settings such as `statement_timeout`, and, if `max_prepared_transactions` is above 0, prepare a transaction that leak step 3 ends. None of that reads more than the views. Leak steps 1 to 3 and the take-away were run on Postgres 18 with an owner that, like `neondb_owner`, has CREATEROLE and is not a superuser (leak step 3 with `max_prepared_transactions = 5`); not yet on Neon.
 
-**Take it away:** as `neondb_owner`, `drop role counts_agent;`. If it fails with `cannot be dropped because some objects depend on it` (a large object the login made), run `grant counts_agent to neondb_owner;` (if step 2 has not), then `drop owned by counts_agent;` in each database the error names, and drop the role again. Destroy the secret's version; `terraform destroy` the three targets of step 4.
+**Take it away:** as `neondb_owner`, after leak step 3 if a transaction may have been prepared, `drop role counts_agent;`. If it fails with `cannot be dropped because some objects depend on it` (a large object the login made), run `grant counts_agent to neondb_owner;` (if leak step 2 has not), then `drop owned by counts_agent;` in each database the error names, and drop the role again. Destroy the secret's version; `terraform destroy` the three targets of step 4 of "Making the role".
 
 ## Production smoke test
 

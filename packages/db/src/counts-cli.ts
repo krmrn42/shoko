@@ -55,9 +55,10 @@ function writePrivate(file: string, text: string): void {
  * The owner's step: make the login role and write its connection string to `file` (mode
  * 600). A relative `file` is taken from `cwd`, the directory the owner ran the command in.
  * Before anything changes in the database, the file's folder is made (mode 700) if missing
- * and the file is written empty, so a path that cannot be written stops it there. Should the
- * write still fail once the role is made, the role is dropped: no role is left that was not
- * handed over. `role` is `counts_agent` in production; tests pass their own (roles are
+ * and the file is created empty, so a path that cannot be written stops it there. A file
+ * already at `file` is refused and never touched: it may hold the string of a role made
+ * before. A failed run removes only the file it created. Should the write still fail once
+ * the role is made, the role is dropped: no role is left that was not handed over. `role` is `counts_agent` in production; tests pass their own (roles are
  * cluster-wide), and may pass `write`.
  */
 export async function runCountsLogin(
@@ -75,11 +76,18 @@ export async function runCountsLogin(
   const target = path.resolve(options.cwd, file);
   const role = options.role ?? COUNTS_LOGIN_ROLE;
   const write = options.write ?? writePrivate;
+  let step = "folder";
   try {
     mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    write(target, "");
+    step = "file";
+    // "wx": made by this run or not at all, so a failed run never removes someone else's file.
+    writeFileSync(target, "", { mode: 0o600, flag: "wx" });
   } catch (err) {
-    io.err(`Cannot write ${target}, so nothing was changed: ${(err as Error).message}`);
+    io.err(
+      step === "file" && (err as { code?: string }).code === "EEXIST"
+        ? `${target} already exists, so nothing was changed. It may hold the connection string of a role made before: move it away, or name another file.`
+        : `Cannot write ${target}, so nothing was changed: ${(err as Error).message}`,
+    );
     return 1;
   }
   let readerUrl: string;
@@ -93,13 +101,13 @@ export async function runCountsLogin(
   try {
     write(target, readerUrl);
   } catch (err) {
-    rmSync(target, { force: true });
     const dropped = await dropCountsLogin(
       url,
       role,
       `Writing ${target} failed: ${(err as Error).message}`,
       err,
     );
+    rmSync(target, { force: true });
     io.err(redact(redact(dropped.message, url), readerUrl));
     return 1;
   }
