@@ -204,6 +204,15 @@ const SETUP_INTENT_API_VERSION = "2025-08-27.basil";
 
 async function bankDebit(h: Harness) {
   const succeeds = await h.seeded("debit-succeeds", h.seed.accounts.owner);
+  // This scenario is about the payment, and it ends by deleting the customers in Stripe, which
+  // leaves a paid partial day nobody can be billed for. On Free the seeded library would sync
+  // every 5 minutes (#377) and be billed at that rate's 20 MB floor once paid, so that day would
+  // fail to report on every tick. Keep it as it was seeded: daily, and paused like the
+  // libraries `addLibrary` makes, so its few bytes bill nothing.
+  await h.db
+    .update(schema.libraries)
+    .set({ syncFrequency: "daily", status: "paused" })
+    .where(eq(schema.libraries.organizationId, succeeds.organizationId));
   const fails = await h.signUp("debit-fails");
   const subscriptions = new Map<Org, string>();
 
