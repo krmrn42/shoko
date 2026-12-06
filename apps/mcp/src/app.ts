@@ -15,6 +15,7 @@ import {
   CALLER_KEY,
   createQueryEmbeddingLimiter,
   createShokoMcpHandler,
+  createThroughputLimiter,
   methodNotAllowed,
   type RateLimiter,
 } from "@shoko/mcp-tools";
@@ -69,6 +70,11 @@ export function createMcpApp({
     // Issue #354: refused query embeddings, counted by reason, at most one line a minute.
     queryEmbeddings: createQueryEmbeddingLimiter({
       onRefused: (refused) => logger.warn("query embeddings refused", { refused }),
+    }),
+    // Issue #376: paced calls, counted by outcome, at most one line a minute (no organization).
+    throughput: createThroughputLimiter({
+      onPaced: (paced) => logger.warn("tool calls paced", { paced }),
+      onError: (error) => logger.warn("throughput counter failed", { error }),
     }),
     onerror: (error) => logger.warn("mcp handler error", { error }),
     // Never log arguments: they carry query text (dev-guide: no query text in logs).

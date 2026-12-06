@@ -25,3 +25,11 @@ export {
   type QueryEmbeddingLimiterOptions,
   type QueryEmbeddingRefusals,
 } from "./query-embeddings";
+export {
+  createThroughputLimiter,
+  PACED_MAX_WAIT_SECONDS,
+  type Admission,
+  type PacedCalls,
+  type ThroughputLimiter,
+  type ThroughputOptions,
+} from "./throughput";
