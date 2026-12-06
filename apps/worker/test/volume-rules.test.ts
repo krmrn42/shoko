@@ -419,7 +419,7 @@ describe("what counts as an update", () => {
     expect(await used(first)).toBe(160);
   });
 
-  it("a batch the embedding provider refused is not counted; its retry is, once", async () => {
+  it("every byte sent to the embedder is counted, even when a rate limit stops the batch part way", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
     const org = await freeOrg();
     const { source, change } = changingSource();
@@ -428,9 +428,17 @@ describe("what counts as an update", () => {
     change();
     vi.setSystemTime(MID_MONTH + HOUR);
     const upsert = index.upsertDocuments.bind(index);
+    let embedded = 0;
     let refusals = 1;
+    // As the real index does past one request: the first part is embedded (and paid for),
+    // then the provider's rate limit stops the rest.
     index.upsertDocuments = async (id, docs) => {
-      if (refusals-- > 0) throw new EmbeddingRateLimitedError("slow down", 1_000);
+      const bytes = (d: typeof docs) => d.reduce((n, x) => n + Buffer.byteLength(x.content), 0);
+      if (refusals-- > 0) {
+        embedded += bytes(docs.slice(0, Math.ceil(docs.length / 2)));
+        throw new EmbeddingRateLimitedError("slow down", 1_000);
+      }
+      embedded += bytes(docs);
       return upsert(id, docs);
     };
     const first = await runSyncSlice(deps, {
@@ -439,8 +447,39 @@ describe("what counts as an update", () => {
       trigger: "scheduled",
     });
     expect(first.outcome).toBe("continued");
-    expect(await used(org)).toBe(0);
+    // Which part reached the embedder is not known to the engine: all of it stays counted.
+    expect(await used(org)).toBe(80);
+    expect(await used(org)).toBeGreaterThanOrEqual(embedded);
     expect((await drain(deps, deps.jobs.shift()!)).outcome).toBe("succeeded");
+    // The retry sends it all again, and counts it again.
+    expect(await used(org)).toBe(160);
+    expect(await used(org)).toBeGreaterThanOrEqual(embedded);
+  });
+
+  it("a batch refused before it reaches the embedder (free budget) is not counted", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
+    const org = await freeOrg();
+    const { source, change } = changingSource();
+    let refusals = 0;
+    const { lib, deps, run } = await indexed(org, source, ON, {
+      reserveFreeEmbedBytes: async () =>
+        refusals-- > 0
+          ? { allowed: false, resumeAt: new Date(Date.now() + 60_000), reason: "person" as const }
+          : { allowed: true, resumeAt: new Date() },
+    });
+    change();
+    refusals = 1;
+    vi.setSystemTime(MID_MONTH + HOUR);
+    const first = await runSyncSlice(deps, {
+      organizationId: org,
+      libraryId: lib.id,
+      trigger: "scheduled",
+    });
+    // The sync pauses until the budget has room (it ends failed and is retried later).
+    expect(first.outcome).not.toBe("succeeded");
+    expect(await used(org)).toBe(0);
+    vi.setSystemTime(MID_MONTH + HOUR + 2 * 60_000);
+    expect((await run()).outcome).toBe("succeeded");
     expect(await used(org)).toBe(80);
   });
 

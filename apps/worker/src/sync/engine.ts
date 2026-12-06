@@ -1322,7 +1322,7 @@ async function markSeenWithVersions(
  *   period's updates counter (`counters`). Past the limit, when it is enforced, it is held
  *   back (`held`) and keeps its indexed version. Switched off, the bytes are only counted.
  *   What is taken is reserved in the same transaction; `refund` gives it back when the
- *   batch is not written after all.
+ *   batch never reaches the index (and so the embedder) after all.
  */
 async function capToLimits(
   p: PageContext,
@@ -1410,15 +1410,18 @@ async function upsertBatch(p: PageContext, pending: Pending[]) {
     await markSeen(p.deps.db, p.library.id, p.runId, kept);
   };
 
-  let embedded = false;
+  let sent = false;
   try {
-    await writeAccepted(p, accepted, firstSeen, refund, () => {
-      embedded = true;
+    await writeAccepted(p, accepted, firstSeen, () => {
+      sent = true;
     });
   } catch (error) {
-    // The batch was not embedded (rate limit, free budget, index failure): the updates it
-    // took are given back, as the storage reservation is by the release's real total.
-    if (!embedded) await refund();
+    // Refused before the index was called (free budget, lost lease): nothing reached the
+    // embedder, so the updates the batch took are given back. Once the index is called, part
+    // of the batch may be embedded and paid for before a rate limit or a failure (the index
+    // embeds in requests, one after another), and which part is not known here: all of it
+    // stays counted, as the free embedding budget does (H2). Its retry counts again.
+    if (!sent) await refund();
     throw error;
   }
   await settleLeftOut();
@@ -1428,10 +1431,8 @@ async function writeAccepted(
   p: PageContext,
   accepted: Pending[],
   firstSeen: (item: Pending) => boolean,
-  /** Give back the updates the batch took: called when it is not embedded after all. */
-  refund: () => Promise<void>,
-  /** The index took the batch: what it took is spent, whatever fails after. */
-  embedded: () => void,
+  /** The batch goes to the index, and so to the embedder: what it took is spent from here. */
+  sent: () => void,
 ) {
   if (accepted.length && p.limits.plan === "free" && p.deps.reserveFreeEmbedBytes) {
     const bytes = accepted.reduce((s, a) => s + a.bytes, 0);
@@ -1462,15 +1463,16 @@ async function writeAccepted(
     let indexed;
     // Still the lease holder, and nobody asked for deletion: only then write (N2, I-5).
     await p.heartbeat();
+    sent();
     try {
       indexed = await p.deps.index.upsertDocuments(p.library.id, docs);
-      embedded();
     } catch (error) {
       if (!(error instanceof EmbeddingRateLimitedError)) throw error;
       if (accepted.length > 1) {
-        // Nothing of this batch was written. Hand off; the next slice re-lists the page and
-        // retries these documents once the provider's window has room again, in batches half
-        // this size, so a batch the limit can never take does not block the run.
+        // The manifest records none of this batch (the index may have written a first part:
+        // it embeds and writes request by request). Hand off; the next slice re-lists the page
+        // and retries these documents once the provider's window has room again, in batches
+        // half this size, so a batch the limit can never take does not block the run.
         p.shrinkBatches(accepted.length);
         throw new StopSlice("rate_limited", error.retryAfterMs);
       }
@@ -1485,7 +1487,6 @@ async function writeAccepted(
       });
       if (item.previous) await markSeen(p.deps.db, p.library.id, p.runId, [item.doc.sourceId]);
       if (firstSeen(item)) p.counters.seen++;
-      await refund();
       return;
     }
     const results = new Map(indexed.map((r) => [r.sourceId, r]));
