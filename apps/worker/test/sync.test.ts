@@ -88,7 +88,9 @@ describe("sync engine", () => {
       lockedUntil: null,
     });
     expect(l.lastSyncedAt).not.toBeNull();
-    expect(l.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000);
+    // A free library syncs again in 5 minutes (#377).
+    expect(l.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 4 * 60_000);
+    expect(l.nextSyncAt!.getTime()).toBeLessThanOrEqual(Date.now() + 5 * 60_000);
     const [run] = await runs(lib.id);
     expect(run).toMatchObject({
       status: "succeeded",
@@ -381,7 +383,8 @@ describe("sync engine", () => {
     expect(l.lastError).toMatch(/2 new or grown documents/);
     expect(l.lastError).toMatch(/upgrade/i);
     expect(l.lastSyncedAt).not.toBeNull();
-    expect(l.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000);
+    expect(l.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 4 * 60_000);
+    expect(l.nextSyncAt!.getTime()).toBeLessThanOrEqual(Date.now() + 5 * 60_000);
 
     // Room again: the next sync adds what was left out and the library is ready.
     await db
@@ -465,7 +468,9 @@ describe("sync engine", () => {
 
   it("fails with the connector's message on a bad credential, and retries soon on a transient error", async () => {
     const org = await makeOrg(db);
-    const lib = await makeLibrary(db, org);
+    // Paid and daily: a failure waits for the next interval, a transient one 15 minutes.
+    await db.insert(schema.subscriptions).values({ organizationId: org, plan: "paid" });
+    const lib = await makeLibrary(db, org, { syncFrequency: "daily" });
     const source = new FakeSource();
     source.listError = new ConnectorError("auth", "Linear did not accept the API key.");
     const outcome = await runSyncSlice(engineDeps(db, source), req(lib));

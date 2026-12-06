@@ -243,7 +243,8 @@ describe.each(["full", "delta"] as const)("plan state x %s sync", (kind) => {
     expect(o.budgetCalls).toBe(1);
     // Nothing new is embedded; a delta has already applied the reported deletion.
     expect(o.paths).toEqual(kind === "delta" ? ["a.md:40", "c.md:40"] : UNCHANGED);
-    expect(o.nextSyncAt!.getTime()).toBeGreaterThan(o.ranAt + 60 * 60_000);
+    // Not before the budget renews, though a free library's interval is 5 minutes (#377).
+    expect(o.nextSyncAt!.getTime()).toBe(o.ranAt + 3 * 60 * 60_000);
   });
 
   it("cancelled (back on free): behaves as free", async () => {

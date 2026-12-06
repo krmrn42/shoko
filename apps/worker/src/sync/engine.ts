@@ -442,7 +442,12 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     return new Date(now() + Math.min(interval, delayMs ?? interval));
   };
 
-  const fail = async (message: string, retry?: { at?: Date }) => {
+  /**
+   * `retry.at`: try again then, or at the library's next interval if that is sooner.
+   * `retry.until`: not before then, whatever the interval (a free budget renews at 00:00
+   * UTC; a free library's 5-minute interval must not retry it all day, #377).
+   */
+  const fail = async (message: string, retry?: { at?: Date; until?: Date }) => {
     log.warn("sync failed", { error: message, retryable: Boolean(retry) });
     await checkpoint({ status: "failed", error: message, finishedAt: new Date(now()) });
     const delay = retry
@@ -451,7 +456,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     await release({
       status: "error",
       lastError: message,
-      nextSyncAt: nextSyncAt(limits?.plan === "paid", delay),
+      nextSyncAt: retry?.until ?? nextSyncAt(limits?.plan === "paid", delay),
       ...(await totals(db, library.id)),
     });
     return { outcome: "failed" as const, runId, error: message };
@@ -804,7 +809,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     if (error instanceof StopSlice) {
       if (error.reason === "free_budget") {
         return await fail(error.userMessage ?? FREE_BUDGET_PAUSED, {
-          at: new Date(now() + error.retryAfterMs),
+          until: new Date(now() + error.retryAfterMs),
         });
       }
       if (error.reason === "gone") {

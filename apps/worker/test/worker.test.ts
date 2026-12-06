@@ -255,6 +255,25 @@ describe("tick", () => {
     rows = await db.select().from(schema.usageDays).where(eq(schema.usageDays.organizationId, org));
     expect(rows[0]!.storedBytes).toBe(GB);
   });
+
+  it("weights a free organization's day by the stored frequency, which it is billed at if it pays that day (#377)", async () => {
+    // A free library syncs every 5 minutes, but one not yet claimed since #377 (or paused)
+    // is still stored daily and is billed daily if the organization upgrades: its free hours
+    // of the upgrade day must not count at the 5-minute weight.
+    const org = await makeOrg(db);
+    const GB = 1_000_000_000;
+    await makeLibrary(db, org, {
+      storedBytes: GB,
+      syncFrequency: "daily",
+      status: "paused",
+    });
+    await runTick({ db, logger: silentLogger, enqueue: async () => {}, sliceBudgetMs: 900_000 });
+    const [row] = await db
+      .select()
+      .from(schema.usageDays)
+      .where(eq(schema.usageDays.organizationId, org));
+    expect(Number(row!.weightedGbDays)).toBeCloseTo(1);
+  });
 });
 
 describe("delete-library", () => {

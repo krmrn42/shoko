@@ -256,14 +256,13 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     }
   }
 
-  // 3. Usage snapshot, per organization with libraries.
+  // 3. Usage snapshot, per organization with libraries, weighted by each library's stored
+  // frequency: what it is billed at once paid. A free organization's day is billed only if
+  // it upgrades that day, and then from the upgrade on (#377: not at the 5-minute weight
+  // a free library syncs at before step 1 has stored it).
   const orgs = await db.selectDistinct({ id: L.organizationId }).from(L);
   for (const org of orgs) {
-    const isPaidOrg = await paid(org.id);
-    await recordStorageSnapshot(db, org.id, {
-      at,
-      effectiveFrequency: (f) => effectiveFrequency(isPaidOrg, f),
-    });
+    await recordStorageSnapshot(db, org.id, { at });
     result.usageOrganizations++;
   }
 
