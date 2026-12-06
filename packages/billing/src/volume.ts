@@ -186,8 +186,8 @@ async function peakStoredBytes(
 }
 
 /**
- * `loadVolumeLimits` (limits.ts) for a billing state already read, with the free pool's libraries (the
- * engine's limit check needs them too, and runs under a lock: read them once).
+ * `loadVolumeLimits` (limits.ts) for a billing state already read, with the free pool's
+ * libraries (the engine's limit check needs them too, and runs under a lock: read them once).
  */
 export async function resolveVolume(
   db: DbOrTx,
