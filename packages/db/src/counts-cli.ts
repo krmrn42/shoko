@@ -1,17 +1,18 @@
 import { chmodSync, writeFileSync } from "node:fs";
-import { COUNTS_LOGIN_ROLE, createCountsLogin, formatCounts, readCounts } from "./counts";
+import path from "node:path";
+import { COUNTS_LOGIN_ROLE, createCountsLogin, readCounts } from "./counts";
 
 /**
- * Issue #248. The connection string always comes on standard input, straight from Secret
- * Manager, and is never printed (kb/infra.md, "Read production counts"):
+ * Issue #248 (D34). Two entry points, neither of which ever prints a connection string:
  *
- *   gcloud secrets versions access latest --secret database-url-readonly --project stillshoko \
- *     | pnpm --silent --filter @shoko/db counts
- *       prints every view of the `counts` schema
+ * - `runCountsJob`: the Cloud Run job `counts` (packages/db/scripts/counts-job.ts, in the
+ *   worker image). It reads every view with the URL Secret Manager gives it and logs them as
+ *   one JSON line, which `release` and `watch` read from Cloud Logging. The URL never reaches
+ *   an agent's machine, and the code is the image built from `main`.
+ * - `runCountsLogin`: the owner, once (packages/db/scripts/counts-login.ts):
  *
- *   gcloud secrets versions access latest --secret database-url --project stillshoko \
- *     | pnpm --silent --filter @shoko/db counts:login <file>
- *       the owner, once: makes the login role and writes its connection string to <file>
+ *     gcloud secrets versions access latest --secret database-url --project stillshoko \
+ *       | pnpm --silent --filter @shoko/db counts:login <file>
  */
 
 export interface CliIo {
@@ -19,33 +20,55 @@ export interface CliIo {
   err: (text: string) => void;
 }
 
-const USAGE =
-  "Usage: <connection string on stdin> | pnpm --silent --filter @shoko/db counts\n" +
-  "       <the owner's connection string on stdin> | pnpm --silent --filter @shoko/db counts:login <file>";
+/** The job: every view of `counts` as one JSON log line. 0 when read, 1 when not. */
+export async function runCountsJob(url: string | undefined, io: CliIo): Promise<number> {
+  if (!url) {
+    io.out(
+      JSON.stringify({
+        severity: "ERROR",
+        message: "counts failed",
+        error: "COUNTS_DATABASE_URL is not set",
+      }),
+    );
+    return 1;
+  }
+  try {
+    io.out(JSON.stringify({ severity: "INFO", message: "counts", counts: await readCounts(url) }));
+    return 0;
+  } catch (err) {
+    const error = redact(err instanceof Error ? err.message : String(err), url);
+    io.out(JSON.stringify({ severity: "ERROR", message: "counts failed", error }));
+    return 1;
+  }
+}
 
-/** `role` is `counts_agent` in production; tests pass their own (roles are cluster-wide). */
-export async function runCountsCli(
+const USAGE =
+  "Usage: <the owner's connection string on stdin> | pnpm --silent --filter @shoko/db counts:login <file>";
+
+/**
+ * The owner's step: make the login role and write its connection string to `file` (mode
+ * 600). A relative `file` is taken from `cwd`, the directory the owner ran the command in.
+ * `role` is `counts_agent` in production; tests pass their own (roles are cluster-wide).
+ */
+export async function runCountsLogin(
   args: string[],
   input: string,
   io: CliIo,
-  role = COUNTS_LOGIN_ROLE,
+  options: { cwd: string; role?: string },
 ): Promise<number> {
   const url = input.trim();
-  const [command, file] = args;
-  if (!url || (command !== "read" && command !== "login") || (command === "login" && !file)) {
+  const [file] = args;
+  if (!url || !file || args.length !== 1) {
     io.err(USAGE);
     return 2;
   }
+  const target = path.resolve(options.cwd, file);
   try {
-    if (command === "read") {
-      io.out(formatCounts(await readCounts(url)));
-      return 0;
-    }
-    const readerUrl = await createCountsLogin(url, { role });
-    writeFileSync(file!, readerUrl, { mode: 0o600 });
-    chmodSync(file!, 0o600);
+    const readerUrl = await createCountsLogin(url, { role: options.role ?? COUNTS_LOGIN_ROLE });
+    writeFileSync(target, readerUrl, { mode: 0o600 });
+    chmodSync(target, 0o600);
     io.err(
-      `Role ready: it reads the counts views and is refused the tables. Its connection string is in ${file}.`,
+      `Role ready: it reads the counts views and nothing else. Its connection string is in ${target}.`,
     );
     return 0;
   } catch (err) {

@@ -17,8 +17,7 @@
     "db:migrate": "tsx src/migrate.ts",
     "db:seed": "tsx src/seed.ts",
     "db:studio": "drizzle-kit studio",
-    "counts": "tsx scripts/counts.ts read",
-    "counts:login": "tsx scripts/counts.ts login"
+    "counts:login": "tsx scripts/counts-login.ts"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",

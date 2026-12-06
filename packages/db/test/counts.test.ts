@@ -7,25 +7,32 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  COUNTS_CONNECTION_LIMIT,
   COUNTS_READER_ROLE,
   countsColumns,
+  countsRoleExcess,
   countsViolations,
   createCountsLogin,
-  formatCounts,
   readCounts,
 } from "../src/counts";
-import { redact, runCountsCli } from "../src/counts-cli";
+import { redact, runCountsJob, runCountsLogin } from "../src/counts-cli";
 import { migrationsFolder, runMigrations } from "../src/migrate";
 import { TEST_DATABASE_URL } from "../src/testing";
 
 /**
  * Issue #248 (D34): agents read production only through the views of schema `counts`, as a
- * login role whose one membership is `counts_reader`.
+ * login role whose one membership is `counts_reader`. The properties, each tested below:
  *
- * - (a) that role reads every view, and the views answer #152's questions (and #350's);
- * - (b) it is refused every table: a select on any of them, and an insert into any of them;
+ * - (a) the role reads every view, and the views answer #152's questions and #350's;
+ * - (b) it is refused every table, every write and every temporary object, and holds at most
+ *   `COUNTS_CONNECTION_LIMIT` connections;
  * - (c) every column of every view is a number, a boolean, a date or a time, and is on the
- *   list below. A view with a text column fails here, and `readCounts` refuses to read it.
+ *   list below; a view with a text column fails here, and `readCounts` refuses to read it;
+ * - (d) no view describes one organization: values over organizations are aggregates, and
+ *   null while fewer than 5 contribute;
+ * - (e) `counts:login` writes a connection string only for a role that can do nothing a role
+ *   without grants cannot, except read these views;
+ * - (f) no entry point prints the connection string.
  *
  * Roles belong to the whole cluster and the suites share it, so each run makes its own
  * login roles under random names and drops them; `counts_reader` itself is never dropped.
@@ -40,6 +47,15 @@ const ALLOWED_COLUMNS: Record<string, string[]> = {
     "google_identities_user_identity_unique",
     "accounts_one_google_per_user",
   ],
+  indexing: [
+    "paid_organizations",
+    "paid_indexed_over_stored",
+    "paid_indexed_over_twice_stored",
+    "organizations_indexing_7d",
+    "indexed_bytes_7d",
+    "organizations_storing",
+    "stored_bytes",
+  ],
   migrations: ["applied", "latest_when"],
   oauth_clients: [
     "clients",
@@ -48,9 +64,8 @@ const ALLOWED_COLUMNS: Record<string, string[]> = {
     "release_check",
     "release_check_two_orgs",
     "release_check_one_org",
+    "created_20261128_0208_0211",
   ],
-  oauth_clients_created: ["minute", "clients"],
-  paid_indexing: ["period_start", "period_end", "stored_bytes", "indexed_bytes"],
 };
 
 const suffix = randomBytes(4).toString("hex");
@@ -80,6 +95,17 @@ async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Pro
   }
 }
 const admin = <T>(fn: (c: pg.Client) => Promise<T>) => withClient(TEST_DATABASE_URL, fn);
+
+/** In the owner's session, a change that is rolled back: nobody else ever sees it. */
+const rolledBack = <T>(fn: (c: pg.Client) => Promise<T>) =>
+  withClient(ownerUrl, async (c) => {
+    await c.query("BEGIN");
+    try {
+      return await fn(c);
+    } finally {
+      await c.query("ROLLBACK");
+    }
+  });
 
 /** The SQLSTATE a statement fails with, or "ok". */
 async function outcome(c: pg.Client, sql: string): Promise<string> {
@@ -113,7 +139,7 @@ afterAll(async () => {
 });
 
 describe("counts: what agents may read in production", () => {
-  it("(a) reads every view, and the views answer #152's questions and #350's", async () => {
+  it("(a) reads every view, and the views answer #152's questions", async () => {
     await withClient(ownerUrl, async (c) => {
       for (const u of ["u1", "u2"]) {
         await c.query(
@@ -151,55 +177,20 @@ describe("counts: what agents may read in production", () => {
           [id, name, user, at],
         );
       await client("c1", "Release check", "2026-11-27 17:56:10", "u1");
-      await client("c2", "Release check two orgs", "2026-11-28 02:08:59", "u2");
-      await client("c3", "Claude", "2026-11-28 02:10:01", null);
+      await client("c2", "Release check two orgs", "2026-11-28 02:08:00", "u2");
+      await client("c3", "Claude", "2026-11-28 02:10:59.999", null);
       await client("c4", "Release check one org", "2026-11-28 02:11:00", "u2");
       // A client whose user is gone: only possible if the cascade failed, so made here with
       // foreign keys off.
       await c.query(`SET session_replication_role = replica`);
-      await client("c5", "Cursor", "2026-11-28 02:10:30", "u-gone");
+      await client("c5", "Cursor", "2026-11-28 02:07:59", "u-gone");
       await c.query(`SET session_replication_role = DEFAULT`);
-
-      // #350: one paid organization in the middle of its period, one free one.
-      for (const org of ["org-paid", "org-free"]) {
-        await c.query(
-          `INSERT INTO organizations (id, name, slug, created_at) VALUES ($1, $1, $1, now())`,
-          [org],
-        );
-      }
-      await c.query(
-        `INSERT INTO subscriptions (id, organization_id, plan, current_period_start, current_period_end)
-         VALUES ('s1', 'org-paid', 'paid', '2026-12-03 10:00:00+00', '2027-01-03 10:00:00+00'),
-                ('s2', 'org-free', 'free', NULL, NULL)`,
-      );
-      const library = (id: string, org: string, bytes: number, deleting: boolean) =>
-        c.query(
-          `INSERT INTO libraries (id, organization_id, name, source_type, source_config, status,
-                                  stored_bytes, embedding_provider, embedding_model,
-                                  deletion_requested_at)
-           VALUES ($1, $2, $1, 'github', '{}', 'ready', $3, 'fake', 'fake',
-                   CASE WHEN $4 THEN now() END)`,
-          [id, org, bytes, deleting],
-        );
-      await library("l1", "org-paid", 1_000_000, false);
-      await library("l2", "org-paid", 500_000, false);
-      await library("l3", "org-paid", 9_000_000, true); // being deleted: not stored any more
-      await library("l4", "org-free", 7_000, false);
-      const day = (org: string, d: string, ingested: number) =>
-        c.query(
-          `INSERT INTO usage_days (organization_id, day, ingested_bytes) VALUES ($1, $2, $3)`,
-          [org, d, ingested],
-        );
-      await day("org-paid", "2026-12-02", 40_000_000); // the period before
-      await day("org-paid", "2026-12-03", 2_000_000); // the period's first day
-      await day("org-paid", "2026-12-05", 3_000_000);
-      await day("org-free", "2026-12-05", 11_000);
     });
 
     const counts = await readCounts(readerUrl);
     expect(Object.keys(counts).sort()).toEqual(Object.keys(ALLOWED_COLUMNS).sort());
     const last = journal().entries.at(-1)!;
-    expect(counts).toEqual({
+    expect(counts).toMatchObject({
       migrations: [{ applied: journal().entries.length, latest_when: last.when }],
       accounts: [{ accounts: 5, credential: 2, google: 1, google_moved: 1, other_provider: 1 }],
       google_identities: [{ identities: 3, removed: 1 }],
@@ -211,14 +202,9 @@ describe("counts: what agents may read in production", () => {
           release_check: 1,
           release_check_two_orgs: 1,
           release_check_one_org: 1,
+          // #152's window, 02:08 to 02:11 UTC: from 02:08:00, up to but not 02:11:00.
+          created_20261128_0208_0211: 2,
         },
-      ],
-      // #152's window, 02:08 to 02:11 UTC: the clients of the minutes 02:08, 02:09, 02:10.
-      oauth_clients_created: [
-        { minute: "2026-11-27T17:56:00.000Z", clients: 1 },
-        { minute: "2026-11-28T02:08:00.000Z", clients: 1 },
-        { minute: "2026-11-28T02:10:00.000Z", clients: 2 },
-        { minute: "2026-11-28T02:11:00.000Z", clients: 1 },
       ],
       indexes: [
         {
@@ -227,28 +213,15 @@ describe("counts: what agents may read in production", () => {
           accounts_one_google_per_user: false,
         },
       ],
-      paid_indexing: [
-        {
-          period_start: "2026-12-03",
-          period_end: "2027-01-03",
-          stored_bytes: 1_500_000,
-          indexed_bytes: 5_000_000,
-        },
-      ],
     });
-    const text = formatCounts(counts);
-    expect(text).toContain("counts.migrations (1 row)\n  applied=");
-    expect(text).toContain("counts.oauth_clients_created (4 rows)");
-    expect(text).toContain(
-      "period_start=2026-12-03 period_end=2027-01-03 stored_bytes=1500000 indexed_bytes=5000000",
-    );
     // Nothing a person typed or an id reaches the output.
-    for (const s of ["u1", "@example.test", "org-paid", "Claude", "c1", "l1"]) {
-      expect(text).not.toContain(s);
+    const text = JSON.stringify(counts);
+    for (const s of ["u1", "@example.test", "Claude", "Cursor", "c1", "a1", "g1"]) {
+      expect(text).not.toContain(`"${s}`);
     }
   });
 
-  it("(b) is refused every table: selects and inserts, schemas and functions", async () => {
+  it("(b) is refused every table, every write and every temporary object, and holds at most 2 connections", async () => {
     await withClient(readerUrl, async (c) => {
       for (const t of ["users", "accounts", "oauth_clients", "connections"]) {
         expect(await outcome(c, `SELECT * FROM public.${t} LIMIT 1`), t).toBe("42501");
@@ -261,13 +234,13 @@ describe("counts: what agents may read in production", () => {
         expect.arrayContaining(["drizzle.__drizzle_migrations", "public.users"]),
       );
       expect(tables.length).toBeGreaterThan(40);
-      // The login role's sessions are read-only by default...
+      // Its sessions are read-only by default (a default only: the role may change it)...
       const { rows: mode } = await c.query(`SHOW default_transaction_read_only`);
       expect(mode).toEqual([{ default_transaction_read_only: "on" }]);
       expect(await outcome(c, `INSERT INTO public.users DEFAULT VALUES`)).toBe("25006");
       for (const { name } of tables) {
         expect(await outcome(c, `SELECT 1 FROM ${name} LIMIT 1`), name).toBe("42501");
-        // ...and even in a read-write transaction it holds no write privilege on any table.
+        // ...and in a read-write transaction it holds no write privilege on any table.
         await c.query("BEGIN READ WRITE");
         expect(await outcome(c, `INSERT INTO ${name} DEFAULT VALUES`), name).toBe("42501");
         await c.query("ROLLBACK");
@@ -285,12 +258,20 @@ describe("counts: what agents may read in production", () => {
           held: p === "SELECT",
         })),
       );
-      for (const schema of ["public", "counts", "drizzle"]) {
+      // No table, temporary table or temporary function, even after lifting its defaults.
+      await c.query(`SET statement_timeout = 0`);
+      for (const sql of [
+        "CREATE TABLE public.t (n int)",
+        "CREATE TABLE counts.t (n int)",
+        "CREATE TABLE drizzle.t (n int)",
+        "CREATE TEMP TABLE t AS SELECT g FROM generate_series(1, 10) g",
+        "CREATE FUNCTION pg_temp.f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+      ]) {
         await c.query("BEGIN READ WRITE");
-        expect(await outcome(c, `CREATE TABLE ${schema}.t (n int)`), schema).toBe("42501");
+        expect(await outcome(c, sql), sql).toBe("42501");
         await c.query("ROLLBACK");
       }
-      // No function the role could call runs with another role's rights or reads a table.
+      // No function in our schemas it could call.
       const { rows: functions } = await c.query(
         `SELECT p.oid::regprocedure::text AS f FROM pg_proc p
           JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -298,6 +279,15 @@ describe("counts: what agents may read in production", () => {
            AND has_function_privilege(p.oid, 'EXECUTE')`,
       );
       expect(functions).toEqual([]);
+
+      // A leaked credential holds at most COUNTS_CONNECTION_LIMIT of the database's
+      // connections: this one, one more, and the next is refused.
+      expect(COUNTS_CONNECTION_LIMIT).toBe(2);
+      await withClient(readerUrl, async () => {
+        await expect(withClient(readerUrl, async () => "connected")).rejects.toMatchObject({
+          code: "53300",
+        });
+      });
     });
   });
 
@@ -331,31 +321,181 @@ describe("counts: what agents may read in production", () => {
     }
   });
 
-  it("making the login again gives it a new password, and refuses a role with more rights", async () => {
-    const again = await createCountsLogin(ownerUrl, { role: loginRole });
-    expect(again).not.toBe(readerUrl);
-    expect(new URL(again).username).toBe(loginRole);
-    // The old password no longer works.
-    await expect(readCounts(readerUrl)).rejects.toMatchObject({ code: "28P01" });
-    readerUrl = again;
-    await expect(readCounts(readerUrl)).resolves.toHaveProperty("migrations");
+  it("(d) no view describes one organization: #350's numbers are aggregates, null under 5 organizations", async () => {
+    const indexing = async () => (await readCounts(readerUrl)).indexing;
+    await withClient(ownerUrl, async (c) => {
+      await c.query(`SET session_replication_role = replica`); // no users needed for these rows
+      for (let i = 1; i <= 5; i++) {
+        await c.query(
+          `INSERT INTO organizations (id, name, slug, created_at) VALUES ($1, $1, $1, now())`,
+          [`o${i}`],
+        );
+      }
+    });
+    const paid = (org: string) =>
+      withClient(ownerUrl, async (c) => {
+        // A period that began 3 days ago (UTC); the day before it does not count.
+        await c.query(
+          `INSERT INTO subscriptions (id, organization_id, plan, current_period_start, current_period_end)
+           VALUES ($1, $1, 'paid', now() - interval '3 days', now() + interval '27 days')`,
+          [org],
+        );
+      });
+    const library = (org: string, bytes: number) =>
+      withClient(ownerUrl, (c) =>
+        c.query(
+          `INSERT INTO libraries (id, organization_id, name, source_type, source_config, status,
+                                  stored_bytes, embedding_provider, embedding_model)
+           VALUES ($1 || '-lib', $1, $1, 'github', '{}', 'ready', $2, 'fake', 'fake')`,
+          [org, bytes],
+        ),
+      );
+    const indexed = (org: string, daysAgo: number, bytes: number) =>
+      withClient(ownerUrl, (c) =>
+        c.query(
+          `INSERT INTO usage_days (organization_id, day, ingested_bytes)
+           VALUES ($1, (now() AT TIME ZONE 'UTC')::date - $2::int, $3)`,
+          [org, daysAgo, bytes],
+        ),
+      );
 
-    // A role made in Neon's console is a member of neon_superuser, which reads all data;
+    // Four paid organizations: only how many there are.
+    for (const [org, stored, idx] of [
+      ["o1", 1000, 500],
+      ["o2", 1000, 1500],
+      ["o3", 1000, 2500],
+      ["o4", 1000, 100],
+    ] as const) {
+      await paid(org);
+      await library(org, stored);
+      await indexed(org, 1, idx);
+      await indexed(org, 5, 1_000_000); // before the period began, and still in the 7 days
+    }
+    expect(await indexing()).toEqual([
+      {
+        paid_organizations: 4,
+        paid_indexed_over_stored: null,
+        paid_indexed_over_twice_stored: null,
+        organizations_indexing_7d: 4,
+        indexed_bytes_7d: null,
+        organizations_storing: 4,
+        stored_bytes: null,
+      },
+    ]);
+
+    // The fifth: the aggregates appear, and none of them is one organization's.
+    await paid("o5");
+    await library("o5", 1000);
+    await indexed("o5", 0, 900);
+    await indexed("o5", 8, 7_000_000); // outside the 7 days
+    expect(await indexing()).toEqual([
+      {
+        paid_organizations: 5,
+        paid_indexed_over_stored: 2, // o2 (1.5x) and o3 (2.5x)
+        paid_indexed_over_twice_stored: 1, // o3
+        organizations_indexing_7d: 5,
+        indexed_bytes_7d: 4_000_000 + 500 + 1500 + 2500 + 100 + 900,
+        organizations_storing: 5,
+        stored_bytes: 5000,
+      },
+    ]);
+    // Every other view counts rows, not organizations.
+    const { rows } = await withClient(readerUrl, (c) =>
+      c.query(
+        `SELECT table_name::text AS view FROM information_schema.views
+          WHERE table_schema = 'counts' ORDER BY 1`,
+      ),
+    );
+    expect(rows.map((r) => r.view)).toEqual(Object.keys(ALLOWED_COLUMNS).sort());
+  });
+
+  it("(e) counts:login refuses a role that can do more than read the views, and changes nothing", async () => {
+    // A direct grant on tables (the reviewer's proof): refused, and the grant and password
+    // are as they were.
+    const granted = `counts_agent_g${suffix}`;
+    rolesToDrop.push(granted);
+    await admin((c) => c.query(`CREATE ROLE "${granted}" LOGIN`));
+    await withClient(ownerUrl, (c) =>
+      c.query(`GRANT SELECT ON connections, accounts, sessions TO "${granted}"`),
+    );
+    const refused = createCountsLogin(ownerUrl, { role: granted });
+    await expect(refused).rejects.toThrow(
+      `Role ${granted} can do more than read the counts views, so nothing was changed. Drop it and run this again. It has:\n` +
+        `owns, or holds a grant of its own on, 3 objects\n` +
+        `SELECT public.accounts\nSELECT public.connections\nSELECT public.sessions`,
+    );
+    const { rows: member } = await admin((c) =>
+      c.query(`SELECT pg_has_role($1, 'counts_reader', 'MEMBER') AS member`, [granted]),
+    );
+    expect(member).toEqual([{ member: false }]);
+    await withClient(ownerUrl, (c) =>
+      c.query(`REVOKE ALL ON connections, accounts, sessions FROM "${granted}"`),
+    );
+
+    // A role made on Neon's Roles page is a member of neon_superuser, which reads all data;
     // pg_read_all_data stands for it here.
     const wide = `counts_agent_w${suffix}`;
     rolesToDrop.push(wide);
     await admin((c) => c.query(`CREATE ROLE "${wide}" LOGIN IN ROLE pg_read_all_data`));
     await expect(createCountsLogin(ownerUrl, { role: wide })).rejects.toThrow(
-      `Role ${wide} has more than counts_reader's rights (member of: counts_reader, pg_read_all_data; special attributes: false)`,
+      /It has:\n(.*\n)*member of pg_read_all_data/,
     );
-    // ...and nothing was changed: it is still not a member of counts_reader.
-    const { rows } = await admin((c) =>
-      c.query(`SELECT pg_has_role($1, 'counts_reader', 'MEMBER') AS member`, [wide]),
+
+    // The other ways in, each in a transaction that is rolled back, so the shared
+    // counts_reader is never changed for anyone else.
+    const excess = (setup: string) =>
+      rolledBack(async (c) => {
+        await c.query(setup);
+        return countsRoleExcess(c, loginRole);
+      });
+    expect(await excess(`SELECT 1`)).toEqual([]);
+    // A privilege inherited through counts_reader.
+    expect(await excess(`GRANT SELECT ON users TO ${COUNTS_READER_ROLE}`)).toEqual([
+      "SELECT public.users",
+    ]);
+    // A role inherited through counts_reader.
+    expect(await excess(`GRANT pg_read_all_data TO ${COUNTS_READER_ROLE}`)).toEqual(
+      expect.arrayContaining(["member of pg_read_all_data", "SELECT public.users"]),
     );
-    expect(rows).toEqual([{ member: false }]);
+    // An object it owns.
+    expect(
+      await excess(
+        `CREATE TABLE public.mine (n int); ALTER TABLE public.mine OWNER TO "${loginRole}"`,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^owns, or holds a grant of its own on, \d+ objects$/),
+        "SELECT public.mine",
+        "INSERT public.mine",
+      ]),
+    );
+    // A usage on another schema, the right to make temporary tables, no connection limit.
+    expect(
+      await excess(
+        `GRANT USAGE ON SCHEMA drizzle TO ${COUNTS_READER_ROLE};
+         GRANT TEMPORARY ON DATABASE "${dbName}" TO ${COUNTS_READER_ROLE};
+         ALTER ROLE "${loginRole}" CONNECTION LIMIT -1`,
+      ),
+    ).toEqual(["connection limit -1, not 2", "TEMPORARY database", "USAGE schema drizzle"]);
+    // A special attribute.
+    expect(await excess(`ALTER ROLE "${loginRole}" CREATEDB`)).toEqual([
+      "a special attribute (superuser, createrole, createdb, bypassrls or replication)",
+    ]);
+    await expect(rolledBack((c) => countsRoleExcess(c, "no_such_role"))).resolves.toEqual([
+      "role no_such_role does not exist",
+    ]);
     await expect(createCountsLogin(ownerUrl, { role: "Robert'); DROP" })).rejects.toThrow(
       "Not a role name",
     );
+  });
+
+  it("making the login again gives it a new password; the old one stops working", async () => {
+    const again = await createCountsLogin(ownerUrl, { role: loginRole });
+    expect(again).not.toBe(readerUrl);
+    expect(new URL(again).username).toBe(loginRole);
+    await expect(readCounts(readerUrl)).rejects.toMatchObject({ code: "28P01" });
+    readerUrl = again;
+    await expect(readCounts(readerUrl)).resolves.toHaveProperty("migrations");
   });
 
   it("works as on Neon: an owner that is no superuser migrates a second database and makes the login", async () => {
@@ -389,65 +529,96 @@ describe("counts: what agents may read in production", () => {
     await withClient(url, async (c) => {
       expect(await outcome(c, `SELECT 1 FROM public.users`)).toBe("42501");
     });
+    // The owner, as the services, still makes temporary tables (0023 took TEMP from PUBLIC).
+    await withClient(neonOwnerUrl, async (c) => {
+      expect(await outcome(c, `CREATE TEMP TABLE t AS SELECT 1 AS n`)).toBe("ok");
+    });
   });
 
-  it("the command line reads and makes the login with the URL on stdin, and never prints it", async () => {
+  it("(f) the job logs the views as one JSON line, and nothing prints the connection string", async () => {
+    const lines: string[] = [];
+    const io = { out: (t: string) => lines.push(t), err: (t: string) => lines.push(t) };
+
+    expect(await runCountsJob(readerUrl, io)).toBe(0);
+    const logged = JSON.parse(lines.at(-1)!);
+    expect(logged).toMatchObject({ severity: "INFO", message: "counts" });
+    expect(logged.counts.migrations).toEqual([
+      { applied: journal().entries.length, latest_when: journal().entries.at(-1)!.when },
+    ]);
+
+    const wrong = new URL(readerUrl);
+    wrong.password = "wrong-password-0123456789";
+    expect(await runCountsJob(wrong.toString(), io)).toBe(1);
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({
+      severity: "ERROR",
+      message: "counts failed",
+    });
+    expect(lines.at(-1)).toMatch(/password authentication failed/);
+    expect(await runCountsJob(undefined, io)).toBe(1);
+    expect(lines.at(-1)).toContain("COUNTS_DATABASE_URL is not set");
+    for (const line of lines) {
+      expect(line).not.toContain(new URL(readerUrl).password);
+      expect(line).not.toContain("wrong-password-0123456789");
+    }
+  });
+
+  it("(f) counts:login writes the string to a private file, relative to where it was run, and prints none of it", async () => {
     const out: string[] = [];
     const err: string[] = [];
     const io = { out: (t: string) => out.push(t), err: (t: string) => err.push(t) };
-
-    expect(await runCountsCli(["read"], `${readerUrl}\n`, io)).toBe(0);
-    expect(out.join("\n")).toContain("counts.accounts (1 row)");
-
     const dir = mkdtempSync(path.join(tmpdir(), "shoko-counts-"));
     try {
-      const file = path.join(dir, "database-url-readonly");
       // In production the role is `counts_agent`; roles are cluster-wide, so a test run's own.
-      const cliRole = `counts_agent_c${suffix}`;
-      rolesToDrop.unshift(cliRole);
-      expect(await runCountsCli(["login", file], ownerUrl, io, cliRole)).toBe(0);
+      const role = `counts_agent_c${suffix}`;
+      rolesToDrop.unshift(role);
+      expect(await runCountsLogin(["readonly-url"], ownerUrl, io, { cwd: dir, role })).toBe(0);
+      const file = path.join(dir, "readonly-url");
       const written = readFileSync(file, "utf8");
-      expect(new URL(written).username).toBe(cliRole);
+      expect(new URL(written).username).toBe(role);
       expect(statSync(file).mode & 0o777).toBe(0o600);
-      expect(err.at(-1)).toBe(
-        `Role ready: it reads the counts views and is refused the tables. Its connection string is in ${file}.`,
-      );
-      expect(await runCountsCli(["read"], written, io)).toBe(0);
-      for (const line of [...out, ...err]) {
-        expect(line).not.toContain(new URL(written).password);
-        expect(line).not.toContain(written);
+      expect(err).toEqual([
+        `Role ready: it reads the counts views and nothing else. Its connection string is in ${file}.`,
+      ]);
+      expect(out).toEqual([]);
+      await expect(readCounts(written)).resolves.toHaveProperty("indexing");
+
+      // Refused: nothing written, and the error names neither the URL nor its password.
+      const bad = new URL(ownerUrl);
+      bad.password = "not-the-owners-password-42";
+      expect(await runCountsLogin(["other"], bad.toString(), io, { cwd: dir, role })).toBe(1);
+      expect(err.at(-1)).toMatch(/password authentication failed/);
+      expect(err.at(-1)).not.toContain("not-the-owners-password-42");
+      expect(() => statSync(path.join(dir, "other"))).toThrow();
+
+      for (const args of [[], ["a", "b"]]) {
+        expect(await runCountsLogin(args, ownerUrl, io, { cwd: dir, role })).toBe(2);
       }
+      expect(await runCountsLogin(["x"], "  \n", io, { cwd: dir, role })).toBe(2);
+      expect(err.at(-1)).toMatch(/^Usage:/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-
-    // A wrong password: the error says so, without the URL or the password.
-    const wrong = new URL(readerUrl);
-    wrong.password = "wrong-password-0123456789";
-    err.length = 0;
-    expect(await runCountsCli(["read"], wrong.toString(), io)).toBe(1);
-    expect(err.join("\n")).toMatch(/password authentication failed/);
-    expect(err.join("\n")).not.toContain("wrong-password-0123456789");
-
-    for (const args of [[], ["write"], ["login"]]) {
-      expect(await runCountsCli(args, readerUrl, io)).toBe(2);
-    }
-    expect(await runCountsCli(["read"], "  \n", io)).toBe(2);
-    expect(err.at(-1)).toMatch(/^Usage:/);
   });
 
-  it("the package script reads stdin: pnpm --filter @shoko/db counts", () => {
-    const dir = fileURLToPath(new URL("..", import.meta.url));
-    const tsx = path.join(dir, "../../node_modules/.bin/tsx");
-    const run = (input: string) =>
-      spawnSync(tsx, ["scripts/counts.ts", "read"], { cwd: dir, input, encoding: "utf8" });
-    const ok = run(readerUrl);
-    expect(ok.status).toBe(0);
-    expect(ok.stdout).toContain("counts.migrations (1 row)\n  applied=");
-    expect(ok.stdout + ok.stderr).not.toContain(new URL(readerUrl).password);
-    const empty = run("");
-    expect(empty.status).toBe(2);
-    expect(empty.stderr).toMatch(/^Usage: /);
+  it("(f) the package scripts read what they are given and print no connection string", () => {
+    const pkg = fileURLToPath(new URL("..", import.meta.url));
+    const tsx = path.join(pkg, "../../node_modules/.bin/tsx");
+    const job = spawnSync(tsx, ["scripts/counts-job.ts"], {
+      cwd: pkg,
+      encoding: "utf8",
+      env: { ...process.env, COUNTS_DATABASE_URL: readerUrl },
+    });
+    expect(job.status).toBe(0);
+    expect(JSON.parse(job.stdout)).toMatchObject({ message: "counts" });
+    expect(job.stdout + job.stderr).not.toContain(new URL(readerUrl).password);
+
+    const login = spawnSync(tsx, ["scripts/counts-login.ts"], {
+      cwd: pkg,
+      input: ownerUrl,
+      encoding: "utf8",
+    });
+    expect(login.status).toBe(2);
+    expect(login.stderr).toMatch(/^Usage: /);
   });
 
   it("redacts a connection string and its password from a message", () => {

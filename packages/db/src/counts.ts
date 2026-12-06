@@ -5,8 +5,9 @@ import pg from "pg";
  * Issue #248 (D34): how agents read production. Migration 0023 made a schema of views that
  * hold only counts and statuses (`counts`) and a role without login that may select from
  * them and nothing else (`counts_reader`). The owner makes the login role once with
- * `createCountsLogin`; `release` and `watch` read every view with `readCounts`. Neither ever
- * prints the connection string.
+ * `createCountsLogin`; the Cloud Run job `counts` reads every view with `readCounts` and logs
+ * them, and `release` and `watch` read that log. The connection string is never printed and
+ * never reaches an agent's machine.
  */
 
 export const COUNTS_SCHEMA = "counts";
@@ -113,33 +114,109 @@ export async function readCounts(url: string): Promise<Record<string, CountsRow[
   }
 }
 
-/** `readCounts`' result as lines of text: one heading per view, one line per row. */
-export function formatCounts(counts: Record<string, CountsRow[]>): string {
-  const lines: string[] = [];
-  for (const [view, rows] of Object.entries(counts)) {
-    lines.push(`${COUNTS_SCHEMA}.${view} (${rows.length} ${rows.length === 1 ? "row" : "rows"})`);
-    for (const row of rows) {
-      lines.push(
-        `  ${Object.entries(row)
-          .map(([k, v]) => `${k}=${v === null ? "null" : String(v)}`)
-          .join(" ")}`,
-      );
-    }
-  }
-  return lines.join("\n");
-}
-
 const ROLE_NAME = /^[a-z_][a-z0-9_]{0,62}$/;
 
 /**
- * Make (or, when it exists, give a new password to) a login role whose only membership is
- * `counts_reader`, and return its connection string: the owner's, with this role's name and
- * password. Run as the database owner. The role is made with SQL, never on the Roles page of
- * Neon's console: Neon makes every role created there a member of `neon_superuser`, which
- * reads all data.
+ * Connections the login role may hold at once (`CONNECTION LIMIT`). The `counts` job uses
+ * one; `createCountsLogin` uses one to check it. A leaked credential can hold no more of
+ * production's connections than this. (Its read-only default and statement timeout are
+ * session settings the role can change, so they bound nothing.)
+ */
+export const COUNTS_CONNECTION_LIMIT = 2;
+
+/**
+ * Every privilege `role` holds in this database, as text: on relations, sequences, schemas,
+ * the database and functions, and the roles it is a member of, directly or not.
+ */
+async function privileges(client: pg.ClientBase, role: string): Promise<Set<string>> {
+  const { rows } = await client.query<{ p: string }>(
+    `SELECT format('%s %I.%I', p, n.nspname, c.relname) AS p
+       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
+            unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) p
+      WHERE c.relkind IN ('r', 'v', 'm', 'p', 'f') AND n.nspname !~ '^pg_(toast|temp)'
+        AND has_table_privilege($1, c.oid, p)
+     UNION ALL
+     SELECT format('%s %I.%I', p, n.nspname, c.relname)
+       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
+            unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) p
+      WHERE c.relkind = 'S' AND has_sequence_privilege($1, c.oid, p)
+     UNION ALL
+     SELECT format('%s schema %I', p, n.nspname)
+       FROM pg_namespace n, unnest(ARRAY['USAGE', 'CREATE']) p
+      WHERE n.nspname !~ '^pg_(toast|temp)' AND has_schema_privilege($1, n.oid, p)
+     UNION ALL
+     SELECT format('%s database', p)
+       FROM unnest(ARRAY['CONNECT', 'CREATE', 'TEMPORARY']) p
+      WHERE has_database_privilege($1, current_database(), p)
+     UNION ALL
+     SELECT format('EXECUTE %s', p.oid::regprocedure)
+       FROM pg_proc p
+      WHERE has_function_privilege($1, p.oid, 'EXECUTE')
+     UNION ALL
+     SELECT format('member of %I', r.rolname)
+       FROM pg_roles r
+      WHERE r.rolname <> $1 AND pg_has_role($1, r.oid, 'MEMBER')`,
+    [role],
+  );
+  return new Set(rows.map((r) => r.p));
+}
+
+/**
+ * What `role` can do beyond reading the `counts` views, as the owner sees it. Empty when it
+ * holds nothing a role without any grant would not hold, except `SELECT` on the views of
+ * `counts`, `USAGE` on that schema and membership of `counts_reader`; owns nothing and holds
+ * no grant in any database; has no special attribute; and is limited to
+ * `COUNTS_CONNECTION_LIMIT` connections. Run as the owner, inside a transaction: it makes a
+ * role without grants to compare with, and drops it.
+ */
+export async function countsRoleExcess(client: pg.ClientBase, role: string): Promise<string[]> {
+  const out: string[] = [];
+  const { rows } = await client.query<{ powers: boolean; connlimit: number; owned: number }>(
+    `SELECT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication) AS powers,
+            r.rolconnlimit AS connlimit,
+            (SELECT count(*)::int FROM pg_shdepend d
+              WHERE d.refclassid = 'pg_authid'::regclass AND d.refobjid = r.oid) AS owned
+       FROM pg_roles r WHERE r.rolname = $1`,
+    [role],
+  );
+  const r = rows[0];
+  if (!r) return [`role ${role} does not exist`];
+  if (r.powers)
+    out.push("a special attribute (superuser, createrole, createdb, bypassrls or replication)");
+  if (r.connlimit !== COUNTS_CONNECTION_LIMIT) {
+    out.push(`connection limit ${r.connlimit}, not ${COUNTS_CONNECTION_LIMIT}`);
+  }
+  if (r.owned) out.push(`owns, or holds a grant of its own on, ${r.owned} objects`);
+
+  const baseline = `counts_baseline_${randomBytes(6).toString("hex")}`;
+  await client.query(`CREATE ROLE ${client.escapeIdentifier(baseline)} NOLOGIN`);
+  try {
+    const nobody = await privileges(client, baseline);
+    const allowed = new Set([
+      `USAGE schema ${COUNTS_SCHEMA}`,
+      `member of ${COUNTS_READER_ROLE}`,
+      ...(await countsColumns(client)).map((c) => `SELECT ${COUNTS_SCHEMA}.${c.view}`),
+    ]);
+    for (const p of [...(await privileges(client, role))].sort()) {
+      if (!nobody.has(p) && !allowed.has(p)) out.push(p);
+    }
+  } finally {
+    await client.query(`DROP ROLE ${client.escapeIdentifier(baseline)}`);
+  }
+  return out;
+}
+
+/**
+ * Make (or, when it exists, give a new password to) the login role that reads the views,
+ * and return its connection string: the owner's, with this role's name and password. Run
+ * as the database owner. The role is made with SQL, never on the Roles page of Neon's
+ * console: Neon makes every role created there a member of `neon_superuser`, which reads all
+ * data.
  *
- * Before returning, it connects as the new role and proves it reads every view and is
- * refused `public.users`; it throws otherwise, and nothing is returned.
+ * In one transaction it sets the role's password and connection limit and grants it
+ * `counts_reader`, then proves `countsRoleExcess` is empty; otherwise it rolls everything
+ * back and throws. Then it connects as the role and proves it reads every view and is
+ * refused `public.users`. Only then does it return the string.
  */
 export async function createCountsLogin(
   ownerUrl: string,
@@ -152,34 +229,23 @@ export async function createCountsLogin(
   const owner = new pg.Client({ connectionString: ownerUrl });
   await owner.connect();
   try {
-    // One transaction: a role that ends with more rights than the views is left as it was.
     await owner.query("BEGIN");
     const name = owner.escapeIdentifier(role);
     const { rows: existing } = await owner.query(`SELECT 1 FROM pg_roles WHERE rolname = $1`, [
       role,
     ]);
     const verb = existing.length ? "ALTER" : "CREATE";
-    await owner.query(`${verb} ROLE ${name} WITH LOGIN PASSWORD ${owner.escapeLiteral(password)}`);
+    await owner.query(
+      `${verb} ROLE ${name} WITH LOGIN CONNECTION LIMIT ${COUNTS_CONNECTION_LIMIT} PASSWORD ${owner.escapeLiteral(password)}`,
+    );
     await owner.query(`GRANT ${owner.escapeIdentifier(COUNTS_READER_ROLE)} TO ${name}`);
-    // Set on the login role: settings of a group role are not inherited.
+    // Defaults only (the role may change them), for a person reading with psql.
     await owner.query(`ALTER ROLE ${name} SET default_transaction_read_only = on`);
     await owner.query(`ALTER ROLE ${name} SET statement_timeout = '30s'`);
-
-    const { rows: attrs } = await owner.query<{ powers: boolean; groups: string[] }>(
-      `SELECT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolbypassrls OR r.rolreplication) AS powers,
-              coalesce(array_agg(DISTINCT g.rolname::text ORDER BY g.rolname::text) FILTER (WHERE g.rolname IS NOT NULL), '{}'::text[]) AS groups
-         FROM pg_roles r
-         LEFT JOIN pg_auth_members m ON m.member = r.oid
-         LEFT JOIN pg_roles g ON g.oid = m.roleid
-        WHERE r.rolname = $1
-        GROUP BY r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolbypassrls, r.rolreplication`,
-      [role],
-    );
-    const a = attrs[0]!;
-    if (a.powers || a.groups.length !== 1 || a.groups[0] !== COUNTS_READER_ROLE) {
+    const excess = await countsRoleExcess(owner, role);
+    if (excess.length) {
       throw new Error(
-        `Role ${role} has more than ${COUNTS_READER_ROLE}'s rights (member of: ${a.groups.join(", ") || "nothing"}; ` +
-          `special attributes: ${a.powers}). Drop it and run this again.`,
+        `Role ${role} can do more than read the counts views, so nothing was changed. Drop it and run this again. It has:\n${excess.join("\n")}`,
       );
     }
     await owner.query("COMMIT");
