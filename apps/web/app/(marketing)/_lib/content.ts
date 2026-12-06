@@ -154,6 +154,33 @@ export function getPage(slug: string): Doc | null {
   return loadFile(`pages/${slug}.md`, slug);
 }
 
+// --- Guides: problem pages --------------------------------------------------------
+
+/**
+ * Pages that answer one problem a reader searches for (issue #138). Each is served at
+ * `/<slug>` by its own route folder and at `/<slug>.md` (next.config.ts lists the slugs).
+ */
+export const guideSlugs = ["claude-code-multiple-repos"];
+
+export function getGuide(slug: string): Doc | null {
+  if (!guideSlugs.includes(slug)) return null;
+  return loadFile(`guides/${slug}.md`, slug);
+}
+
+/**
+ * A guide's call to action is a line of its own, `[Start free](<web>/sign-up)`: the markdown
+ * twin keeps it as a link, the page shows it as the primary button. Returns the text around
+ * that line, or null when there is no such line.
+ */
+export function splitCallToAction(markdown: string): { before: string; after: string } | null {
+  const m = /^\[Start free\]\((?:https?:\/\/[^)\s/]+)?\/sign-up\)$/m.exec(markdown);
+  if (!m) return null;
+  return {
+    before: markdown.slice(0, m.index).trimEnd(),
+    after: markdown.slice(m.index + m[0].length).trim(),
+  };
+}
+
 /** Static text pages that also exist as .md: pricing summary and the agent page. */
 export function getText(name: "pricing" | "connect"): Doc | null {
   return loadFile(`pages/${name}.md`, name);

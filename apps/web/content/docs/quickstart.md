@@ -32,6 +32,8 @@ A new GitHub library can be read by every person in the organization; change tha
 
 The first sync starts right away, then the library syncs on its schedule (daily on the free plan). You can search it while it is still indexing, but results are incomplete until the first sync finishes. The free plan holds {{freeLibraries}} libraries and {{freeMb}} MB of text.
 
+Using Claude Code across several repositories? [Claude Code across many repos](/claude-code-multiple-repos) compares Shoko with Claude Code's own `--add-dir` and with a workspace-root repo.
+
 ## 3. Connect your agent
 
 The MCP endpoint is:

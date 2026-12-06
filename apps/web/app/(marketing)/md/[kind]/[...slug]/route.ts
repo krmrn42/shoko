@@ -1,8 +1,8 @@
-import { getDoc, getPage, getText } from "../../../_lib/content";
+import { getDoc, getGuide, getPage, getText } from "../../../_lib/content";
 
 /**
  * Raw markdown for agents. next.config.ts rewrites `/docs/<path>.md` to `/md/docs/<path>`
- * and `/<page>.md` to `/md/pages/<page>`. Plain text, no HTML shell. Read per request so
+ * and `/<page>.md` to `/md/pages/<page>`, `/<guide>.md` to `/md/guides/<guide>`. Plain text, no HTML shell. Read per request so
  * the configured public URLs are always current.
  */
 export async function GET(
@@ -18,7 +18,9 @@ export async function GET(
         ? name === "pricing" || name === "connect"
           ? getText(name)
           : getPage(name)
-        : null;
+        : kind === "guides"
+          ? getGuide(name)
+          : null;
   if (!doc) return new Response("Not found\n", { status: 404, headers: textHeaders("text/plain") });
   return new Response(doc.markdown, { headers: textHeaders("text/markdown") });
 }
