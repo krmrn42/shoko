@@ -446,17 +446,23 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
    * `retry.at`: try again then, or at the library's next interval if that is sooner.
    * `retry.until`: not before then, whatever the interval (a free budget renews at 00:00
    * UTC; a free library's 5-minute interval must not retry it all day, #377).
+   * No `retry`: nothing changes until someone acts (the plan, a credential, the source), so a
+   * free library tries again a day later, as before #377, not every 5 minutes; a paid one at
+   * its own interval.
    */
   const fail = async (message: string, retry?: { at?: Date; until?: Date }) => {
     log.warn("sync failed", { error: message, retryable: Boolean(retry) });
     await checkpoint({ status: "failed", error: message, finishedAt: new Date(now()) });
+    const paid = limits?.plan === "paid";
     const delay = retry
       ? Math.max(RETRY_AFTER_TRANSIENT_MS, (retry.at?.getTime() ?? 0) - now())
       : undefined;
+    const until =
+      retry?.until ?? (!retry && !paid ? new Date(now() + SYNC_INTERVAL_MS.daily) : undefined);
     await release({
       status: "error",
       lastError: message,
-      nextSyncAt: retry?.until ?? nextSyncAt(limits?.plan === "paid", delay),
+      nextSyncAt: until ?? nextSyncAt(paid, delay),
       ...(await totals(db, library.id)),
     });
     return { outcome: "failed" as const, runId, error: message };

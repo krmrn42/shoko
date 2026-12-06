@@ -204,7 +204,13 @@ export function ConnectionResourcesForm({
                 ))}
               </Select>
             </Field>
-          ) : null}
+          ) : (
+            // #377: nothing to choose on the free plan.
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">Sync</p>
+              <p className="text-sm">Every 5 minutes</p>
+            </div>
+          )}
           <div className="space-y-3">
             <p
               id={countId}

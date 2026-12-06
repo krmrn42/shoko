@@ -234,6 +234,8 @@ describe.each(["full", "delta"] as const)("plan state x %s sync", (kind) => {
     const o = await scenario("free-library-over-count", kind);
     expect(o).toMatchObject({ status: "error", paths: UNCHANGED });
     expect(o.lastError).toMatch(/includes 3 libraries/);
+    // Nothing changes until someone acts: a day later, not every 5 minutes (#377 review L1).
+    expect(o.nextSyncAt!.getTime()).toBe(o.ranAt + DAY);
   });
 
   it("free, daily free embedding budget used: pauses until it renews, index untouched", async () => {

@@ -17,7 +17,7 @@ On the free plan, every library syncs every 5 minutes, and there is nothing to c
 | Hourly          | Every hour      | ${{rateHourly}}        |
 | Every 5 minutes | Every 5 minutes | ${{rateLive}}          |
 
-When an organization upgrades, its libraries keep syncing every 5 minutes, billed at that rate, until you choose another frequency on the library's page. When a paid plan ends, every library syncs every 5 minutes again from its next scheduled sync. Owners and admins can also start a sync from the library's page with **Sync now**: once an hour per library on the free plan, every 5 minutes on a paid plan. The page shows when the next one is possible. Replacing a token starts a sync too, unless a manual sync ran within that time; then the next scheduled sync uses the new token.
+When an organization upgrades, libraries added on the free plan keep syncing every 5 minutes, billed at that rate, until you choose another frequency on the library's page. When a paid plan ends, every library syncs every 5 minutes from its next scheduled sync, and keeps the frequency you chose for when you upgrade again. Owners and admins can also start a sync from the library's page with **Sync now**: once an hour per library on the free plan, every 5 minutes on a paid plan. The page shows when the next one is possible. Replacing a token starts a sync too, unless a manual sync ran within that time; then the next scheduled sync uses the new token.
 
 The first sync starts as soon as you add a library. The library is searchable while it runs, and agents see a note that results may be incomplete until it finishes. Large libraries sync in slices, so the first sync can take a while.
 
@@ -26,7 +26,7 @@ The first sync starts as soon as you add a library. The library is searchable wh
 There are two kinds of sync:
 
 - A **full sync** reads the whole source, compares it with what is stored, updates what changed and removes what is gone. Every library gets one full sync a day.
-- A **changes-only sync** asks the source only for what changed since the last sync. It is fast and cheap, so hourly and every-5-minutes libraries run one between their daily full syncs. **Sync now** also runs one.
+- A **changes-only sync** asks the source only for what changed since the last sync. It is fast and cheap, so every library runs one between its daily full syncs, except a daily library on the paid plan. **Sync now** also runs one.
 
 A changes-only sync picks up new and edited documents. Whether it also picks up deletions depends on the source:
 

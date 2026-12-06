@@ -16,6 +16,7 @@ import {
   Th,
   Tr,
 } from "@shoko/ui";
+import { effectiveFrequency } from "@shoko/billing";
 import { connectionStoppedMessage } from "@shoko/connectors";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { getLibrary, libraryGroups, readersOf } from "@/lib/dashboard/libraries";
@@ -79,13 +80,11 @@ export default async function LibraryPage({
   const busy =
     library.status === "pending" || library.status === "syncing" || deleting || !!library.activeRun;
 
-  const [readers, groups, plan] = canManage
-    ? await Promise.all([
-        readersOf(ctx, id),
-        libraryGroups(ctx, id),
-        planFor(ctx.db, ctx.actor.organizationId),
-      ])
-    : [null, null, null];
+  const [readers, groups, plan] = await Promise.all([
+    canManage ? readersOf(ctx, id) : null,
+    canManage ? libraryGroups(ctx, id) : null,
+    planFor(ctx.db, ctx.actor.organizationId),
+  ]);
 
   // D24: which installation of the Shoko GitHub App this library reads through.
   const installation =
@@ -127,7 +126,11 @@ export default async function LibraryPage({
     },
     { label: "Documents", value: library.documentCount.toLocaleString("en") },
     { label: "Size", value: formatBytes(library.storedBytes) },
-    { label: "Sync", value: FREQUENCY_LABEL[library.syncFrequency] },
+    // What it syncs at: every 5 minutes on Free, whatever was chosen while paid (#377).
+    {
+      label: "Sync",
+      value: FREQUENCY_LABEL[effectiveFrequency(plan === "paid", library.syncFrequency)],
+    },
     { label: "Last synced", value: formatRelative(library.lastSyncedAt) },
     {
       label: "Next sync",

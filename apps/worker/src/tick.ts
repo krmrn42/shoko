@@ -15,7 +15,8 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  * The 5-minute tick (D14), called by Cloud Scheduler:
  * 1. enqueue libraries whose next sync is due, advancing `next_sync_at` first so two
  *    overlapping ticks never enqueue the same library twice (a free organization's library
- *    by 5 minutes, storing that frequency on it, #377);
+ *    by 5 minutes, #377), paid and free organizations in separate batches; libraries of an
+ *    organization that has never paid are stored at every 5 minutes first;
  * 2. resume runs that stopped without a successor (lost task, crashed instance), and fail
  *    the ones that have been stuck too long;
  * 3. write today's `usage_days` storage snapshot for every organization with libraries;
@@ -134,41 +135,65 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
   };
 
   // 1. Due libraries without an active run.
-  const due = await db
-    .select({
-      id: L.id,
-      organizationId: L.organizationId,
-      syncFrequency: L.syncFrequency,
-      nextSyncAt: L.nextSyncAt,
-      status: L.status,
+  //
+  // #377: libraries of an organization that has never paid sync every 5 minutes and say so.
+  // Their stored frequency was never a choice (Free offered only daily before) and never
+  // billed, so it becomes `live`, the frequency it keeps if the organization pays, and a
+  // schedule left from the daily interval is brought within 5 minutes. Once an organization
+  // has paid, only its owner changes a library's stored frequency (it is what the library
+  // is billed at); when the plan ends the library syncs every 5 minutes without it changing.
+  const S = schema.subscriptions;
+  await db
+    .update(L)
+    .set({
+      syncFrequency: "live",
+      nextSyncAt: sql`CASE WHEN ${L.nextSyncAt} IS NULL THEN NULL ELSE LEAST(${L.nextSyncAt}, ${new Date(now() + SYNC_INTERVAL_MS.live)}) END`,
     })
-    .from(L)
     .where(
       and(
-        isNull(L.deletionRequestedAt),
+        ne(L.syncFrequency, "live"),
         ne(L.status, "paused"),
-        or(
-          lte(L.nextSyncAt, at),
-          and(isNull(L.nextSyncAt), lt(L.createdAt, new Date(now() - NEW_LIBRARY_GRACE_MS))),
-        ),
-        sql`NOT EXISTS (SELECT 1 FROM ${R} WHERE ${R.libraryId} = ${L.id} AND ${R.status} IN ('queued', 'running'))`,
+        isNull(L.deletionRequestedAt),
+        sql`NOT EXISTS (SELECT 1 FROM ${S} WHERE ${S.organizationId} = ${L.organizationId} AND (${S.plan} = 'paid' OR ${S.paidSince} IS NOT NULL))`,
       ),
-    )
-    .orderBy(sql`${L.nextSyncAt} ASC NULLS FIRST`)
-    .limit(deps.batch ?? 100);
+    );
+
+  // Paid and free organizations each get a batch, so however many free libraries are due,
+  // a paid library is still enqueued at its interval (#377 review M1). Paid is
+  // `isPaidRow`: the paid plan, active or past due.
+  const paidOrg = sql`EXISTS (SELECT 1 FROM ${S} WHERE ${S.organizationId} = ${L.organizationId} AND ${S.plan} = 'paid' AND ${S.state} IN ('active', 'past_due'))`;
+  const dueFor = (plan: "paid" | "free") =>
+    db
+      .select({
+        id: L.id,
+        organizationId: L.organizationId,
+        syncFrequency: L.syncFrequency,
+        nextSyncAt: L.nextSyncAt,
+        status: L.status,
+      })
+      .from(L)
+      .where(
+        and(
+          isNull(L.deletionRequestedAt),
+          ne(L.status, "paused"),
+          or(
+            lte(L.nextSyncAt, at),
+            and(isNull(L.nextSyncAt), lt(L.createdAt, new Date(now() - NEW_LIBRARY_GRACE_MS))),
+          ),
+          sql`NOT EXISTS (SELECT 1 FROM ${R} WHERE ${R.libraryId} = ${L.id} AND ${R.status} IN ('queued', 'running'))`,
+          plan === "paid" ? paidOrg : sql`NOT ${paidOrg}`,
+        ),
+      )
+      .orderBy(sql`${L.nextSyncAt} ASC NULLS FIRST`)
+      .limit(deps.batch ?? 100);
+  const due = [...(await dueFor("paid")), ...(await dueFor("free"))];
 
   for (const lib of due) {
     const frequency = effectiveFrequency(await paid(lib.organizationId), lib.syncFrequency);
     const next = new Date(now() + SYNC_INTERVAL_MS[frequency]);
     const claimed = await db
       .update(L)
-      // #377: a free organization's library syncs every 5 minutes whatever was stored (one
-      // added before, or left by a paid plan that ended), and the library says so from now
-      // on: on its page, to agents, and as the frequency it keeps once the organization pays.
-      .set({
-        nextSyncAt: next,
-        ...(frequency !== lib.syncFrequency ? { syncFrequency: frequency } : {}),
-      })
+      .set({ nextSyncAt: next })
       .where(
         and(
           eq(L.id, lib.id),
@@ -258,8 +283,8 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
 
   // 3. Usage snapshot, per organization with libraries, weighted by each library's stored
   // frequency: what it is billed at once paid. A free organization's day is billed only if
-  // it upgrades that day, and then from the upgrade on (#377: not at the 5-minute weight
-  // a free library syncs at before step 1 has stored it).
+  // it upgrades that day, and then from the upgrade on (#377: at the frequency the owner
+  // chose while paid, not at the 5-minute interval the free plan syncs it at).
   const orgs = await db.selectDistinct({ id: L.organizationId }).from(L);
   for (const org of orgs) {
     await recordStorageSnapshot(db, org.id, { at });

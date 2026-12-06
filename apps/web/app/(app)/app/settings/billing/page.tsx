@@ -103,7 +103,7 @@ export default async function BillingPage({
           title={free ? "Paid plan" : "Payment"}
           description={
             free
-              ? `Pay per GB with no size limit and any number of libraries. $${b.minimumCents / 100} a month minimum.`
+              ? `Pay per GB with no size limit and any number of libraries. $${b.minimumCents / 100} a month minimum. Libraries added on the free plan keep syncing every 5 minutes, at ${formatCents(b.prices.live)} per GB a month, until you choose another frequency on the library's page.`
               : "Invoices, card and cancelling are in Manage billing, on Stripe."
           }
           actions={
@@ -186,7 +186,7 @@ export default async function BillingPage({
           title={free ? "By library" : "This period by library"}
           description={
             free
-              ? undefined
+              ? "On the free plan every library syncs every 5 minutes. Sync is the frequency each keeps, and is billed at, once you upgrade."
               : "Before the minimum. Each day counts a library's largest size that day."
           }
         >

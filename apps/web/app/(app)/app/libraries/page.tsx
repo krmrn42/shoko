@@ -12,7 +12,7 @@ import {
   Tr,
   buttonClass,
 } from "@shoko/ui";
-import { FREE_TIER, freePoolUsage } from "@shoko/billing";
+import { effectiveFrequency, FREE_TIER, freePoolUsage } from "@shoko/billing";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { listLibraries } from "@/lib/dashboard/libraries";
 import { addLibraryBlocker, planFor } from "@/lib/dashboard/plan";
@@ -205,7 +205,7 @@ export default async function LibrariesPage({
                         ? "Stopped"
                         : l.nextSyncAt
                           ? formatRelative(l.nextSyncAt)
-                          : FREQUENCY_LABEL[l.syncFrequency]}
+                          : FREQUENCY_LABEL[effectiveFrequency(plan === "paid", l.syncFrequency)]}
                   </Td>
                 </Tr>
               ))}

@@ -132,7 +132,13 @@ export function GithubRepositoriesForm({
                 </Select>
               </Field>
             </fieldset>
-          ) : null}
+          ) : (
+            // #377: nothing to choose on the free plan.
+            <div className="max-w-form space-y-1.5">
+              <p className="text-sm font-medium">Sync</p>
+              <p className="text-sm">Every 5 minutes</p>
+            </div>
+          )}
 
           <div className="space-y-3 border-t border-rule pt-6">
             <p className="text-sm" role="status">
