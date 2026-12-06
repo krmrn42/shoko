@@ -440,6 +440,35 @@ describe("when Postgres fails", () => {
   });
 });
 
+describe("when only the pace's counter fails", () => {
+  it("a call past N runs with the note, and the failure is reported", async () => {
+    await setPlan("free", 1, 1);
+    const pacingFails = new Proxy(t.db, {
+      get(target, prop, receiver) {
+        if (prop === "execute") {
+          return (query: SQL) =>
+            new PgDialect()
+              .sqlToQuery(query)
+              .params.some((p) => typeof p === "string" && p.startsWith("tool-pace:"))
+              ? Promise.reject(new Error("db down (pace)"))
+              : target.execute(query);
+        }
+        return Reflect.get(target, prop, receiver) as unknown;
+      },
+    }) as Database;
+    const onError = vi.fn();
+    const call = instance({ db: pacingFails, throughput: limiter({ onError }) });
+    await call(a);
+    for (let i = 0; i < 2; i++) {
+      const r = await call(a);
+      expect(r.isError).toBe(false);
+      expect(r.items).toBe(2);
+    }
+    expect(onError).toHaveBeenCalledTimes(2);
+    expect(String(onError.mock.calls[0]![0])).toContain("db down (pace)");
+  });
+});
+
 describe("what is reported", () => {
   it("paced calls are counted by outcome at most once a minute, with no organization", async () => {
     await setPlan("free", 1, 1);
