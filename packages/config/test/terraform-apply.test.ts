@@ -21,7 +21,17 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { parseConfig } from "../src/index";
+import {
+  configAt,
+  deployedRef,
+  fileAt,
+  mountedEnv,
+  readInfra,
+  startErrors,
+  tickPath,
+} from "./terraform-env";
 
 const root = new URL("../../../", import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), "utf8");
@@ -45,7 +55,8 @@ case "$name" in
     [ -n "\${STUB_GH_FAIL:-}" ] && exit 1
     case "$*" in
       *commits/main*) echo "$STUB_TIP" ;;
-      *compare/*) cat "$STUB_COMPARE" ;;
+      *"compare/$STUB_EXPECT_COMPARE") cat "$STUB_COMPARE" ;;
+      *compare/*) echo "not the compare the guard needs: $*" >&2; exit 1 ;;
     esac ;;
   terraform)
     case "$*" in
@@ -87,6 +98,8 @@ function run(
     sha?: string;
     tip?: string;
     compare?: Compare;
+    /** The compare's body as text, for answers that are not well-formed. */
+    compareRaw?: string;
     env?: Record<string, string>;
   } = {},
 ) {
@@ -107,7 +120,10 @@ function run(
   const compare = join(dir, "compare.json");
   writeFileSync(calls, "");
   writeFileSync(output, "");
-  writeFileSync(compare, JSON.stringify(options.compare ?? { status: "identical", files: [] }));
+  writeFileSync(
+    compare,
+    options.compareRaw ?? JSON.stringify(options.compare ?? { status: "identical", files: [] }),
+  );
   const result = spawnSync("bash", [join(infra, "ci-apply.sh"), mode], {
     encoding: "utf8",
     env: {
@@ -122,6 +138,8 @@ function run(
       STUB_CALLS: calls,
       STUB_TIP: options.tip ?? SHA,
       STUB_COMPARE: compare,
+      // GitHub's compare is base...head: this run's commit, then main's tip.
+      STUB_EXPECT_COMPARE: `${options.sha ?? SHA}...${options.tip ?? SHA}`,
       STUB_RUN_WEB: RUNNING.web,
       STUB_RUN_MCP: RUNNING.mcp,
       STUB_RUN_WORKER: RUNNING.worker,
@@ -247,6 +265,41 @@ describe("infra/ci-apply.sh apply", () => {
     expect(r.output).toBe("applied=false\n");
   });
 
+  // Fails closed: any answer the guard cannot read refuses, whatever it printed before.
+  it.each([
+    [
+      "a file entry that is not an object",
+      '{"status":"ahead","files":[{"filename":"kb/a.md"},"apps/web/x.ts"]}',
+    ],
+    [
+      "a file entry without a name",
+      '{"status":"ahead","files":[{"filename":"kb/a.md"},{"status":"added"}]}',
+    ],
+    [
+      "a name that is not a string",
+      '{"status":"ahead","files":[{"filename":"kb/a.md"},{"filename":7}]}',
+    ],
+    ["an answer that is not JSON", '{"status":"ahead","files":[{"filename":"kb/a.md"}'],
+    ["an empty answer", ""],
+  ])("refuses, before Terraform, on %s", (_, compareRaw) => {
+    const r = run("apply", { tip: TIP, compareRaw });
+    expect(r.status, r.out).toBe(0);
+    expect(terraformCalls(r.calls)).toEqual([]);
+    expect(r.output).toBe("applied=false\n");
+    expect(r.out).toContain("::warning title=Not applied::");
+    const g = run("guard", { tip: TIP, compareRaw });
+    expect(g.output).toBe("go=false\n");
+  });
+
+  it("compares this run's commit with main's tip, in that order", () => {
+    const r = run("guard", {
+      tip: TIP,
+      compare: { status: "ahead", files: [{ filename: "kb/a.md" }] },
+    });
+    expect(r.output).toBe("go=true\n");
+    expect(r.calls).toContain(`gh api repos/krmrn42/shoko/compare/${SHA}...${TIP}`);
+  });
+
   it("fails, applying nothing, when main's tip cannot be read", () => {
     const r = run("apply", { env: { STUB_GH_FAIL: "1" } });
     expect(r.status).not.toBe(0);
@@ -304,6 +357,9 @@ describe("infra/ci-apply.sh guard and tags", () => {
     expect(r.status, r.out).toBe(0);
     expect(r.output).toBe("go=false\n");
     expect(r.out).toContain(`This run's commit ${SHA} is not main's tip ${TIP}`);
+    // It does not promise a run that a re-run may have replaced; it says how to start one.
+    expect(r.out).not.toContain("applies it.");
+    expect(r.out).toContain("gh workflow run deploy.yml --ref main");
     expect(r.calls.filter((c) => !c.startsWith("gh "))).toEqual([]);
   });
 
@@ -394,6 +450,29 @@ describe("the workflows", () => {
     // It runs no file outside .github/ and infra/.
     for (const block of blocks) expect(block.trim()).toMatch(/^infra\/ci-apply\.sh (guard|apply)$/);
     expect(apply).not.toMatch(/docker|pnpm|npm|node /);
+    // No local action (a directory of this repository, which could lie outside CODEOWNERS):
+    // every action is another repository's, pinned to a commit.
+    const uses = [...apply.matchAll(/^\s*(?:- )?uses: (\S+)/gm)].map((m) => m[1]!);
+    expect(uses.length).toBeGreaterThan(0);
+    for (const action of uses) expect(action).toMatch(/^[a-z0-9-]+\/[a-z0-9-]+@[0-9a-f]{40}$/);
+    // The checkout keeps no token in .git/config.
+    expect(apply).toMatch(
+      /actions\/checkout@[0-9a-f]{40} # \S+\n\s+with:\n\s+persist-credentials: false\n/,
+    );
+  });
+
+  it("a refused run never signs in: every step after the guard runs only on its go", () => {
+    const steps = apply
+      .slice(apply.indexOf("    steps:\n"))
+      .split(/\n(?= {6}- )/)
+      .slice(1);
+    const guard = steps.findIndex((step) => step.includes("run: infra/ci-apply.sh guard"));
+    expect(guard).toBeGreaterThan(-1);
+    // Nothing before the guard but the checkout.
+    expect(steps.slice(0, guard).every((step) => /uses: actions\/checkout@/.test(step))).toBe(true);
+    const after = steps.slice(guard + 1);
+    expect(after.some((step) => step.includes("google-github-actions/auth@"))).toBe(true);
+    for (const step of after) expect(step).toMatch(/^\s+if: steps\.guard\.outputs\.go == 'true'$/m);
   });
 
   it("the paths that ship nothing are the same in deploy.yml and infra/ci-apply.sh", () => {
@@ -437,6 +516,13 @@ describe("infra/: who may write the state", () => {
     );
   });
 
+  it("no permission that writes objects is anywhere but the applier's state role", () => {
+    const writes = /"storage\.objects\.(create|delete|update)"/g;
+    const stateRole = /applier_state_permissions = \[([\s\S]*?)\]/.exec(tf)![1]!;
+    expect(tf.match(writes)!.length).toBe(stateRole.match(writes)!.length);
+    expect(stateRole.match(writes)).toHaveLength(2);
+  });
+
   it("creates the counts job only once its secret has a version, and moves the migrate job first", () => {
     expect(tf).toMatch(/count\s+= var\.deploy_services && var\.counts_secret_ready \? 1 : 0/);
     expect(tf).toMatch(/variable "counts_secret_ready" \{[^}]*default\s*= false/);
@@ -444,5 +530,92 @@ describe("infra/: who may write the state", () => {
       /migrate_image_tag = var\.migrate_image_tag != "" \? var\.migrate_image_tag : var\.worker_image_tag/,
     );
     expect(tf).toContain('image   = "${local.registry}/worker:${local.migrate_image_tag}"');
+  });
+});
+
+describe(".github/CODEOWNERS", () => {
+  // What decides the bytes the apply job reads is owner-approved: the workflows, infra/, and
+  // .gitattributes, which can rewrite infra/ on checkout (line endings, encodings).
+  it("covers .github/, infra/ and .gitattributes", () => {
+    const owners = read(".github/CODEOWNERS");
+    for (const path of ["/.github/", "/infra/", "/.gitattributes"]) {
+      expect(owners).toMatch(new RegExp(`^${path.replace(/[.]/g, "\\.")}\\s+@krmrn42$`, "m"));
+    }
+  });
+});
+
+/**
+ * Step 1 of a Deploy run applies this commit's configuration while the services still run the
+ * images production runs now, the code of the last deploy of main. So at every point of the run
+ * the code serving accepts production's configuration only if that older code starts with this
+ * commit's configuration, and serves what Terraform points Google at. A pull request that would
+ * break that fails here, and is split: the code stops needing a setting in one deploy, the
+ * configuration drops it in a later one.
+ */
+describe("the code serving during step 1 accepts the configuration step 1 applies", () => {
+  const tf = readInfra();
+  const mounted = mountedEnv(tf);
+  const ref = deployedRef();
+  let deployed: Awaited<ReturnType<typeof configAt>>;
+  beforeAll(async () => {
+    deployed = await configAt(ref);
+  });
+  afterAll(() => deployed?.cleanup());
+
+  /** A worker that serves POST at this path (apps/worker/src/app.ts). */
+  const serves = (source: string, path: string) =>
+    new RegExp(`app\\.post\\(${JSON.stringify(path).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).test(
+      source,
+    );
+
+  it("reads what Terraform mounts, at the variables' defaults", () => {
+    expect(mounted.web).toEqual(
+      expect.arrayContaining(["DATABASE_URL", "GOOGLE_CLIENT_ID", "STRIPE_PRICE_ID"]),
+    );
+    // Empty or unset defaults leave a variable out.
+    expect(mounted.web).not.toContain("POSTHOG_PROJECT_KEY");
+    expect(mounted.web).not.toContain("STRIPE_AUTOMATIC_TAX");
+    expect(mounted.worker).not.toContain("VOYAGE_REQUESTS_PER_MINUTE");
+    expect(mounted.worker).toContain("RESEND_API_KEY");
+    expect(mounted.mcp).not.toContain("STRIPE_SECRET_KEY");
+  });
+
+  it("this commit's code starts with this commit's configuration", () => {
+    expect(startErrors(parseConfig, mounted)).toEqual({ web: null, mcp: null, worker: null });
+  });
+
+  it(`the deployed code (${process.env.DEPLOYED_REF ?? "origin/main"}) starts with this commit's configuration`, () => {
+    expect(startErrors(deployed.parseConfig, mounted)).toEqual({
+      web: null,
+      mcp: null,
+      worker: null,
+    });
+  });
+
+  it("the deployed worker serves the path the Scheduler job calls", () => {
+    expect(serves(fileAt(ref, "apps/worker/src/app.ts"), tickPath(tf))).toBe(true);
+  });
+
+  it("would fail a configuration that drops a setting the deployed code requires", () => {
+    const dropped = tf.replace(/\n\s+DATABASE_URL\s+= "database-url"/, "");
+    expect(dropped).not.toBe(tf);
+    const errors = startErrors(parseConfig, mountedEnv(dropped));
+    expect(errors.web).toContain("DATABASE_URL");
+    expect(errors.mcp).toBeNull();
+    // A default that unmounts a required secret counts the same.
+    const unready = tf.replace(
+      /(variable "worker_budget_email" \{[^}]*default\s*=\s*)true/,
+      "$1false",
+    );
+    expect(mountedEnv(unready).worker).not.toContain("RESEND_API_KEY");
+  });
+
+  it("would fail a Scheduler path the deployed worker does not serve", () => {
+    const moved = tf.replace(
+      /(variable "worker_tick_path" \{[^}]*default\s*=\s*)"[^"]*"/,
+      '$1"/internal/tock"',
+    );
+    expect(tickPath(moved)).toBe("/internal/tock");
+    expect(serves(fileAt(ref, "apps/worker/src/app.ts"), tickPath(moved))).toBe(false);
   });
 });

@@ -1,66 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseConfig, SERVICE_ENV, services, type Service } from "../src/index";
+import { everything } from "./terraform-env";
 
 /**
  * Every variable is declared for exactly the services that read it (SERVICE_ENV), each
  * service starts with only its own, and infra/services.tf mounts exactly those.
  */
-
-const key = Buffer.alloc(32, 7).toString("base64");
-
-/** Production values for every variable any service reads. */
-const everything: Record<string, string> = {
-  NODE_ENV: "production",
-  LOG_LEVEL: "info",
-  DATABASE_URL: "postgres://u:p@db.example/neondb",
-  DATABASE_POOL_MAX: "5",
-  WEB_PUBLIC_URL: "https://stillshoko.com",
-  MCP_PUBLIC_URL: "https://mcp.stillshoko.com",
-  MCP_ALLOWED_ORIGINS: "https://example.com",
-  TRUSTED_PROXY_HOPS: "0",
-  OAUTH_KNOWN_PUBLISHERS: "claude.ai,chatgpt.com,openai.com,vscode.dev,cursor.com",
-  BETTER_AUTH_SECRET: "x".repeat(40),
-  API_KEY_PEPPER: "p".repeat(40),
-  TURBOPUFFER_API_KEY: "tpuf_test",
-  TURBOPUFFER_REGION: "gcp-us-central1",
-  TURBOPUFFER_NAMESPACE_PREFIX: "lib_",
-  EMBEDDING_PROVIDER: "voyage",
-  VOYAGE_API_KEY: "pa-test",
-  VOYAGE_MODEL: "voyage-4-lite",
-  VOYAGE_REQUESTS_PER_MINUTE: "3",
-  VOYAGE_TOKENS_PER_MINUTE: "10000",
-  VERTEX_LOCATION: "us-central1",
-  VERTEX_MODEL: "gemini-embedding-001",
-  TOKEN_ENCRYPTION_KEY: key,
-  TOKEN_ENCRYPTION_KEY_ID: "k1",
-  WORKER_URL: "https://worker.example",
-  GCP_PROJECT_ID: "p",
-  TASKS_LOCATION: "us-central1",
-  TASKS_QUEUE: "sync-jobs",
-  TASKS_QUEUE_FREE: "sync-jobs-free",
-  TASKS_INVOKER_SA: "sa@p.iam.gserviceaccount.com",
-  FREE_DAILY_EMBED_BYTES: "200000000",
-  SYNC_SLICE_SECONDS: "900",
-  GITHUB_APP_SLUG: "stillshoko",
-  GITHUB_APP_ID: "5879629",
-  GITHUB_APP_CLIENT_ID: "Iv23liTestClient",
-  GITHUB_APP_CLIENT_SECRET: "client-secret-test",
-  GITHUB_APP_WEBHOOK_SECRET: "w".repeat(32),
-  GITHUB_APP_PRIVATE_KEY: "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n",
-  GOOGLE_CLIENT_ID: "1234-abc.apps.googleusercontent.com",
-  GOOGLE_CLIENT_SECRET: "GOCSPX-test-secret",
-  RESEND_API_KEY: "re_test",
-  EMAIL_FROM: "Shoko <hello@stillshoko.com>",
-  STRIPE_SECRET_KEY: "rk_live_test",
-  STRIPE_WEBHOOK_SECRET: "whsec_test",
-  STRIPE_PRICE_ID: "price_test",
-  STRIPE_METER_EVENT_NAME: "shoko_gb_days",
-  STRIPE_PORTAL_CONFIGURATION_ID: "bpc_test",
-  STRIPE_AUTOMATIC_TAX: "false",
-  EDGE_SECRET: "edge",
-  POSTHOG_PROJECT_KEY: "phc_TestProjectKey0123456789",
-};
 
 const own = (service: Service) =>
   Object.fromEntries(

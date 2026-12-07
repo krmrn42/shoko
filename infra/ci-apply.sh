@@ -25,8 +25,10 @@
 # before step 1. The commit is applied only when it is the tip, or when every file that
 # differs between the two is one that ships nothing (SHIPS_NOTHING): a merge of only those
 # starts no Deploy run, so refusing would leave main's last shipping commit unapplied.
-# Otherwise it applies nothing, names both commits in a warning, and ends green; the Deploy run
-# of the newer commit applies main.
+# Otherwise it applies nothing, names both commits in a warning, and ends green. main's tip is
+# then applied only by a Deploy run of a later commit; a re-run of an older run can replace the
+# one waiting in the `deploy` group, so the warning says how to start one. Any error in reading
+# GitHub's answer refuses (fails closed).
 #
 # Environment: GITHUB_SHA, GITHUB_REPOSITORY; for guard and apply GH_TOKEN (contents: read);
 # for apply GCP_PROJECT and GCP_REGION. When GITHUB_OUTPUT is set, guard writes go=true|false
@@ -53,26 +55,37 @@ output() {
   if [[ -n ${GITHUB_OUTPUT:-} ]]; then echo "$1" >>"$GITHUB_OUTPUT"; fi
 }
 
-ships_nothing() {
-  local pattern
-  for pattern in "${SHIPS_NOTHING[@]}"; do
-    if [[ $pattern == *"/**" ]]; then
-      [[ $1 == "${pattern%\*\*}"* ]] && return 0
-    else
-      [[ $1 == "$pattern" ]] && return 0
-    fi
-  done
-  return 1
-}
-
 SHA_RE='^[0-9a-f]{40}$'
 [[ ${GITHUB_SHA:-} =~ $SHA_RE ]] || die "GITHUB_SHA is not a commit: '${GITHUB_SHA:-}'. Nothing applied."
 [[ ${GITHUB_REPOSITORY:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "GITHUB_REPOSITORY is not owner/name: '${GITHUB_REPOSITORY:-}'. Nothing applied."
 
+# The verdict on GitHub's compare of this commit with main's tip, in one jq program, so any
+# parse error refuses (the guard runs inside `if`, where bash ignores `set -e`): `apply`, or
+# `refuse: <why>`. Applies only when main is ahead, the file list is whole (fewer than
+# MAX_COMPARED_FILES), and every path in it, renamed-from paths included, ships nothing.
+VERDICT='
+  def ships_nothing($f):
+    [$ships[] as $p
+      | if ($p | endswith("/**")) then ($f | startswith($p[:-2])) else $f == $p end]
+    | any;
+  if .status != "ahead" then
+    "refuse: main'"'"'s tip is not a descendant of this commit (GitHub compares them as \(.status | tojson))"
+  elif (.files | type) != "array" or (.files | length) >= $max then
+    "refuse: main has moved on by too many files to check (\(.files | length? // "no list"))"
+  else
+    [.files[] | .filename, (.previous_filename // empty)] as $names
+    | if ($names | all(type == "string")) | not then error("a file without a name")
+      else [$names[] | select(ships_nothing(.) | not)] as $shipping
+        | if ($shipping | length) == 0 then "apply"
+          else "refuse: main has moved on, and the newer commits change what ships: \($shipping[:20] | join(" "))"
+          end
+      end
+  end'
+
 # Returns 0 when this commit may be applied, 1 when it is refused (with a warning). Exits when
-# GitHub cannot be read.
+# GitHub cannot be read. Every failure inside refuses or exits: nothing here relies on set -e.
 guard() {
-  local tip compare status count names name shipping=""
+  local tip compare ships verdict
   tip="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" ||
     die "Could not read main's tip from GitHub. Nothing applied."
   [[ $tip =~ $SHA_RE ]] || die "main's tip as GitHub gave it is not a commit: '$tip'. Nothing applied."
@@ -83,34 +96,17 @@ guard() {
 
   compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$tip")" ||
     die "Could not compare $GITHUB_SHA with main's tip $tip. Nothing applied."
-  status="$(jq -r '.status' <<<"$compare")"
-  # No list of files counts as too many: the guard fails closed.
-  count="$(jq -r --argjson max "$MAX_COMPARED_FILES" \
-    'if (.files | type) == "array" then (.files | length) else $max end' <<<"$compare")"
-  [[ $count =~ ^[0-9]+$ ]] || count=$MAX_COMPARED_FILES
-  if [[ $status == ahead && $count -lt $MAX_COMPARED_FILES ]]; then
-    names="$(jq -r '.files[] | .filename, (.previous_filename // empty)' <<<"$compare")"
-    while IFS= read -r name; do
-      [[ -z $name ]] || ships_nothing "$name" || shipping="$shipping $name"
-    done <<<"$names"
-    if [[ -z $shipping ]]; then
-      echo "main's tip $tip is after this run's commit $GITHUB_SHA and changes only paths that ship nothing (${SHIPS_NOTHING[*]}), so applying $GITHUB_SHA applies what main ships."
-      return 0
-    fi
+  ships="$(printf '%s\n' "${SHIPS_NOTHING[@]}" | jq -R . | jq -cs .)" ||
+    die "Could not encode the paths that ship nothing. Nothing applied."
+  if ! verdict="$(jq -r --argjson max "$MAX_COMPARED_FILES" --argjson ships "$ships" "$VERDICT" <<<"$compare")"; then
+    verdict="refuse: GitHub's compare of the two could not be read"
   fi
-
-  local why
-  case "$status" in
-    ahead)
-      if [[ $count -ge $MAX_COMPARED_FILES ]]; then
-        why="main has moved on by $count or more files, too many to check"
-      else
-        why="main has moved on, and the newer commits change what ships:$(printf '%s' "$shipping" | cut -c1-300)"
-      fi
-      ;;
-    *) why="main's tip is not a descendant of this commit (GitHub compares them as '$status')" ;;
-  esac
-  echo "::warning title=Not applied::This run's commit $GITHUB_SHA is not main's tip $tip: $why. Nothing was applied. A re-run of an older Deploy run never applies; the Deploy run of a newer commit of main applies it."
+  if [[ $verdict == apply ]]; then
+    echo "main's tip $tip is after this run's commit $GITHUB_SHA and changes only paths that ship nothing (${SHIPS_NOTHING[*]}), so applying $GITHUB_SHA applies what main ships."
+    return 0
+  fi
+  [[ $verdict == "refuse: "* ]] || verdict="refuse: an unexpected verdict"
+  echo "::warning title=Not applied::This run's commit $GITHUB_SHA is not main's tip $tip: ${verdict#refuse: }. Nothing was applied. main's tip is applied only by a Deploy run of main's tip or of a later commit; if none is queued or running (a re-run of an older run replaces the run waiting in the deploy group), start one: gh workflow run deploy.yml --ref main."
   return 1
 }
 
