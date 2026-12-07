@@ -5,8 +5,8 @@ name: Terraform apply
 # apply but for bootstrap and incident recovery). deploy.yml calls it after the images are
 # built. Its one job runs infra/ci-apply.sh: a full apply of the commit with the services on
 # the tags they run, the migrations, a full apply with the new tags, then a check that each
-# service serves the new image from its latest revision (that script's header has the order
-# and why). No -target anywhere.
+# service's latest revision takes all the traffic and runs the new image (that script's
+# header has the order and why). No -target anywhere.
 #
 # Who can get here. The job signs in as terraform-applier, which can change any IAM in the
 # project. Its provider (infra/apply.tf) admits only a job of this file

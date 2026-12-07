@@ -5,17 +5,9 @@
  * Shared by service-env.test.ts and terraform-apply.test.ts.
  */
 import { execFileSync } from "node:child_process";
-import {
-  copyFileSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const SERVICES = ["web", "mcp", "worker"] as const;
@@ -190,31 +182,52 @@ function decode<T>(expression: string, printed: string): T {
 }
 
 /**
- * Evaluates infra/ with `terraform console`: a copy of its .tf files (with `edits` applied,
- * file name => edit, and `vars` as -var, at their defaults by default), a local backend on an empty state, the providers of its lock file, no
- * credentials. Throws when an edit changes nothing, when the Cloud Run service or the
- * Scheduler job take their env or path from anything but what is read here, and when a value
- * Terraform cannot know is not in AFTER_APPLY.
+ * infra/ as Terraform would load it, into `to`: every file but Terraform's working directory
+ * (.terraform/), state and saved plans. Not only *.tf: Terraform also loads *.tf.json,
+ * terraform.tfvars, *.auto.tfvars and *.auto.tfvars.json (PR #433, reviewer L1).
+ */
+export function copyInfra(to: string, from = infraDir) {
+  cpSync(from, to, {
+    recursive: true,
+    filter: (source) => {
+      const name = basename(source);
+      return !(
+        name === ".terraform" ||
+        /\.tfstate(\..*)?$/.test(name) ||
+        name === ".terraform.tfstate.lock.info" ||
+        /(^|\.)tfplan$/.test(name)
+      );
+    },
+  });
+}
+
+/**
+ * Evaluates infra/ (or `dir`) with `terraform console`: a copy of it (copyInfra) with `edits`
+ * applied (file name => edit) and `vars` as -var (by default every variable at its default),
+ * a local backend on an empty state, the providers of its lock file, no credentials. Throws
+ * when an edit changes nothing, when the Cloud Run service or the Scheduler job take their
+ * env or path from anything but what is read here, and when a value Terraform cannot know is
+ * not in AFTER_APPLY.
  */
 export function evaluateInfra(
-  edits: Record<string, (text: string) => string> = {},
-  vars: Record<string, string> = {},
+  options: {
+    edits?: Record<string, (text: string) => string>;
+    vars?: Record<string, string>;
+    dir?: string;
+  } = {},
 ): Infra {
+  const { edits = {}, vars = {}, dir = infraDir } = options;
   const copy = mkdtempSync(join(tmpdir(), "infra-"));
   const cleanup = () => rmSync(copy, { recursive: true, force: true });
   try {
-    const files = readdirSync(infraDir).filter((f) => f.endsWith(".tf"));
-    for (const name of Object.keys(edits)) {
-      if (!files.includes(name)) throw new Error(`infra/ has no ${name}`);
-    }
-    for (const name of files) {
-      const text = readFileSync(join(infraDir, name), "utf8");
-      const edited = edits[name]?.(text) ?? text;
-      if (edits[name] && edited === text) throw new Error(`the edit of ${name} changed nothing`);
+    copyInfra(copy, dir);
+    for (const [name, edit] of Object.entries(edits)) {
+      const text = readFileSync(join(copy, name), "utf8");
+      const edited = edit(text);
+      if (edited === text) throw new Error(`the edit of ${name} changed nothing`);
       writeFileSync(join(copy, name), edited);
     }
     checkBindings(readFileSync(join(copy, "services.tf"), "utf8"));
-    copyFileSync(join(infraDir, ".terraform.lock.hcl"), join(copy, ".terraform.lock.hcl"));
     writeFileSync(
       join(copy, "local_backend_override.tf"),
       'terraform {\n  backend "local" {}\n}\n',
@@ -277,15 +290,60 @@ export function evaluateInfra(
   }
 }
 
-/** The text of the `{ ... }` block that opens at or after `from` (balanced braces). */
+/**
+ * Where the HCL code that starts at `i` ends: at the `}` that closes a block opened before `i`
+ * (returns the index after it) or at the end of the text. Braces inside comments (`#`, `//`,
+ * block comments) and strings do not count; an interpolation (`${...}`, `%{...}`) inside a string is
+ * code again. Refuses a heredoc (`<<`) and an unterminated string or comment.
+ */
+function skipCode(tf: string, i: number): number {
+  let depth = 0;
+  while (i < tf.length) {
+    const c = tf[i]!;
+    const next = tf[i + 1];
+    if (c === "#" || (c === "/" && next === "/")) {
+      const end = tf.indexOf("\n", i);
+      i = end < 0 ? tf.length : end;
+    } else if (c === "/" && next === "*") {
+      const end = tf.indexOf("*/", i + 2);
+      if (end < 0) throw new Error("an unterminated comment in infra/services.tf");
+      i = end + 2;
+    } else if (c === "<" && next === "<") {
+      throw new Error("a heredoc in infra/services.tf, which terraform-env.ts does not read");
+    } else if (c === '"') {
+      i = skipString(tf, i + 1);
+    } else {
+      if (c === "{") depth++;
+      if (c === "}" && depth-- === 0) return i + 1;
+      i++;
+    }
+  }
+  return i;
+}
+
+/** The index after the `"` that closes the string whose text starts at `i`. */
+function skipString(tf: string, i: number): number {
+  while (i < tf.length) {
+    const c = tf[i]!;
+    if (c === "\\") i += 2;
+    else if (c === '"') return i + 1;
+    else if (c === "\n") break;
+    else if ((c === "$" || c === "%") && tf[i + 1] === c && tf[i + 2] === "{") i += 3;
+    else if ((c === "$" || c === "%") && tf[i + 1] === "{") i = skipCode(tf, i + 2);
+    else i++;
+  }
+  throw new Error("an unterminated string in infra/services.tf");
+}
+
+/** The text inside the `{ ... }` block whose opening line starts at `from`. */
 function block(tf: string, from: number): string {
   const start = tf.indexOf("{", from);
-  let depth = 0;
-  for (let i = start; i < tf.length; i++) {
-    if (tf[i] === "{") depth++;
-    if (tf[i] === "}" && --depth === 0) return tf.slice(start + 1, i);
+  if (start < 0 || tf.slice(from, start).includes("\n")) {
+    throw new Error("a block terraform-env.ts does not read in infra/services.tf");
   }
-  throw new Error("unbalanced braces in infra/services.tf");
+  const end = skipCode(tf, start + 1);
+  if (tf[end - 1] !== "}") throw new Error("unbalanced braces in infra/services.tf");
+  return tf.slice(start + 1, end - 1);
 }
 
 /**
@@ -296,7 +354,7 @@ function block(tf: string, from: number): string {
 function checkBindings(services: string) {
   const exactly = (resource: string, pattern: RegExp, lines: string[]) => {
     const at = services.indexOf(resource);
-    if (at < 0 || services.includes(resource, at + 1)) {
+    if (at < 0 || services.includes(resource, at + 1) || (at > 0 && services[at - 1] !== "\n")) {
       throw new Error(`infra/services.tf must have ${resource} once`);
     }
     const found = block(services, at)

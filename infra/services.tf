@@ -236,7 +236,12 @@ resource "google_cloud_run_v2_service" "svc" {
     timeout         = each.value.timeout
     # Bumping var.secret_generation rolls new revisions, which read the
     # secrets' latest versions at start (kb/infra.md "Rotate a secret").
-    labels                           = { "secret-generation" = tostring(var.secret_generation) }
+    # shoko-image-tag: the tag each revision was made from. A revision records its image only
+    # as a digest, so infra/ci-apply.sh reads this label to know what the serving one runs.
+    labels = {
+      "secret-generation" = tostring(var.secret_generation)
+      "shoko-image-tag"   = each.value.tag
+    }
     max_instance_request_concurrency = each.value.concurrency
 
     scaling {
@@ -277,6 +282,17 @@ resource "google_cloud_run_v2_service" "svc" {
         }
       }
     }
+  }
+
+  # All traffic to the latest ready revision, on every apply. Without this block the provider
+  # keeps whatever split Cloud Run has (traffic is computed), so a rollback that pinned an older
+  # revision (`gcloud run services update-traffic --to-revisions`) would survive every later
+  # deploy while the new revisions took no traffic (PR #433, reviewer M2). A merge that ships
+  # is the deploy decision, so it also ends such a rollback; a rollback that must hold is a
+  # revert pull request (kb/infra.md, "Roll back").
+  traffic {
+    type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+    percent = 100
   }
 
   lifecycle {

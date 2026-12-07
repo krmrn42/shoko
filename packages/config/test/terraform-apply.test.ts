@@ -28,6 +28,7 @@ import {
   deployedRef,
   fileAt,
   AFTER_APPLY,
+  copyInfra,
   evaluateInfra,
   type Infra,
   mountedEnv,
@@ -49,6 +50,8 @@ const code = (text: string) =>
 const SHA = "a".repeat(40);
 const TIP = "b".repeat(40);
 const RUNNING = { web: "31ff9af86144-60f3be", mcp: "31ff9af86144", worker: "31ff9af86144" };
+/** A revision's image as Cloud Run records it: a digest, never the tag. */
+const DIGEST = "e".repeat(64);
 
 /** One stand-in for gh, terraform and gcloud: logs its name and arguments, answers from env. */
 const STUB = `#!/usr/bin/env bash
@@ -78,21 +81,36 @@ case "$name" in
     esac ;;
   gcloud)
     case "$*" in
-      # Cloud Run: before step 3 each service serves <svc>-old on its running tag (its latest
-      # created revision: STUB_BEFORE_CREATED_<svc> or the same); after it, <svc>-new on this
-      # run's tag, unless STUB_READY_<svc> / STUB_CREATED_<svc> say otherwise. Any revision but
-      # <svc>-old runs STUB_NEW_<SVC>.
+      # Cloud Run, in the shapes gcloud's v1 describe gives in production (read by release,
+      # 2026-12-07): the service's template names the image by tag; a revision names it only by
+      # digest, and carries the tag in its shoko-image-tag label. Before step 3 each service
+      # serves <svc>-old on its running tag, settled (ready = created, generation = observed);
+      # after it, <svc>-new on this run's tag; all traffic goes to the latest ready revision.
+      # STUB_{BEFORE,AFTER}_{READY,CREATED,TEMPLATE,OBSERVED,TRAFFIC}_<svc> change that
+      # (TRAFFIC: status.traffic as JSON); STUB_LABEL_<revision with _> sets a revision's label,
+      # and set to "" removes it.
       *"services describe "*)
+        up="$(echo "$4" | tr a-z A-Z)"
         if [ "$(grep -c ' apply ' "$STUB_CALLS")" -ge 2 ]; then
-          r="STUB_READY_$4"; c="STUB_CREATED_$4"; ready="\${!r:-$4-new}"; created="\${!c:-$4-new}"
+          p=STUB_AFTER_; dr="$4-new"; dt="STUB_NEW_$up"; gen=6
         else
-          c="STUB_BEFORE_CREATED_$4"; ready="$4-old"; created="\${!c:-$4-old}"
+          p=STUB_BEFORE_; dr="$4-old"; dt="STUB_RUN_$up"; gen=5
         fi
-        printf '{"status":{"latestReadyRevisionName":"%s","latestCreatedRevisionName":"%s"}}\n' "$ready" "$created" ;;
+        r="\${p}READY_$4"; c="\${p}CREATED_$4"; t="\${p}TEMPLATE_$4"; o="\${p}OBSERVED_$4"; f="\${p}TRAFFIC_$4"
+        ready="\${!r:-$dr}"; created="\${!c:-$ready}"; tag="\${!t:-\${!dt}}"; observed="\${!o:-$gen}"
+        traffic="\${!f:-$(printf '[{"latestRevision":true,"percent":100,"revisionName":"%s"}]' "$ready")}"
+        printf '{"metadata":{"name":"%s","generation":%s},"spec":{"template":{"spec":{"containers":[{"image":"us-central1-docker.pkg.dev/stillshoko/shoko/%s:%s"}]}}},"status":{"observedGeneration":%s,"latestReadyRevisionName":"%s","latestCreatedRevisionName":"%s","traffic":%s}}\n' "$4" "$gen" "$4" "$tag" "$observed" "$ready" "$created" "$traffic" ;;
       *"revisions describe "*)
-        svc="\${4%-*}"; up="$(echo "$svc" | tr a-z A-Z)"
-        case "$4" in *-old) v="STUB_RUN_$up" ;; *) v="STUB_NEW_$up" ;; esac
-        printf '{"spec":{"containers":[{"image":"us-central1-docker.pkg.dev/stillshoko/shoko/%s:%s"}]}}\n' "$svc" "\${!v}" ;;
+        svc="\${4%-*}"; up="$(echo "$svc" | tr a-z A-Z)"; l="STUB_LABEL_\${4//-/_}"
+        case "$4" in *-old) d="STUB_RUN_$up" ;; *) d="STUB_NEW_$up" ;; esac
+        label="\${!l-\${!d}}"
+        if [ -n "$label" ]; then
+          labels="$(printf '{"serving.knative.dev/service":"%s","shoko-image-tag":"%s"}' "$svc" "$label")"
+        else
+          labels="$(printf '{"serving.knative.dev/service":"%s"}' "$svc")"
+        fi
+        image="us-central1-docker.pkg.dev/stillshoko/shoko/$svc@sha256:${DIGEST}"
+        printf '{"metadata":{"name":"%s","labels":%s},"spec":{"containers":[{"image":"%s"}]},"status":{"imageDigest":"%s"}}\n' "$4" "$labels" "$image" "$image" ;;
       *"jobs execute migrate"*) [ -n "\${STUB_FAIL_MIGRATE:-}" ] && exit 1; echo "Execution migrate-x completed." ;;
     esac ;;
 esac
@@ -362,42 +380,171 @@ describe("infra/ci-apply.sh apply", () => {
       .filter((c) => c.startsWith("gcloud run services describe"))
       .map((c) => c.split(" ")[4]);
     expect(checked).toEqual(["web", "mcp", "worker"]);
-    expect(r.out).toContain("worker: revision worker-new serves image aaaaaaaaaaaa.");
+    expect(r.out).toContain(
+      "worker: revision worker-new takes all the traffic and serves image aaaaaaaaaaaa.",
+    );
   });
 
-  it("fails the run when a service's new revision never became ready, though Terraform applied", () => {
-    // A failed rollout: Cloud Run keeps the old revision serving, and the provider's state has
-    // the new template, so the apply after it plans no change and succeeds.
+  it("passes a re-run of a deployed commit, whose tags were pushed again with other digests", () => {
+    // The services already run this commit's tags; step 3 changes nothing. Step 4 compares tags
+    // (template and label), never a revision's digest with the registry's.
+    const tag = SHA.slice(0, 12);
     const r = run("apply", {
-      env: { STUB_READY_worker: "worker-old", STUB_CREATED_worker: "worker-new" },
+      env: { STUB_RUN_WEB: `${tag}-60f3be`, STUB_RUN_MCP: tag, STUB_RUN_WORKER: tag },
     });
-    expect(r.status).not.toBe(0);
+    expect(r.status, r.out).toBe(0);
+    expect(r.steps[0]).toContain(`-var web_image_tag=${tag}-60f3be`);
     expect(r.out).toContain(
-      `worker: the latest revision worker-new never became ready; worker-old (image ${RUNNING.worker}) still serves all traffic.`,
+      `web: revision web-new takes all the traffic and serves image ${tag}-60f3be.`,
     );
+    expect(r.calls.some((c) => c.startsWith("gcloud artifacts"))).toBe(false);
+  });
+
+  it("takes a traffic target that follows the latest revision, unnamed, as the latest ready one", () => {
+    const latest = '[{"latestRevision":true,"percent":100}]';
+    const r = run("apply", {
+      env: { STUB_BEFORE_TRAFFIC_web: latest, STUB_AFTER_TRAFFIC_web: latest },
+    });
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain("web: revision web-new takes all the traffic");
+  });
+
+  it.each<[string, Record<string, string>, string]>([
+    [
+      // A failed rollout: Cloud Run keeps the old revision serving, and the provider's state
+      // has the new template, so the apply after it plans no change and succeeds.
+      "a service's new revision never became ready, though Terraform applied",
+      {
+        STUB_AFTER_READY_worker: "worker-old",
+        STUB_AFTER_CREATED_worker: "worker-new",
+        STUB_LABEL_worker_old: RUNNING.worker,
+      },
+      "worker: the latest revision worker-new never became ready (ready worker-old, created worker-new, all traffic on 'worker-old',",
+    ],
+    [
+      // A rollback pinned the traffic, and the new revision is ready but serves no one.
+      "the latest revision does not take all the traffic (a pinned rollback)",
+      {
+        STUB_AFTER_TRAFFIC_web:
+          '[{"revisionName":"web-old","percent":100},{"latestRevision":true,"percent":0,"revisionName":"web-new"}]',
+      },
+      "web: the latest revision web-new does not take all the traffic (ready web-new, created web-new, all traffic on 'web-old',",
+    ],
+    [
+      "the traffic is split",
+      {
+        STUB_AFTER_TRAFFIC_mcp:
+          '[{"revisionName":"mcp-old","percent":10},{"revisionName":"mcp-new","percent":90}]',
+      },
+      "mcp: the latest revision mcp-new does not take all the traffic (ready mcp-new, created mcp-new, all traffic on 'split or unknown',",
+    ],
+    [
+      "Cloud Run has not acted on the latest template",
+      { STUB_AFTER_OBSERVED_worker: "5" },
+      "worker: Cloud Run has not acted on the latest template (ready worker-new, created worker-new, all traffic on 'worker-new', generation 6, observed 5,",
+    ],
+    [
+      "the template names another image",
+      { STUB_AFTER_TEMPLATE_mcp: "cccccccccccc" },
+      "mcp: revision mcp-new does not run this run's aaaaaaaaaaaa (ready mcp-new, created mcp-new, all traffic on 'mcp-new', generation 6, observed 6, template tag 'cccccccccccc', shoko-image-tag of the serving revision 'aaaaaaaaaaaa')",
+    ],
+    [
+      "the serving revision was made from another image",
+      { STUB_LABEL_mcp_new: "cccccccccccc" },
+      "template tag 'aaaaaaaaaaaa', shoko-image-tag of the serving revision 'cccccccccccc')",
+    ],
+    [
+      "the serving revision has no image tag label",
+      { STUB_LABEL_web_new: "" },
+      "web: revision web-new does not run this run's aaaaaaaaaaaa-60f3be",
+    ],
+  ])("fails the run when %s", (_, env, message) => {
+    const r = run("apply", { env });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain(message);
     expect(r.out).toContain("is not deployed");
     expect(r.output).toBe("");
   });
 
-  it("fails the run when a service's ready revision runs another image than this run's", () => {
-    const r = run("apply", { env: { STUB_NEW_MCP: "cccccccccccc" } });
-    expect(r.status).not.toBe(0);
-    expect(r.out).toContain(
-      "mcp: revision mcp-new (created mcp-new) serves image cccccccccccc, not this run's aaaaaaaaaaaa.",
+  it("reads the label infra/services.tf puts on every revision, whose traffic all goes to the latest", () => {
+    const key = /^IMAGE_TAG_LABEL=([a-z-]+)$/m.exec(read("infra/ci-apply.sh"))?.[1];
+    expect(key).toBe("shoko-image-tag");
+    const svc = code(read("infra/services.tf"));
+    const service = svc.slice(svc.indexOf('resource "google_cloud_run_v2_service" "svc"'));
+    expect(service.slice(0, service.indexOf("containers {"))).toMatch(
+      new RegExp(`labels = \\{[^}]*\\n\\s+"${key}"\\s+= each\\.value\\.tag\\n[^}]*\\}`),
     );
-    expect(r.output).toBe("");
+    // A rollback that pinned the traffic does not outlive the next apply (reviewer M2).
+    expect(service.slice(0, service.indexOf("\n}\n"))).toMatch(
+      /\n {2}traffic \{\n {4}type {4}= "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"\n {4}percent = 100\n {2}\}\n/,
+    );
   });
 
-  it("runs step 1 on the images the ready revisions serve, not on a template that never started", () => {
-    // The last run's worker rollout failed: its latest revision runs another image, which never
-    // started, and the old one serves.
-    const r = run("apply", { env: { STUB_BEFORE_CREATED_worker: "worker-failed" } });
+  it("runs step 1 on the template's tags once Cloud Run has settled on it, labelled revision or not", () => {
+    // Revisions made before the label existed have none; production's are such today.
+    const r = run("apply", {
+      env: { STUB_LABEL_web_old: "", STUB_LABEL_mcp_old: "", STUB_LABEL_worker_old: "" },
+    });
     expect(r.status, r.out).toBe(0);
     const plan1 = r.steps[0]!;
+    expect(plan1).toContain(`-var web_image_tag=${RUNNING.web}`);
+    expect(plan1).toContain(`-var mcp_image_tag=${RUNNING.mcp}`);
     expect(plan1).toContain(`-var worker_image_tag=${RUNNING.worker}`);
+  });
+
+  it.each<[string, Record<string, string>]>([
+    [
+      "a rollout that never started (created is not ready)",
+      { STUB_BEFORE_CREATED_worker: "worker-failed", STUB_BEFORE_TEMPLATE_worker: "dddddddddddd" },
+    ],
+    [
+      "a template Cloud Run has not acted on",
+      { STUB_BEFORE_OBSERVED_worker: "4", STUB_BEFORE_TEMPLATE_worker: "dddddddddddd" },
+    ],
+    [
+      "a rollback that pinned the traffic to an older revision",
+      {
+        STUB_BEFORE_TRAFFIC_worker: '[{"revisionName":"worker-pinned","percent":100}]',
+        STUB_LABEL_worker_pinned: "cccccccccccc",
+        STUB_BEFORE_TEMPLATE_worker: "dddddddddddd",
+      },
+    ],
+  ])("runs step 1 on the label of the revision that takes the traffic after %s", (name, env) => {
+    const r = run("apply", { env });
+    expect(r.status, r.out).toBe(0);
+    const want = name.includes("pinned") ? "cccccccccccc" : RUNNING.worker;
+    const from = name.includes("pinned") ? "worker-pinned" : "worker-old";
+    expect(r.steps[0]).toContain(`-var worker_image_tag=${want}`);
+    expect(r.steps[0]).not.toContain("dddddddddddd");
     expect(r.calls).toContain(
-      "gcloud run revisions describe worker-old --project stillshoko --region us-central1 --format=json",
+      `gcloud run revisions describe ${from} --project stillshoko --region us-central1 --format=json`,
     );
+  });
+
+  it.each<[string, Record<string, string>]>([
+    [
+      "the revision that takes the traffic has no image tag label",
+      { STUB_BEFORE_CREATED_worker: "worker-failed", STUB_LABEL_worker_old: "" },
+    ],
+    [
+      "that revision's label is not a commit tag",
+      { STUB_BEFORE_CREATED_worker: "worker-failed", STUB_LABEL_worker_old: "latest" },
+    ],
+    [
+      "the traffic is split",
+      {
+        STUB_BEFORE_TRAFFIC_worker:
+          '[{"revisionName":"worker-old","percent":50},{"revisionName":"worker-older","percent":50}]',
+      },
+    ],
+  ])("fails before any plan when what serves is unsettled and %s", (_, env) => {
+    const r = run("apply", { env });
+    expect(r.status).not.toBe(0);
+    expect(r.steps).toEqual([]);
+    expect(r.out).toContain(
+      "What the worker service serves is unknown: it has not settled on its template, and no single revision with a commit tag in shoko-image-tag takes all its traffic (ready worker-old, created worker-",
+    );
+    expect(r.out).toContain("Nothing applied");
   });
 
   it("changes no image when the migrations fail", () => {
@@ -638,7 +785,7 @@ describe("the code serving during step 1 accepts the configuration step 1 applie
   const evaluated: Infra[] = [];
   /** infra/ with one edit, as Terraform evaluates it. */
   const edited = (file: string, from: RegExp, to: string) => {
-    const result = evaluateInfra({ [file]: (text) => text.replace(from, to) });
+    const result = evaluateInfra({ edits: { [file]: (text) => text.replace(from, to) } });
     evaluated.push(result);
     return result;
   };
@@ -771,7 +918,26 @@ describe("the code serving during step 1 accepts the configuration step 1 applie
     expect(serves(fileAt(ref, "apps/worker/src/app.ts"), moved.tickPath)).toBe(false);
   }, 60_000);
 
+  it("reads every file Terraform loads from infra/, not only *.tf (a values file)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "infra-src-"));
+    dirs.push(dir);
+    copyInfra(dir);
+    writeFileSync(
+      join(dir, "limits.auto.tfvars.json"),
+      JSON.stringify({ free_daily_embed_bytes: 100000000 }),
+    );
+    const limited = evaluateInfra({ dir });
+    evaluated.push(limited);
+    expect(limited.plain.worker.FREE_DAILY_EMBED_BYTES).toBe("100000000");
+    expect(startErrors(deployed.parseConfig, limited).worker).toMatch(/FREE_DAILY_EMBED_BYTES/);
+  }, 60_000);
+
   it.each([
+    [
+      "a brace in a comment, before a third source of env",
+      /(version = "latest"\n {12}\}\n {10}\}\n {8}\}\n {6}\}\n)/,
+      '$1      # see kb/infra.md }}}\n      dynamic "env" {\n        for_each = each.key == "worker" ? { VOYAGE_REQUESTS_PER_MINUTE = "3/min" } : {}\n        content {\n          name  = env.key\n          value = env.value\n        }\n      }\n',
+    ],
     [
       "a commented-out env line",
       /(\n\s+dynamic "env" \{\n\s+for_each = local\.plain_env)/,

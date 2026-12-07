@@ -22,9 +22,9 @@ name: Deploy
 #    changes its image. It refuses a commit that is not what main ships now (a re-run of an
 #    older run, or a run a newer merge overtook): nothing applied, the run green with the
 #    warning "Not applied", and step 3 skipped. Last, it fails the run unless each service's
-#    latest revision is ready and runs this commit's image: a revision that never starts
-#    takes no traffic, and the next apply sees no change, so health alone would pass on the
-#    old code.
+#    latest revision is ready, takes all the traffic and runs this commit's image: a revision
+#    that never starts takes no traffic, and the next apply sees no change, so health alone
+#    would pass on the old code.
 # 3. `verify`, as `deployer`: health and the smoke test.
 # Nothing here rolls back: after a failure in or after the apply's third step, the `release`
 # agent finds out what production runs and rolls back (kb/infra.md, "Roll back").

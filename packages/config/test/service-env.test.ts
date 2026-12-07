@@ -259,16 +259,15 @@ describe("infra/services.tf", () => {
   let variant: Infra;
   beforeAll(() => {
     infra = evaluateInfra();
-    variant = evaluateInfra(
-      {},
-      {
+    variant = evaluateInfra({
+      vars: {
         posthog_project_key: "phc_TestProjectKey0123456789",
         stripe_automatic_tax: "true",
         voyage_requests_per_minute: "3",
         voyage_tokens_per_minute: "10000",
         worker_budget_email: "false",
       },
-    );
+    });
   }, 120_000);
   afterAll(() => {
     infra?.cleanup();

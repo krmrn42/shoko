@@ -17,11 +17,15 @@
 #   2. The migrate job, run to the end: migrations finish before any new code serves.
 #   3. A full plan and apply with the new image tags: the services roll out. The run's last
 #      Terraform step.
-#   4. A check that each service's latest revision is ready and runs this commit's image. A
-#      new revision that never starts keeps no traffic, and the next apply sees no change, so
-#      only this check keeps a later run from going green while old code serves.
+#   4. A check that each service's latest revision is ready, takes 100% of the traffic, and
+#      runs this commit's image. A new revision that never starts keeps no traffic, and the
+#      next apply sees no change; traffic pinned by hand to an older revision (a quick
+#      rollback) would keep it too, but infra/services.tf routes all traffic to the latest
+#      revision on every apply. So health alone could pass on old code, and this check fails
+#      the run instead.
 # Each plan is printed whole before it is applied, with refresh. "The tags they run now" in
-# step 1 are those of each service's ready revision, which is what serves.
+# step 1 are what each service serves: its template's tag once Cloud Run has settled on it,
+# else the shoko-image-tag label of the revision that takes all its traffic (see serving_tag).
 #
 # The guard. A re-run of an older Deploy run still passes the applier's sign-in condition but
 # checks out its old commit, and a run that a newer merge overtook would apply an older main.
@@ -133,33 +137,94 @@ image_tags() {
 # checks the list against Terraform).
 SERVICES=(web mcp worker)
 
-# What serves on a service now: sets READY (its latest ready revision, which takes all the
-# traffic), CREATED (its latest created revision) and READY_TAG (the image tag of READY). After
-# a rollout whose new revision never started, CREATED is that revision and READY the old one:
-# Cloud Run keeps serving the old one, and the provider still records the new template in the
-# state, so the next plan shows no change (kb/research/cloud-run-failed-revision.md). So what
-# serves is read from the ready revision, never from the service's template.
+# The label infra/services.tf puts on each revision: the image tag it was made from. A revision
+# records its image only as a digest (spec.containers[0].image is ...@sha256:..., the digest of
+# a manifest under the tag's image index), so this label is how a revision's tag is read. A
+# label is what the template said when the revision was made: an image changed by hand
+# (`gcloud run deploy --image`) keeps the old label. Images change only through Terraform
+# (this script, or infra/deploy.sh for bootstrap and incident recovery), and step 4 reads the
+# template as well as the label.
+IMAGE_TAG_LABEL=shoko-image-tag
+TAG_RE='^[0-9a-f]{12}(-[0-9a-f]{6})?$'
+REVISION_RE='^[a-z0-9-]+$'
+
+# A field of a JSON document, or "" when it is missing.
+field() { jq -r "($1) // \"\" | tostring" <<<"$2"; }
+
+# The revision that takes all of a service's traffic: the one revision of status.traffic with
+# a share above 0, at 100%. A target that follows the latest revision without a name is the
+# latest ready one. "" when the traffic is split, or the answer cannot be read.
+TRAFFIC_REVISION='
+  [.status.traffic[]? | select((.percent // 0) > 0)
+    | {percent, revision: (.revisionName // (if .latestRevision == true then $ready else "" end))}]
+  | if length == 1 and .[0].percent == 100 then .[0].revision else "" end'
+
+# Reads one service from Cloud Run and sets:
+#   READY, CREATED    its latest ready and latest created revisions. After a rollout whose new
+#                     revision never started, CREATED is that revision and READY the old one,
+#                     and the provider still records the new template in the state, so the
+#                     next plan shows no change (kb/research/cloud-run-failed-revision.md).
+#   SERVING           the revision that takes 100% of the traffic ("" when it is split). Not
+#                     READY after a rollback that pinned the traffic to an older revision.
+#   SETTLED           true when Cloud Run has acted on the latest template
+#                     (metadata.generation == status.observedGeneration), READY is CREATED,
+#                     and SERVING is READY: what serves is what the template says.
+#   TEMPLATE_TAG      the image tag of the service's template ("" if not a tag).
+#   SERVING_LABEL     the IMAGE_TAG_LABEL of SERVING ("" if it has none).
+#   STATE             all of the above, for the log.
 serving() {
-  local service="$1" described image
+  local service="$1" described revision image generation observed
   described="$(gcloud run services describe "$service" --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json)" ||
     die "Could not read the $service service from Cloud Run."
-  READY="$(jq -r '.status.latestReadyRevisionName // ""' <<<"$described")" ||
-    die "Could not read the $service service's revisions."
-  CREATED="$(jq -r '.status.latestCreatedRevisionName // ""' <<<"$described")" ||
-    die "Could not read the $service service's revisions."
-  [[ $READY =~ ^[a-z0-9-]+$ && $CREATED =~ ^[a-z0-9-]+$ ]] ||
+  READY="$(field .status.latestReadyRevisionName "$described")" &&
+    CREATED="$(field .status.latestCreatedRevisionName "$described")" &&
+    generation="$(field .metadata.generation "$described")" &&
+    observed="$(field .status.observedGeneration "$described")" &&
+    image="$(field '.spec.template.spec.containers[0].image' "$described")" ||
+    die "Could not read the $service service as Cloud Run gave it."
+  [[ $READY =~ $REVISION_RE && $CREATED =~ $REVISION_RE ]] ||
     die "The $service service has no ready revision or no created one (ready '${READY:0:100}', created '${CREATED:0:100}')."
-  image="$(gcloud run revisions describe "$READY" --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json |
-    jq -r '.spec.containers[0].image // ""')" ||
-    die "Could not read the image of the $service service's revision $READY."
-  READY_TAG="${image##*:}"
-  [[ $READY_TAG =~ ^[0-9a-f]{12}(-[0-9a-f]{6})?$ ]] ||
-    die "The $service service's revision $READY runs an image whose tag is not a commit tag: '${image:0:200}'."
+  [[ $generation =~ ^[0-9]+$ && $observed =~ ^[0-9]+$ ]] ||
+    die "The $service service has no generation or observed generation ('${generation:0:20}', '${observed:0:20}')."
+  SERVING="$(jq -r --arg ready "$READY" "$TRAFFIC_REVISION" <<<"$described")" || SERVING=""
+  [[ $SERVING =~ $REVISION_RE ]] || SERVING=""
+  SETTLED=false
+  [[ $READY == "$CREATED" && $SERVING == "$READY" && $generation == "$observed" ]] && SETTLED=true
+  TEMPLATE_TAG=""
+  [[ $image == */"$service":* ]] && TEMPLATE_TAG="${image##*:}"
+  SERVING_LABEL=""
+  if [[ -n $SERVING ]]; then
+    revision="$(gcloud run revisions describe "$SERVING" --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json)" ||
+      die "Could not read the $service service's revision $SERVING."
+    SERVING_LABEL="$(jq -r --arg k "$IMAGE_TAG_LABEL" '.metadata.labels[$k] // "" | tostring' <<<"$revision")" ||
+      die "Could not read the labels of the $service service's revision $SERVING."
+  fi
+  STATE="ready $READY, created $CREATED, all traffic on '${SERVING:-split or unknown}', generation $generation, observed $observed, template tag '${TEMPLATE_TAG:0:40}', $IMAGE_TAG_LABEL of the serving revision '${SERVING_LABEL:0:40}'"
 }
 
-# After step 3: every service serves this run's image from its latest revision. A revision that
-# never became ready fails the run here, also when Terraform reported success because its
-# state already held the template. Names the service and both revisions.
+# The tag a service serves now, for step 1, in SERVING_TAG. When the service has settled
+# (above), the template's tag. Otherwise (a rollout that never started, a template not yet
+# acted on, or traffic pinned to an older revision) the label of the revision that takes all
+# the traffic. Fails, before any plan, when that is not a commit tag: a split of the traffic,
+# or a revision made before the label existed (infra/services.tf, PR #433).
+serving_tag() {
+  serving "$1"
+  if [[ $SETTLED == true ]]; then
+    SERVING_TAG="$TEMPLATE_TAG"
+    [[ $SERVING_TAG =~ $TAG_RE ]] ||
+      die "The $1 service's template runs an image whose tag is not a commit tag ($STATE). Nothing applied."
+  else
+    SERVING_TAG="$SERVING_LABEL"
+    [[ $SERVING_TAG =~ $TAG_RE ]] ||
+      die "What the $1 service serves is unknown: it has not settled on its template, and no single revision with a commit tag in $IMAGE_TAG_LABEL takes all its traffic ($STATE). Nothing applied."
+  fi
+}
+
+# Step 4: each service has settled on this run's image. Its latest created revision is ready,
+# takes 100% of the traffic, was made from the latest template, and both the template and the
+# revision's label name this run's tag. A revision that never started, or traffic pinned to an
+# older revision, fails the run here, also when Terraform reported success because its state
+# already held the template.
 check_serving() {
   local service want failed=0
   for service in "${SERVICES[@]}"; do
@@ -167,13 +232,19 @@ check_serving() {
     [[ $service == web ]] && want="$WEB_TAG"
     serving "$service"
     if [[ $READY != "$CREATED" ]]; then
-      echo "::error title=Not serving::$service: the latest revision $CREATED never became ready; $READY (image $READY_TAG) still serves all traffic." >&2
+      echo "::error title=Not serving::$service: the latest revision $CREATED never became ready ($STATE)." >&2
       failed=1
-    elif [[ $READY_TAG != "$want" ]]; then
-      echo "::error title=Not serving::$service: revision $READY (created $CREATED) serves image $READY_TAG, not this run's $want." >&2
+    elif [[ $SERVING != "$READY" ]]; then
+      echo "::error title=Not serving::$service: the latest revision $READY does not take all the traffic ($STATE)." >&2
+      failed=1
+    elif [[ $SETTLED != true ]]; then
+      echo "::error title=Not serving::$service: Cloud Run has not acted on the latest template ($STATE)." >&2
+      failed=1
+    elif [[ $TEMPLATE_TAG != "$want" || $SERVING_LABEL != "$want" ]]; then
+      echo "::error title=Not serving::$service: revision $READY does not run this run's $want ($STATE)." >&2
       failed=1
     else
-      echo "$service: revision $READY serves image $READY_TAG."
+      echo "$service: revision $READY takes all the traffic and serves image $want."
     fi
   done
   ((failed == 0)) || die "Not every service serves this run's images (above). $GITHUB_SHA is not deployed."
@@ -200,12 +271,12 @@ apply() {
 
   image_tags
   local run_web run_mcp run_worker
-  serving web
-  run_web="$READY_TAG"
-  serving mcp
-  run_mcp="$READY_TAG"
-  serving worker
-  run_worker="$READY_TAG"
+  serving_tag web
+  run_web="$SERVING_TAG"
+  serving_tag mcp
+  run_mcp="$SERVING_TAG"
+  serving_tag worker
+  run_worker="$SERVING_TAG"
   echo "Serving now: web:$run_web mcp:$run_mcp worker:$run_worker. This commit: web:$WEB_TAG mcp:$TAG worker:$TAG."
 
   WORK="$(mktemp -d)"
