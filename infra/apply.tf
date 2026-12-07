@@ -16,10 +16,16 @@
 # - no billing-account IAM: a change to google_billing_account_iam_member stays the billing
 #   administrator's (the owner's) step.
 # It can change any IAM in the project, so it can grant itself more. That is inherent in a
-# full apply from CD (#326, triage). What limits it is who can get its token: only a job
-# defined in terraform-apply.yml (the provider below), a file under .github/, which merges
-# only with the owner's approval (.github/CODEOWNERS). A job of deploy.yml itself, which
-# builds images from paths outside CODEOWNERS, cannot (PR #340, merge-gate F2).
+# full apply from CD (#326, triage). Who can get its token is limited: only a job defined in
+# terraform-apply.yml (the provider below), a file under .github/, which merges only with
+# the owner's approval (.github/CODEOWNERS). A job of deploy.yml itself, which builds images
+# from paths outside CODEOWNERS, cannot (PR #340, merge-gate F2).
+# What it acts on is not limited yet. A full apply also follows the state, and the state is
+# writable by the deployer (iam.tf, deployer_state), whose token code outside CODEOWNERS can
+# reach through the image builds. A state entry the configuration lacks is destroyed by the
+# next full apply, with nobody reading the plan. #326 part 2 must close that before any job
+# applies as this account: everything the apply job reads (state, cache, artifact, output)
+# writable only by identities that owner-approved code alone can reach (PR #340, reviewer M1).
 #
 # Nothing here touches the deployer (iam.tf, wif.tf) or the planner (plan.tf). The applier has
 # a pool of its own, so no token it accepts can match either one's binding.
