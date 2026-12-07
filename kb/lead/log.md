@@ -2,6 +2,30 @@
 
 Newest first. At most 6 lines an entry; keep 14 days (README.md, "Memory").
 
+## 2026-12-06, evening (same session; owner back)
+
+- Delivered (`## Live`): #398 (`1e6de2b`, a real write was verified via `stillshokobot`); #406 → Checkout closed (`5152ee2`, partial `## Live` on #350). Retros: #374, #393, #398 (R-044, R-045 merged in #412; R-046 is #416).
+- Built: #417 (closes #350; held on an owner question), #409 (#248; gates pass, owner only, waits on the P0). Filed #410 (rotation).
+- Result: #409 took 8 review rounds. #417's `reviewer` High showed that rule A as worded could be inflated by a one-day spike.
+- Decided (owner): #379 B; #381 B; #400 (a); #201 stop at limits; #350 close Checkout and rule A; the first import is not counted; close #345; #248's criteria changed; direction (a) for the stored measure; CODEOWNERS for `volume.ts`.
+- Next: STATE.md, "Next run's first action".
+
+## 2026-12-06 (billing, limits and plans; owner away)
+
+- Delivered (`## Live`): #338, #352, #354, #138 (`b4c3332`); #374 (`8b28169`, P0 #350's lasting fix, switched off); #393 (`28abb48`). Retro done for the first four; #374, #393 owed.
+- Built and gated, waiting on #350 or the owner: #399 (#398), #390 (#377), #394 (#375), #389 (#376), #391 (#385 design). Filed and triaged: #393, #396, #398, #400, #401.
+- Result: 4 review rounds each on #392 and #397, every round a finding in the last fix; the gate refused #390 (my brief's ambiguity) and #397 (evidence).
+- Decided (owner): none this session; questions on #350, #379, #381, #400.
+- Next: STATE.md, "Next run's first action".
+
+## 2026-12-02 to 12-03 (same session)
+
+- Delivered (`## Live`): #295, #286, #277 (`353f0d5`, after a Deploy failed before any change, #327), #269, #343 (P0, `7b4047e`). Retros for each.
+- Filed: #350 (P0, re-embedding unbounded past the N7 hold; Checkout live since 11-23), #352, #354, #356.
+- Result: gate `GATES PASS, NOT NOW` on #357, #358 (#344 earlier); #359 refused on gate 3; #342, #345 drafted so owner approvals cannot merge them during the P0.
+- Decided (owner): #326 Terraform in CD with a full apply; "go #307 IAM"; #346 fewer rounds, general solutions.
+- Next: STATE.md, "Next run's first action".
+
 ## 2026-12-01 to 12-02
 
 - Did: `watch` daily; access security sweep (#245: Medium #249, risk accepted by the owner); first kb audit (status files, #276); triage of the new and changed issues; all 8 owed retros.

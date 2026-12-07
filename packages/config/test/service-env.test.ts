@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseConfig, SERVICE_ENV, services, type Service } from "../src/index";
 
@@ -395,5 +395,41 @@ describe("infra/services.tf", () => {
       expect(plain(service)).not.toContain("POSTHOG_PROJECT_KEY");
     }
     for (const service of services) expect(secrets(service)).not.toContain("POSTHOG_PROJECT_KEY");
+  });
+});
+
+/**
+ * Issue #248 (D34): `database-url-readonly` has one reader, the service account of the Cloud
+ * Run job `counts`. No service mounts it, no other account may read it, and none of it is in
+ * what the Deploy workflow applies, which the deployer could not create.
+ */
+describe("infra: database-url-readonly and the counts job", () => {
+  const dir = new URL("../../../infra/", import.meta.url);
+  const tf = (f: string) => readFileSync(new URL(f, dir), "utf8");
+  const files = readdirSync(dir).filter((f) => f.endsWith(".tf"));
+  const all = files.map(tf).join("\n");
+  const refs = (pattern: RegExp) => files.filter((f) => pattern.test(tf(f))).sort();
+
+  it("has one reader, the counts job's own account, and no mount in any service", () => {
+    expect(all.match(/"database-url-readonly"/g)).toHaveLength(1);
+    expect(all).toMatch(
+      /resource "google_secret_manager_secret" "database_url_readonly" \{\s*secret_id = "database-url-readonly"/,
+    );
+    // Only the counts job and its binding refer to the secret and to the job's account.
+    expect(refs(/google_secret_manager_secret\.database_url_readonly\b/)).toEqual(["counts.tf"]);
+    expect(refs(/google_service_account\.counts\b/)).toEqual(["counts.tf"]);
+    const counts = tf("counts.tf");
+    expect(counts.match(/resource "google_secret_manager_secret_iam_member"/g)).toHaveLength(1);
+    expect(counts).toMatch(
+      /secret_id = google_secret_manager_secret\.database_url_readonly\.secret_id\s*role\s*= "roles\/secretmanager\.secretAccessor"\s*member\s*= "serviceAccount:\$\{google_service_account\.counts\.email\}"/,
+    );
+    expect(counts).toMatch(/service_account = google_service_account\.counts\.email/);
+    expect(counts).not.toMatch(/google_project_iam/);
+    // Not one of the secrets whose readers are derived from what services mount.
+    const ids = all.slice(all.indexOf("secret_ids = ["), all.indexOf("secrets = {"));
+    expect(ids).not.toContain("readonly");
+    for (const service of services) {
+      expect(SERVICE_ENV[service]).not.toContain("COUNTS_DATABASE_URL");
+    }
   });
 });

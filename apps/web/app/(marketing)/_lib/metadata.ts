@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { getGuide } from "./content";
 import { siteConfig } from "./site";
 
 /** The shared Open Graph image, served by app/(marketing)/og.png. */
@@ -42,4 +43,16 @@ export function pageMetadata({
     },
     twitter: { card: "summary_large_image", title, description: desc, images: [ogImage.url] },
   };
+}
+
+/** Metadata of a guide (problem page) from its content file: canonical `/<slug>`, twin `.md`. */
+export function guideMetadata(slug: string): Metadata {
+  const guide = getGuide(slug);
+  if (!guide) throw new Error(`Unknown guide: ${slug}`);
+  return pageMetadata({
+    title: guide.title,
+    description: guide.description,
+    path: `/${slug}`,
+    markdownPath: `/${slug}.md`,
+  });
 }

@@ -59,6 +59,7 @@ const footerColumns: { title: string; links: { label: string; href: string }[] }
       { label: "Pricing", href: "/pricing" },
       { label: "Changelog", href: "/changelog" },
       { label: "Connect your agent", href: "/connect" },
+      { label: "Claude Code across many repos", href: "/claude-code-multiple-repos" },
     ],
   },
   {

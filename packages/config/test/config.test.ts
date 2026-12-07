@@ -5,8 +5,11 @@ import { describe, expect, it } from "vitest";
 import {
   ConfigError,
   DEFAULT_KNOWN_PUBLISHERS,
+  PAID_PLANS_ON_SALE,
   billingAvailable,
   billingAvailableFromEnv,
+  checkoutOpen,
+  checkoutOpenFromEnv,
   loadLocalEnvFiles,
   parseConfig,
 } from "../src/index";
@@ -325,6 +328,35 @@ describe("Stripe settings (D18)", () => {
     expect(() => parseConfig({ ...full, STRIPE_AUTOMATIC_TAX: "yes" })).toThrow(
       /STRIPE_AUTOMATIC_TAX/,
     );
+  });
+
+  it("closes Checkout while paid plans are not on sale (#350), and keeps billing on", () => {
+    const full = {
+      ...base,
+      STRIPE_SK: "sk_test_x",
+      STRIPE_PRICE_ID: "price_x",
+      STRIPE_WEBHOOK_SECRET: "whsec_x",
+    };
+    // As merged: not on sale. Reopening is PAID_PLANS_ON_SALE = true (paid-plans.ts).
+    expect(PAID_PLANS_ON_SALE).toBe(false);
+    const c = parseConfig(full);
+    expect(c.stripe?.onSale).toBe(false);
+    expect(checkoutOpen(c)).toBe(false);
+    expect(checkoutOpenFromEnv(full)).toBe(false);
+    // Existing subscriptions still have billing: webhook, portal, usage.
+    expect(billingAvailable(c)).toBe(true);
+
+    // On sale: open exactly when billing is configured.
+    const onSale = (config: typeof c) => ({
+      ...config,
+      stripe: { ...config.stripe!, onSale: true },
+    });
+    expect(checkoutOpen(onSale(c))).toBe(true);
+    expect(checkoutOpen(onSale(parseConfig({ ...full, STRIPE_PRICE_ID: "" })))).toBe(false);
+    expect(checkoutOpen(parseConfig(base))).toBe(false);
+    expect(checkoutOpenFromEnv(full, true)).toBe(true);
+    expect(checkoutOpenFromEnv({ ...full, STRIPE_WEBHOOK_SECRET: " " }, true)).toBe(false);
+    expect(checkoutOpenFromEnv({}, true)).toBe(false);
   });
 
   it("refuses a live key outside production", () => {

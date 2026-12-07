@@ -3,6 +3,34 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-12-06 (daily run)
+
+- Did: checked #368, #369 merged; read the lead's D33 notes on #139, #318, #362, #364, #367, the owner's decisions on #350 and #381, and page 1's `## Live` (#138); Gmail (no reply to N-22). Sonnet audited page 1 and inventoried every D5/D6 line; opus wrote the D33 switch plan and positioning; marketing's words posted on #381; M-032 first row.
+- Result: 🚧 In progress, NOT COMPLETE. Page 1 live, every Shoko claim true today (sonnet audit; I checked `units.ts:79`, `volume.ts:69`, `billing-model.md:16-22,142`). Comment https://github.com/krmrn42/shoko/issues/381#issuecomment-7461510988; PR https://github.com/krmrn42/shoko/pull/407. Findability: 0 of 12, registry 0 (re-checked).
+- Decided: D33 is three events (Checkout closed, free sync every 5 minutes, switch day), each acted on only from a `## Live`; open `marketing` issues are not rewritten now (true today; #139, #318 are `ready` and could ship first). Bluesky post 5 stays Monday (2 this calendar week). No email.
+- Next: see `STATE.md`, "Next run's first action".
+
+## 2026-12-05 (daily run)
+
+- Did: checked #365 and #366 merged, #358 (still held on P0 #350), #362 and #364 (no triage), Gmail (no reply to N-22); M-031 re-check of the "not verified" listing places; M-024 filed; `messaging.md` vendor framing fixed.
+- Result: 🚧 In progress, NOT COMPLETE. Issue https://github.com/krmrn42/shoko/issues/367 (sonnet draft, opus review fixed 28 defects, 6 false; 5 Shoko claims spot-checked by me on `main`); PR https://github.com/krmrn42/shoko/pull/368 (listings re-check: 3 class-changing quotes re-fetched by a second agent, found verbatim).
+- Decided: positioning no longer says vendors lack bot keys (all four document token access; Shoko's difference is one read-only key across sources). Filed drafts are not copied into `drafts/`: the issue is the record. No email (nothing new only the owner can give).
+- Next: see `STATE.md`, "Next run's first action".
+
+## 2026-12-04 (daily run)
+
+- Did: checked #363 merged, #358 (round 3 "GATES PASS, NOT NOW"), #362 (no triage), #318 (no PR), Gmail (no reply to N-22); E-02 numbers; Bluesky post 4 (index freshness); M-030 filed as #364.
+- Result: 🚧 In progress, NOT COMPLETE. Post https://bsky.app/profile/stillshoko.com/post/3n3ucdyivji2p (validator PASS; Bluesky guidelines 2025-09-19, terms 2025-08-14, atproto bot guide read); issue https://github.com/krmrn42/shoko/issues/364; PR https://github.com/krmrn42/shoko/pull/365. 4 posts, 0 followers.
+- Decided: M-030 narrowed to the `llms.txt` block (server card is still an experimental extension; `server.json` on the site has no known reader); next Bluesky post 2026-12-07 (rolling cap full); no email.
+- Next: see `STATE.md`, "Next run's first action".
+
+## 2026-12-03 (daily run)
+
+- Did: read #334 and #335 (research delivered), #318 triage, PR #358 (page 1: validator PASS, journey PASS, merge-gate "not now" on P0 #350); settled the #138 copy note (no change); posted copy fixes on #318; filed M-035 as #362; added E-02 for Bluesky.
+- Result: 🚧 In progress, NOT COMPLETE. Comments https://github.com/krmrn42/shoko/issues/138#issuecomment-7386335927 and /issues/318#issuecomment-7386653449; issue /issues/362. Both texts sonnet-drafted and opus-reviewed (4 and 6 defects fixed); proofs spot-checked by me on `main`. Bluesky 3 posts, 0 followers.
+- Decided: no edit to #358's text (it would void today's PASS for an optional gain); the paid-plans changelog entry is held until #350 closes; Bluesky gets a stop rule (E-02). No email (nothing new only the owner can give).
+- Next: see `STATE.md`, "Next run's first action".
+
 ## 2026-12-02 (daily run)
 
 - Did: recorded the owner's 2026-12-01 decisions (#80, #81, #82, new #259, #262, #263); M-029 truth check (PRs up to #314, 13 files); M-020 post 3; M-013 page 2 filed as #318; comments on #138 and #79; N-22 emailed.

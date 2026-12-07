@@ -47,7 +47,9 @@ function knownRoutes(): { exact: Set<string>; patterns: RegExp[] } {
   }
   // Rewritten raw-markdown twins (next.config.ts).
   for (const s of content.allDocSlugs) exact.add(`/docs/${s}.md`);
-  for (const s of [...content.pageSlugs, "pricing", "connect"]) exact.add(`/${s}.md`);
+  for (const s of [...content.pageSlugs, ...content.guideSlugs, "pricing", "connect"]) {
+    exact.add(`/${s}.md`);
+  }
   return { exact, patterns };
 }
 
@@ -105,6 +107,7 @@ describe("marketing site internal links", () => {
   it("serves every docs page and trust page from a content file", () => {
     for (const slug of content.allDocSlugs) expect(content.getDoc(slug), slug).not.toBeNull();
     for (const slug of content.pageSlugs) expect(content.getPage(slug), slug).not.toBeNull();
+    for (const slug of content.guideSlugs) expect(content.getGuide(slug), slug).not.toBeNull();
     expect(content.getText("connect")).not.toBeNull();
     expect(content.getText("pricing")).not.toBeNull();
   });
@@ -115,6 +118,9 @@ describe("marketing site internal links", () => {
     }
     for (const slug of content.pageSlugs) {
       expect(content.getPage(slug)!.markdown, slug).not.toMatch(/\{\{\w+\}\}/);
+    }
+    for (const slug of content.guideSlugs) {
+      expect(content.getGuide(slug)!.markdown, slug).not.toMatch(/\{\{\w+\}\}/);
     }
   });
 });

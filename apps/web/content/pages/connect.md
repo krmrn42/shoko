@@ -133,6 +133,7 @@ Call `list_libraries`. Expect at least one library. Then run one `search` and on
 - Empty library list: no library has been granted. Ask an admin.
 - `Library not found or not accessible`: the id or name does not exist or you may not read it. The message is the same for both.
 - `Rate limit reached. Retry in N s.`: wait that long. Each caller gets about 60 calls in a burst, then one per second.
+- `semantic search allowance` in a `search` note or error: the organization used its 10,000,000 query tokens for today's `semantic` and `hybrid` searches. Use mode `keyword`, or the `grep` tool, until 00:00 UTC.
 - Results look out of date: check `last_synced_at`. Shoko is a search index and lags the source by up to the sync interval (a day, an hour or 5 minutes).
 
 More: `{{web}}/docs/troubleshooting.md`. Index of all docs: `{{web}}/llms.txt`.

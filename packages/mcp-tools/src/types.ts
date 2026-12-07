@@ -3,6 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/server";
 import type { Principal } from "@shoko/access";
 import type { Database } from "@shoko/db";
 import type { SearchService } from "@shoko/search";
+import type { QueryEmbeddingLimiter } from "./query-embeddings";
 
 /** Everything a tool handler may use. Built once per request by the MCP service. */
 export interface ToolContext {
@@ -14,6 +15,8 @@ export interface ToolContext {
   clientId: string;
   /** turbopuffer-backed search; null when this deployment has none configured. */
   search: SearchService | null;
+  /** Every query embedding goes through this (issue #354). One per process. */
+  queryEmbeddings: QueryEmbeddingLimiter;
   /** Report an unexpected error (logged by the MCP service; never shown to the agent). */
   onError?: (error: unknown, context: Record<string, unknown>) => void;
 }

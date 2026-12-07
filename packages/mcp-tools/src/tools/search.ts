@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { searchLibraries } from "@shoko/search";
+import { QueryEmbeddingLimitError, searchLibraries } from "@shoko/search";
 import { documentBlock, ref } from "../format";
 import {
   isToolResult,
@@ -8,7 +8,7 @@ import {
   resolveLibraries,
   syncNotes,
 } from "../libraries";
-import { defineTool, textResult } from "../types";
+import { defineTool, textResult, toolError } from "../types";
 import { libraryArg, safeFailure } from "./shared";
 
 export const search = defineTool({
@@ -49,7 +49,21 @@ export const search = defineTool({
       mode,
       limit: args.limit ?? 10,
       ...(args.glob ? { glob: args.glob } : {}),
+      // Every query embedding is bounded per organization and per instance (issue #354).
+      embedQuery: (spec, query) =>
+        ctx.queryEmbeddings.embed({
+          db: ctx.db,
+          organizationId: ctx.principal.organizationId,
+          embedder: service.embedderFor(spec),
+          query,
+        }),
     });
+
+    // semantic refused by the limit for every library: one error that says what to do.
+    const refused = res.failures.filter((x) => x.error instanceof QueryEmbeddingLimitError);
+    if (refused.length > 0 && refused.length === libraries.length) {
+      return toolError((refused[0]!.error as QueryEmbeddingLimitError).message);
+    }
 
     const out: string[] = [];
     if (res.hits.length === 0) out.push(`No results for ${JSON.stringify(args.query)}.`);
@@ -61,9 +75,15 @@ export const search = defineTool({
       for (const l of h.snippet) hits.push(`   ${l.line}: ${l.text}`);
     });
     out.push(...documentBlock(hits));
-    if (res.keywordOnly.length > 0) {
+    // One note per reason: Shoko's own limit says why and when it ends.
+    const notes = new Map<string, string[]>();
+    for (const { library, error } of res.keywordOnly) {
+      const why = error instanceof QueryEmbeddingLimitError ? ` ${error.reason}` : "";
+      notes.set(why, [...(notes.get(why) ?? []), library.name]);
+    }
+    for (const [why, names] of notes) {
       out.push(
-        `Note: semantic ranking was unavailable for ${res.keywordOnly.map((l) => l.name).join(", ")}; keyword results shown.`,
+        `Note: semantic ranking was unavailable for ${names.join(", ")}; keyword results shown.${why}`,
       );
     }
     out.push(

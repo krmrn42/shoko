@@ -45,6 +45,10 @@ async function capture(url: string, init: RequestInit): Promise<Response> {
 
 let startAnalytics: typeof Start;
 
+/** The page the browser says the visitor came from. */
+const setReferrer = (value: string) =>
+  Object.defineProperty(document, "referrer", { value, configurable: true });
+
 beforeAll(async () => {
   // The SDK takes the page's fetch when it loads, as it would in a browser: stub it first.
   vi.stubGlobal("fetch", vi.fn(capture));
@@ -52,7 +56,7 @@ beforeAll(async () => {
   // fallback): the same body, sent within the timer tick, so the test needs no real waiting.
   vi.stubGlobal("CompressionStream", undefined);
   // The visitor came from another site: that is what tells marketing which channel worked.
-  Object.defineProperty(document, "referrer", { value: "https://news.ycombinator.com/" });
+  setReferrer("https://news.ycombinator.com/");
   ({ startAnalytics } = await import("../lib/analytics/client"));
 });
 afterAll(() => {
@@ -93,9 +97,12 @@ async function visit(path: string, title: string): Promise<AnalyticsClient> {
 let markers = 0;
 const events = () => sent.flatMap((r) => r.events);
 
-/** A marker this test captured, as an event or as a property of an exception. */
-const isMarker = (e: Sent["events"][number], marker = "test marker") =>
-  e.event.startsWith(marker) || String(e.properties.test_marker ?? "").startsWith(marker);
+/**
+ * A marker this test captured: an event by its name, an exception by the public page it was
+ * raised on (no property of an exception's own reaches PostHog, and nor does its message).
+ */
+const isMarker = (e: Sent["events"][number], marker = "test-marker") =>
+  e.event.startsWith(marker) || String(e.properties.$pathname ?? "").startsWith(`/${marker}`);
 
 /**
  * Everything PostHog sent since the test began, once it has sent all it holds. PostHog keeps
@@ -103,12 +110,12 @@ const isMarker = (e: Sent["events"][number], marker = "test marker") =>
  * page, and the queues are let run until both markers have arrived.
  */
 async function sentEvents(): Promise<Sent["events"]> {
-  const marker = `test marker ${++markers}`;
+  const marker = `test-marker-${++markers}`;
   const [here, title] = [location.pathname + location.search, document.title];
-  history.replaceState({}, "", "/");
+  history.replaceState({}, "", `/${marker}`);
   document.title = "Shoko";
   posthog!.capture(marker);
-  posthog!.captureException(new Error(marker), { test_marker: marker });
+  posthog!.captureException(new Error(marker));
   history.replaceState({}, "", here);
   document.title = title;
   // PostHog batches on a timer: advance the clock until both markers have been sent.
@@ -162,6 +169,80 @@ describe("analytics in the browser", () => {
       expect(request.raw).not.toContain("a%40b.c");
       expect(request.raw).not.toContain("a@b.c");
     }
+  });
+
+  // Issue #420: the SDK copies ad click ids (gclid, fbclid, ...) out of the link into
+  // properties of their own, and keeps them for the rest of the tab. No value of any parameter
+  // but utm_* and ref may leave: not from the page, not from an error on it, not from a later
+  // page. Every value below starts with CLICK_, so one search of each request finds any of them.
+  const CLICKS = "gclid=CLICK_G&fbclid=CLICK_F&msclkid=CLICK_M&xyzclid=CLICK_X&email=CLICK_E";
+  const expectNoClickValue = () => {
+    expect(sent.length).toBeGreaterThan(0);
+    for (const request of sent) expect(request.raw).not.toContain("CLICK_");
+  };
+
+  it("sends no value of a public link's other parameters, then or on a later page, and keeps its campaign", async () => {
+    const posthog = await visit(
+      `/pricing?${CLICKS}&utm_source=hn&utm_campaign=launch&ref=sidebar`,
+      "Pricing · Shoko",
+    );
+    posthog.captureException(new TypeError("could not load"));
+    await visit("/docs", "Docs · Shoko");
+    posthog.captureException(new RangeError("later"));
+    const sentNow = await sentEvents();
+    const at = (event: string, path: string) =>
+      sentNow.find((e) => e.event === event && e.properties.$pathname === path)!;
+    for (const [event, path] of [
+      ["$pageview", "/pricing"],
+      ["$exception", "/pricing"],
+      ["$pageview", "/docs"],
+      ["$exception", "/docs"],
+    ] as const) {
+      expect(at(event, path), `${event} of ${path}`).toBeDefined();
+    }
+    expect(at("$pageview", "/pricing").properties).toMatchObject({
+      $current_url: `${location.origin}/pricing?utm_source=hn&utm_campaign=launch&ref=sidebar`,
+      utm_source: "hn",
+      utm_campaign: "launch",
+    });
+    expect(at("$pageview", "/docs").properties.$current_url).toBe(`${location.origin}/docs`);
+    expectNoClickValue();
+  });
+
+  it("sends no value of an app link's other parameters, then or on a later page", async () => {
+    const posthog = await visit(`/app/libraries/${LIBRARY}?${CLICKS}`, "Acme contracts · Shoko");
+    posthog.captureException(new TypeError("could not load"));
+    await visit("/app/settings", "Settings · Shoko");
+    const sentNow = await sentEvents();
+    expect(sentNow.map((e) => e.properties.$pathname)).toEqual(
+      expect.arrayContaining(["/app/libraries/[id]", "/app/settings"]),
+    );
+    expectNoClickValue();
+  });
+
+  it("sends no click id the SDK is told to collect, whatever its list holds", async () => {
+    posthog!.set_config({ custom_campaign_params: ["xyzclid"] });
+    try {
+      await visit("/pricing?xyzclid=CLICK_CUSTOM", "Pricing · Shoko");
+      expect((await sentEvents()).some((e) => e.properties.$pathname === "/pricing")).toBe(true);
+    } finally {
+      posthog!.set_config({ custom_campaign_params: [] });
+    }
+    expectNoClickValue();
+  });
+
+  it("sends nothing of the referring page's query, not even the search a visitor came from", async () => {
+    setReferrer("https://www.google.com/search?q=CLICK_SEARCH&gclid=CLICK_REF");
+    try {
+      await visit("/pricing", "Pricing · Shoko");
+      // The tab keeps the referrer it opened with, but reads the search engine on every event:
+      // the SDK saw this one, and may say which engine it was, not what was searched.
+      const [pageview] = await sentEvents();
+      expect(pageview!.properties.$search_engine).toBe("google");
+    } finally {
+      setReferrer("https://news.ycombinator.com/");
+    }
+    expectNoClickValue();
   });
 
   for (const path of [

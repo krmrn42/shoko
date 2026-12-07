@@ -1,0 +1,1 @@
+A synced index shows its source as it was, not as it is. Have the tool that lists sources return last_synced_at for each. Use null before the first sync, so an AI agent does not read "no hits" as "no data". When a fact must be current, the agent should check the live source.

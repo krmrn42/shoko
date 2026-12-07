@@ -1,4 +1,4 @@
-import { allDocSlugs, pageSlugs } from "../_lib/content";
+import { allDocSlugs, guideSlugs, pageSlugs } from "../_lib/content";
 import { webUrl } from "../_lib/site";
 
 const fixed = ["/", "/pricing", "/changelog", "/connect"];
@@ -10,6 +10,7 @@ export function GET() {
   const base = webUrl();
   const paths = [
     ...fixed,
+    ...guideSlugs.map((s) => `/${s}`),
     ...allDocSlugs.map((s) => `/docs/${s}`),
     ...pageSlugs.map((s) => `/${s}`),
   ];

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { loadLocalEnvFiles } from "./env-files";
 import { FREE_EMBED_RESERVE_BYTES, FREE_PERSON_DAILY_EMBED_BYTES } from "./free-embedding";
+import { PAID_PLANS_ON_SALE } from "./paid-plans";
 
 export { loadLocalEnvFiles, ENV_FILES } from "./env-files";
 
@@ -63,6 +64,7 @@ export {
   FREE_PERSON_DAILY_EMBED_BYTES,
   FREE_RESERVE_PER_PERSON_BYTES,
 } from "./free-embedding";
+export { PAID_PLANS_ON_SALE } from "./paid-plans";
 
 const envObject = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -699,6 +701,8 @@ export interface Config {
     portalConfigurationId: string | null;
     automaticTax: boolean;
     mode: "test" | "live";
+    /** Issue #350: paid plans can be bought (`PAID_PLANS_ON_SALE`); see `checkoutOpen`. */
+    onSale: boolean;
   } | null;
   edgeSecret: string | null;
 }
@@ -763,6 +767,23 @@ export function billingAvailableFromEnv(
   const env = applyAliases(source);
   const set = (k: string) => Boolean(env[k]?.trim());
   return set("STRIPE_SECRET_KEY") && set("STRIPE_PRICE_ID") && set("STRIPE_WEBHOOK_SECRET");
+}
+
+/**
+ * A new paid plan can be bought: billing is configured and paid plans are on sale
+ * (`PAID_PLANS_ON_SALE`, issue #350). Only starting one asks this; an existing subscription
+ * (webhook, portal, usage, cancelling, deleting) needs `billingAvailable` alone.
+ */
+export function checkoutOpen(config: Pick<Config, "stripe">): boolean {
+  return billingAvailable(config) && Boolean(config.stripe?.onSale);
+}
+
+/** `checkoutOpen` from raw environment variables, for public pages. Never throws. */
+export function checkoutOpenFromEnv(
+  source: Record<string, string | undefined> = process.env,
+  onSale: boolean = PAID_PLANS_ON_SALE,
+): boolean {
+  return onSale && billingAvailableFromEnv(source);
 }
 
 /** Keep only the variables the service reads (SERVICE_ENV); everything without a service. */
@@ -951,6 +972,7 @@ export function parseConfig(
           portalConfigurationId: e.STRIPE_PORTAL_CONFIGURATION_ID ?? null,
           automaticTax: e.STRIPE_AUTOMATIC_TAX === "true",
           mode: isLiveStripeKey(e.STRIPE_SECRET_KEY) ? "live" : "test",
+          onSale: PAID_PLANS_ON_SALE,
         }
       : null,
     edgeSecret: e.EDGE_SECRET ?? null,

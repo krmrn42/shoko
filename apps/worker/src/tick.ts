@@ -7,7 +7,7 @@ import { deleteExpiredCounters } from "@shoko/db/counters";
 import type { SyncJob } from "@shoko/jobs";
 import { sendBudgetAlerts, type BudgetAlertDeps } from "./budget-alert";
 import { connectionHousekeeping, type Connections } from "./connections";
-import { deleteUnusedOAuthClients } from "./maintenance/oauth-clients";
+import { deleteExpiredOAuthTokens, deleteUnusedOAuthClients } from "./maintenance/oauth-clients";
 import { enforceNonPayment } from "./nonpayment";
 import { effectiveFrequency, isPaid } from "./sync/limits";
 
@@ -23,8 +23,9 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  *    (`deletion_requested_at`, second security review N2) never lingers;
  * 5. finish organization deletions (security review H1): an organization whose deletion
  *    was requested is removed once none of its libraries is left;
- * 6. delete dynamically registered OAuth clients nobody approved within a day, and
- *    counter rows whose window is over, and expired entries of the revoked-token list;
+ * 6. delete OAuth access- and refresh-token rows expired over a minute ago (issue #352),
+ *    then dynamically registered OAuth clients a day old with no consent and no token row
+ *    left, counter rows whose window is over, and expired entries of the revoked-token list;
  * 7. after a paid plan ended for non-payment (security review N7), withhold libraries over
  *    the free allowance from the hide date and delete them from the delete date
  *    (nonpayment.ts);
@@ -60,6 +61,9 @@ export interface TickResult {
   usageOrganizations: number;
   deletionsRetried: number;
   organizationsDeleted: number;
+  /** Issue #352: OAuth token rows whose expiry has passed, revoked or not. */
+  oauthAccessTokensDeleted: number;
+  oauthRefreshTokensDeleted: number;
   oauthClientsDeleted: number;
   countersDeleted: number;
   revokedTokensDeleted: number;
@@ -106,6 +110,8 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     usageOrganizations: 0,
     deletionsRetried: 0,
     organizationsDeleted: 0,
+    oauthAccessTokensDeleted: 0,
+    oauthRefreshTokensDeleted: 0,
     oauthClientsDeleted: 0,
     countersDeleted: 0,
     revokedTokensDeleted: 0,
@@ -289,10 +295,18 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     if (await finishOrganizationDeletion(db, organizationId)) result.organizationsDeleted++;
   }
 
-  // 6. Housekeeping (security review H2): dynamically registered OAuth clients nobody
-  // approved within a day, counter windows that are over, and revoked access-token ids
-  // whose token has expired anyway (RFC 7009 list; revocation also prunes it).
+  // 6. Housekeeping (security review H2). OAuth token rows expired over a minute ago,
+  // revoked or not (issue #352; unexpired revoked rows stay for Better Auth's reuse
+  // detection, and the minute lets a refresh accepted just before the expiry finish).
+  // Then dynamically registered OAuth clients registered over a day ago with no consent and
+  // no token row left: one nobody approved, or one disconnected on the Connect page in the
+  // tick that deletes its last expired refresh row. Then counter windows that are over, and
+  // revoked access-token ids whose token has expired anyway (RFC 7009 list; revocation also
+  // prunes it).
   try {
+    const expired = await deleteExpiredOAuthTokens(db, at);
+    result.oauthAccessTokensDeleted = expired.accessTokens;
+    result.oauthRefreshTokensDeleted = expired.refreshTokens;
     result.oauthClientsDeleted = await deleteUnusedOAuthClients(db, at);
     result.countersDeleted = await deleteExpiredCounters(db, at);
     result.revokedTokensDeleted = (

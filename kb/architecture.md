@@ -394,3 +394,181 @@ sequenceDiagram
   G-->>W: webhooks: installation deleted / suspend / unsuspend, installation_repositories removed (signed)
   W->>D: flag or reschedule the installation's libraries (idempotent)
 ```
+
+## Organizations above teams (D33, issue #385)
+
+**Designed, not built** (2026-12-06; the build is #380). Everything above this section describes production. Where this design takes a side on a point `billing-model.md` marks `[R]`, it says which alternative it rejected; the owner's approval of the PR that wrote it settles each such point.
+
+### Words
+
+D33's words and the code's differ, and the code keeps its own.
+
+| Product word (UI, help, pricing) | In code and schema |
+|---|---|
+| **Team**: the tenant boundary, with its own libraries, agents, groups, members and plan | `organizations` (Better Auth's table), `organization_id` on every tenant table, `Principal.organizationId`, `sessions.active_organization_id`. Everything above this section that says "organization" means a team |
+| **Organization**: above teams, unlocked by a paid team | `companies`, `company_members`, `organization_states.company_id` |
+
+Rejected: renaming `organizations` to `teams`. `organization_id` is in every tenant table, every `(id, organization_id)` reference, Better Auth's model, OAuth consents (D17, #99) and every query; renaming them rewrites the tenant boundary and is a migration the running code cannot read. Rejected: Better Auth's own teams (`organization({ teams: { enabled: true } })`). They sit inside an organization, so the tenant boundary would move from `organization_id` to `team_id` on every table: the same rewrite.
+
+### Data model
+
+```mermaid
+erDiagram
+  COMPANY ||--o{ COMPANY_MEMBER : "administered by"
+  USER ||--o{ COMPANY_MEMBER : is
+  COMPANY |o--o{ ORGANIZATION_STATE : "contains teams"
+  ORGANIZATION ||--o| ORGANIZATION_STATE : "creator, deletion, organization"
+  ORGANIZATION ||--o| SUBSCRIPTION : "its own plan and Stripe subscription"
+  COMPANY {
+    string id
+    string name
+    int free_teams_per_paid_team "copied from FREE_TEAMS_PER_PAID_TEAM at creation, >= 0"
+    string created_by_user_id
+    timestamp created_at
+  }
+  COMPANY_MEMBER {
+    string company_id "unique with user_id"
+    string user_id
+    string role "owner or admin"
+    timestamp created_at
+  }
+  ORGANIZATION_STATE {
+    string organization_id "the team, primary key"
+    string created_by_user_id
+    string company_id "null: a team outside any organization"
+    timestamp company_joined_at "set with company_id; orders free teams"
+  }
+```
+
+- **A team belongs to at most one organization**, recorded on its `organization_states` row. Null, the state of every team today, is a team outside any organization.
+- **`companies` and `company_members` carry no `organization_id`.** They are above the tenant boundary and hold no tenant data: no library, document, group, grant, agent or key. The canon's rule (every table carries `organization_id`) holds for every tenant table, unchanged.
+- **Billing stays per team.** Each team keeps its own `subscriptions` row and Stripe subscription, paid by its owner (D17, `billing.manage`). An organization has no Stripe object. One invoice for an organization is Enterprise ("Company controls" in `billing-model.md`).
+- **The free-team setting is copied when an organization is made** (`free_teams_per_paid_team`, from `FREE_TEAMS_PER_PAID_TEAM`, 1 to start). Lowering the setting changes it for organizations made afterwards only, as D33 says ("lowered for new sign-ups").
+- **An organization is deleted when its last team is**, in the step that removes the team row (`finishOrganizationDeletion`). `organization_states.company_id` references `companies` with `ON DELETE RESTRICT`, so an organization row never goes while a team names it. There is no other way to delete an organization.
+
+### Migration
+
+One migration, additive only:
+
+- `CREATE TABLE companies` and `CREATE TABLE company_members` (`company_id` cascades from `companies`, `user_id` from `users`; `role` checked to `owner` or `admin`; unique `(company_id, user_id)`).
+- `ALTER TABLE organization_states ADD company_id text REFERENCES companies (id) ON DELETE RESTRICT, ADD company_joined_at timestamptz`, with a check that both are null or both are set, and a partial index on `company_id` where it is set.
+
+**No row is written, rewritten or deleted.** Every existing organization stays a team outside any organization, with its libraries, members, plan and free pool as they are. The code running before the migration never reads the new tables or columns, so it runs unchanged on the new schema, and a rollback of the code needs no rollback of the schema. There is no backfill. A team whose `organization_states` row is missing (made before that table) gets one when it joins an organization (insert, or update on conflict).
+
+### Who administers the organization
+
+Two roles, in `company_members`: **owner** and **admin**. They are a separate thing from each team's roles (D17), and neither one grants the other.
+
+| | Organization owner | Organization admin | Team owner or admin (D17), as such |
+|---|---|---|---|
+| Create a team in the organization, becoming its owner | yes | yes | no |
+| See the organization's teams: name, plan, standing (paid, free, free waiting), text stored against its limit, number of members, the owners' names and addresses | yes | yes | its own team's standing and the organization's name only |
+| Move a team into the organization | yes, a team they own | no | no |
+| Make a person of the organization's teams an organization owner or admin, or remove one | yes | no | no |
+| Read a team's libraries, manage its libraries, groups, agents, keys, members or billing | only as a member of that team, with that team's role | same | yes (D17) |
+
+- **The first owner** is the person who made the organization: an owner of a paid team outside any organization, who chooses "Create another team" on it. That one step makes the organization, puts the paid team in it as its first team, and creates the new team.
+- **Organization admins are chosen among the people of its teams**, by an owner. There is no organization invitation and no email; nothing new reaches an address.
+- **The creator of a team is its owner**, through Better Auth's `creatorRole`, as today. That membership is ordinary: it shows in the team's member list, and the team's owners can change it.
+- **An organization always has an owner.** Its last owner cannot leave the role or delete their account while it has a team; the answer names the organization and says to make someone else its owner first.
+- **Leaving an organization is not designed.** A team leaves by being deleted. A rule for taking a team out (where its free allowance goes, and the one team outside an organization) is a decision of its own.
+
+### An agent's access stays within one team
+
+- **`@shoko/access` does not change** (D16). A `Principal` names one team in `organizationId`; `readableLibraryIds` reads that team's `members`, `group_members`, `library_grants` and `libraries`, and nothing else. It never reads `companies` or `company_members`, and a test fails if it does.
+- **No organization role is a team role.** An organization owner or admin who is not a member of a team: `readableLibraryIds` returns nothing for them in it; Better Auth's `setActiveOrganization` refuses it (membership); the OAuth consent page offers only teams the person is a member of (D17, #99); and they cannot invite themselves, because invitations stay with the team's owners and admins (`member.manage`).
+- **An OAuth connection and an API key still read one team** (D17): the consent binds one team, a key belongs to one team's agent identity.
+- **The organization's pages read no tenant content.** They read `companies`, `company_members`, `organization_states`, `subscriptions`, each team's name and member count, and its stored bytes as one sum. Never a library name, document, group, agent or key. Their check is `assertCanManageCompany` in `@shoko/access`, beside `assertCanManage` and separate from the read path; an organization that does not exist and one the person does not administer answer alike.
+
+### The free-team rule
+
+A team is **paid** when its subscription is on a paid plan and active or past due (`isPaidSql` in `packages/billing/src/free-allowance.ts` today; the Team plan once #379 ships). Every other team is free.
+
+- **Outside an organization, a person may create one team**: a team can be created there only while no team the same person created exists outside an organization (not being deleted). Sign-up's first team counts. This replaces D6's "3 organizations per person". It is checked where that limit is today (`organizationLimit` and `claimOrganizationSlot` in `packages/auth`, under the same per-person advisory lock), on every path, Better Auth's `POST /organization/create` included.
+- **Inside an organization, free teams are unlocked by paid ones.** Allowance = paid teams × `free_teams_per_paid_team`. The organization's free teams, ordered by `company_joined_at` (oldest first), take the allowance; the ones past it are **waiting**.
+- **When no team in the organization pays,** its oldest team works as a normal Free team, as the one team every account may have, and the others wait.
+- **Creating a team in an organization** (an owner or admin, under a lock on the `companies` row, with the counts read again inside it): within the allowance it is a free team; past it, the team is created and its creator goes straight to Checkout, and until the first payment it is a waiting team with nothing in it. An abandoned Checkout leaves an empty waiting team, which costs nothing and can be deleted; its invitations are still budgeted per sender (N5).
+- **Moving a team into an organization** (an owner of both): a paid team always can; a free team only within the allowance, otherwise the answer offers to upgrade it first.
+- **Standing is computed when asked, never stored.** `@shoko/billing` answers "paid, free, or free and waiting" for a team from these rows. Nothing flips it, so a team that pays, or a free team deleted ahead of it, unlocks the next one at once; the queue (#374) then resumes what waited.
+
+**A waiting team** stays searchable, and adding waits. Its agents and people search as before. The worker treats it as at its cap: new and growing documents wait in the queue, deletions and changes that do not grow are applied (D6 details, "At a cap a sync does not stop"). A new library cannot be added; the dashboard says the team is waiting for a paid team in its organization, and offers to upgrade this team. Members and agents can still be added within the team's own limits.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Unlocked: created or moved in within the allowance
+    [*] --> Waiting: created past the allowance, Checkout not yet paid
+    Unlocked --> Waiting: a paid team ends or is deleted, and this one is now past the allowance
+    Waiting --> Unlocked: a team pays, or an older free team goes
+    Unlocked --> Paid: Checkout
+    Waiting --> Paid: Checkout
+    Paid --> Unlocked: cancelled or ended unpaid, within the allowance
+    Paid --> Waiting: cancelled or ended unpaid, past it
+```
+
+### The free allowance
+
+- **Inside an organization, each free team has its own 100 MB and 3 libraries** (D33), and its own members limit (#375) and throughput (#376, already counted per team). It is in nobody's per-person pool.
+- **Outside an organization, D6's per-person pool stays**: 100 MB and 3 libraries across the free teams one person created outside any organization (`freePoolOrganizationIds` gains `company_id IS NULL`). Since a person can now create only one team there, for everyone who signs up from now on the pool is that one team's 100 MB, which is what D33 says. It matters only to people who hold 2 or 3 free organizations today, and keeps them where they are.
+  - Rejected: dropping the pool, so that every free team has its own 100 MB everywhere. It would raise those people's free allowance from 100 MB to as much as 300 MB for no reason a customer gave, and needs code; keeping it changes nothing for anyone and needs one condition.
+- **D6's daily guardrails stay per person** (`billing-model.md`, "Guardrails not on the plan table"): a free team's syncs draw the daily embedding budgets and library creations of its creator, inside an organization too.
+
+### People who hold 2 or 3 free organizations today
+
+- **They keep every one of them**, each a team outside any organization, with its libraries, members and index. Nothing is deleted or hidden while they are in good standing ("Downgrade below a limit" in `billing-model.md`).
+- **Their 100 MB and 3 libraries stay pooled** across them, as today (the point above).
+- **They cannot create another team outside an organization** while one of them exists (the one-team rule). Deleting all of them frees it.
+- **Once one of them pays,** its owner can make an organization around it and move the others in, each as a free team within the allowance; each that moves leaves the pool and has its own 100 MB. With one paid team and the starting setting, one of the others moves in, and the third stays outside in the pool.
+- **Paid organizations today** stay paid teams outside any organization, and each can make an organization the same way. Moving them to the Team plan is #379's.
+
+### When the last paid team ends
+
+**The organization's free teams stay searchable, and adding to them waits until a team pays again** (the `[R]` in `billing-model.md`, "Lifecycle"). With no paid team the allowance is zero, so by the rule above:
+
+- **The oldest team works as a normal Free team,** whether or not it is the one that was paid. A team that has just ended its paid plan also follows the Cancel or non-payment schedule for its content over 100 MB ("Lifecycle").
+- **Every other free team waits**: searchable, nothing added. Nothing is deleted while the teams are in good standing.
+- **When any team in the organization pays again,** the allowance returns, the oldest waiting teams unlock, and the queue resumes.
+- **Deleting a paid team** has the same effect at once; its confirmation names the free teams that will wait.
+- **The cost:** a person who once paid can hold the organization's working Free team and also create one team outside an organization. Each such organization exists only because a team paid at least once, so this is at most one extra Free team per organization.
+- Rejected: every team of an organization with no paid team waits, the one that was paid included. A company that stops paying would then have no working team at all, while a team outside an organization that cancels keeps working as Free.
+- Rejected: free teams of an organization with no paid team are hidden, or deleted after a period. That breaks "nothing is deleted while in good standing".
+
+### Who touches what
+
+```mermaid
+C4Component
+  title Organizations above teams (D33): what reads what
+  Person(orgAdmin, "Organization owner or admin", "Creates teams; sees each team's plan, standing and size")
+  Person(teamAdmin, "Team owner or admin", "Manages one team (D17)")
+  System_Ext(agent, "MCP client", "An OAuth token or shk_ key of one team")
+
+  Container_Boundary(web, "web") {
+    Component(orgPages, "Organization pages", "Next.js", "Teams, create team, move a team in, organization admins")
+    Component(teamPages, "Team dashboard", "Next.js", "Today's organization dashboard, one team")
+  }
+  Container_Boundary(mcp, "mcp") {
+    Component(tools, "@shoko/mcp-tools", "MCP SDK", "Tools over one team's libraries")
+  }
+  Container_Boundary(worker, "worker") {
+    Component(sync, "Sync and tick", "Hono", "Limit check per team; alerts")
+  }
+  Container_Boundary(pkgs, "packages") {
+    Component(access, "@shoko/access", "TypeScript", "readableLibraryIds: one team, never reads companies (D16). assertCanManage per team; assertCanManageCompany")
+    Component(billing, "@shoko/billing", "TypeScript", "Team standing: paid, free, free waiting. Free pool outside an organization")
+    Component(auth, "@shoko/auth", "Better Auth", "Team creation: one team outside an organization, free-team rule inside")
+  }
+  ContainerDb(db, "Postgres", "Neon", "Tenant tables by organization_id; companies, company_members, organization_states.company_id")
+
+  Rel(orgAdmin, orgPages, "Uses", "HTTPS")
+  Rel(teamAdmin, teamPages, "Uses", "HTTPS")
+  Rel(agent, tools, "Calls tools", "MCP")
+  Rel(orgPages, access, "assertCanManageCompany")
+  Rel(orgPages, auth, "Creates teams")
+  Rel(orgPages, billing, "Standing of each team")
+  Rel(teamPages, access, "assertCanManage, one team")
+  Rel(teamPages, billing, "May this team add?")
+  Rel(tools, access, "readableLibraryIds, one team")
+  Rel(sync, billing, "Cap of this team")
+  Rel(access, db, "Team rows only")
+  Rel(billing, db, "subscriptions, organization_states, companies")
+  Rel(auth, db, "organizations, members, organization_states")
+```

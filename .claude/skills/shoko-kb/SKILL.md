@@ -62,7 +62,7 @@ Status files are single-writer: one PR at a time touches them, sequenced by the 
 |---|---|
 | Every PR | The author makes the kb true for what the PR changes (`shoko-done`, item 5) |
 | After every deploy's record has merged | Status files reconciled with what is now live; closed issues no longer described as open (search for `#<number>`) |
-| Weekly | One area audited against the code and the product, in rotation: the status files, architecture, dev-guide, infra runbooks, security residual risks. (Skills and agents against how work was really done are `retro`'s, at every delivery) |
+| Weekly | One area audited against the code and the product, in rotation: the status files, architecture, dev-guide, infra runbooks, security residual risks. (Skills and agents against how work was really done are `retro`'s, daily) |
 | Monthly | Archive pass; size check; `kb/README.md` lists every file |
 
 An audit checks statements, not style: each claim is confirmed (`path:line`, command output, a record) or corrected, or marked "not verified" when it cannot be checked. Drift (two places that say different things) is fixed in the audit's PR, not filed: the wrong place is corrected, or replaced with a link to the one place that keeps the fact. Since D28 a records PR merges without review, so fixing costs less than a ticket. Only what a kb PR cannot fix becomes an issue with the label `kb`: a decision the code no longer follows, product work, an owner-only file.

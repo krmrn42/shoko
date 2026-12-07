@@ -6,8 +6,16 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { Marked, type Tokens } from "marked";
+import { PAID_PLANS_ON_SALE } from "@shoko/config/paid-plans";
 import { frequencies, pricing } from "./pricing";
-import { billingAvailable, legalIsDraft, mcpEndpoint, mcpOrigin, siteConfig, webUrl } from "./site";
+import {
+  paidPlansCanBeBought,
+  legalIsDraft,
+  mcpEndpoint,
+  mcpOrigin,
+  siteConfig,
+  webUrl,
+} from "./site";
 
 export interface Doc {
   slug: string;
@@ -24,8 +32,11 @@ export interface NavGroup {
 
 const contentRoot = () => path.join(process.cwd(), "content");
 
-/** Fill `{{name}}` placeholders. Unknown names are left visible so mistakes show up. */
-export function fill(text: string): string {
+/**
+ * Fill `{{name}}` placeholders. Unknown names are left visible so mistakes show up.
+ * `onSale` is `PAID_PLANS_ON_SALE` (#350); tests pass the other value.
+ */
+export function fill(text: string, onSale: boolean = PAID_PLANS_ON_SALE): string {
   const values: Record<string, string> = {
     web: webUrl(),
     mcp: mcpEndpoint(),
@@ -52,10 +63,19 @@ export function fill(text: string): string {
     lastUpdated: siteConfig.legal.lastUpdated,
     noticeDays: String(siteConfig.legal.subprocessorNoticeDays),
     // Request-time configuration: use only in content served per request (pricing.md).
-    billingNote: billingAvailable()
+    billingNote: paidPlansCanBeBought(onSale)
       ? "Start the paid plan in the dashboard, under Settings, Billing."
       : "Paid plans cannot be purchased yet. Everyone is on the free plan for now.",
     draftNote: legalIsDraft() ? "Draft. Not reviewed by a lawyer." : "",
+    // #350: help offers Upgrade only while paid plans are on sale. Docs are prerendered, so
+    // these follow the constant alone, not the deployment's Stripe configuration.
+    paidPlansNote: onSale
+      ? ""
+      : "**Paid plans cannot be purchased yet.** Everyone is on the free plan for now, and **Settings**, **Billing** has no **Upgrade**. What this page says about the paid plan applies once it can be bought.",
+    orUpgrade: onSale ? ", or upgrade" : "",
+    upgradeStep: onSale
+      ? "the owner presses **Upgrade** in **Settings**, **Billing** and enters a card on Stripe's page. The plan changes as soon as Stripe confirms."
+      : "not yet. Paid plans cannot be purchased, so **Settings**, **Billing** has no **Upgrade**.",
   };
   return text.replace(/\{\{(\w+)\}\}/g, (m, k: string) => values[k] ?? m);
 }
@@ -152,6 +172,33 @@ export const pageSlugs = ["terms", "privacy", "subprocessors", "security", "data
 export function getPage(slug: string): Doc | null {
   if (!pageSlugs.includes(slug)) return null;
   return loadFile(`pages/${slug}.md`, slug);
+}
+
+// --- Guides: problem pages --------------------------------------------------------
+
+/**
+ * Pages that answer one problem a reader searches for (issue #138). Each is served at
+ * `/<slug>` by its own route folder and at `/<slug>.md` (next.config.ts lists the slugs).
+ */
+export const guideSlugs = ["claude-code-multiple-repos"];
+
+export function getGuide(slug: string): Doc | null {
+  if (!guideSlugs.includes(slug)) return null;
+  return loadFile(`guides/${slug}.md`, slug);
+}
+
+/**
+ * A guide's call to action is a line of its own, `[Start free](<web>/sign-up)`: the markdown
+ * twin keeps it as a link, the page shows it as the primary button. Returns the text around
+ * that line, or null when there is no such line.
+ */
+export function splitCallToAction(markdown: string): { before: string; after: string } | null {
+  const m = /^\[Start free\]\((?:https?:\/\/[^)\s/]+)?\/sign-up\)$/m.exec(markdown);
+  if (!m) return null;
+  return {
+    before: markdown.slice(0, m.index).trimEnd(),
+    after: markdown.slice(m.index + m[0].length).trim(),
+  };
 }
 
 /** Static text pages that also exist as .md: pricing summary and the agent page. */

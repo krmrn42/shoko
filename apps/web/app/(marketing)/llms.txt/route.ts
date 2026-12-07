@@ -1,4 +1,4 @@
-import { allDocSlugs, getDoc, pageSlugs, getPage } from "../_lib/content";
+import { allDocSlugs, getDoc, getGuide, guideSlugs, pageSlugs, getPage } from "../_lib/content";
 import { mcpEndpoint, siteConfig, webUrl } from "../_lib/site";
 
 // Read the public URLs at request time, not build time (like robots.txt and sitemap.xml).
@@ -11,6 +11,10 @@ export function GET() {
     .map((s) => getDoc(s))
     .filter((d) => d !== null)
     .map((d) => `- [${d.title}](${base}/docs/${d.slug}.md): ${d.description}`);
+  const guides = guideSlugs
+    .map((s) => getGuide(s))
+    .filter((d) => d !== null)
+    .map((d) => `- [${d.title}](${base}/${d.slug}.md): ${d.description}`);
   const trust = pageSlugs
     .map((s) => getPage(s))
     .filter((d) => d !== null)
@@ -28,6 +32,10 @@ export function GET() {
     "## Documentation",
     "",
     ...docs,
+    "",
+    "## Guides",
+    "",
+    ...guides,
     "",
     "## Pricing, security and legal",
     "",
