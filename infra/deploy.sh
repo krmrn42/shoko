@@ -4,6 +4,9 @@
 #   infra/deploy.sh [REF] [--yes]    build, push, migrate, terraform apply (REF defaults to HEAD)
 #   infra/deploy.sh --plan           terraform plan against the tags running now (drift check)
 #
+# `--plan` is also what .github/workflows/terraform-plan.yml runs for a pull request that
+# changes infra/, as the read-only terraform-planner (infra/plan.tf), with -lock=false.
+#
 # Steps for a deploy:
 #   1. Resolve REF to a commit; the image tag is its 12-character SHA. The web image
 #      also bakes in the public URLs (prerendered canonical and Open Graph URLs), read
@@ -37,7 +40,7 @@ for arg in "$@"; do
   case "$arg" in
     --yes) YES=1 ;;
     --plan) PLAN_ONLY=1 ;;
-    -h | --help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,23p' "$0"; exit 0 ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
     *) REF="$arg" ;;
   esac
