@@ -4,6 +4,7 @@ Weekly funnel numbers. Funnel: visitor, sign-up, library added, agent connected,
 
 | Week of | Visitors | Sign-ups | Library added | Agent connected | Paying orgs | Spend | Source and notes |
 |---|---|---|---|---|---|---|---|
+| 2026-12-07 (week of 12-07) | not measured | not measured | not measured | not measured | 0 (release, #411: 4 organizations, all free) | $0 | Bluesky: 5 posts, 0 followers; posts 2 to 5: 0 likes, 0 reposts, 0 replies, 0 quotes (public API, 2026-12-07). Listings live: 2 (Official MCP Registry since 2026-12-07 UTC; Glama). Pages live: 1. Upgrades (goal tree L2) are zero by construction while Checkout is closed (since 2026-12-06, #406; D33 E1) until Team ships (#379). Search Console sitemap submitted 2026-12-06 (#82); the marketer's read access is #263 |
 | 2026-12-04 (week of 11-30) | not measured | not measured | not measured | not measured | not measured | $0 | Bluesky: 4 posts, 0 followers (`bsky.sh whoami`); posts 1 to 3: 1 like, 0 reposts, 0 replies (public API, 2026-12-04). Listings live: 0. Pages live: 0 (#358 waits on P0 #350). Funnel and traffic not measured (#78, #262; Search Console #263) |
 | 2026-11-28 (week of 11-27) | not measured | not measured | not measured | not measured | not measured | $0 | Bluesky: 2 posts, 0 followers (`bsky.sh whoami`), 1 like on post 1 (public API, 2026-11-28). Listings live: 0. Funnel and traffic not measured (#78, #80) |
 | 2026-11-26 (baseline) | not measured yet | not measured yet | not measured yet | not measured yet | not measured yet | $0 | See [baseline.md](baseline.md) |
