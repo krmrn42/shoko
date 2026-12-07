@@ -1,7 +1,8 @@
 # The identity that applies (issue #326, part 2; defined here by #330, unused until then).
-# A merge to main will run a full `terraform apply` of infra/ as `terraform-applier`, from
-# `.github/workflows/deploy.yml` on refs/heads/main in the `production` environment, and from
-# nowhere else. No workflow uses it yet: part 2 adds the step that does.
+# A merge to main will run a full `terraform apply` of infra/ as `terraform-applier`, in a job
+# of the reusable workflow `.github/workflows/terraform-apply.yml` that `deploy.yml` calls on
+# refs/heads/main in the `production` environment, and from nowhere else. Neither that file
+# nor any other use exists yet: part 2 adds them, and until then no job can get its token.
 #
 # It exists before part 2 because an identity cannot create itself: release creates it, and
 # the planner (plan.tf), in one bootstrap from the head merge-gate judged (the owner's
@@ -15,9 +16,10 @@
 # - no billing-account IAM: a change to google_billing_account_iam_member stays the billing
 #   administrator's (the owner's) step.
 # It can change any IAM in the project, so it can grant itself more. That is inherent in a
-# full apply from CD (#326, triage); what limits it is who can run it (the provider below)
-# and what it runs (infra/ and .github/, which merge only with the owner's approval through
-# .github/CODEOWNERS).
+# full apply from CD (#326, triage). What limits it is who can get its token: only a job
+# defined in terraform-apply.yml (the provider below), a file under .github/, which merges
+# only with the owner's approval (.github/CODEOWNERS). A job of deploy.yml itself, which
+# builds images from paths outside CODEOWNERS, cannot (PR #340, merge-gate F2).
 #
 # Nothing here touches the deployer (iam.tf, wif.tf) or the planner (plan.tf). The applier has
 # a pool of its own, so no token it accepts can match either one's binding.
@@ -100,15 +102,17 @@ locals {
     # and .setIamPolicy are only TESTING in custom roles. The role also pauses, resumes and
     # purges a queue; it reads and creates no task.
     tasks = "roles/cloudtasks.queueAdmin"
+    # iam.serviceAccounts.actAs, which creating or changing anything that runs as an account
+    # needs: the services and the migrate job (web, mcp, worker), the counts job
+    # (counts-reader, counts.tf), the Scheduler job's token (tasks-invoker), and whatever
+    # account a later file adds. On the project, not per account: a list of accounts misses
+    # the next one (counts-reader was missed, merge-gate F1 on PR #340) and fails the deploy
+    # that needs it, while roles/iam.serviceAccountAdmin above could grant actAs on any
+    # account anyway, so a list limits nothing.
+    acts_as = "roles/iam.serviceAccountUser"
   }
-  applier_acts_as_role     = "roles/iam.serviceAccountUser"
   applier_billing_role     = "roles/billing.costsManager"
   applier_predefined_roles = ["roles/run.admin", "roles/iam.serviceAccountAdmin", "roles/resourcemanager.projectIamAdmin", "roles/iam.roleAdmin", "roles/iam.workloadIdentityPoolAdmin", "roles/cloudtasks.queueAdmin", "roles/iam.serviceAccountUser", "roles/billing.costsManager"]
-
-  # The accounts Cloud Run services and the migrate job run as (web, mcp, worker), and the one
-  # the Scheduler job signs its calls as (tasks-invoker): creating or changing those needs
-  # iam.serviceAccounts.actAs on each. Every account in iam.tf but the deployer.
-  applier_acts_as = toset([for k in keys(google_service_account.sa) : k if k != "deployer"])
 }
 
 resource "google_project_iam_custom_role" "applier" {
@@ -128,7 +132,7 @@ resource "google_project_iam_custom_role" "applier" {
     precondition {
       condition = alltrue(concat(
         [for r in values(local.applier_project_roles) : contains(local.applier_predefined_roles, r)],
-        [contains(local.applier_predefined_roles, local.applier_acts_as_role), contains(local.applier_predefined_roles, local.applier_billing_role)],
+        [contains(local.applier_predefined_roles, local.applier_billing_role)],
       ))
       error_message = "terraform-applier may hold only the predefined roles in local.applier_predefined_roles. Issue #330."
     }
@@ -156,13 +160,6 @@ resource "google_project_iam_member" "applier" {
   member   = "serviceAccount:${local.applier_email}"
 }
 
-resource "google_service_account_iam_member" "applier_acts_as" {
-  for_each           = local.applier_acts_as
-  service_account_id = google_service_account.sa[each.value].name
-  role               = local.applier_acts_as_role
-  member             = "serviceAccount:${local.applier_email}"
-}
-
 resource "google_storage_bucket_iam_member" "applier_state" {
   bucket = "stillshoko-tfstate"
   role   = google_project_iam_custom_role.applier_state.id
@@ -181,7 +178,7 @@ resource "google_billing_account_iam_member" "applier" {
   member             = "serviceAccount:${local.applier_email}"
 }
 
-# ---- Workload Identity Federation: the Deploy workflow, on main, in production ----
+# ---- Workload Identity Federation: the apply job, called by Deploy on main, in production ----
 
 resource "google_iam_workload_identity_pool" "github_apply" {
   workload_identity_pool_id = "github-apply"
@@ -201,19 +198,24 @@ resource "google_iam_workload_identity_pool_provider" "github_apply" {
     "attribute.repository_id"    = "assertion.repository_id"
     "attribute.ref"              = "assertion.ref"
     "attribute.environment"      = "assertion.environment"
+    "attribute.workflow_ref"     = "assertion.workflow_ref"
     "attribute.job_workflow_ref" = "assertion.job_workflow_ref"
   }
 
-  # Only the Deploy workflow as it is on main, run from main, in the `production` environment
-  # (whose branch policy allows main only), of this repository pinned by name and numeric id
-  # (as in wif.tf). A pull request runs at refs/pull/<n>/merge and names no environment, so
-  # no branch but main can get a token.
+  # Only a job of the reusable workflow terraform-apply.yml (job_workflow_ref), called by the
+  # Deploy workflow (workflow_ref), both as they are on main, run from main, in the
+  # `production` environment (whose branch policy allows main only), of this repository
+  # pinned by name and numeric id (as in wif.tf). A job of deploy.yml itself has
+  # job_workflow_ref deploy.yml, so its request token, which the image builds could reach,
+  # cannot mint a token here. A pull request runs at refs/pull/<n>/merge and names no
+  # environment, so no branch but main can get a token.
   attribute_condition = join(" && ", [
     "assertion.repository == \"${var.github_repository}\"",
     "assertion.repository_id == \"${var.github_repository_id}\"",
     "assertion.ref == \"refs/heads/main\"",
     "assertion.environment == \"production\"",
-    "assertion.job_workflow_ref == \"${local.deploy_workflow_ref}\"",
+    "assertion.workflow_ref == \"${local.deploy_workflow_ref}\"",
+    "assertion.job_workflow_ref == \"${local.apply_workflow_ref}\"",
   ])
 
   oidc {
@@ -221,14 +223,21 @@ resource "google_iam_workload_identity_pool_provider" "github_apply" {
   }
 }
 
-# The same subject as the deployer's (wif.tf, local.deploy_subject), in this pool.
+locals {
+  # #326 part 2 adds this file: a reusable workflow (on: workflow_call) whose one job runs the
+  # full apply, builds no image and runs nothing outside .github/ and infra/.
+  apply_workflow_ref = "${var.github_repository}/.github/workflows/terraform-apply.yml@refs/heads/main"
+}
+
+# The same subject as the deployer's (wif.tf, local.deploy_subject), in this pool: a job with
+# environment `production`.
 resource "google_service_account_iam_member" "github_impersonates_applier" {
   service_account_id = google_service_account.applier.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github_apply.name}/subject/${local.deploy_subject}"
 }
 
-# Part 2's workflow names these two.
+# terraform-apply.yml names these two.
 output "apply_wif_provider" {
   value = google_iam_workload_identity_pool_provider.github_apply.name
 }
