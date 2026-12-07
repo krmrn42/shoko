@@ -33,7 +33,7 @@ C4Container
     Container(migrate, "migrate", "Cloud Run job", "worker image, node db/migrate.mjs")
     Container(sched, "worker-tick", "Cloud Scheduler", "every 5 min, enabled")
     Container(tasks, "sync-jobs, sync-jobs-free", "Cloud Tasks queues", "OIDC as tasks-invoker; free-plan syncs use sync-jobs-free")
-    Container(sm, "Secret Manager", "18 secrets", "each service mounts only its own")
+    Container(sm, "Secret Manager", "20 secrets", "each service mounts only its own")
     Container(logs, "Cloud Logging", "_Default bucket", "exclusion drops request-log entries whose URL or referer carries a token, an invitation id or an OAuth callback")
   }
 
@@ -201,6 +201,7 @@ Values never pass through Terraform or its state. Each has exactly one enabled v
 | `smoke-test-agent-key` | — | not mounted; `deployer` has `secretAccessor` (`deployer_reads_smoke_key`, since 2026-11-30), for the Deploy workflow's smoke test | v3, 2026-11-23: the `shk_` key of that account's agent `release-smoke`, moved from the page into the secret by `scripts/smoke-prod-browser.mjs` |
 | `database-url-readonly` | COUNTS_DATABASE_URL | the Cloud Run job `counts` only (its account `counts-reader` is the one reader); no service | the connection string of `counts_agent` ("Read production counts"). In Terraform since #248's PR as its own resource (`google_secret_manager_secret.database_url_readonly`, `infra/counts.tf`), outside the Deploy workflow's targeted applies. ❌ Not created and no version (read 2026-12-07 06:02 UTC: `NOT_FOUND`). GitHub Actions creates it once [#326](https://github.com/krmrn42/shoko/issues/326) applies `infra/` from CD (the owner's decision of 2026-12-07: no targeted apply); then the owner adds version 1 |
 | `smoke-test-github-pat` | — | not mounted, no reader binding | version 1 since 2026-12-01 22:54 UTC (container 2026-11-23 08:19 UTC): `stillshokobot`'s classic `repo` token, the same as its file in `~/.config/shoko/github/`; replaced in both places. Lets `scripts/smoke-prod.sh --webhook` add and remove a repository on the `testshoko` installation |
+| `glama-health-agent-key` | — | not mounted, no reader binding (its policy is empty) | v1, 2026-12-07 20:51 UTC: the `shk_` key of agent `glama-health` in the smoke organization, which reads only `testshoko/testpublic`, moved from the page into the secret by `release` ([#451](https://github.com/krmrn42/shoko/issues/451)). The owner copies it into Glama's test profile ([#449](https://github.com/krmrn42/shoko/issues/449)), so a third party holds it. **Not in Terraform**: created with `gcloud secrets create` on the owner's word, so `infra/secrets.tf` does not list it and an apply neither manages nor removes it. Revoke: "Production smoke test", "The Glama health-check agent" |
 
 Not created: `EDGE_SECRET` (only for the Cloudflare fallback in D19; when set, mcp answers 404 to anything without the header).
 
@@ -532,7 +533,7 @@ Until leak step 1 its holder can do what D34 accepts (read the counts views, hol
 
 Goal: after every deploy, prove on the real domain that a sync runs on the worker that is now live and that an agent reads the result over MCP, and nothing else, without a person and without touching a customer.
 
-**What exists (since 2026-11-23).** A standing Shoko account made by the owner for agents: `sh+test@stillshoko.com` (an alias of the owner's mailbox), owner of the free-plan organization "DevTest Account" (on 2026-11-27 its Account page also lists "billing-test", of which it is the only member; who made it is not recorded). In it: the GitHub installation `testshoko` (184900422, selected repositories, a GitHub organization that exists only for this), the library `testshoko/testpublic` (public, one README, readable by Everyone) and the agent `release-smoke` (in Everyone) with one API key.
+**What exists (since 2026-11-23).** A standing Shoko account made by the owner for agents: `sh+test@stillshoko.com` (an alias of the owner's mailbox), owner of the free-plan organization "DevTest Account" (on 2026-11-27 its Account page also lists "billing-test", of which it is the only member; who made it is not recorded). In it: the GitHub installation `testshoko` (184900422, selected repositories, a GitHub organization that exists only for this), the library `testshoko/testpublic` (public, one README, readable by Everyone) and the agent `release-smoke` (in Everyone) with one API key. Since 2026-12-07 also the group "Glama health check" and the agent `glama-health` (below).
 
 | Secret (project `stillshoko`) | Holds | Readers |
 |---|---|---|
@@ -578,7 +579,32 @@ shred -u ~/.config/shoko/smoke-test-password
 
 The file must not end with a newline (the version is used as typed). If the password is lost, "Forgot password" mails the owner's mailbox.
 
+**The Glama health-check agent (since 2026-12-07, [#451](https://github.com/krmrn42/shoko/issues/451)).** Glama's hourly check of the listed connector runs `initialize` and `tools/list` and needs a key ([#449](https://github.com/krmrn42/shoko/issues/449)). In "DevTest Account": the group "Glama health check" (`c959978e-842b-45a6-8277-c85f363cb7b6`), whose one member is the agent `glama-health` (`55f967b2-44ac-414e-a67d-9d7a12f04801`) and whose one grant is `testshoko/testpublic`; the agent is in no other group, **not in Everyone**, so a library later granted to Everyone stays out of its reach (D17). One key, label "Glama health check 2026-12-07", stored only in `glama-health-agent-key`; the owner copies it into Glama's test profile, so a third party holds it. **Never** add `glama-health` to Everyone or another group, give its group another library, or use its key for the smoke test. **Revoke it** (on suspicion at once; `release-smoke` and the smoke test are unaffected): on the agent's page, Revoke the key (or Disable the agent, which stops all its keys), then `gcloud secrets versions disable 1 --secret glama-health-agent-key --project stillshoko`, and destroy the version once nothing needs it (a disabled version is still billed). Glama then reports the connector unhealthy again until a new key is in its profile.
+
 ## Verified on 2026-12-07 UTC
+
+### Agent `glama-health` and secret `glama-health-agent-key` for Glama's health check ([#451](https://github.com/krmrn42/shoko/issues/451), Part of [#449](https://github.com/krmrn42/shoko/issues/449); by hand on the owner's word, no deploy)
+
+2026-12-07 20:45 to 20:53 UTC, by `release`, on the lead's brief. Authority: the owner's decision on #449 (`## Owner decision`, 2026-12-07: "release creates it"). Production ran `6ef04c2` throughout; nothing was deployed. Done as the smoke-test account in a headless browser (a script in the session's scratchpad modelled on `scripts/smoke-prod-browser.mjs` `new-key`: the password from Secret Manager into the form, the key from the page into the secret on stdin, neither printed; it refused to act unless the active organization was "DevTest Account" and neither name existed; it signed out each time), then gcloud, `curl` and `scripts/smoke-prod.sh`. The key was checked only by its `shk_` prefix.
+
+**Created, and nothing else:** in "DevTest Account", the group "Glama health check" (`c959978e-842b-45a6-8277-c85f363cb7b6`), its one grant to `testshoko/testpublic`, the agent `glama-health` (`55f967b2-44ac-414e-a67d-9d7a12f04801`, in that group only) and one key ("Glama health check 2026-12-07"). In project `stillshoko`, the secret `glama-health-agent-key` (20:51:05, automatic replication, labels `purpose=glama-health-check`, `issue=451`) and its version 1 (20:51:29). How to revoke: "Production smoke test", "The Glama health-check agent".
+
+| # | Check | How | Result | Status |
+|---|---|---|---|---|
+| 1 | Before | the dashboard as the smoke account, 20:45: Groups and Agents tables, each agent's page; `secrets describe glama-health-agent-key`; `smoke-test-agent-key`'s versions and policy | Organization "DevTest Account". One group, Everyone (1 person, 1 agent, 1 library); one agent, `release-smoke` (`ea20d782-…`; in Everyone only; reads 1 library; 1 active key, 2 revoked). Secret `NOT_FOUND`. `smoke-test-agent-key`: v3 enabled, v1 and v2 destroyed; one binding, `deployer` `secretAccessor`, etag `BwZhgt4ylIk=` | ✅ recorded |
+| 2 | One group, one grant, not in Everyone | the same reads, 20:52 | "Glama health check": 0 people, 1 agent (`glama-health`), 1 library (`testshoko/testpublic`). `glama-health`'s page: groups exactly ["Glama health check"], "Libraries it can read" 1, 1 key, active. Everyone unchanged: 1 person, 1 agent, 1 library; that agent is `release-smoke`, whose page lists Everyone as its one group | ✅ |
+| 3 | What the key reads over MCP | `curl` to `https://mcp.stillshoko.com/mcp` with the key from the secret (in a curl config on stdin), 20:52 | `initialize` 200 (`shoko`, protocol 2025-06-18) and `tools/list` 200, 5 tools: Glama's own check passes. `list_libraries` 200: **exactly 1 library**, `testshoko/testpublic`, ready, 1 document. `search "testpublic"` hybrid and keyword: 1 hit each, the README. `read` and `search` naming a library id that does not exist: `isError` true | ✅ |
+| 4 | The secret | `versions list`; the latest version piped to `grep -q '^shk_'`; `get-iam-policy`; the secrets each service and job mounts (`services describe`, `jobs describe`); project roles that hold `secretmanager.versions.access` | **One version, 1, enabled**; it starts with `shk_`. Policy empty (etag `ACAB`). web, mcp, worker and the job `migrate` do not mount it. No project role held by a service account grants `versions.access` (`roles/editor` on the default compute account has `versions.get`/`list`, not `access`). `terraform-applier`'s custom role has `secrets.setIamPolicy` on every secret in the project, so it could grant itself access to any secret, this one included | ✅ |
+| 5 | Smoke test, `release-smoke` and `smoke-test-agent-key` unchanged | `scripts/smoke-prod.sh` (the MCP half; nothing deployed, so no `--sync`) from a checkout of `6ef04c2`, 20:52; check 1's reads again, 20:53 | 9 of 9 `ok`, "smoke test passed": `list_libraries` exactly `testshoko/testpublic`. `release-smoke`: Everyone only, 1 library, 1 active key, 2 revoked; `smoke-test-agent-key`: the same versions and states, etag `BwZhgt4ylIk=` | ✅ |
+| 6 | No new errors | `severity>=ERROR` or `httpRequest.status>=500` on Cloud Run services and jobs since 20:40; mcp 4xx since 20:40 | **0 ERROR, 0 5xx.** mcp 401s from outside probes and from the smoke test's wrong-key check (20:52:20) only | ✅ |
+
+Not verified:
+- ❌ That Glama's check passes with the key: the claim and the test profile are the owner's (#449), and Glama checks hourly after that.
+- ❌ The key's `start` and last four characters as the dashboard shows them: not read, so that the key's text appears nowhere but the secret. The dashboard's label identifies it.
+
+What differs from the brief: nothing in what was created. One point beside it: the infra canon puts every resource in Terraform, and this secret is not in `infra/secrets.tf`. An apply leaves it alone. Adding it to `secret_ids` later needs an `import` block, or the apply fails on "already exists".
+
+Cost: one more enabled secret version: 19 enabled (counted 20:53, all 20 secrets), 13 above the free 6. **+$0.06 a month**, idle estimate about $18.76. Glama's checks call no tool and embed nothing.
 
 ### Deploy `d17fd50` (PR #439, [#438](https://github.com/krmrn42/shoko/issues/438): every pull request checks its marked pairs with a pinned ifttt-lint; no runtime change), its run red on a health timeout
 
