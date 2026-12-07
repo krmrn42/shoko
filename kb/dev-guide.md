@@ -86,6 +86,32 @@ Internal packages are TypeScript source (`exports` point at `src/*.ts`); Next tr
 | A Better Auth plugin | `packages/auth/src/server.ts`, then `pnpm auth:schema` and `pnpm db:generate`. Never hand-edit `schema/auth.ts`.                                                                                                               |
 | An env variable     | `packages/config/src/index.ts`: schema, `Config`, and `SERVICE_ENV` for exactly the services that read it (a service ignores variables it does not declare); `requirements` if a service must have it; `.env.example`; a test in `packages/config/test`. Then mount it only for those services in `infra/services.tf` (`service-env.test.ts` checks the two agree). |
 
+## Marked pairs (issue #438)
+
+A marked pair is two blocks of lines, usually in two files, that must change together: a limit in the code and the same value in `infra/`, or a setting and the text that quotes it. Each block sits between a `LINT.IfChange(<label>)` comment and a `LINT.ThenChange(//<path>:<label>)` comment that names the other block. The `Marked pairs (ifttt-lint)` check (`.github/workflows/marked-pairs.yml`, a required check) runs [`ifttt-lint`](https://github.com/simonepri/ifttt-lint) on every pull request: when the lines between one side's markers change and the other side's do not, it fails and names the other side. Before that it checks every marker in the repository, and fails on a malformed one, such as an `IfChange` with no `ThenChange`, and on a target file or label that does not exist.
+
+```ts
+// packages/config/src/limits.ts
+// LINT.IfChange(daily_budget)
+export const DAILY_BUDGET_BYTES = 50_000_000;
+// LINT.ThenChange(//infra/variables.tf:daily_budget)
+```
+
+```hcl
+# infra/variables.tf
+# LINT.IfChange(daily_budget)
+variable "daily_budget_bytes" {
+  default = 50000000
+}
+# LINT.ThenChange(//packages/config/src/limits.ts:daily_budget)
+```
+
+- **When to add one:** when a value or a behaviour in one file must match another file, and nothing else (a type, a test, a single definition) makes a mismatch fail. Prefer one definition both sides read; mark a pair where that is not possible, for example between TypeScript and Terraform.
+- **Syntax.** Each marker is alone on its comment line, in the file's own comment style (`//` in TypeScript, `#` or `//` in Terraform, `#` in YAML, `<!-- -->` in Markdown). The path after `//` starts at the repository root; `:<label>` points to a labelled block, and without it the whole file is the target. `LINT.ThenChange` can name several targets, separated by commas. Blocks do not nest. Markers inside a fenced Markdown code block, like the examples above, are ignored.
+- **A new pair is not checked in the pull request that adds it.** Changes to the marker lines themselves never fire; only the lines between them do. Review a new pair by reading both sides.
+- **The one skip** is a line `NO_IFTTT=<reason>` in a commit message of the pull request: it skips the co-change check for the whole pull request, but not the check of the markers themselves. The reason says why the other side need not change, and the reviewer reads it. `NO_IFTTT=` with nothing after it does not skip: the check fails and asks for a reason, which a later commit can add. There is no label skip.
+- **Moving to another release** of `ifttt-lint` changes the tag, the asset and its SHA-256 at the top of the workflow in one pull request (the comment there says where the hash comes from).
+
 ## Sign-in with Google (D26, issue #62)
 
 - **Where.** `packages/auth/src/google.ts` (the gate `admitIdentity`, `googleIsAuthoritative`, `claimForGoogle`, the provider's options, the allowlist of `/sign-in/social` fields, `pointGoogleAtFake`), `accounts.ts` (`claimUnverifiedAccountForGoogle`, `unverifiedAccountHoldings`, `detachMovedGoogleIdentity`), `identities.ts` (issue #87: what Settings lists, the proof for a change, `removeGoogleIdentity`, `allowGoogleIdentity`, `recordGoogleSignIn`), wired in `server.ts` (`user.validateUserInfo`, `socialProviders`, `account`, `DISABLED_PATHS`, `onAPIError.errorURL`, the account hooks that keep tokens out, the `/sign-in/social` and `/callback/:id` hooks). The button is `apps/web/app/(auth)/google-button.tsx`, rendered by the two forms; the messages for each error code of the Google flow are in `apps/web/lib/google-sign-in.ts`, and `/auth-error` (`apps/web/lib/auth-error.ts`) is where Better Auth's own error redirects land and are sorted into sign-in errors and an application's refused request to connect (the URL's `error_description` is never shown). The emailed set-password link is `sendSetPasswordLink` in `apps/web/lib/dashboard/account.ts`. Settings, "Ways to sign in" is one self-contained component, `apps/web/app/(app)/app/settings/sign-in-methods.tsx` (with its `-forms.tsx` and `-actions.ts`), which the Account page (`settings/account/page.tsx`) shows with `<SignInMethods ctx={ctx} email={...} />`; its three actions call Shoko's endpoints `POST /sign-in-methods/remove-google`, `/allow-google` and `/sign-out-others` through `auth.api`. Where the section lives is one constant, `SIGN_IN_METHODS_PATH` in `packages/auth/src/constants.ts` (the emails and the return from "Continue with Google" use it); the help page names the place in words.
