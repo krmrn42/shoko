@@ -371,6 +371,11 @@ gcloud run revisions list --service web --region us-central1 --project stillshok
 gcloud run services update-traffic web --to-revisions <revision>=100 --region us-central1 --project stillshoko
 ```
 
+A pinned rollback lasts only until the next merge that ships. Since PR #433, `infra/services.tf` sends all traffic to the latest revision on every apply, so the next Deploy run unpins it. A rollback that must hold is a revert pull request. The next Deploy run handles a pin like this:
+- Its step 1 takes the pinned revision's `shoko-image-tag` label as "the tag it runs" (`infra/ci-apply.sh`). So the run stops, applying nothing, when the pinned revision has no such label, as revisions made before PR #433 do not.
+- Its step 3 puts all traffic on the new images.
+- Its step 4 fails if the latest revision does not then take all the traffic.
+
 Migrations are forward-only (Drizzle). Roll back code only to a version compatible with the current schema; write expand-then-contract migrations so the previous release keeps working.
 
 ## Logs

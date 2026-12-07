@@ -1,8 +1,7 @@
-# The identity that applies (issue #326, part 2; defined here by #330, unused until then).
-# A merge to main will run a full `terraform apply` of infra/ as `terraform-applier`, in a job
-# of the reusable workflow `.github/workflows/terraform-apply.yml` that `deploy.yml` calls on
-# refs/heads/main in the `production` environment, and from nowhere else. Neither that file
-# nor any other use exists yet: part 2 adds them, and until then no job can get its token.
+# The identity that applies (defined by #330, used since #326 part 2). A merge to main runs a
+# full `terraform apply` of infra/ as `terraform-applier` (infra/ci-apply.sh), in the job of the
+# reusable workflow `.github/workflows/terraform-apply.yml` that `deploy.yml` calls on
+# refs/heads/main in the `production` environment, and from nowhere else.
 #
 # It exists before part 2 because an identity cannot create itself: release creates it, and
 # the planner (plan.tf), in one bootstrap from the head merge-gate judged (the owner's
@@ -20,12 +19,13 @@
 # terraform-apply.yml (the provider below), a file under .github/, which merges only with
 # the owner's approval (.github/CODEOWNERS). A job of deploy.yml itself, which builds images
 # from paths outside CODEOWNERS, cannot (PR #340, merge-gate F2).
-# What it acts on is not limited yet. A full apply also follows the state, and the state is
-# writable by the deployer (iam.tf, deployer_state), whose token code outside CODEOWNERS can
-# reach through the image builds. A state entry the configuration lacks is destroyed by the
-# next full apply, with nobody reading the plan. #326 part 2 must close that before any job
-# applies as this account: everything the apply job reads (state, cache, artifact, output)
-# writable only by identities that owner-approved code alone can reach (PR #340, reviewer M1).
+# What it acts on is limited the same way (PR #340, reviewer M1; closed by #326 part 2, way 1).
+# A full apply follows the state, and destroys any entry the configuration lacks, so the state
+# and its lock are writable only by this account (applier_state below) and the owner's own
+# login: the deployer, whose token the image builds can reach, only reads them (iam.tf,
+# deployer_state), and the planner only reads them (plan.tf). The apply job restores no cache,
+# downloads no artifact, reads no repository variable and takes no value from another job
+# (terraform-apply.yml).
 #
 # Nothing here touches the deployer (iam.tf, wif.tf) or the planner (plan.tf). The applier has
 # a pool of its own, so no token it accepts can match either one's binding.
@@ -230,8 +230,9 @@ resource "google_iam_workload_identity_pool_provider" "github_apply" {
 }
 
 locals {
-  # #326 part 2 adds this file: a reusable workflow (on: workflow_call) whose one job runs the
-  # full apply, builds no image and runs nothing outside .github/ and infra/.
+  # A reusable workflow (on: workflow_call) whose one job runs the full apply, builds no image
+  # and runs nothing outside .github/ and infra/. Renaming it means changing this condition by
+  # a hand apply: the applier could not sign in to apply it.
   apply_workflow_ref = "${var.github_repository}/.github/workflows/terraform-apply.yml@refs/heads/main"
 }
 

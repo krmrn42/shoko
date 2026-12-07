@@ -64,9 +64,9 @@ resource "google_secret_manager_secret" "s" {
 # Issue #248 (D34): the connection string of the login role `counts_agent`, which may only
 # select from the views of the `counts` schema (counts and statuses, no customer data). One
 # reader: the service account of the Cloud Run job `counts` (infra/counts.tf). No service
-# mounts it. It is not in `s` on purpose: the Deploy workflow's targeted applies take in
-# every instance of `s`, and the deployer may not create a secret. `release` creates it with
-# a targeted apply, and the owner adds its version (kb/infra.md, "Read production counts").
+# mounts it, so it is not in `s`, whose readers are derived from the services' mounts. The
+# Deploy workflow's apply creates the container; the owner adds its version (kb/infra.md,
+# "Read production counts").
 resource "google_secret_manager_secret" "database_url_readonly" {
   secret_id = "database-url-readonly"
 

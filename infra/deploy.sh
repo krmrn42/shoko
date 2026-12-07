@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# Deploy one git ref of Shoko to production (GCP project stillshoko, us-central1).
+# Deploy one git ref of Shoko to production (GCP project stillshoko, us-central1), by hand.
+#
+# For bootstrap and incident recovery only, and each run is recorded in kb/infra.md. Every
+# other change reaches production through the Deploy workflow, whose apply job runs
+# infra/ci-apply.sh as terraform-applier (the owner's decisions of 2026-12-03 and 2026-12-07
+# on #326, D8). Its targeted apply of the migrate job below is part of that exception.
 #
 #   infra/deploy.sh [REF] [--yes]    build, push, migrate, terraform apply (REF defaults to HEAD)
 #   infra/deploy.sh --plan           terraform plan against the tags running now (drift check)
@@ -40,7 +45,7 @@ for arg in "$@"; do
   case "$arg" in
     --yes) YES=1 ;;
     --plan) PLAN_ONLY=1 ;;
-    -h | --help) sed -n '2,23p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,30p' "$0"; exit 0 ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
     *) REF="$arg" ;;
   esac
