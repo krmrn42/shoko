@@ -115,7 +115,7 @@ So what: #76 (the registry publish) now also unlocks API Tracker (verified impor
 
 Registry now live. Method: WebFetch of each public page and WebSearch; no sign-in, nothing submitted. Quotes are from the fetch tool's reading of the page.
 
-- Registry: `GET https://registry.modelcontextprotocol.io/v0.1/servers?search=stillshoko` returned count 1: name `com.stillshoko/shoko`, version `0.1.0`, status `active`, remote `streamable-http` `https://mcp.stillshoko.com/mcp`. The publish date 2026-12-07 is from issue #76 (lead's comment).
+- Registry: `GET https://registry.modelcontextprotocol.io/v0.1/servers?search=stillshoko` returned count 1: name `com.stillshoko/shoko`, version `0.1.0`, status `active`, remote `streamable-http` `https://mcp.stillshoko.com/mcp`. The publish date is 2026-12-07 UTC, from the registry's own `publishedAt` (2026-12-07T03:37:49Z); issue #76's "2026-12-06" is the owner's local day.
 
 | Place | URL checked | What was seen | Result |
 |---|---|---|---|
