@@ -73,7 +73,7 @@ esac
 
 interface Compare {
   status: string;
-  files: Array<{ filename: string; previous_filename?: string }>;
+  files?: Array<{ filename: string; previous_filename?: string }>;
 }
 
 const dirs: string[] = [];
@@ -231,6 +231,7 @@ describe("infra/ci-apply.sh apply", () => {
       { status: "ahead", files: [{ filename: "kbx/a.md" }, { filename: "README.md.sh" }] },
     ],
     ["main not after the commit", { status: "diverged", files: [{ filename: "kb/a.md" }] }],
+    ["GitHub gave no list of files", { status: "ahead" }],
     ["main behind the commit", { status: "behind", files: [] }],
     [
       "too many files to check",

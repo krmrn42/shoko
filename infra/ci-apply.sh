@@ -84,7 +84,10 @@ guard() {
   compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$tip")" ||
     die "Could not compare $GITHUB_SHA with main's tip $tip. Nothing applied."
   status="$(jq -r '.status' <<<"$compare")"
-  count="$(jq -r '.files | length' <<<"$compare")"
+  # No list of files counts as too many: the guard fails closed.
+  count="$(jq -r --argjson max "$MAX_COMPARED_FILES" \
+    'if (.files | type) == "array" then (.files | length) else $max end' <<<"$compare")"
+  [[ $count =~ ^[0-9]+$ ]] || count=$MAX_COMPARED_FILES
   if [[ $status == ahead && $count -lt $MAX_COMPARED_FILES ]]; then
     names="$(jq -r '.files[] | .filename, (.previous_filename // empty)' <<<"$compare")"
     while IFS= read -r name; do
