@@ -32,6 +32,8 @@ import {
   evaluateInfra,
   type Infra,
   mountedEnv,
+  pluginCacheDir,
+  repoRoot,
   SECRET_CONTENTS,
   SERVICES,
   startErrors,
@@ -1092,78 +1094,114 @@ describe("infra/: terraform-applier reads images on the shoko repository only", 
     ]);
   });
 
-  /**
-   * Every top-level block of infra/ (resource, locals, output, ...), keyed "<kind> <labels>",
-   * and the lines of it that match `pattern`. JSON configuration is not read: there is none, and
-   * a test below keeps it so.
-   */
+  /** A top-level block of infra/, as `terraform fmt` writes it: its opening line, then its body. */
+  const BLOCK = /^([a-z_]+)((?: "[^"\n]*")*) \{\n([\s\S]*?)\n\}$/gm;
+  /** Every top-level block of infra/ (resource, data, locals, output, ...), as "<kind> <labels>". */
+  const topLevel = [...tf.matchAll(BLOCK)].map((m) => ({
+    block: `${m[1]}${m[2]!.replace(/"/g, "")}`,
+    body: m[3]!,
+  }));
+  /** Each block with lines that match `pattern`, and those lines. */
   const mentions = (pattern: RegExp) =>
-    [...tf.matchAll(/^([a-z_]+)((?: "[^"\n]*")*) \{\n([\s\S]*?)\n\}$/gm)].flatMap((m) => {
-      const lines = m[3]!.split("\n").filter((line) => pattern.test(line));
-      return lines.length ? [{ block: `${m[1]}${m[2]!.replace(/"/g, "")}`, lines }] : [];
+    topLevel.flatMap(({ block, body }) => {
+      const lines = body.split("\n").filter((line) => pattern.test(line));
+      return lines.length ? [{ block, lines }] : [];
     });
+  /**
+   * Only the blocks in `allowed` mention `pattern`, each on lines of the shapes listed for it,
+   * and every one of them does (so the check is not met by matching nothing).
+   */
+  const expectOnly = (pattern: RegExp, allowed: Record<string, RegExp[]>) => {
+    const found = mentions(pattern);
+    for (const { block, lines } of found) {
+      const shapes = allowed[block];
+      expect(shapes, `${block} mentions ${pattern}: ${lines.join(" | ")}`).toBeDefined();
+      for (const line of lines)
+        expect(
+          shapes!.some((shape) => shape.test(line)),
+          `${block}: ${line}`,
+        ).toBe(true);
+    }
+    expect([...new Set(found.map((f) => f.block))].sort()).toEqual(Object.keys(allowed).sort());
+  };
+  const ERROR_MESSAGE = /^ {6}error_message = "[^"$]*"$/;
+  const MEMBER = /^ {2}member\s+= "serviceAccount:\$\{local\.applier_email\}"$/;
 
-  it("infra/ has no JSON configuration, which the checks below would not read", () => {
+  it("the checks below read every line of infra/: no JSON configuration, no single-line block", () => {
     expect(readdirSync(dir).filter((f) => /\.tf\.json$/.test(f))).toEqual([]);
+    // What the block scanner does not read: a block on one line (`locals { x = ... }`), or any
+    // other shape terraform fmt does not write.
+    expect(
+      tf
+        .replace(BLOCK, "")
+        .split("\n")
+        .filter((line) => line.trim() !== ""),
+    ).toEqual([]);
   });
 
   it("only the repository binding uses the image role, by any attribute or by its name", () => {
     // Any reference to the role resource (.id, .name, the whole object, an alias in a local),
     // and its id written out (projects/<p>/roles/terraformApplierImageRead).
-    expect(
-      mentions(/google_project_iam_custom_role\.applier_image_read\b|terraformApplierImageRead/),
-    ).toEqual([
-      {
-        block: "resource google_project_iam_custom_role applier_image_read",
-        lines: ['  role_id     = "terraformApplierImageRead"'],
-      },
-      {
-        block: "resource google_artifact_registry_repository_iam_member applier_image_read",
-        lines: ["  role       = google_project_iam_custom_role.applier_image_read.id"],
-      },
-    ]);
+    expectOnly(/google_project_iam_custom_role\.applier_image_read\b|terraformApplierImageRead/, {
+      "resource google_project_iam_custom_role applier_image_read": [
+        /^ {2}role_id\s+= "terraformApplierImageRead"$/,
+      ],
+      "resource google_artifact_registry_repository_iam_member applier_image_read": [
+        /^ {2}role\s+= google_project_iam_custom_role\.applier_image_read\.id$/,
+      ],
+    });
     const binding = blocks.find(
       (b) =>
         b.type === "google_artifact_registry_repository_iam_member" &&
         b.name === "applier_image_read",
     )!.body;
     expect(binding).toMatch(/^\s+repository = google_artifact_registry_repository\.images\.name$/m);
-    expect(binding).toMatch(/^\s+member\s+= "serviceAccount:\$\{local\.applier_email\}"$/m);
+    expect(binding).toMatch(new RegExp(MEMBER.source, "m"));
     const repository = blocks.find(
       (b) => b.type === "google_artifact_registry_repository" && b.name === "images",
     )!;
     expect(repository.body).toMatch(/^\s+repository_id = "shoko"$/m);
   });
 
+  it("downloadArtifacts is held only by the image role, and rejected by the applier's project role", () => {
+    // The permission written out, or the image role's list reused (by another role, or a local).
+    expectOnly(/downloadArtifacts|applier_image_read_permissions/, {
+      locals: [
+        /^ {2}applier_data\s+= "/,
+        /^ {2}applier_image_read_permissions = \[$/,
+        /^ {4}"artifactregistry\.repositories\.downloadArtifacts",$/,
+      ],
+      "resource google_project_iam_custom_role applier_image_read": [
+        /^ {2}permissions = local\.applier_image_read_permissions$/,
+        /^ {6}condition\s+= length\(local\.applier_image_read_permissions\) == 1 && contains\(local\.applier_image_read_permissions, "artifactregistry\.repositories\.downloadArtifacts"\)$/,
+        ERROR_MESSAGE,
+      ],
+    });
+  });
+
   it("terraform-applier holds roles only through its known bindings", () => {
-    // Every block that names the applier (its email, its account, an alias of either), and how.
-    expect(
-      mentions(/\blocal\.applier_email\b|\bgoogle_service_account\.applier\b|terraform-applier@/),
-    ).toEqual([
-      { block: "locals", lines: ["  applier_email = google_service_account.applier.email"] },
-      {
-        block: "resource google_project_iam_member applier",
-        lines: ['  member   = "serviceAccount:${local.applier_email}"'],
-      },
-      {
-        block: "resource google_storage_bucket_iam_member applier_state",
-        lines: ['  member = "serviceAccount:${local.applier_email}"'],
-      },
-      {
-        block: "resource google_artifact_registry_repository_iam_member applier_image_read",
-        lines: ['  member     = "serviceAccount:${local.applier_email}"'],
-      },
-      {
-        block: "resource google_billing_account_iam_member applier",
-        lines: ['  member             = "serviceAccount:${local.applier_email}"'],
-      },
-      {
-        // Who may act as the applier, not what the applier holds.
-        block: "resource google_service_account_iam_member github_impersonates_applier",
-        lines: ["  service_account_id = google_service_account.applier.name"],
-      },
-      { block: "output applier_email", lines: ["  value = local.applier_email"] },
-    ]);
+    // A data source of a service account could resolve to the applier by its account id, in a
+    // form no text check can follow: infra/ has none.
+    expect(topLevel.filter((b) => /^data google_service_account/.test(b.block))).toEqual([]);
+    // Every block that names the applier (its email, its account, its account id with or
+    // without the domain, an alias of any), and how.
+    expectOnly(/\blocal\.applier_email\b|\bgoogle_service_account\.applier\b|terraform-applier/, {
+      "resource google_service_account applier": [/^ {2}account_id\s+= "terraform-applier"$/],
+      locals: [/^ {2}applier_email = google_service_account\.applier\.email$/],
+      // Messages only: a string with no interpolation grants nothing.
+      "resource google_project_iam_custom_role applier": [ERROR_MESSAGE],
+      "resource google_project_iam_custom_role applier_state": [ERROR_MESSAGE],
+      "resource google_project_iam_custom_role applier_image_read": [ERROR_MESSAGE],
+      "resource google_project_iam_member applier": [MEMBER],
+      "resource google_storage_bucket_iam_member applier_state": [MEMBER],
+      "resource google_artifact_registry_repository_iam_member applier_image_read": [MEMBER],
+      "resource google_billing_account_iam_member applier": [MEMBER],
+      // Who may act as the applier, not what the applier holds.
+      "resource google_service_account_iam_member github_impersonates_applier": [
+        /^ {2}service_account_id = google_service_account\.applier\.name$/,
+      ],
+      "output applier_email": [/^ {2}value = local\.applier_email$/],
+    });
     // Its project bindings are its custom role and the predefined roles, each named roles/...
     const project = blocks.find(
       (b) => b.type === "google_project_iam_member" && b.name === "applier",
@@ -1194,6 +1232,28 @@ describe("infra/: terraform-applier reads images on the shoko repository only", 
       );
     }
   });
+});
+
+describe("terraform-env.ts leaves nothing in the system temp folder", () => {
+  // It once made a 117 MB plugin cache there on every run and never removed it (PR #454).
+  it("keeps Terraform's plugin cache in this checkout, and removes each copy of infra/", () => {
+    const saved = process.env.TMPDIR;
+    const temp = mkdtempSync(join(tmpdir(), "terraform-env-"));
+    process.env.TMPDIR = temp;
+    try {
+      expect(tmpdir()).toBe(temp);
+      const cache = pluginCacheDir();
+      expect(cache).toBe(join(repoRoot, "node_modules", ".cache", "terraform-plugins"));
+      evaluateInfra().cleanup();
+      expect(readdirSync(temp)).toEqual([]);
+      // The provider is cached in the checkout, for the next run.
+      expect(readdirSync(cache)).toContain("registry.terraform.io");
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }, 120_000);
 });
 
 describe(".github/CODEOWNERS", () => {
