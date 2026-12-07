@@ -1029,19 +1029,35 @@ describe("infra/: who may write the state", () => {
  */
 describe("infra/: terraform-applier reads images on the shoko repository only", () => {
   const dir = new URL("infra/", root);
-  /** Every resource block of infra/, without whole-line comments. */
-  const blocks = readdirSync(dir)
-    .filter((f) => f.endsWith(".tf"))
-    .flatMap((f) => [
-      ...code(readFileSync(new URL(f, dir), "utf8")).matchAll(
-        /^resource "([a-z0-9_]+)" "([a-z0-9_]+)" \{\n([\s\S]*?)\n\}$/gm,
-      ),
-    ])
-    .map((m) => ({ type: m[1]!, name: m[2]!, body: m[3]! }));
+  /** infra/'s configuration, without whole-line comments. */
   const tf = readdirSync(dir)
     .filter((f) => f.endsWith(".tf"))
     .map((f) => code(readFileSync(new URL(f, dir), "utf8")))
     .join("\n");
+  /**
+   * A top-level block of infra/ as `terraform fmt` leaves it: an opening line, then a body that
+   * ends with `}` at column 0; or the whole block on one line (`variable "x" { default = "x" }`,
+   * `locals { a = 1 }`, `terraform {}`), which fmt accepts for a block of at most one attribute.
+   * A heredoc with `}` at column 0 would end a block early, and the every-line test below then
+   * fails: loudly, which is what is wanted.
+   */
+  const BLOCK = /^([a-z_]+)((?: "[^"\n]*")*) \{(?:\n([\s\S]*?)\n\}|(?: (.*?))? ?\})$/gm;
+  /** Every top-level block of infra/ (resource, data, locals, output, moved, ...). */
+  const topLevel = [...tf.matchAll(BLOCK)].map((m) => {
+    const labels = [...m[2]!.matchAll(/"([^"]*)"/g)].map((l) => l[1]!);
+    return {
+      kind: m[1]!,
+      labels,
+      /** "<kind> <labels>", e.g. "resource google_project_iam_member applier". */
+      block: [m[1]!, ...labels].join(" "),
+      /** Its lines; a one-line block's one attribute is indented as fmt indents a body. */
+      body: m[3] ?? (m[4] ? `  ${m[4]}` : ""),
+    };
+  });
+  /** Every resource block. */
+  const blocks = topLevel
+    .filter((b) => b.kind === "resource")
+    .map((b) => ({ type: b.labels[0]!, name: b.labels[1]!, body: b.body }));
   const BINDING = "google_artifact_registry_repository_iam_member.applier_image_read";
   let infra: Infra;
   beforeAll(() => {
@@ -1094,13 +1110,6 @@ describe("infra/: terraform-applier reads images on the shoko repository only", 
     ]);
   });
 
-  /** A top-level block of infra/, as `terraform fmt` writes it: its opening line, then its body. */
-  const BLOCK = /^([a-z_]+)((?: "[^"\n]*")*) \{\n([\s\S]*?)\n\}$/gm;
-  /** Every top-level block of infra/ (resource, data, locals, output, ...), as "<kind> <labels>". */
-  const topLevel = [...tf.matchAll(BLOCK)].map((m) => ({
-    block: `${m[1]}${m[2]!.replace(/"/g, "")}`,
-    body: m[3]!,
-  }));
   /** Each block with lines that match `pattern`, and those lines. */
   const mentions = (pattern: RegExp) =>
     topLevel.flatMap(({ block, body }) => {
@@ -1127,16 +1136,111 @@ describe("infra/: terraform-applier reads images on the shoko repository only", 
   const ERROR_MESSAGE = /^ {6}error_message = "[^"$]*"$/;
   const MEMBER = /^ {2}member\s+= "serviceAccount:\$\{local\.applier_email\}"$/;
 
-  it("the checks below read every line of infra/: no JSON configuration, no single-line block", () => {
+  it("the checks below read every line of infra/, one-line blocks included, and no JSON", () => {
     expect(readdirSync(dir).filter((f) => /\.tf\.json$/.test(f))).toEqual([]);
-    // What the block scanner does not read: a block on one line (`locals { x = ... }`), or any
-    // other shape terraform fmt does not write.
+    // Nothing is left outside a block the scanner reads: a shape it does not know fails here.
     expect(
       tf
         .replace(BLOCK, "")
         .split("\n")
         .filter((line) => line.trim() !== ""),
     ).toEqual([]);
+    // One-line blocks are read as blocks (reviewer's F: fmt accepts them).
+    const oneLine = `${tf}\nvariable "x" { default = "x" }\nlocals { a = 1 }\nterraform {}\n`;
+    expect([...oneLine.matchAll(BLOCK)].slice(-3).map((m) => [m[1], m[2], m[4] ?? null])).toEqual([
+      ["variable", ' "x"', 'default = "x"'],
+      ["locals", "", "a = 1"],
+      ["terraform", "", null],
+    ]);
+  });
+
+  /**
+   * The sinks. Every IAM grant in infra/ is an *_iam_member (no _binding, _policy or other IAM
+   * type, which would grant in a shape not read here), with one `role` and one `member`. When
+   * either is not a literal, the pair must be one of GRANTS, the grants main makes today; any
+   * for_each must be one of GRANT_FOR_EACH. A new grant needs these lists edited, in review.
+   */
+  const IAM_NOT_GRANTS = [
+    "google_project_iam_custom_role",
+    "google_iam_workload_identity_pool",
+    "google_iam_workload_identity_pool_provider",
+  ];
+  const GRANTS = [
+    'each.value -> "serviceAccount:${local.applier_email}"',
+    'google_project_iam_custom_role.applier_state.id -> "serviceAccount:${local.applier_email}"',
+    'google_project_iam_custom_role.applier_image_read.id -> "serviceAccount:${local.applier_email}"',
+    'local.applier_billing_role -> "serviceAccount:${local.applier_email}"',
+    '"roles/iam.workloadIdentityUser" -> "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github_apply.name}/subject/${local.deploy_subject}"',
+    'each.value -> "serviceAccount:${local.planner_email}"',
+    'local.planner_state_role -> "serviceAccount:${local.planner_email}"',
+    'local.planner_billing_role -> "serviceAccount:${local.planner_email}"',
+    '"roles/iam.workloadIdentityUser" -> "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github_plan.name}/subject/${local.plan_subject}"',
+    '"roles/iam.workloadIdentityUser" -> "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/subject/${local.deploy_subject}"',
+    '"roles/secretmanager.secretAccessor" -> "serviceAccount:${google_service_account.counts.email}"',
+    '"roles/secretmanager.secretAccessor" -> "serviceAccount:${local.sa_email[each.value.account]}"',
+    '"roles/secretmanager.secretAccessor" -> "serviceAccount:${local.sa_email["deployer"]}"',
+    '"roles/cloudtasks.enqueuer" -> "serviceAccount:${local.sa_email[each.value.account]}"',
+    '"roles/iam.serviceAccountUser" -> "serviceAccount:${local.sa_email[each.value]}"',
+    '"roles/iam.serviceAccountUser" -> "serviceAccount:${local.sa_email["deployer"]}"',
+    '"roles/artifactregistry.writer" -> "serviceAccount:${local.sa_email["deployer"]}"',
+    '"roles/run.developer" -> "serviceAccount:${local.sa_email["deployer"]}"',
+    '"roles/serviceusage.serviceUsageConsumer" -> "serviceAccount:${local.sa_email["deployer"]}"',
+    '"roles/storage.objectViewer" -> "serviceAccount:${local.sa_email["deployer"]}"',
+    '"roles/run.invoker" -> "serviceAccount:${local.sa_email["tasks-invoker"]}"',
+  ];
+  const GRANT_FOR_EACH = [
+    "merge({ custom = google_project_iam_custom_role.applier.id }, local.applier_project_roles)",
+    "merge({ custom = google_project_iam_custom_role.planner.id }, local.planner_project_roles)",
+    "local.enqueuers",
+    'toset(["web", "worker"])',
+    "toset(local.runtime_accounts)",
+    "local.secret_accessors",
+    '{ for k, v in local.services : k => v if k != "worker" }',
+  ];
+  const LITERAL = /^"[^"$%]*"$/;
+
+  it("every IAM grant is a member grant whose role and member are literals or a listed pair", () => {
+    const iam = blocks.filter((b) => /(^|_)iam_/.test(b.type));
+    for (const b of iam.filter((b) => !b.type.endsWith("_iam_member")))
+      expect(IAM_NOT_GRANTS, `${b.type}.${b.name}`).toContain(b.type);
+    const grants = iam.filter((b) => b.type.endsWith("_iam_member"));
+    expect(grants.length).toBeGreaterThan(20);
+    const attribute = (body: string, name: string) =>
+      [...body.matchAll(new RegExp(`^ {2}${name}\\s+= (.+)$`, "gm"))].map((m) => m[1]!);
+    for (const b of grants) {
+      const at = `${b.type}.${b.name}`;
+      const [role, ...moreRoles] = attribute(b.body, "role");
+      const [member, ...moreMembers] = attribute(b.body, "member");
+      expect([role, moreRoles, member, moreMembers], at).toEqual([
+        expect.any(String),
+        [],
+        expect.any(String),
+        [],
+      ]);
+      expect(attribute(b.body, "members"), at).toEqual([]);
+      if (!LITERAL.test(role!) || !LITERAL.test(member!))
+        expect(GRANTS, at).toContain(`${role} -> ${member}`);
+      for (const forEach of attribute(b.body, "for_each"))
+        expect(GRANT_FOR_EACH, at).toContain(forEach);
+    }
+  });
+
+  it("no expression reads an IAM grant's attributes: grants are named only in depends_on and moved", () => {
+    const grant = /\bgoogle_[a-z0-9_]+_iam_(member|binding|policy)\.[a-z0-9_]+/;
+    const reads = topLevel
+      .filter((b) => b.kind !== "moved")
+      .flatMap((b) =>
+        b.body
+          .replace(/^ {2}depends_on = \[\n(?: {4}[a-z0-9_.]+,\n)* {2}\]$/gm, "")
+          .split("\n")
+          .filter((line) => grant.test(line))
+          .map((line) => `${b.block}: ${line.trim()}`),
+      );
+    expect(reads).toEqual([]);
+    // The moved blocks only move.
+    for (const b of topLevel.filter((b) => b.kind === "moved"))
+      for (const line of b.body.split("\n"))
+        expect(line).toMatch(/^ {2}(from|to)\s+= [a-z0-9_.]+(\["[a-z0-9/-]+"\])?$/);
   });
 
   it("only the repository binding uses the image role, by any attribute or by its name", () => {
