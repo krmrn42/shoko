@@ -230,6 +230,28 @@ describe("scrubEvent", () => {
     });
   });
 
+  // Review of PR #424: the same rule for the event itself, so a field a later SDK puts beside
+  // `properties` is dropped too, not sent because nobody caught it.
+  it("keeps only the event's uuid, name, time and properties", () => {
+    const event = {
+      uuid: "01a24db1-9292-7960-a4a8-09961a5e2979",
+      event: "$pageview",
+      timestamp: "2026-12-06T23:30:12.754Z",
+      properties: { $current_url: `${ORIGIN}/pricing?gclid=G`, $pathname: "/pricing" },
+      $set: { gclid: "G" },
+      $set_once: { $initial_gclid: "G" },
+      $unset: ["gclid"],
+      extra: { gclid: "CLICK_TOP" },
+    };
+    const scrubbed = scrubEvent(event, at("/pricing?gclid=G"), "Pricing")!;
+    expect(scrubbed).toEqual({
+      uuid: "01a24db1-9292-7960-a4a8-09961a5e2979",
+      event: "$pageview",
+      timestamp: "2026-12-06T23:30:12.754Z",
+      properties: { $current_url: `${ORIGIN}/pricing`, $pathname: "/pricing", $title: "Pricing" },
+    });
+  });
+
   it("names only properties that carry no value of a query parameter but utm_* and ref", () => {
     for (const name of EVENT_PROPERTIES) {
       expect(name).not.toMatch(/^(\$initial_|\$session_entry_)|clid|keyword|campaign|^utm_/i);

@@ -245,6 +245,9 @@ export const EVENT_PROPERTIES: ReadonlySet<string> = new Set([
   "$exception_level",
 ]);
 
+/** The fields an event may carry beside `properties`. */
+const EVENT_FIELDS: ReadonlySet<string> = new Set(["uuid", "event", "timestamp"]);
+
 /** `utm_*` is allowed by D31, from the link the visitor opened and on the pages after it. */
 const allowedProperty = (name: string) => EVENT_PROPERTIES.has(name) || name.startsWith("utm_");
 
@@ -389,7 +392,11 @@ export function scrubEvent<E extends EventLike>(
   if (typeof current === "string" && current.startsWith(location.origin) && !pageSends(current)) {
     return null;
   }
-  const { $set: _set, $set_once: _setOnce, ...rest } = event;
+  // The event itself keeps only these beside `properties` (review of PR #424): no `$set`,
+  // `$set_once` or `$unset`, and nothing a later SDK adds there.
+  const fields = Object.fromEntries(
+    Object.entries(event).filter(([name]) => EVENT_FIELDS.has(name)),
+  );
   const named = Object.fromEntries(
     Object.entries(event.properties).filter(([name]) => allowedProperty(name)),
   );
@@ -405,5 +412,5 @@ export function scrubEvent<E extends EventLike>(
   const title = analyticsTitle(new URL(location.href).pathname, documentTitle);
   properties.$title = title;
   if ("title" in properties) properties.title = title;
-  return { ...rest, properties } as E;
+  return { ...fields, properties } as unknown as E;
 }
