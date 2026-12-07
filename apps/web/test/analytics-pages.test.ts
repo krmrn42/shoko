@@ -252,6 +252,76 @@ describe("scrubEvent", () => {
     });
   });
 
+  // Review of PR #419 by merge-gate (F12): the privacy page lists what an event may contain, and
+  // nothing else ties that list to this one. Any change here must change the page too.
+  it("sends exactly the properties the privacy page names", () => {
+    expect(
+      [...EVENT_PROPERTIES].sort(),
+      "A change to EVENT_PROPERTIES must also change apps/web/content/pages/privacy.md, " +
+        'section "Analytics", which names every property an event may carry; then update this list.',
+    ).toEqual(
+      [
+        "$browser",
+        "$browser_language",
+        "$browser_language_prefix",
+        "$browser_version",
+        "$config_defaults",
+        "$cookieless_mode",
+        "$current_url",
+        "$device",
+        "$device_id",
+        "$device_type",
+        "$exception_level",
+        "$exception_list",
+        "$host",
+        "$initialization_time",
+        "$insert_id",
+        "$is_identified",
+        "$lib",
+        "$lib_custom_api_host",
+        "$lib_rate_limit_remaining_tokens",
+        "$lib_version",
+        "$os",
+        "$os_version",
+        "$pageview_id",
+        "$pathname",
+        "$prev_pageview_duration",
+        "$prev_pageview_id",
+        "$prev_pageview_last_content",
+        "$prev_pageview_last_content_percentage",
+        "$prev_pageview_last_scroll",
+        "$prev_pageview_last_scroll_percentage",
+        "$prev_pageview_max_content",
+        "$prev_pageview_max_content_percentage",
+        "$prev_pageview_max_scroll",
+        "$prev_pageview_max_scroll_percentage",
+        "$prev_pageview_pathname",
+        "$process_person_profile",
+        "$raw_user_agent",
+        "$referrer",
+        "$referring_domain",
+        "$screen_height",
+        "$screen_width",
+        "$sdk_debug_extensions_init_method",
+        "$sdk_debug_extensions_init_time_ms",
+        "$sdk_debug_retry_queue_size",
+        "$sdk_dist_channel",
+        "$search_engine",
+        "$time",
+        "$timezone",
+        "$timezone_offset",
+        "$title",
+        "$viewport_height",
+        "$viewport_width",
+        "$webview_app",
+        "$webview_app_version",
+        "distinct_id",
+        "title",
+        "token",
+      ].sort(),
+    );
+  });
+
   it("names only properties that carry no value of a query parameter but utm_* and ref", () => {
     for (const name of EVENT_PROPERTIES) {
       expect(name).not.toMatch(/^(\$initial_|\$session_entry_)|clid|keyword|campaign|^utm_/i);
