@@ -76,6 +76,10 @@ jobs:
               - vitest.config.ts
               - .prettierrc.json
               - .prettierignore
+              # Tests read Terraform and the workflows (packages/config/test/service-env.test.ts,
+              # terraform-apply.test.ts) and run infra/ci-apply.sh.
+              - infra/**
+              - .github/workflows/**
             # Each image is built from the whole repository minus .dockerignore.
             web:
               - *workspace
