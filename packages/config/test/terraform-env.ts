@@ -1,10 +1,19 @@
 /**
- * What Terraform gives each service at start-up (infra/services.tf), read from the HCL with
- * the defaults of its variables, and the production values tests start a service with.
+ * What Terraform gives each service at start-up (infra/services.tf), as Terraform itself
+ * evaluates infra/ with every variable at its default (`terraform console` on a copy, with no
+ * state and no credentials), and the production values tests start a service with.
  * Shared by service-env.test.ts and terraform-apply.test.ts.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -14,7 +23,7 @@ export type TerraformService = (typeof SERVICES)[number];
 
 const key = Buffer.alloc(32, 7).toString("base64");
 
-/** Production values for every variable any service reads. */
+/** Production values for every variable any service reads (service-env.test.ts). */
 export const everything: Record<string, string> = {
   NODE_ENV: "production",
   LOG_LEVEL: "info",
@@ -68,14 +77,204 @@ export const everything: Record<string, string> = {
 };
 
 export const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+const infraDir = join(repoRoot, "infra");
 
-/** Every .tf file of infra/, joined: the configuration as Terraform reads it. */
-export function readInfra(dir = join(repoRoot, "infra")): string {
-  return readdirSync(dir)
-    .filter((f) => f.endsWith(".tf"))
-    .sort()
-    .map((f) => readFileSync(join(dir, f), "utf8"))
-    .join("\n");
+/*
+ * The only values the check does not take from Terraform, because Terraform cannot know them
+ * without production. Both lists are closed: terraform-apply.test.ts checks each against
+ * Terraform's own answer, so an entry Terraform can know, or a value it cannot know that is
+ * not listed, fails the suite.
+ */
+
+/** A stand-in for the contents of each secret local.secret_env names, by secret id. */
+export const SECRET_CONTENTS: Record<string, string> = {
+  "database-url": "postgres://u:p@db.example/neondb",
+  "better-auth-secret": "x".repeat(40),
+  "api-key-pepper": "p".repeat(40),
+  "token-encryption-key": key,
+  "resend-api-key": "re_test",
+  "stripe-secret-key": "rk_live_test",
+  "stripe-webhook-secret": "whsec_test",
+  "github-app-client-secret": "client-secret-test",
+  "github-app-webhook-secret": "w".repeat(32),
+  "github-app-private-key":
+    "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n",
+  "google-client-id": "1234-abc.apps.googleusercontent.com",
+  "google-client-secret": "GOCSPX-test-secret",
+  "turbopuffer-api-key": "tpuf_test",
+  "voyage-api-key": "pa-test",
+};
+
+/**
+ * Plain values Terraform knows only once a resource exists (an attribute of a resource, not a
+ * variable or a literal), by variable name, with the value production has.
+ */
+export const AFTER_APPLY: Record<string, string> = {
+  TASKS_QUEUE: "sync-jobs",
+  TASKS_QUEUE_FREE: "sync-jobs-free",
+  TASKS_INVOKER_SA: "tasks-invoker@stillshoko.iam.gserviceaccount.com",
+};
+
+/** What every image sets itself (ENV in apps/<service>/Dockerfile), not Terraform. */
+const imageEnv = (service: TerraformService) => ({
+  NODE_ENV: "production",
+  SHOKO_SERVICE: service,
+});
+
+/** infra/ as Terraform evaluates it. */
+export interface Infra {
+  /** keys(local.services): the Cloud Run services it deploys. */
+  services: string[];
+  /** local.plain_env: name => value, or null when Terraform knows it only after apply. */
+  plain: Record<TerraformService, Record<string, string | null>>;
+  /** local.secret_env: every secret a service may mount, name => secret id. */
+  secretEnv: Record<TerraformService, Record<string, string>>;
+  /** local.mounted_secret_env: the secrets each service mounts, name => secret id. */
+  mounted: Record<TerraformService, Record<string, string>>;
+  optionalSecretIds: string[];
+  /** var.worker_tick_path: the path the Scheduler job calls on the worker. */
+  tickPath: string;
+  /** `terraform console`'s answer to one more expression, on the same copy. */
+  evaluate: (expression: string) => string;
+  cleanup: () => void;
+}
+
+/** `terraform console`'s answer for a value it can know only after apply. */
+export const UNKNOWN = "(known after apply)";
+
+let pluginCache: string | undefined;
+
+/** Terraform's environment, without the caller's TF_* settings: only infra/'s defaults count. */
+function terraformEnv(): NodeJS.ProcessEnv {
+  // Per process: Terraform's plugin cache is not safe for concurrent `init`s.
+  pluginCache ??= mkdtempSync(join(tmpdir(), "tf-plugins-"));
+  return {
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("TF_"))),
+    TF_IN_AUTOMATION: "1",
+    CHECKPOINT_DISABLE: "1",
+    TF_PLUGIN_CACHE_DIR: pluginCache,
+  };
+}
+
+function terraform(dir: string, args: string[], input?: string): string {
+  try {
+    return execFileSync("terraform", [`-chdir=${dir}`, ...args], {
+      env: terraformEnv(),
+      input,
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+      maxBuffer: 64 * 1024 * 1024,
+    }).trim();
+  } catch (error) {
+    const e = error as { code?: string; stderr?: string; stdout?: string };
+    if (e.code === "ENOENT") {
+      throw new Error(
+        "terraform is not on PATH: this check reads infra/ through Terraform (the version deploy.yml uses).",
+        { cause: error },
+      );
+    }
+    throw new Error(`terraform ${args[0]} failed:\n${e.stderr ?? ""}${e.stdout ?? ""}`, {
+      cause: error,
+    });
+  }
+}
+
+/** A `jsonencode(...)` as `terraform console` prints it, decoded; refuses anything else. */
+function decode<T>(expression: string, printed: string): T {
+  if (printed === UNKNOWN) throw new Error(`${expression} is known only after apply`);
+  // The console prints a string as an HCL literal: JSON's escapes, plus $${ and %%{.
+  if (!/^"[^\n]*"$/.test(printed) || /\$\$\{|%%\{/.test(printed)) {
+    throw new Error(`terraform console printed what terraform-env.ts does not read: ${printed}`);
+  }
+  return JSON.parse(JSON.parse(printed) as string) as T;
+}
+
+/**
+ * Evaluates infra/ with `terraform console`: a copy of its .tf files (with `edits` applied,
+ * file name => edit, and `vars` as -var, at their defaults by default), a local backend on an empty state, the providers of its lock file, no
+ * credentials. Throws when an edit changes nothing, when the Cloud Run service or the
+ * Scheduler job take their env or path from anything but what is read here, and when a value
+ * Terraform cannot know is not in AFTER_APPLY.
+ */
+export function evaluateInfra(
+  edits: Record<string, (text: string) => string> = {},
+  vars: Record<string, string> = {},
+): Infra {
+  const copy = mkdtempSync(join(tmpdir(), "infra-"));
+  const cleanup = () => rmSync(copy, { recursive: true, force: true });
+  try {
+    const files = readdirSync(infraDir).filter((f) => f.endsWith(".tf"));
+    for (const name of Object.keys(edits)) {
+      if (!files.includes(name)) throw new Error(`infra/ has no ${name}`);
+    }
+    for (const name of files) {
+      const text = readFileSync(join(infraDir, name), "utf8");
+      const edited = edits[name]?.(text) ?? text;
+      if (edits[name] && edited === text) throw new Error(`the edit of ${name} changed nothing`);
+      writeFileSync(join(copy, name), edited);
+    }
+    checkBindings(readFileSync(join(copy, "services.tf"), "utf8"));
+    copyFileSync(join(infraDir, ".terraform.lock.hcl"), join(copy, ".terraform.lock.hcl"));
+    writeFileSync(
+      join(copy, "local_backend_override.tf"),
+      'terraform {\n  backend "local" {}\n}\n',
+    );
+    terraform(copy, ["init", "-input=false", "-lockfile=readonly", "-no-color"]);
+    const flags = Object.entries(vars).flatMap(([name, value]) => ["-var", `${name}=${value}`]);
+    const evaluate = (expression: string) =>
+      terraform(copy, ["console", "-no-color", ...flags], expression);
+    const json = <T>(expression: string) =>
+      decode<T>(expression, evaluate(`jsonencode(${expression})`));
+
+    const shape = json<{
+      services: string[];
+      keys: Record<TerraformService, string[]>;
+      secretEnv: Infra["secretEnv"];
+      mounted: Infra["mounted"];
+      optionalSecretIds: string[];
+      tickPath: string;
+    }>(
+      [
+        "{ services = keys(local.services)",
+        "keys = { for s, e in local.plain_env : s => keys(e) }",
+        "secretEnv = local.secret_env",
+        "mounted = local.mounted_secret_env",
+        "optionalSecretIds = local.optional_secret_ids",
+        "tickPath = var.worker_tick_path }",
+      ].join(", "),
+    );
+    const afterApply = JSON.stringify(Object.keys(AFTER_APPLY));
+    let values: Record<string, Record<string, string>>;
+    try {
+      values = json(
+        `{ for s, e in local.plain_env : s => { for k, v in e : k => v if !contains(${afterApply}, k) } }`,
+      );
+    } catch (error) {
+      // Name each value Terraform cannot know that AFTER_APPLY does not list.
+      const unknown = SERVICES.flatMap((s) =>
+        (shape.keys[s] ?? [])
+          .filter((k) => !(k in AFTER_APPLY))
+          .filter(
+            (k) =>
+              evaluate(`local.plain_env[${JSON.stringify(s)}][${JSON.stringify(k)}]`) === UNKNOWN,
+          )
+          .map((k) => `${s}.${k}`),
+      );
+      throw new Error(`Known only after apply, and not in AFTER_APPLY: ${unknown.join(", ")}`, {
+        cause: error,
+      });
+    }
+    const plain = {} as Infra["plain"];
+    for (const s of SERVICES) {
+      const names = shape.keys[s];
+      if (!names) throw new Error(`local.plain_env has no ${s}`);
+      plain[s] = Object.fromEntries(names.map((k) => [k, values[s]?.[k] ?? null]));
+    }
+    return { ...shape, plain, evaluate, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
 
 /** The text of the `{ ... }` block that opens at or after `from` (balanced braces). */
@@ -86,101 +285,71 @@ function block(tf: string, from: number): string {
     if (tf[i] === "{") depth++;
     if (tf[i] === "}" && --depth === 0) return tf.slice(start + 1, i);
   }
-  throw new Error("unbalanced braces in infra/");
+  throw new Error("unbalanced braces in infra/services.tf");
 }
-
-/** `KEY = expression` lines of a map. */
-const entries = (text: string) =>
-  [...text.matchAll(/^\s*([A-Z][A-Z0-9_]+)\s*=\s*(.+?)\s*$/gm)].map((m) => [m[1]!, m[2]!] as const);
-
-/** A variable's default as written: `""`, `null`, `true`, a quoted string, a list... */
-function variableDefault(tf: string, name: string): string {
-  const at = tf.indexOf(`variable "${name}" {`);
-  if (at < 0) throw new Error(`infra/ has no variable ${name}`);
-  const body = block(tf, at);
-  const m = /^\s*default\s*=\s*([\s\S]*?)\s*$/m.exec(body);
-  if (!m) throw new Error(`variable ${name} has no default`);
-  if (m[1]!.startsWith("["))
-    return body.slice(body.indexOf("[", m.index), body.indexOf("]", m.index) + 1);
-  return m[1]!;
-}
-
-/** Whether a value of a map filtered with `if v != ""` or `if v != null` stays in it. */
-function kept(tf: string, expression: string): boolean {
-  const ternary = /^var\.([a-z0-9_]+) \? "[^"]+" : ""$/.exec(expression);
-  if (ternary) return variableDefault(tf, ternary[1]!) === "true";
-  const variable = /^(?:tostring\()?var\.([a-z0-9_]+)\)?$/.exec(expression);
-  if (variable) return !['""', "null"].includes(variableDefault(tf, variable[1]!));
-  return true;
-}
-
-/** The keys of a `local` that is a map, after a `for k, v in {...} : k => v if v ...` filter. */
-function localKeys(tf: string, name: string): string[] {
-  const at = tf.search(new RegExp(`\\n  ${name} = \\{`));
-  if (at < 0) throw new Error(`infra/ has no local ${name}`);
-  const body = block(tf, at);
-  if (!/^\s*for k, v in \{/.test(body)) return entries(body).map(([k]) => k);
-  const map = block(body, body.indexOf("{"));
-  if (!/\} : k => (v|tostring\(v\)) if v != (""|null)\s*$/.test(body)) {
-    throw new Error(`local ${name}: a filter terraform-env.ts does not read`);
-  }
-  return entries(map)
-    .filter(([, expression]) => kept(tf, expression))
-    .map(([k]) => k);
-}
-
-const list = (text: string) => [...text.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
 
 /**
- * The variables Terraform gives each service at start-up with every variable at its default:
- * plain_env, and the secrets of secret_env that mounted_secret_env keeps.
+ * The one link Terraform cannot evaluate without state: that the Cloud Run service takes its
+ * env, and the Scheduler job its path, from what evaluateInfra reads. Every line of the two
+ * resources that holds `env` or `uri`, in a comment too, must be one of these, in order.
  */
-export function mountedEnv(tf: string): Record<TerraformService, string[]> {
-  const plainBody = block(tf, tf.indexOf("\n  plain_env = {"));
-  const secretBody = block(tf, tf.indexOf("\n  secret_env = {"));
-  const filter = block(tf, tf.indexOf("\n  mounted_secret_env = {"));
-  // The two rules below are the filter's; a new rule must be read here too.
-  const rules = filter.slice(filter.indexOf("if(")).replace(/\s+/g, " ").trim();
-  if (
-    rules !==
-    'if( (!contains(local.optional_secret_ids, secret) || contains(var.optional_secrets_ready, secret)) && !(svc == "worker" && name == "RESEND_API_KEY" && !var.worker_budget_email) ) }'
-  ) {
-    throw new Error("mounted_secret_env has a rule terraform-env.ts does not read");
-  }
-  const optionalAt = tf.indexOf("optional_secret_ids = [");
-  const optional = list(tf.slice(optionalAt, tf.indexOf("]", optionalAt)));
-  const ready = list(variableDefault(tf, "optional_secrets_ready"));
-  const budgetEmail = variableDefault(tf, "worker_budget_email") === "true";
+function checkBindings(services: string) {
+  const exactly = (resource: string, pattern: RegExp, lines: string[]) => {
+    const at = services.indexOf(resource);
+    if (at < 0 || services.includes(resource, at + 1)) {
+      throw new Error(`infra/services.tf must have ${resource} once`);
+    }
+    const found = block(services, at)
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => pattern.test(line));
+    if (JSON.stringify(found) !== JSON.stringify(lines)) {
+      throw new Error(
+        `${resource} in infra/services.tf: terraform-env.ts reads only\n${lines.join("\n")}\nnot\n${found.join("\n")}`,
+      );
+    }
+  };
+  exactly('resource "google_cloud_run_v2_service" "svc" {', /env/, [
+    'dynamic "env" {',
+    "for_each = local.plain_env[each.key]",
+    "name  = env.key",
+    "value = env.value",
+    'dynamic "env" {',
+    "for_each = local.mounted_secret_env[each.key]",
+    "name = env.key",
+    "secret  = google_secret_manager_secret.s[env.value].secret_id",
+  ]);
+  exactly('resource "google_cloud_scheduler_job" "tick" {', /uri/, [
+    'uri         = "${local.run_url["worker"]}${var.worker_tick_path}"',
+  ]);
+}
 
+/** The names each service starts with from Terraform: plain variables and mounted secrets. */
+export function mountedEnv(infra: Infra): Record<TerraformService, string[]> {
   const result = {} as Record<TerraformService, string[]>;
-  for (const service of SERVICES) {
-    const line = plainBody.slice(plainBody.indexOf(`${service} = merge(`));
-    const call = line.slice(0, line.indexOf("})") + 2);
-    const locals = [...call.slice(0, call.indexOf("{")).matchAll(/local\.([a-z_]+)/g)].map(
-      (m) => m[1]!,
-    );
-    const plain = [
-      ...locals.flatMap((l) => localKeys(tf, l)),
-      ...entries(call.slice(call.indexOf("{") + 1)).map(([k]) => k),
-    ];
-    const secrets = entries(block(secretBody, secretBody.indexOf(`${service} = {`)))
-      .filter(([, id]) => {
-        const secret = id.replace(/"/g, "");
-        return !optional.includes(secret) || ready.includes(secret);
-      })
-      .filter(([name]) => !(service === "worker" && name === "RESEND_API_KEY" && !budgetEmail))
-      .map(([name]) => name);
-    result[service] = [...new Set([...plain, ...secrets])].sort();
+  for (const s of SERVICES) {
+    result[s] = [...Object.keys(infra.plain[s]), ...Object.keys(infra.mounted[s])].sort();
   }
   return result;
 }
 
-/** The path the Scheduler job calls on the worker (infra/services.tf, var.worker_tick_path). */
-export function tickPath(tf: string): string {
-  if (!tf.includes('uri         = "${local.run_url["worker"]}${var.worker_tick_path}"')) {
-    throw new Error("the Scheduler job's target is not read by terraform-env.ts");
+/**
+ * One service's environment at start-up in production: Terraform's values, AFTER_APPLY for
+ * those it knows only after apply, SECRET_CONTENTS for each mounted secret, and the image's own.
+ */
+export function serviceEnv(infra: Infra, service: TerraformService): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(infra.plain[service])) {
+    const v = value ?? AFTER_APPLY[name];
+    if (v === undefined) throw new Error(`${service}.${name}: no value`);
+    env[name] = v;
   }
-  return JSON.parse(variableDefault(tf, "worker_tick_path")) as string;
+  for (const [name, secret] of Object.entries(infra.mounted[service])) {
+    const v = SECRET_CONTENTS[secret];
+    if (v === undefined) throw new Error(`${service}.${name}: no stand-in for secret ${secret}`);
+    env[name] = v;
+  }
+  return { ...env, ...imageEnv(service) };
 }
 
 type ParseConfig = (
@@ -189,19 +358,17 @@ type ParseConfig = (
 ) => unknown;
 
 /**
- * Starts each service's configuration with exactly what Terraform mounts: null when it
- * accepts it, else the error it gives.
+ * Starts each service's configuration code with exactly what it gets in production
+ * (serviceEnv): null when it accepts it, else the error it gives.
  */
 export function startErrors(
   parseConfig: ParseConfig,
-  mounted: Record<TerraformService, string[]>,
+  infra: Infra,
 ): Record<TerraformService, string | null> {
   const result = {} as Record<TerraformService, string | null>;
   for (const service of SERVICES) {
-    const env: Record<string, string> = { NODE_ENV: "production", SHOKO_SERVICE: service };
-    for (const name of mounted[service]) env[name] = everything[name] ?? "x";
     try {
-      parseConfig(env);
+      parseConfig(serviceEnv(infra, service));
       result[service] = null;
     } catch (error) {
       result[service] = error instanceof Error ? error.message : String(error);

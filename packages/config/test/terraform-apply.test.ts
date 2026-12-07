@@ -27,10 +27,14 @@ import {
   configAt,
   deployedRef,
   fileAt,
+  AFTER_APPLY,
+  evaluateInfra,
+  type Infra,
   mountedEnv,
-  readInfra,
+  SECRET_CONTENTS,
+  SERVICES,
   startErrors,
-  tickPath,
+  UNKNOWN,
 } from "./terraform-env";
 
 const root = new URL("../../../", import.meta.url);
@@ -74,9 +78,21 @@ case "$name" in
     esac ;;
   gcloud)
     case "$*" in
-      *"services describe web"*) echo "us-central1-docker.pkg.dev/stillshoko/shoko/web:$STUB_RUN_WEB" ;;
-      *"services describe mcp"*) echo "us-central1-docker.pkg.dev/stillshoko/shoko/mcp:$STUB_RUN_MCP" ;;
-      *"services describe worker"*) echo "us-central1-docker.pkg.dev/stillshoko/shoko/worker:$STUB_RUN_WORKER" ;;
+      # Cloud Run: before step 3 each service serves <svc>-old on its running tag (its latest
+      # created revision: STUB_BEFORE_CREATED_<svc> or the same); after it, <svc>-new on this
+      # run's tag, unless STUB_READY_<svc> / STUB_CREATED_<svc> say otherwise. Any revision but
+      # <svc>-old runs STUB_NEW_<SVC>.
+      *"services describe "*)
+        if [ "$(grep -c ' apply ' "$STUB_CALLS")" -ge 2 ]; then
+          r="STUB_READY_$4"; c="STUB_CREATED_$4"; ready="\${!r:-$4-new}"; created="\${!c:-$4-new}"
+        else
+          c="STUB_BEFORE_CREATED_$4"; ready="$4-old"; created="\${!c:-$4-old}"
+        fi
+        printf '{"status":{"latestReadyRevisionName":"%s","latestCreatedRevisionName":"%s"}}\n' "$ready" "$created" ;;
+      *"revisions describe "*)
+        svc="\${4%-*}"; up="$(echo "$svc" | tr a-z A-Z)"
+        case "$4" in *-old) v="STUB_RUN_$up" ;; *) v="STUB_NEW_$up" ;; esac
+        printf '{"spec":{"containers":[{"image":"us-central1-docker.pkg.dev/stillshoko/shoko/%s:%s"}]}}\n' "$svc" "\${!v}" ;;
       *"jobs execute migrate"*) [ -n "\${STUB_FAIL_MIGRATE:-}" ] && exit 1; echo "Execution migrate-x completed." ;;
     esac ;;
 esac
@@ -143,6 +159,9 @@ function run(
       STUB_RUN_WEB: RUNNING.web,
       STUB_RUN_MCP: RUNNING.mcp,
       STUB_RUN_WORKER: RUNNING.worker,
+      STUB_NEW_WEB: `${(options.sha ?? SHA).slice(0, 12)}-60f3be`,
+      STUB_NEW_MCP: (options.sha ?? SHA).slice(0, 12),
+      STUB_NEW_WORKER: (options.sha ?? SHA).slice(0, 12),
       ...options.env,
     },
   });
@@ -333,6 +352,54 @@ describe("infra/ci-apply.sh apply", () => {
     expect(r.output).toBe("");
   });
 
+  it("checks, after the images, that each service serves this run's image from its latest revision", () => {
+    const r = run("apply");
+    expect(r.status, r.out).toBe(0);
+    const apply3 = r.calls.findIndex((c) => / apply -input=false \S+3-images\.tfplan$/.test(c));
+    expect(apply3).toBeGreaterThan(0);
+    const checked = r.calls
+      .slice(apply3 + 1)
+      .filter((c) => c.startsWith("gcloud run services describe"))
+      .map((c) => c.split(" ")[4]);
+    expect(checked).toEqual(["web", "mcp", "worker"]);
+    expect(r.out).toContain("worker: revision worker-new serves image aaaaaaaaaaaa.");
+  });
+
+  it("fails the run when a service's new revision never became ready, though Terraform applied", () => {
+    // A failed rollout: Cloud Run keeps the old revision serving, and the provider's state has
+    // the new template, so the apply after it plans no change and succeeds.
+    const r = run("apply", {
+      env: { STUB_READY_worker: "worker-old", STUB_CREATED_worker: "worker-new" },
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain(
+      `worker: the latest revision worker-new never became ready; worker-old (image ${RUNNING.worker}) still serves all traffic.`,
+    );
+    expect(r.out).toContain("is not deployed");
+    expect(r.output).toBe("");
+  });
+
+  it("fails the run when a service's ready revision runs another image than this run's", () => {
+    const r = run("apply", { env: { STUB_NEW_MCP: "cccccccccccc" } });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain(
+      "mcp: revision mcp-new (created mcp-new) serves image cccccccccccc, not this run's aaaaaaaaaaaa.",
+    );
+    expect(r.output).toBe("");
+  });
+
+  it("runs step 1 on the images the ready revisions serve, not on a template that never started", () => {
+    // The last run's worker rollout failed: its latest revision runs another image, which never
+    // started, and the old one serves.
+    const r = run("apply", { env: { STUB_BEFORE_CREATED_worker: "worker-failed" } });
+    expect(r.status, r.out).toBe(0);
+    const plan1 = r.steps[0]!;
+    expect(plan1).toContain(`-var worker_image_tag=${RUNNING.worker}`);
+    expect(r.calls).toContain(
+      "gcloud run revisions describe worker-old --project stillshoko --region us-central1 --format=json",
+    );
+  });
+
   it("changes no image when the migrations fail", () => {
     const r = run("apply", { env: { STUB_FAIL_MIGRATE: "1" } });
     expect(r.status).not.toBe(0);
@@ -516,11 +583,17 @@ describe("infra/: who may write the state", () => {
     );
   });
 
-  it("no permission that writes objects is anywhere but the applier's state role", () => {
-    const writes = /"storage\.objects\.(create|delete|update)"/g;
+  it("no permission that writes objects, or grants that, is anywhere but the applier's state role", () => {
+    // A bucket's IAM policy or settings write the state as surely as an object write does.
+    const writes =
+      /"storage\.(objects\.(create|delete|update|setIamPolicy)|buckets\.(setIamPolicy|update))"/g;
     const stateRole = /applier_state_permissions = \[([\s\S]*?)\]/.exec(tf)![1]!;
     expect(tf.match(writes)!.length).toBe(stateRole.match(writes)!.length);
-    expect(stateRole.match(writes)).toHaveLength(2);
+    expect(stateRole.match(writes)).toEqual([
+      '"storage.objects.create"',
+      '"storage.objects.delete"',
+      '"storage.buckets.setIamPolicy"',
+    ]);
   });
 
   it("creates the counts job only once its secret has a version, and moves the migrate job first", () => {
@@ -551,16 +624,33 @@ describe(".github/CODEOWNERS", () => {
  * commit's configuration, and serves what Terraform points Google at. A pull request that would
  * break that fails here, and is split: the code stops needing a setting in one deploy, the
  * configuration drops it in a later one.
+ *
+ * The configuration is Terraform's own evaluation of infra/ at its defaults (terraform-env.ts):
+ * names and values. Only secret contents and three resource attributes are stand-ins, from
+ * closed lists checked here. Known risk, accepted by the owner on 2026-12-07 (PR #433): the
+ * deployed code is taken to be origin/main's, which it is not after a failed or replaced Deploy
+ * run, or a rollback.
  */
 describe("the code serving during step 1 accepts the configuration step 1 applies", () => {
-  const tf = readInfra();
-  const mounted = mountedEnv(tf);
   const ref = deployedRef();
+  let infra: Infra;
   let deployed: Awaited<ReturnType<typeof configAt>>;
+  const evaluated: Infra[] = [];
+  /** infra/ with one edit, as Terraform evaluates it. */
+  const edited = (file: string, from: RegExp, to: string) => {
+    const result = evaluateInfra({ [file]: (text) => text.replace(from, to) });
+    evaluated.push(result);
+    return result;
+  };
   beforeAll(async () => {
+    infra = evaluateInfra();
+    evaluated.push(infra);
     deployed = await configAt(ref);
+  }, 120_000);
+  afterAll(() => {
+    for (const e of evaluated) e.cleanup();
+    deployed?.cleanup();
   });
-  afterAll(() => deployed?.cleanup());
 
   /** A worker that serves POST at this path (apps/worker/src/app.ts). */
   const serves = (source: string, path: string) =>
@@ -568,7 +658,8 @@ describe("the code serving during step 1 accepts the configuration step 1 applie
       source,
     );
 
-  it("reads what Terraform mounts, at the variables' defaults", () => {
+  it("reads what Terraform mounts, and the values, at the variables' defaults", () => {
+    const mounted = mountedEnv(infra);
     expect(mounted.web).toEqual(
       expect.arrayContaining(["DATABASE_URL", "GOOGLE_CLIENT_ID", "STRIPE_PRICE_ID"]),
     );
@@ -578,14 +669,38 @@ describe("the code serving during step 1 accepts the configuration step 1 applie
     expect(mounted.worker).not.toContain("VOYAGE_REQUESTS_PER_MINUTE");
     expect(mounted.worker).toContain("RESEND_API_KEY");
     expect(mounted.mcp).not.toContain("STRIPE_SECRET_KEY");
+    expect(infra.plain.worker.FREE_DAILY_EMBED_BYTES).toBe("200000000");
+    expect(infra.plain.web.WORKER_URL).toBe("https://worker-671821410117.us-central1.run.app");
+    expect(infra.plain.web.TASKS_QUEUE).toBeNull();
+  });
+
+  it("takes stand-ins only for secret contents and for values known only after apply (closed lists)", () => {
+    const secretIds = new Set(SERVICES.flatMap((s) => Object.values(infra.secretEnv[s])));
+    expect(Object.keys(SECRET_CONTENTS).sort()).toEqual([...secretIds].sort());
+    const unknown = SERVICES.flatMap((s) =>
+      Object.entries(infra.plain[s])
+        .filter(([, v]) => v === null)
+        .map(([k]) => k),
+    );
+    expect([...new Set(unknown)].sort()).toEqual(Object.keys(AFTER_APPLY).sort());
+    for (const name of Object.keys(AFTER_APPLY)) {
+      const service = SERVICES.find((s) => name in infra.plain[s])!;
+      expect(infra.evaluate(`local.plain_env["${service}"]["${name}"]`), name).toBe(UNKNOWN);
+    }
+  });
+
+  it("checks after each Deploy run the services infra/ deploys", () => {
+    const script = read("infra/ci-apply.sh");
+    const listed = /^SERVICES=\(([a-z ]+)\)$/m.exec(script)?.[1]?.split(" ");
+    expect(listed?.slice().sort()).toEqual(infra.services.slice().sort());
   });
 
   it("this commit's code starts with this commit's configuration", () => {
-    expect(startErrors(parseConfig, mounted)).toEqual({ web: null, mcp: null, worker: null });
+    expect(startErrors(parseConfig, infra)).toEqual({ web: null, mcp: null, worker: null });
   });
 
   it(`the deployed code (${process.env.DEPLOYED_REF ?? "origin/main"}) starts with this commit's configuration`, () => {
-    expect(startErrors(deployed.parseConfig, mounted)).toEqual({
+    expect(startErrors(deployed.parseConfig, infra)).toEqual({
       web: null,
       mcp: null,
       worker: null,
@@ -593,29 +708,82 @@ describe("the code serving during step 1 accepts the configuration step 1 applie
   });
 
   it("the deployed worker serves the path the Scheduler job calls", () => {
-    expect(serves(fileAt(ref, "apps/worker/src/app.ts"), tickPath(tf))).toBe(true);
+    expect(serves(fileAt(ref, "apps/worker/src/app.ts"), infra.tickPath)).toBe(true);
   });
 
   it("would fail a configuration that drops a setting the deployed code requires", () => {
-    const dropped = tf.replace(/\n\s+DATABASE_URL\s+= "database-url"/, "");
-    expect(dropped).not.toBe(tf);
-    const errors = startErrors(parseConfig, mountedEnv(dropped));
+    const errors = startErrors(
+      parseConfig,
+      edited("services.tf", /\n\s+DATABASE_URL\s+= "database-url"/, ""),
+    );
     expect(errors.web).toContain("DATABASE_URL");
     expect(errors.mcp).toBeNull();
-    // A default that unmounts a required secret counts the same.
-    const unready = tf.replace(
-      /(variable "worker_budget_email" \{[^}]*default\s*=\s*)true/,
-      "$1false",
+  }, 60_000);
+
+  it("would fail a value the deployed code refuses (FREE_DAILY_EMBED_BYTES of 100000000)", () => {
+    const lowered = edited(
+      "variables.tf",
+      /(variable "free_daily_embed_bytes" \{[^}]*default\s*=\s*)200000000/,
+      "$1100000000",
     );
-    expect(mountedEnv(unready).worker).not.toContain("RESEND_API_KEY");
-  });
+    expect(lowered.plain.worker.FREE_DAILY_EMBED_BYTES).toBe("100000000");
+    expect(startErrors(deployed.parseConfig, lowered).worker).toMatch(
+      /FREE_DAILY_EMBED_BYTES: must be more than 175000000/,
+    );
+  }, 60_000);
+
+  it("would fail an optional secret commented out of optional_secrets_ready", () => {
+    const commented = edited(
+      "variables.tf",
+      /(variable "optional_secrets_ready" \{[\s\S]*?)"google-client-secret",/,
+      '$1# "google-client-secret", (no version yet)',
+    );
+    expect(mountedEnv(commented).web).toContain("GOOGLE_CLIENT_ID");
+    expect(mountedEnv(commented).web).not.toContain("GOOGLE_CLIENT_SECRET");
+    expect(startErrors(deployed.parseConfig, commented).web).toMatch(
+      /GOOGLE_CLIENT_ID: sign-in with Google needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET together/,
+    );
+  }, 60_000);
+
+  it('would fail an empty default with a comment (`default = "" # later`) that drops what the code requires', () => {
+    const later = edited(
+      "variables.tf",
+      /(variable "github_app_slug" \{[^}]*default\s*=\s*)"stillshoko"/,
+      '$1"" # later',
+    );
+    expect(mountedEnv(later).web).not.toContain("GITHUB_APP_SLUG");
+    // No code requires the slug today; code that did would not start.
+    const requiresSlug = (env: Record<string, string | undefined>) => {
+      if (!env.GITHUB_APP_SLUG) throw new Error("GITHUB_APP_SLUG: required");
+      return parseConfig(env);
+    };
+    expect(startErrors(requiresSlug, infra).web).toBeNull();
+    expect(startErrors(requiresSlug, later).web).toBe("GITHUB_APP_SLUG: required");
+  }, 60_000);
 
   it("would fail a Scheduler path the deployed worker does not serve", () => {
-    const moved = tf.replace(
+    const moved = edited(
+      "variables.tf",
       /(variable "worker_tick_path" \{[^}]*default\s*=\s*)"[^"]*"/,
       '$1"/internal/tock"',
     );
-    expect(tickPath(moved)).toBe("/internal/tock");
-    expect(serves(fileAt(ref, "apps/worker/src/app.ts"), tickPath(moved))).toBe(false);
+    expect(moved.tickPath).toBe("/internal/tock");
+    expect(serves(fileAt(ref, "apps/worker/src/app.ts"), moved.tickPath)).toBe(false);
+  }, 60_000);
+
+  it.each([
+    [
+      "a commented-out env line",
+      /(\n\s+dynamic "env" \{\n\s+for_each = local\.plain_env)/,
+      "\n      # env from elsewhere$1",
+    ],
+    [
+      "another source of env",
+      /for_each = local\.plain_env\[each\.key\]/,
+      "for_each = local.public_urls",
+    ],
+    ["a commented-out Scheduler uri", /(\n\s+uri\s+=)/, '\n    # uri = "https://elsewhere"$1'],
+  ])("refuses to read services.tf with %s", (_, from, to) => {
+    expect(() => edited("services.tf", from, to)).toThrow(/terraform-env\.ts reads only/);
   });
 });

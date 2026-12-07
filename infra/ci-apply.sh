@@ -17,7 +17,11 @@
 #   2. The migrate job, run to the end: migrations finish before any new code serves.
 #   3. A full plan and apply with the new image tags: the services roll out. The run's last
 #      Terraform step.
-# Each plan is printed whole before it is applied, with refresh.
+#   4. A check that each service's latest revision is ready and runs this commit's image. A
+#      new revision that never starts keeps no traffic, and the next apply sees no change, so
+#      only this check keeps a later run from going green while old code serves.
+# Each plan is printed whole before it is applied, with refresh. "The tags they run now" in
+# step 1 are those of each service's ready revision, which is what serves.
 #
 # The guard. A re-run of an older Deploy run still passes the applier's sign-in condition but
 # checks out its old commit, and a run that a newer merge overtook would apply an older main.
@@ -125,14 +129,54 @@ image_tags() {
   WEB_TAG="${TAG}-$(printf '%s %s' "$WEB_URL" "$MCP_URL" | sha256sum | cut -c1-6)"
 }
 
-running_tag() {
-  local image tag
-  image="$(gcloud run services describe "$1" --project "$GCP_PROJECT" --region "$GCP_REGION" \
-    --format='value(spec.template.spec.containers[0].image)')"
-  tag="${image##*:}"
-  [[ $tag =~ ^[0-9a-f]{12}(-[0-9a-f]{6})?$ ]] ||
-    die "The $1 service runs an image whose tag is not a commit tag: '${image:0:200}'. Nothing applied."
-  printf '%s' "$tag"
+# The Cloud Run services infra/services.tf deploys (local.services; terraform-apply.test.ts
+# checks the list against Terraform).
+SERVICES=(web mcp worker)
+
+# What serves on a service now: sets READY (its latest ready revision, which takes all the
+# traffic), CREATED (its latest created revision) and READY_TAG (the image tag of READY). After
+# a rollout whose new revision never started, CREATED is that revision and READY the old one:
+# Cloud Run keeps serving the old one, and the provider still records the new template in the
+# state, so the next plan shows no change (kb/research/cloud-run-failed-revision.md). So what
+# serves is read from the ready revision, never from the service's template.
+serving() {
+  local service="$1" described image
+  described="$(gcloud run services describe "$service" --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json)" ||
+    die "Could not read the $service service from Cloud Run."
+  READY="$(jq -r '.status.latestReadyRevisionName // ""' <<<"$described")" ||
+    die "Could not read the $service service's revisions."
+  CREATED="$(jq -r '.status.latestCreatedRevisionName // ""' <<<"$described")" ||
+    die "Could not read the $service service's revisions."
+  [[ $READY =~ ^[a-z0-9-]+$ && $CREATED =~ ^[a-z0-9-]+$ ]] ||
+    die "The $service service has no ready revision or no created one (ready '${READY:0:100}', created '${CREATED:0:100}')."
+  image="$(gcloud run revisions describe "$READY" --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json |
+    jq -r '.spec.containers[0].image // ""')" ||
+    die "Could not read the image of the $service service's revision $READY."
+  READY_TAG="${image##*:}"
+  [[ $READY_TAG =~ ^[0-9a-f]{12}(-[0-9a-f]{6})?$ ]] ||
+    die "The $service service's revision $READY runs an image whose tag is not a commit tag: '${image:0:200}'."
+}
+
+# After step 3: every service serves this run's image from its latest revision. A revision that
+# never became ready fails the run here, also when Terraform reported success because its
+# state already held the template. Names the service and both revisions.
+check_serving() {
+  local service want failed=0
+  for service in "${SERVICES[@]}"; do
+    want="$TAG"
+    [[ $service == web ]] && want="$WEB_TAG"
+    serving "$service"
+    if [[ $READY != "$CREATED" ]]; then
+      echo "::error title=Not serving::$service: the latest revision $CREATED never became ready; $READY (image $READY_TAG) still serves all traffic." >&2
+      failed=1
+    elif [[ $READY_TAG != "$want" ]]; then
+      echo "::error title=Not serving::$service: revision $READY (created $CREATED) serves image $READY_TAG, not this run's $want." >&2
+      failed=1
+    else
+      echo "$service: revision $READY serves image $READY_TAG."
+    fi
+  done
+  ((failed == 0)) || die "Not every service serves this run's images (above). $GITHUB_SHA is not deployed."
 }
 
 plan_and_apply() {
@@ -156,10 +200,13 @@ apply() {
 
   image_tags
   local run_web run_mcp run_worker
-  run_web="$(running_tag web)"
-  run_mcp="$(running_tag mcp)"
-  run_worker="$(running_tag worker)"
-  echo "Running now: web:$run_web mcp:$run_mcp worker:$run_worker. This commit: web:$WEB_TAG mcp:$TAG worker:$TAG."
+  serving web
+  run_web="$READY_TAG"
+  serving mcp
+  run_mcp="$READY_TAG"
+  serving worker
+  run_worker="$READY_TAG"
+  echo "Serving now: web:$run_web mcp:$run_mcp worker:$run_worker. This commit: web:$WEB_TAG mcp:$TAG worker:$TAG."
 
   WORK="$(mktemp -d)"
   trap 'rm -rf "$WORK"' EXIT
@@ -174,6 +221,9 @@ apply() {
   plan_and_apply 3-images \
     -var "web_image_tag=$WEB_TAG" -var "mcp_image_tag=$TAG" -var "worker_image_tag=$TAG" \
     -var "migrate_image_tag=$TAG"
+
+  echo "==> 4-check: each service serves this commit's image from its latest revision"
+  check_serving
 
   output applied=true
   echo "Applied $GITHUB_SHA."

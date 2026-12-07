@@ -132,6 +132,13 @@ jobs:
         with:
           # coverage:changed compares with origin/main.
           fetch-depth: 0
+      # Tests read infra/ through `terraform console` (packages/config/test/terraform-env.ts):
+      # a copy on an empty local state, the providers from the lock file, no credentials.
+      # The version deploy.yml uses.
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.15.9
+          terraform_wrapper: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc

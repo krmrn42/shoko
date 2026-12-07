@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseConfig, SERVICE_ENV, services, type Service } from "../src/index";
-import { everything } from "./terraform-env";
+import { evaluateInfra, everything, type Infra, serviceEnv } from "./terraform-env";
 
 /**
  * Every variable is declared for exactly the services that read it (SERVICE_ENV), each
@@ -251,39 +251,36 @@ describe("web needs email in production (gap C)", () => {
 
 /**
  * infra/services.tf: the env each service gets (plain and secret) is a subset of what it
- * declares, and holds every secret it requires. Read from the HCL with a small parser for
- * the shapes used there (`name = {` maps of `KEY = value` and `merge(local.a, ..., {...})`).
+ * declares, and holds every secret it requires. Read through Terraform (terraform-env.ts).
  */
 describe("infra/services.tf", () => {
-  const tf = readFileSync(new URL("../../../infra/services.tf", import.meta.url), "utf8");
+  let infra: Infra;
+  /** With every variable a map leaves out when empty set, and the worker's email off. */
+  let variant: Infra;
+  beforeAll(() => {
+    infra = evaluateInfra();
+    variant = evaluateInfra(
+      {},
+      {
+        posthog_project_key: "phc_TestProjectKey0123456789",
+        stripe_automatic_tax: "true",
+        voyage_requests_per_minute: "3",
+        voyage_tokens_per_minute: "10000",
+        worker_budget_email: "false",
+      },
+    );
+  }, 120_000);
+  afterAll(() => {
+    infra?.cleanup();
+    variant?.cleanup();
+  });
 
-  /** The text of the `{ ... }` block that starts at `from` (balanced braces). */
-  const block = (from: number): string => {
-    const start = tf.indexOf("{", from);
-    let depth = 0;
-    for (let i = start; i < tf.length; i++) {
-      if (tf[i] === "{") depth++;
-      if (tf[i] === "}" && --depth === 0) return tf.slice(start + 1, i);
-    }
-    throw new Error("unbalanced");
-  };
-  const envKeys = (text: string) =>
-    [...text.matchAll(/^\s*([A-Z][A-Z0-9_]+)\s*=/gm)].map((m) => m[1]!);
-  /** The keys of a local that is a map; none for any other local (a URL, a list). */
-  const local = (name: string) => {
-    const at = tf.search(new RegExp(`\\n  ${name} = \\{`));
-    return at < 0 ? [] : envKeys(block(at));
-  };
-
-  const plain = (service: Service): string[] => {
-    const body = block(tf.indexOf("\n  plain_env = {"));
-    const line = body.slice(body.indexOf(`${service} = merge(`));
-    const call = line.slice(0, line.indexOf("})") + 2);
-    const locals = [...call.matchAll(/local\.([a-z_]+)/g)].map((m) => m[1]!);
-    return [...locals.flatMap(local), ...envKeys(call.slice(call.indexOf("{")))];
-  };
-  const secrets = (service: Service): string[] =>
-    envKeys(block(tf.indexOf(`${service} = {`, tf.indexOf("\n  secret_env = {"))));
+  /** Every plain variable the service gets with some setting of the variables. */
+  const plain = (service: Service): string[] => [
+    ...new Set([...Object.keys(infra.plain[service]), ...Object.keys(variant.plain[service])]),
+  ];
+  /** Every secret the service may mount, mounted now or once its secret has a version. */
+  const secrets = (service: Service): string[] => Object.keys(infra.secretEnv[service]);
 
   /**
    * Variables the code stopped reading that infra/services.tf may still mount until
@@ -293,17 +290,13 @@ describe("infra/services.tf", () => {
   const RETIRED: string[] = [];
 
   it("mounts only declared variables, and what each service requires", () => {
-    const image = ["NODE_ENV", "SHOKO_SERVICE"];
     for (const service of services) {
       const mounted = [...plain(service), ...secrets(service)].filter((k) => !RETIRED.includes(k));
       expect(mounted.length, service).toBeGreaterThan(3);
       const undeclared = mounted.filter((k) => !(SERVICE_ENV[service] as string[]).includes(k));
       expect(undeclared, service).toEqual([]);
-      // Starting with only what Terraform gives it (values from the table above) works.
-      const env = Object.fromEntries(
-        [...mounted, ...image].map((k) => [k, k === "SHOKO_SERVICE" ? service : everything[k]]),
-      );
-      expect(() => parseConfig(env), service).not.toThrow();
+      // Starting with what Terraform gives it, at Terraform's values, works.
+      expect(() => parseConfig(serviceEnv(infra, service)), service).not.toThrow();
     }
     expect(plain("web")).toContain("TRUSTED_PROXY_HOPS");
     expect(plain("worker")).toContain("TASKS_QUEUE_FREE");
@@ -316,12 +309,9 @@ describe("infra/services.tf", () => {
     for (const service of ["mcp", "worker"] as const) {
       expect(secrets(service).filter((name) => /GOOGLE/.test(name))).toEqual([]);
     }
-    const optional = tf.slice(
-      tf.indexOf("optional_secret_ids = ["),
-      tf.indexOf("mounted_secret_env"),
+    expect(infra.optionalSecretIds).toEqual(
+      expect.arrayContaining(["google-client-id", "google-client-secret"]),
     );
-    expect(optional).toContain('"google-client-id"');
-    expect(optional).toContain('"google-client-secret"');
     expect(secrets("worker")).toContain("GITHUB_APP_PRIVATE_KEY");
     expect(secrets("web")).not.toContain("GITHUB_APP_PRIVATE_KEY");
     expect(secrets("mcp")).not.toContain("GITHUB_APP_PRIVATE_KEY");
@@ -330,13 +320,12 @@ describe("infra/services.tf", () => {
     expect(plain("worker")).toEqual(expect.arrayContaining(["WEB_PUBLIC_URL", "EMAIL_FROM"]));
     expect(plain("worker")).not.toContain("MCP_PUBLIC_URL");
     expect(secrets("worker")).toContain("RESEND_API_KEY");
-    expect(tf).toMatch(/svc == "worker" && name == "RESEND_API_KEY" && !var\.worker_budget_email/);
-    expect(tf).toMatch(/variable "worker_budget_email" \{[^}]*default\s*=\s*true/);
+    expect(infra.mounted.worker.RESEND_API_KEY).toBe("resend-api-key");
+    expect(variant.mounted.worker).not.toHaveProperty("RESEND_API_KEY");
     // D31: the PostHog project token is plain (public by design), web's only, and mounted
     // only when the Terraform variable is set.
-    expect(plain("web")).toContain("POSTHOG_PROJECT_KEY");
-    expect(local("analytics_env")).toEqual(["POSTHOG_PROJECT_KEY"]);
-    expect(tf).toMatch(/POSTHOG_PROJECT_KEY = var\.posthog_project_key\s*\} : k => v if v != ""/);
+    expect(infra.plain.web).not.toHaveProperty("POSTHOG_PROJECT_KEY");
+    expect(variant.plain.web.POSTHOG_PROJECT_KEY).toBe("phc_TestProjectKey0123456789");
     for (const service of ["mcp", "worker"] as const) {
       expect(plain(service)).not.toContain("POSTHOG_PROJECT_KEY");
     }
