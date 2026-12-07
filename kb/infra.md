@@ -160,6 +160,7 @@ The two Terraform identities, since 2026-12-07 06:57 UTC. They were created by h
 - `terraform-applier` holds on the project the custom role `terraformApplier` (27 permissions), `run.admin`, `iam.serviceAccountAdmin`, `iam.serviceAccountUser`, `resourcemanager.projectIamAdmin`, `iam.roleAdmin`, `iam.workloadIdentityPoolAdmin` and `cloudtasks.queueAdmin`. It also holds the custom role `terraformApplierState` on the state bucket only, and `billing.costsManager` on the billing account.
 - Since `8eab153` (2026-12-07 07:25 UTC) `terraform-plan.yml`, on `main`, signs in as `terraform-planner` for a pull request that changes `infra/`. No workflow signs in as `terraform-applier` yet.
 - Read again after the merge, 2026-12-07 07:36 to 07:40 UTC: unchanged ("Deploy `8eab153`").
+- Cloud Run checks the caller as well as its service agent: whoever creates or changes a service or job, a label alone included, needs `artifactregistry.repositories.downloadArtifacts` on the image's repository, or the call fails with a 403 naming that permission ([Deploying services](https://docs.cloud.google.com/run/docs/deploying), "Required roles"; Deploy run 47912134947). The deployer has it through `artifactregistry.writer`; `terraform-applier` gets it through `terraformApplierImageRead` on `shoko` only (`infra/apply.tf`, [#448](https://github.com/krmrn42/shoko/issues/448)), ❌ not live until #448's deploy.
 
 ## Database (Neon)
 

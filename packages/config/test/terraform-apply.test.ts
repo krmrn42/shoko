@@ -3,8 +3,8 @@
  * terraform-applier, with no -target; migrations run before any service serves a new image;
  * and a commit that is not what main ships now applies nothing.
  *
- * infra/ci-apply.sh runs here against stand-ins for gh, terraform and gcloud on PATH, which
- * record every call. Then the workflows and Terraform are read for the rules that keep the
+ * infra/ci-apply.sh runs here against stand-ins for gh, terraform, gcloud and sleep on PATH,
+ * which record every call. Then the workflows and Terraform are read for the rules that keep the
  * apply job's inputs out of reach of code outside .github/CODEOWNERS (PR #340, reviewer M1).
  */
 import { spawnSync } from "node:child_process";
@@ -73,9 +73,12 @@ case "$name" in
           *web_public_url*) echo '"https://stillshoko.com"' ;;
           *mcp_public_url*) echo '"https://mcp.stillshoko.com"' ;;
         esac ;;
+      *" show -json "*) cat "$STUB_PLAN_JSON" ;;
       *" apply "*)
         n="$(grep -c ' apply ' "$STUB_CALLS")"
         [ "$n" = "\${STUB_FAIL_APPLY:-0}" ] && { echo "Error: apply failed" >&2; exit 1; }
+        # STUB_REFUSE_APPLIES: the applies (1 is the first) that print STUB_REFUSAL and fail.
+        case " \${STUB_REFUSE_APPLIES:-} " in *" $n "*) echo "Applying..."; cat "$STUB_REFUSAL" >&2; exit 1 ;; esac
         echo "Apply complete!" ;;
       *" plan "*) echo "Plan: 0 to add, 1 to change, 0 to destroy." ;;
     esac ;;
@@ -111,10 +114,62 @@ case "$name" in
         fi
         image="us-central1-docker.pkg.dev/stillshoko/shoko/$svc@sha256:${DIGEST}"
         printf '{"metadata":{"name":"%s","labels":%s},"spec":{"containers":[{"image":"%s"}]},"status":{"imageDigest":"%s"}}\n' "$4" "$labels" "$image" "$image" ;;
+      # The migrate job, in gcloud's v1 shape, on STUB_MIGRATE_TAG (default: this run's tag).
+      *"jobs describe migrate "*)
+        printf '{"apiVersion":"run.googleapis.com/v1","kind":"Job","metadata":{"name":"migrate"},"spec":{"template":{"spec":{"taskCount":1,"template":{"spec":{"containers":[{"image":"us-central1-docker.pkg.dev/stillshoko/shoko/worker:%s"}]}}}}}}\\n' "\${STUB_MIGRATE_TAG-$STUB_NEW_WORKER}" ;;
       *"jobs execute migrate"*) [ -n "\${STUB_FAIL_MIGRATE:-}" ] && exit 1; echo "Execution migrate-x completed." ;;
     esac ;;
 esac
 `;
+
+const ESC = "\u001b";
+const BAR = `${ESC}[31m│${ESC}[0m ${ESC}[0m`;
+/**
+ * One Terraform error diagnostic, byte for byte as the apply job of Deploy run 47912134947
+ * printed it (colour codes included), for the resource at `address`.
+ */
+function diagnostic(address: string, error: string) {
+  return [
+    `${ESC}[31m╷${ESC}[0m${ESC}[0m`,
+    `${BAR}${ESC}[1m${ESC}[31mError: ${ESC}[0m${ESC}[0m${ESC}[1m${error}${ESC}[0m`,
+    BAR,
+    `${BAR}${ESC}[0m  with ${address},`,
+    `${BAR}  on services.tf line 227, in resource "google_cloud_run_v2_service" "svc":`,
+    `${BAR}  227: resource "google_cloud_run_v2_service" "svc" ${ESC}[4m{${ESC}[0m${ESC}[0m`,
+    BAR,
+    `${ESC}[31m╵${ESC}[0m${ESC}[0m`,
+    "",
+  ].join("\n");
+}
+/** Cloud Run's 403 when the caller cannot read the image, as run 47912134947 got it. */
+const denied = (
+  kind: "Job" | "Service",
+  name: string,
+  permission = "artifactregistry.repositories.downloadArtifacts",
+  repository = "projects/stillshoko/locations/us-central1/repositories/shoko",
+) =>
+  `Error updating ${kind} "projects/stillshoko/locations/us-central1/${kind === "Job" ? "jobs" : "services"}/${name}": googleapi: Error 403: Permission '${permission}' denied on resource '//artifactregistry.googleapis.com/${repository}' (or it may not exist). Remediate access with this Troubleshooter URL or share it with your administrator - https://console.cloud.google.com/iam-admin/troubleshooter/summary;errorId=CiQwMWEy%!D(MISSING) .`;
+/** The resources run 47912134947's step 1 was refused. */
+const REFUSED = [
+  "google_cloud_run_v2_job.migrate[0]",
+  'google_cloud_run_v2_service.svc["worker"]',
+  'google_cloud_run_v2_service.svc["mcp"]',
+  'google_cloud_run_v2_service.svc["web"]',
+];
+const IMAGE_READ_REFUSED = [
+  diagnostic(REFUSED[0]!, denied("Job", "migrate")),
+  diagnostic(REFUSED[1]!, denied("Service", "worker")),
+  diagnostic(REFUSED[2]!, denied("Service", "mcp")),
+  diagnostic(REFUSED[3]!, denied("Service", "web")),
+].join("");
+/** A plan (terraform show -json) that changes these resources and leaves one other as it is. */
+const planChanging = (addresses: string[], unchanged: string[] = []) => ({
+  resource_changes: [
+    ...addresses.map((address) => ({ address, change: { actions: ["update"] } })),
+    ...unchanged.map((address) => ({ address, change: { actions: ["no-op"] } })),
+    { address: 'google_project_service.api["run.googleapis.com"]', change: { actions: ["no-op"] } },
+  ],
+});
 
 interface Compare {
   status: string;
@@ -134,6 +189,10 @@ function run(
     compare?: Compare;
     /** The compare's body as text, for answers that are not well-formed. */
     compareRaw?: string;
+    /** What a refused apply prints (STUB_REFUSE_APPLIES), as Terraform prints it. */
+    refusal?: string;
+    /** terraform show -json of every plan. */
+    plan?: { resource_changes: Array<{ address: string; change: { actions: string[] } }> };
     env?: Record<string, string>;
   } = {},
 ) {
@@ -145,13 +204,18 @@ function run(
   mkdirSync(infra);
   // A copy, so the script's own directory (where Terraform would run) is not the checkout's.
   copyFileSync(new URL("infra/ci-apply.sh", root), join(infra, "ci-apply.sh"));
-  for (const name of ["gh", "terraform", "gcloud"]) {
+  // sleep too: a wait is recorded, and takes no time.
+  for (const name of ["gh", "terraform", "gcloud", "sleep"]) {
     writeFileSync(join(bin, name), STUB);
     chmodSync(join(bin, name), 0o755);
   }
   const calls = join(dir, "calls");
   const output = join(dir, "output");
   const compare = join(dir, "compare.json");
+  const refusal = join(dir, "refusal.txt");
+  const plan = join(dir, "plan.json");
+  writeFileSync(refusal, options.refusal ?? IMAGE_READ_REFUSED);
+  writeFileSync(plan, JSON.stringify(options.plan ?? planChanging(REFUSED)));
   writeFileSync(calls, "");
   writeFileSync(output, "");
   writeFileSync(
@@ -172,6 +236,8 @@ function run(
       STUB_CALLS: calls,
       STUB_TIP: options.tip ?? SHA,
       STUB_COMPARE: compare,
+      STUB_REFUSAL: refusal,
+      STUB_PLAN_JSON: plan,
       // GitHub's compare is base...head: this run's commit, then main's tip.
       STUB_EXPECT_COMPARE: `${options.sha ?? SHA}...${options.tip ?? SHA}`,
       STUB_RUN_WEB: RUNNING.web,
@@ -555,6 +621,177 @@ describe("infra/ci-apply.sh apply", () => {
   });
 });
 
+/**
+ * Issue #448: Cloud Run checks that terraform-applier can read the image of every service and job
+ * it changes. The grant (infra/apply.tf, applier_image_read) is created in the same apply that
+ * first needs it, and IAM takes minutes to act, so an apply refused only for that is planned and
+ * applied again, for a bounded time. Anything else fails at once.
+ */
+describe("infra/ci-apply.sh while terraform-applier's image read propagates", () => {
+  const script = read("infra/ci-apply.sh");
+  const setting = (name: string) => Number(new RegExp(`^${name}=(\\d+)$`, "m").exec(script)?.[1]);
+  const WAIT = setting("APPLY_WAIT_SECONDS");
+  const WAITS = setting("APPLY_WAITS");
+  const sleeps = (calls: string[]) => calls.filter((c) => c.startsWith("sleep "));
+
+  it("waits at least 10 minutes in all, and well inside the apply job's timeout", () => {
+    expect(WAIT * WAITS).toBeGreaterThanOrEqual(600);
+    const timeout = Number(
+      /^ {4}timeout-minutes: (\d+)$/m.exec(read(".github/workflows/terraform-apply.yml"))?.[1],
+    );
+    // Each wait also plans, and Cloud Run refuses at once: room is left for that and steps 2 to 4.
+    expect(WAIT * WAITS).toBeLessThanOrEqual((timeout * 60) / 2);
+  });
+
+  it("plans and applies again after a refusal that clears, then deploys", () => {
+    const r = run("apply", { env: { STUB_REFUSE_APPLIES: "1 2" } });
+    expect(r.status, r.out).toBe(0);
+    // Step 1 three times (plan, apply), then the migrations and step 3.
+    expect(r.steps.map((c) => / (plan|apply|migrate) ?/.exec(c)![1])).toEqual([
+      "plan",
+      "apply",
+      "plan",
+      "apply",
+      "plan",
+      "apply",
+      "migrate",
+      "plan",
+      "apply",
+    ]);
+    for (const plan of r.steps.filter((c) => / plan /.test(c)).slice(0, 3)) {
+      expect(plan).toContain(`-var worker_image_tag=${RUNNING.worker}`);
+      expect(plan).toContain(`-var migrate_image_tag=${SHA.slice(0, 12)}`);
+      // A new plan, refreshed: it reads back what Cloud Run refused (provider #22565).
+      expect(plan).not.toMatch(/-refresh=false|-target/);
+    }
+    expect(sleeps(r.calls)).toEqual([`sleep ${WAIT}`, `sleep ${WAIT}`]);
+    // Each new plan is checked to change what was refused, before it is applied.
+    const shows = r.calls.flatMap((c, i) => (/ show -json /.test(c) ? [i] : []));
+    expect(shows).toHaveLength(2);
+    expect(r.out).toContain(
+      `::warning title=Waiting for image read::1-infrastructure: Cloud Run refused terraform-applier image read (artifactregistry.repositories.downloadArtifacts on repository shoko) for ${REFUSED.join(" ")} while the grant propagates. Wait 1 of ${WAITS}`,
+    );
+    expect(r.out).toContain("Wait 2 of");
+    expect(r.output).toBe("applied=true\n");
+  });
+
+  it("also waits in step 3", () => {
+    const r = run("apply", { env: { STUB_REFUSE_APPLIES: "2" } });
+    expect(r.status, r.out).toBe(0);
+    expect(sleeps(r.calls)).toHaveLength(1);
+    expect(r.out).toContain("3-images: Cloud Run refused terraform-applier image read");
+    expect(r.output).toBe("applied=true\n");
+  });
+
+  it("fails when the refusal outlasts the bound, having run no migration", () => {
+    const every = Array.from({ length: WAITS + 1 }, (_, i) => i + 1).join(" ");
+    const r = run("apply", { env: { STUB_REFUSE_APPLIES: every } });
+    expect(r.status).not.toBe(0);
+    expect(sleeps(r.calls)).toHaveLength(WAITS);
+    expect(r.steps.filter((c) => / apply /.test(c))).toHaveLength(WAITS + 1);
+    expect(r.steps.some((c) => c.includes("jobs execute"))).toBe(false);
+    expect(r.out).toContain(
+      `1-infrastructure: Cloud Run still refuses terraform-applier image read on the shoko repository after ${WAIT * WAITS} seconds`,
+    );
+    expect(r.output).toBe("");
+  });
+
+  it.each<[string, string]>([
+    [
+      "another permission",
+      diagnostic(
+        REFUSED[0]!,
+        denied("Job", "migrate", "artifactregistry.repositories.uploadArtifacts"),
+      ),
+    ],
+    [
+      "image read on another repository",
+      diagnostic(
+        REFUSED[0]!,
+        denied(
+          "Job",
+          "migrate",
+          undefined,
+          "projects/other/locations/us-central1/repositories/shoko",
+        ),
+      ),
+    ],
+    [
+      "the refusal on a resource that is not a Cloud Run service or job",
+      diagnostic('google_secret_manager_secret.s["database-url"]', denied("Service", "worker")),
+    ],
+    [
+      "the refusal next to another error",
+      IMAGE_READ_REFUSED +
+        diagnostic(
+          "google_storage_bucket_iam_member.deployer_state",
+          "Error applying IAM policy for storage bucket: googleapi: Error 412: Precondition Failed",
+        ),
+    ],
+    [
+      "the refusal next to an error Terraform printed without a resource",
+      `${IMAGE_READ_REFUSED}Error: Failed to save state\n`,
+    ],
+    [
+      "the refusal, without the resource it was for",
+      `${ESC}[31m╷${ESC}[0m${ESC}[0m\n${BAR}${ESC}[1m${ESC}[31mError: ${ESC}[0m${denied("Service", "web")}\n${ESC}[31m╵${ESC}[0m${ESC}[0m\n`,
+    ],
+    ["an error Terraform printed in no other form", "Error: Error acquiring the state lock\n"],
+  ])("fails at once, with no wait, on %s", (_, refusal) => {
+    const r = run("apply", { refusal, env: { STUB_REFUSE_APPLIES: "1" } });
+    expect(r.status).not.toBe(0);
+    expect(sleeps(r.calls)).toEqual([]);
+    expect(r.steps).toHaveLength(2);
+    expect(r.out).toContain(
+      "1-infrastructure: the apply failed (above). Only Cloud Run's refusal to let terraform-applier read the image is retried",
+    );
+    expect(r.output).toBe("");
+  });
+
+  it("stops, before applying again, when the new plan changes nothing on a resource Cloud Run refused", () => {
+    // The provider kept the refused values in the state, and the refresh did not correct them
+    // (hashicorp/terraform-provider-google#22565): applying would report success for nothing.
+    const r = run("apply", {
+      env: { STUB_REFUSE_APPLIES: "1" },
+      plan: planChanging(REFUSED.slice(1), [REFUSED[0]!]),
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.steps.map((c) => / (plan|apply|migrate) ?/.exec(c)![1])).toEqual([
+      "plan",
+      "apply",
+      "plan",
+    ]);
+    expect(r.out).toContain(
+      `The new plan changes nothing on ${REFUSED[0]} though Cloud Run refused its update`,
+    );
+    expect(r.out).toContain("terraform-provider-google#22565");
+    expect(r.output).toBe("");
+  });
+
+  it("checks on Cloud Run that the migrate job runs the new worker image before it runs", () => {
+    const ok = run("apply");
+    expect(ok.status, ok.out).toBe(0);
+    const describe = ok.calls.indexOf(
+      "gcloud run jobs describe migrate --project stillshoko --region us-central1 --format=json",
+    );
+    const apply1 = ok.calls.findIndex(
+      (c) => /1-infrastructure\.tfplan$/.test(c) && / apply /.test(c),
+    );
+    const execute = ok.calls.findIndex((c) => c.includes("jobs execute migrate"));
+    expect(apply1).toBeLessThan(describe);
+    expect(describe).toBeLessThan(execute);
+    expect(ok.out).toContain(`The migrate job runs worker:${SHA.slice(0, 12)}.`);
+
+    // Step 1 reported success, but Cloud Run's job still has the last deploy's image.
+    const stale = run("apply", { env: { STUB_MIGRATE_TAG: RUNNING.worker } });
+    expect(stale.status).not.toBe(0);
+    expect(stale.steps.some((c) => c.includes("jobs execute"))).toBe(false);
+    expect(stale.out).toContain(
+      `After step 1 the migrate job runs 'us-central1-docker.pkg.dev/stillshoko/shoko/worker:${RUNNING.worker}', not this commit's worker:${SHA.slice(0, 12)}. No migration ran`,
+    );
+  });
+});
+
 describe("infra/ci-apply.sh guard and tags", () => {
   it("lets the tip through, with no Google tool", () => {
     const r = run("guard");
@@ -750,6 +987,114 @@ describe("infra/: who may write the state", () => {
       /migrate_image_tag = var\.migrate_image_tag != "" \? var\.migrate_image_tag : var\.worker_image_tag/,
     );
     expect(tf).toContain('image   = "${local.registry}/worker:${local.migrate_image_tag}"');
+  });
+});
+
+/**
+ * Issue #448: Cloud Run checks that terraform-applier can read the image of each service and job
+ * it changes. It reads images through one custom role holding downloadArtifacts only, bound on
+ * the `shoko` repository only, created before any Cloud Run change; never in a project role.
+ */
+describe("infra/: terraform-applier reads images on the shoko repository only", () => {
+  const dir = new URL("infra/", root);
+  /** Every resource block of infra/, without whole-line comments. */
+  const blocks = readdirSync(dir)
+    .filter((f) => f.endsWith(".tf"))
+    .flatMap((f) => [
+      ...code(readFileSync(new URL(f, dir), "utf8")).matchAll(
+        /^resource "([a-z0-9_]+)" "([a-z0-9_]+)" \{\n([\s\S]*?)\n\}$/gm,
+      ),
+    ])
+    .map((m) => ({ type: m[1]!, name: m[2]!, body: m[3]! }));
+  const tf = readdirSync(dir)
+    .filter((f) => f.endsWith(".tf"))
+    .map((f) => code(readFileSync(new URL(f, dir), "utf8")))
+    .join("\n");
+  const ROLE = "google_project_iam_custom_role.applier_image_read.id";
+  const BINDING = "google_artifact_registry_repository_iam_member.applier_image_read";
+  let infra: Infra;
+  beforeAll(() => {
+    infra = evaluateInfra();
+  }, 120_000);
+  afterAll(() => infra?.cleanup());
+  const json = (expression: string) =>
+    JSON.parse(JSON.parse(infra.evaluate(`jsonencode(${expression})`))) as unknown;
+
+  it("its image role holds downloadArtifacts and nothing else, and its precondition says so", () => {
+    expect(json("local.applier_image_read_permissions")).toEqual([
+      "artifactregistry.repositories.downloadArtifacts",
+    ]);
+    const role = blocks.find(
+      (b) => b.type === "google_project_iam_custom_role" && b.name === "applier_image_read",
+    )!;
+    expect(role.body).toContain("permissions = local.applier_image_read_permissions");
+    expect(role.body).toContain(
+      'condition     = length(local.applier_image_read_permissions) == 1 && contains(local.applier_image_read_permissions, "artifactregistry.repositories.downloadArtifacts")',
+    );
+  });
+
+  it("no project-level role of terraform-applier reads images", () => {
+    // Its project custom role still rejects image contents, and holds none.
+    expect(
+      json('can(regex(local.applier_data, "artifactregistry.repositories.downloadArtifacts"))'),
+    ).toBe(true);
+    expect(
+      json("[for p in local.applier_permissions : p if can(regex(local.applier_data, p))]"),
+    ).toEqual([]);
+    // No predefined role of the applier is an Artifact Registry role or a basic role.
+    const roles = [
+      ...(json("local.applier_predefined_roles") as string[]),
+      ...(json("values(local.applier_project_roles)") as string[]),
+    ];
+    expect(roles.length).toBeGreaterThan(0);
+    for (const role of roles)
+      expect(role).not.toMatch(/^roles\/(artifactregistry\.|owner$|editor$|viewer$)/);
+    // The permission is written in infra/ only in the image role's list and its precondition.
+    expect(tf.match(/"artifactregistry\.repositories\.downloadArtifacts"/g)).toHaveLength(2);
+    expect(
+      /applier_image_read_permissions = \[\s*"artifactregistry\.repositories\.downloadArtifacts",\s*\]/.test(
+        tf,
+      ),
+    ).toBe(true);
+    // The only Artifact Registry role in infra/ is the deployer's, on the repository.
+    const registryRoles = blocks.filter((b) => /roles\/artifactregistry\./.test(b.body));
+    expect(registryRoles.map((b) => `${b.type}.${b.name}`)).toEqual([
+      "google_artifact_registry_repository_iam_member.deployer_writer",
+    ]);
+  });
+
+  it("binds the image role on the shoko repository, to terraform-applier, and nowhere else", () => {
+    const users = blocks.filter((b) => b.body.includes(ROLE));
+    expect(users.map((b) => `${b.type}.${b.name}`)).toEqual([BINDING]);
+    const binding = users[0]!.body;
+    expect(binding).toMatch(/^\s+repository = google_artifact_registry_repository\.images\.name$/m);
+    expect(binding).toMatch(/^\s+member\s+= "serviceAccount:\$\{local\.applier_email\}"$/m);
+    const repository = blocks.find(
+      (b) => b.type === "google_artifact_registry_repository" && b.name === "images",
+    )!;
+    expect(repository.body).toMatch(/^\s+repository_id = "shoko"$/m);
+    // The applier's project bindings are its project custom role and the predefined roles.
+    const project = blocks.find(
+      (b) => b.type === "google_project_iam_member" && b.name === "applier",
+    )!;
+    expect(project.body).toMatch(
+      /^\s+for_each = merge\(\{ custom = google_project_iam_custom_role\.applier\.id \}, local\.applier_project_roles\)$/m,
+    );
+  });
+
+  it("creates the binding before it changes any Cloud Run service or job", () => {
+    const run = blocks.filter((b) => /^google_cloud_run_v2_(service|job)$/.test(b.type));
+    expect(run.map((b) => `${b.type}.${b.name}`).sort()).toEqual([
+      "google_cloud_run_v2_job.counts",
+      "google_cloud_run_v2_job.migrate",
+      "google_cloud_run_v2_service.svc",
+    ]);
+    for (const b of run) {
+      const dependsOn = /\n {2}depends_on = \[([^\]]*)\]/.exec(b.body)?.[1] ?? "";
+      expect(dependsOn, `${b.type}.${b.name}`).toMatch(
+        new RegExp(`^\\s+${BINDING.replace(/\./g, "\\.")},$`, "m"),
+      );
+    }
   });
 });
 

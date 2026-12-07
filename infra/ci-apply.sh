@@ -13,7 +13,8 @@
 #   1. A full plan and apply of this commit with the services on the image tags they run now
 #      and the migrate job on the new worker image (var.migrate_image_tag): every
 #      infrastructure change, and no new code serving anyone. If it fails, no migration runs
-#      and no service changes its image.
+#      and no service changes its image. Then a check, on Cloud Run, that the migrate job runs
+#      the new worker image.
 #   2. The migrate job, run to the end: migrations finish before any new code serves.
 #   3. A full plan and apply with the new image tags: the services roll out. The run's last
 #      Terraform step.
@@ -23,7 +24,9 @@
 #      rollback) would keep it too, but infra/services.tf routes all traffic to the latest
 #      revision on every apply. So health alone could pass on old code, and this check fails
 #      the run instead.
-# Each plan is printed whole before it is applied, with refresh. "The tags they run now" in
+# Each plan is printed whole before it is applied, with refresh. An apply that Cloud Run refuses
+# only because terraform-applier cannot read the image yet is planned and applied again, for a
+# bounded time (plan_and_apply); any other failure stops the run. "The tags they run now" in
 # step 1 are what each service serves: its template's tag once Cloud Run has settled on it,
 # else the shoko-image-tag label of the revision that takes all its traffic (see serving_tag).
 #
@@ -250,13 +253,97 @@ check_serving() {
   ((failed == 0)) || die "Not every service serves this run's images (above). $GITHUB_SHA is not deployed."
 }
 
+# The one refusal an apply waits out (issue #448). Cloud Run checks that terraform-applier can
+# read the image of every service and job it changes; the applier reads the `shoko` repository
+# through a binding (infra/apply.tf, applier_image_read) that the first apply after it was
+# added creates, before any Cloud Run change, and that IAM may take minutes to act on. So
+# an apply whose every error is this 403, on a google_cloud_run_v2_service or _job, is planned
+# and applied again after APPLY_WAIT_SECONDS, up to APPLY_WAITS times: at least 10 minutes of
+# waiting in all, past Google's "typically 2 minutes, potentially 7 minutes or longer"
+# (https://docs.cloud.google.com/iam/docs/access-change-propagation). The job's timeout
+# (terraform-apply.yml) leaves room for that and the other steps. Any other error, or this
+# one mixed with any other, fails at once.
+APPLY_WAIT_SECONDS=60
+APPLY_WAITS=10
+
+# Terraform's error diagnostics in an apply's log, one per line: the address of the resource
+# (after "with", "-" when none) and the error. Colour codes are removed first.
+DIAGNOSTICS='
+  /^╷/ { open = 1; error = ""; address = "-"; next }
+  /^╵/ { if (open && error != "") print address "\t" error; open = 0; next }
+  open && /^│ Error: / { error = substr($0, length("│ Error: ") + 1) }
+  open && /^│   with [^ ]+,$/ { address = $3; sub(/,$/, "", address) }'
+
+# The addresses Cloud Run refused, one per line, when every error in the log ($1) is that
+# refusal; returns 1 (printing nothing) when any error is another, or none could be read.
+image_read_refusals() {
+  local log errors diagnostics address error refused=""
+  local refusal="Error 403: Permission 'artifactregistry.repositories.downloadArtifacts' denied on resource '//artifactregistry.googleapis.com/projects/$GCP_PROJECT/locations/$GCP_REGION/repositories/shoko'"
+  log="$(sed 's/\x1b\[[0-9;]*m//g' "$1")"
+  errors="$(grep -c 'Error: ' <<<"$log")" || errors=0
+  diagnostics="$(awk "$DIAGNOSTICS" <<<"$log")"
+  [[ -n $diagnostics ]] || return 1
+  # Every line that says "Error: " opens a diagnostic read above: none is left unread.
+  (($(wc -l <<<"$diagnostics") == errors)) || return 1
+  while IFS=$'\t' read -r address error; do
+    [[ $address =~ ^google_cloud_run_v2_(service|job)\.[A-Za-z0-9_]+(\[[^]]+\])?$ ]] || return 1
+    [[ $error == *"$refusal"* ]] || return 1
+    refused+="$address"$'\n'
+  done <<<"$diagnostics"
+  printf '%s' "$refused"
+}
+
+# After a refusal, the new plan must change every resource Cloud Run refused. The provider
+# writes the values of a refused update to the state (hashicorp/terraform-provider-google
+# #22565, seen in production after run 47912134947); the plan's refresh reads the live
+# resource back, so the change is planned again. A plan that does not change one means the
+# refresh did not correct the state, and applying would report success for a resource never
+# updated: fail instead. So every plan here refreshes; never -refresh=false.
+replans_refused() {
+  local plan="$1" refused="$2" missing
+  missing="$(terraform -chdir="$INFRA" show -json "$plan" | jq -r --arg refused "$refused" '
+    ($refused | split("\n") | map(select(. != ""))) as $want
+    | [.resource_changes[]? | select(.change.actions != ["no-op"] and .change.actions != ["read"]) | .address] as $changed
+    | $want - $changed | .[]')" ||
+    die "Could not read the plan of $plan to check it changes what Cloud Run refused."
+  [[ -z $missing ]] ||
+    die "The new plan changes nothing on $(tr '\n' ' ' <<<"$missing")though Cloud Run refused its update: the state holds the refused values (hashicorp/terraform-provider-google#22565) and the refresh did not correct them. Applying would report success for a resource never updated. Stopped; nothing more applied."
+}
+
 plan_and_apply() {
-  local step="$1"
+  local step="$1" waits=0 refused=""
   shift
-  echo "==> $step: plan"
-  terraform -chdir="$INFRA" plan -input=false -out="$WORK/$step.tfplan" "$@"
-  echo "==> $step: apply"
-  terraform -chdir="$INFRA" apply -input=false "$WORK/$step.tfplan"
+  while true; do
+    echo "==> $step: plan"
+    terraform -chdir="$INFRA" plan -input=false -out="$WORK/$step.tfplan" "$@"
+    [[ -z $refused ]] || replans_refused "$WORK/$step.tfplan" "$refused"
+    echo "==> $step: apply"
+    if terraform -chdir="$INFRA" apply -input=false "$WORK/$step.tfplan" 2>&1 | tee "$WORK/$step.log"; then
+      return 0
+    fi
+    refused="$(image_read_refusals "$WORK/$step.log")" ||
+      die "$step: the apply failed (above). Only Cloud Run's refusal to let terraform-applier read the image is retried, and this is not only that."
+    ((waits < APPLY_WAITS)) ||
+      die "$step: Cloud Run still refuses terraform-applier image read on the shoko repository after $((APPLY_WAITS * APPLY_WAIT_SECONDS)) seconds of waiting for the grant to act (infra/apply.tf, applier_image_read). Check that the binding exists and holds artifactregistry.repositories.downloadArtifacts; if Cloud Run names another permission, that is a new one to grant (issue #448)."
+    waits=$((waits + 1))
+    echo "::warning title=Waiting for image read::$step: Cloud Run refused terraform-applier image read (artifactregistry.repositories.downloadArtifacts on repository shoko) for $(tr '\n' ' ' <<<"$refused")while the grant propagates. Wait $waits of $APPLY_WAITS: planning and applying again in $APPLY_WAIT_SECONDS seconds."
+    sleep "$APPLY_WAIT_SECONDS"
+  done
+}
+
+# After step 1: the migrate job runs this commit's worker image, read from Cloud Run, not the
+# state. Step 1 changes it, and a change Cloud Run refused can stand in the state as if made
+# (replans_refused). Without this, step 2 would run the last deploy's migrations and step 3
+# roll out code on a schema it does not know. (Step 4 checks the services the same way.)
+check_migrate_image() {
+  local described image
+  described="$(gcloud run jobs describe migrate --project "$GCP_PROJECT" --region "$GCP_REGION" --format=json)" ||
+    die "Could not read the migrate job from Cloud Run. No migration ran and no service changed its image."
+  image="$(field '(.spec.template.spec.template.spec.containers[0].image // .template.template.containers[0].image)' "$described")" ||
+    die "Could not read the migrate job as Cloud Run gave it. No migration ran and no service changed its image."
+  [[ $image == */worker:"$TAG" ]] ||
+    die "After step 1 the migrate job runs '${image:0:200}', not this commit's worker:$TAG. No migration ran and no service changed its image."
+  echo "The migrate job runs worker:$TAG."
 }
 
 apply() {
@@ -285,6 +372,7 @@ apply() {
   plan_and_apply 1-infrastructure \
     -var "web_image_tag=$run_web" -var "mcp_image_tag=$run_mcp" -var "worker_image_tag=$run_worker" \
     -var "migrate_image_tag=$TAG"
+  check_migrate_image
 
   echo "==> 2-migrations: the migrate job on worker:$TAG"
   gcloud run jobs execute migrate --project "$GCP_PROJECT" --region "$GCP_REGION" --wait

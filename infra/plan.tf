@@ -40,7 +40,7 @@ locals {
     "serviceusage.services.use",                            # user_project_override (versions.tf): API calls billed to the project
     "iam.serviceAccounts.get",                              # google_service_account
     "iam.serviceAccounts.getIamPolicy",                     # google_service_account_iam_member
-    "iam.roles.get",                                        # google_project_iam_custom_role (this role, the applier's two)
+    "iam.roles.get",                                        # google_project_iam_custom_role (this role, the applier's three)
     "iam.googleapis.com/workloadIdentityPools.get",         # google_iam_workload_identity_pool
     "iam.googleapis.com/workloadIdentityPoolProviders.get", # google_iam_workload_identity_pool_provider
     "artifactregistry.repositories.get",                    # google_artifact_registry_repository
