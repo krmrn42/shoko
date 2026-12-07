@@ -16,7 +16,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/migrate.ts",
     "db:seed": "tsx src/seed.ts",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "counts:login": "tsx scripts/counts-login.ts"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",
