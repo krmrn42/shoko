@@ -258,13 +258,17 @@ check_serving() {
 # through a binding (infra/apply.tf, applier_image_read) that the first apply after it was
 # added creates, before any Cloud Run change, and that IAM may take minutes to act on. So
 # an apply whose every error is this 403, on a google_cloud_run_v2_service or _job, is planned
-# and applied again after APPLY_WAIT_SECONDS, up to APPLY_WAITS times: at least 10 minutes of
-# waiting in all, past Google's "typically 2 minutes, potentially 7 minutes or longer"
-# (https://docs.cloud.google.com/iam/docs/access-change-propagation). The job's timeout
-# (terraform-apply.yml) leaves room for that and the other steps. Any other error, or this
-# one mixed with any other, fails at once.
+# and applied again after APPLY_WAIT_SECONDS, up to APPLY_WAITS times in the whole run, steps 1
+# and 3 together: at least 10 minutes of waiting, all of it available to step 1, where the
+# grant is new, past Google's "typically 2 minutes, potentially 7 minutes or longer"
+# (https://docs.cloud.google.com/iam/docs/access-change-propagation). The budget is the run's,
+# not each step's, so the job's worst case stays inside its timeout (terraform-apply.yml): a
+# timeout that cancels an apply leaves the state lock held. Any other error, or this one mixed
+# with any other, fails at once.
 APPLY_WAIT_SECONDS=60
 APPLY_WAITS=10
+# Waits used so far by this run, across steps.
+WAITED=0
 
 # Terraform's error diagnostics in an apply's log, one per line: the address of the resource
 # (after "with", "-" when none) and the error. Colour codes are removed first.
@@ -311,7 +315,7 @@ replans_refused() {
 }
 
 plan_and_apply() {
-  local step="$1" waits=0 refused=""
+  local step="$1" refused=""
   shift
   while true; do
     echo "==> $step: plan"
@@ -323,10 +327,10 @@ plan_and_apply() {
     fi
     refused="$(image_read_refusals "$WORK/$step.log")" ||
       die "$step: the apply failed (above). Only Cloud Run's refusal to let terraform-applier read the image is retried, and this is not only that."
-    ((waits < APPLY_WAITS)) ||
-      die "$step: Cloud Run still refuses terraform-applier image read on the shoko repository after $((APPLY_WAITS * APPLY_WAIT_SECONDS)) seconds of waiting for the grant to act (infra/apply.tf, applier_image_read). Check that the binding exists and holds artifactregistry.repositories.downloadArtifacts; if Cloud Run names another permission, that is a new one to grant (issue #448)."
-    waits=$((waits + 1))
-    echo "::warning title=Waiting for image read::$step: Cloud Run refused terraform-applier image read (artifactregistry.repositories.downloadArtifacts on repository shoko) for $(tr '\n' ' ' <<<"$refused")while the grant propagates. Wait $waits of $APPLY_WAITS: planning and applying again in $APPLY_WAIT_SECONDS seconds."
+    ((WAITED < APPLY_WAITS)) ||
+      die "$step: Cloud Run still refuses terraform-applier image read on the shoko repository after $((WAITED * APPLY_WAIT_SECONDS)) seconds of waiting in this run for the grant to act (infra/apply.tf, applier_image_read). Check that the binding exists and holds artifactregistry.repositories.downloadArtifacts; if Cloud Run names another permission, that is a new one to grant (issue #448)."
+    WAITED=$((WAITED + 1))
+    echo "::warning title=Waiting for image read::$step: Cloud Run refused terraform-applier image read (artifactregistry.repositories.downloadArtifacts on repository shoko) for $(tr '\n' ' ' <<<"$refused")while the grant propagates. Wait $WAITED of $APPLY_WAITS in this run: planning and applying again in $APPLY_WAIT_SECONDS seconds."
     sleep "$APPLY_WAIT_SECONDS"
   done
 }

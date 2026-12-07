@@ -41,7 +41,10 @@ jobs:
     name: Apply infra/ as terraform-applier
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 30
+    # Past the worst case of infra/ci-apply.sh, with its 10 minutes of waiting for an image
+    # grant to act (#448): a timeout that cancels an apply leaves the state lock held.
+    # packages/config/test/terraform-apply.test.ts checks the sum.
+    timeout-minutes: 45
     permissions:
       contents: read
       # The OIDC token Workload Identity Federation exchanges for terraform-applier.

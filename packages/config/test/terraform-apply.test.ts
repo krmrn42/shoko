@@ -634,13 +634,43 @@ describe("infra/ci-apply.sh while terraform-applier's image read propagates", ()
   const WAITS = setting("APPLY_WAITS");
   const sleeps = (calls: string[]) => calls.filter((c) => c.startsWith("sleep "));
 
-  it("waits at least 10 minutes in all, and well inside the apply job's timeout", () => {
+  it("the whole run's worst case, waits of both steps included, fits inside the apply job's timeout", () => {
+    // At least 10 minutes of waiting, all of it available to step 1.
     expect(WAIT * WAITS).toBeGreaterThanOrEqual(600);
     const timeout = Number(
       /^ {4}timeout-minutes: (\d+)$/m.exec(read(".github/workflows/terraform-apply.yml"))?.[1],
     );
-    // Each wait also plans, and Cloud Run refuses at once: room is left for that and steps 2 to 4.
-    expect(WAIT * WAITS).toBeLessThanOrEqual((timeout * 60) / 2);
+    const migrateTimeout = Number(/^\s+timeout\s+= "(\d+)s"$/m.exec(read("infra/migrate.tf"))?.[1]);
+    expect(migrateTimeout).toBeGreaterThan(0);
+    // The run's worst case, in seconds. The waits are the run's budget, not each step's (the
+    // tests below). Each wait is followed by one more plan and apply: a minute each, where run
+    // 47912134947 took 13 s to plan and seconds to be refused; plus the two that succeed.
+    // Then the migrate job to its timeout, and 10 minutes for the rest: sign-in, init, reading
+    // Cloud Run, the rollouts of steps 1 and 3, step 4.
+    const worst = WAIT * WAITS + (WAITS + 2) * 60 + migrateTimeout + 10 * 60;
+    expect(worst).toBeLessThanOrEqual(timeout * 60);
+  });
+
+  it("shares the budget of waits between steps 1 and 3", () => {
+    // Six waits in step 1, then step 3 refused until the run's budget is spent.
+    const step1 = [1, 2, 3, 4, 5, 6];
+    const step3 = Array.from({ length: WAITS }, (_, i) => 8 + i);
+    const r = run("apply", { env: { STUB_REFUSE_APPLIES: [...step1, ...step3].join(" ") } });
+    expect(r.status).not.toBe(0);
+    expect(sleeps(r.calls)).toHaveLength(WAITS);
+    expect(r.out).toContain(`Wait ${WAITS} of ${WAITS} in this run`);
+    expect(r.out).toContain(
+      `3-images: Cloud Run still refuses terraform-applier image read on the shoko repository after ${WAIT * WAITS} seconds of waiting in this run`,
+    );
+    expect(r.output).toBe("");
+    // The same six in step 1 and the four left in step 3 pass.
+    const fits = run("apply", {
+      env: {
+        STUB_REFUSE_APPLIES: [...step1, ...step3.slice(0, WAITS - step1.length)].join(" "),
+      },
+    });
+    expect(fits.status, fits.out).toBe(0);
+    expect(sleeps(fits.calls)).toHaveLength(WAITS);
   });
 
   it("plans and applies again after a refusal that clears, then deploys", () => {
@@ -1010,7 +1040,6 @@ describe("infra/: terraform-applier reads images on the shoko repository only", 
     .filter((f) => f.endsWith(".tf"))
     .map((f) => code(readFileSync(new URL(f, dir), "utf8")))
     .join("\n");
-  const ROLE = "google_project_iam_custom_role.applier_image_read.id";
   const BINDING = "google_artifact_registry_repository_iam_member.applier_image_read";
   let infra: Infra;
   beforeAll(() => {
@@ -1063,23 +1092,92 @@ describe("infra/: terraform-applier reads images on the shoko repository only", 
     ]);
   });
 
-  it("binds the image role on the shoko repository, to terraform-applier, and nowhere else", () => {
-    const users = blocks.filter((b) => b.body.includes(ROLE));
-    expect(users.map((b) => `${b.type}.${b.name}`)).toEqual([BINDING]);
-    const binding = users[0]!.body;
+  /**
+   * Every top-level block of infra/ (resource, locals, output, ...), keyed "<kind> <labels>",
+   * and the lines of it that match `pattern`. JSON configuration is not read: there is none, and
+   * a test below keeps it so.
+   */
+  const mentions = (pattern: RegExp) =>
+    [...tf.matchAll(/^([a-z_]+)((?: "[^"\n]*")*) \{\n([\s\S]*?)\n\}$/gm)].flatMap((m) => {
+      const lines = m[3]!.split("\n").filter((line) => pattern.test(line));
+      return lines.length ? [{ block: `${m[1]}${m[2]!.replace(/"/g, "")}`, lines }] : [];
+    });
+
+  it("infra/ has no JSON configuration, which the checks below would not read", () => {
+    expect(readdirSync(dir).filter((f) => /\.tf\.json$/.test(f))).toEqual([]);
+  });
+
+  it("only the repository binding uses the image role, by any attribute or by its name", () => {
+    // Any reference to the role resource (.id, .name, the whole object, an alias in a local),
+    // and its id written out (projects/<p>/roles/terraformApplierImageRead).
+    expect(
+      mentions(/google_project_iam_custom_role\.applier_image_read\b|terraformApplierImageRead/),
+    ).toEqual([
+      {
+        block: "resource google_project_iam_custom_role applier_image_read",
+        lines: ['  role_id     = "terraformApplierImageRead"'],
+      },
+      {
+        block: "resource google_artifact_registry_repository_iam_member applier_image_read",
+        lines: ["  role       = google_project_iam_custom_role.applier_image_read.id"],
+      },
+    ]);
+    const binding = blocks.find(
+      (b) =>
+        b.type === "google_artifact_registry_repository_iam_member" &&
+        b.name === "applier_image_read",
+    )!.body;
     expect(binding).toMatch(/^\s+repository = google_artifact_registry_repository\.images\.name$/m);
     expect(binding).toMatch(/^\s+member\s+= "serviceAccount:\$\{local\.applier_email\}"$/m);
     const repository = blocks.find(
       (b) => b.type === "google_artifact_registry_repository" && b.name === "images",
     )!;
     expect(repository.body).toMatch(/^\s+repository_id = "shoko"$/m);
-    // The applier's project bindings are its project custom role and the predefined roles.
+  });
+
+  it("terraform-applier holds roles only through its known bindings", () => {
+    // Every block that names the applier (its email, its account, an alias of either), and how.
+    expect(
+      mentions(/\blocal\.applier_email\b|\bgoogle_service_account\.applier\b|terraform-applier@/),
+    ).toEqual([
+      { block: "locals", lines: ["  applier_email = google_service_account.applier.email"] },
+      {
+        block: "resource google_project_iam_member applier",
+        lines: ['  member   = "serviceAccount:${local.applier_email}"'],
+      },
+      {
+        block: "resource google_storage_bucket_iam_member applier_state",
+        lines: ['  member = "serviceAccount:${local.applier_email}"'],
+      },
+      {
+        block: "resource google_artifact_registry_repository_iam_member applier_image_read",
+        lines: ['  member     = "serviceAccount:${local.applier_email}"'],
+      },
+      {
+        block: "resource google_billing_account_iam_member applier",
+        lines: ['  member             = "serviceAccount:${local.applier_email}"'],
+      },
+      {
+        // Who may act as the applier, not what the applier holds.
+        block: "resource google_service_account_iam_member github_impersonates_applier",
+        lines: ["  service_account_id = google_service_account.applier.name"],
+      },
+      { block: "output applier_email", lines: ["  value = local.applier_email"] },
+    ]);
+    // Its project bindings are its custom role and the predefined roles, each named roles/...
     const project = blocks.find(
       (b) => b.type === "google_project_iam_member" && b.name === "applier",
     )!;
     expect(project.body).toMatch(
       /^\s+for_each = merge\(\{ custom = google_project_iam_custom_role\.applier\.id \}, local\.applier_project_roles\)$/m,
     );
+    for (const role of [
+      ...(json("local.applier_predefined_roles") as string[]),
+      ...(json("values(local.applier_project_roles)") as string[]),
+      json("local.applier_billing_role") as string,
+    ])
+      expect(role).toMatch(/^roles\/[a-zA-Z]+\.[a-zA-Z]+$/);
+    expect(tf).toContain('[for r in local.applier_predefined_roles : startswith(r, "roles/")],');
   });
 
   it("creates the binding before it changes any Cloud Run service or job", () => {

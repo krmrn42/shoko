@@ -160,8 +160,10 @@ resource "google_project_iam_custom_role" "applier" {
       condition = alltrue(concat(
         [for r in values(local.applier_project_roles) : contains(local.applier_predefined_roles, r)],
         [contains(local.applier_predefined_roles, local.applier_billing_role)],
+        # Predefined: no custom role (the image role among them, #448) passes as one.
+        [for r in local.applier_predefined_roles : startswith(r, "roles/")],
       ))
-      error_message = "terraform-applier may hold only the predefined roles in local.applier_predefined_roles. Issue #330."
+      error_message = "terraform-applier may hold only the predefined roles in local.applier_predefined_roles, each named roles/... Issue #330."
     }
   }
 }
