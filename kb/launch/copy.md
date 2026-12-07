@@ -109,6 +109,7 @@ Shoko is an index, so it lags the source by up to the sync interval: a day on th
 | No per-page permissions | D2, `content/pages/security.md` |
 | Tokens encrypted at rest | D15, `security.md` (AES-256-GCM, key in Secret Manager) |
 | GitHub App: two read permissions, no token | D24, `security.md` "GitHub" |
+| Listed in the Official MCP Registry as `com.stillshoko/shoko` 0.1.0, one `streamable-http` remote `https://mcp.stillshoko.com/mcp`, namespace proved by a DNS TXT record on stillshoko.com; published 2026-12-07 UTC | `server.json`; registry API `https://registry.modelcontextprotocol.io/v0.1/servers?search=stillshoko` read 2026-12-07 (`publishedAt` 2026-12-07T03:37:49Z); issue #76, comment of 2026-12-07 |
 | Deleting a library removes index, records, token within minutes | `security.md`, "Deletion" |
 | turbopuffer, Voyage AI, Google Cloud US | `security.md`, "Where your data lives" |
 | No training on your data, Voyage opt-out | `security.md` (the opt-out is the owner's statement, `kb/launch-checklist.md` step 9) |
