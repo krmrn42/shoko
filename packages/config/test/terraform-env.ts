@@ -5,7 +5,15 @@
  * Shared by service-env.test.ts and terraform-apply.test.ts.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -227,6 +235,14 @@ export function evaluateInfra(
       if (edited === text) throw new Error(`the edit of ${name} changed nothing`);
       writeFileSync(join(copy, name), edited);
     }
+    // Terraform merges an override file into the resources, past what checkBindings reads
+    // (PR #433, reviewer L2). The local backend override below is written after this check.
+    const overrides = readdirSync(copy).filter((name) =>
+      /^(.+_)?override\.tf(\.json)?$/.test(name),
+    );
+    if (overrides.length > 0) {
+      throw new Error(`terraform-env.ts does not read override files: ${overrides.join(", ")}`);
+    }
     checkBindings(readFileSync(join(copy, "services.tf"), "utf8"));
     writeFileSync(
       join(copy, "local_backend_override.tf"),
@@ -357,7 +373,16 @@ function checkBindings(services: string) {
     if (at < 0 || services.includes(resource, at + 1) || (at > 0 && services[at - 1] !== "\n")) {
       throw new Error(`infra/services.tf must have ${resource} once`);
     }
-    const found = block(services, at)
+    const region = block(services, at);
+    // An escaped block label ("\u0065nv" is "env") or an iterator would give a block whose
+    // lines never say env or uri (PR #433, reviewer L2).
+    const unread = region.split("\n").find((line) => /\\|\biterator\b/.test(line));
+    if (unread !== undefined) {
+      throw new Error(
+        `${resource} in infra/services.tf: terraform-env.ts does not read ${unread.trim()}`,
+      );
+    }
+    const found = region
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => pattern.test(line));

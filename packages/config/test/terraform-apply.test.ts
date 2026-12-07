@@ -952,4 +952,40 @@ describe("the code serving during step 1 accepts the configuration step 1 applie
   ])("refuses to read services.tf with %s", (_, from, to) => {
     expect(() => edited("services.tf", from, to)).toThrow(/terraform-env\.ts reads only/);
   });
+
+  it("refuses to read services.tf with an escaped block label and an iterator (reviewer L2)", () => {
+    // HCL decodes "env" to "env"; with an iterator no line of the block says env.
+    expect(() =>
+      edited(
+        "services.tf",
+        /(version = "latest"\n {12}\}\n {10}\}\n {8}\}\n {6}\}\n)/,
+        '$1      dynamic "\\u0065nv" {\n        for_each = each.key == "worker" ? { VOYAGE_REQUESTS_PER_MINUTE = "3/min" } : {}\n        iterator = e\n        content {\n          name  = e.key\n          value = e.value\n        }\n      }\n',
+      ),
+    ).toThrow(/terraform-env\.ts does not read/);
+  });
+
+  it.each([
+    [
+      "zz_override.tf",
+      'resource "google_cloud_run_v2_service" "svc" {\n  ingress = "INGRESS_TRAFFIC_ALL"\n}\n',
+    ],
+    [
+      "override.tf.json",
+      JSON.stringify({
+        resource: { google_cloud_scheduler_job: { tick: { paused: false } } },
+      }),
+    ],
+  ])(
+    "refuses an override file in infra/ (%s), which Terraform merges in (reviewer L2)",
+    (name, text) => {
+      const dir = mkdtempSync(join(tmpdir(), "infra-src-"));
+      dirs.push(dir);
+      copyInfra(dir);
+      writeFileSync(join(dir, name), text);
+      expect(() => evaluated.push(evaluateInfra({ dir }))).toThrow(
+        /terraform-env\.ts does not read override files/,
+      );
+    },
+    60_000,
+  );
 });
