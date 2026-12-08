@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { FREE_TIER } from "@shoko/billing";
+import { FREE_TIER, TEAM_VOLUME_BYTES } from "@shoko/billing";
 import { ConnectorError, encryptCredential } from "@shoko/connectors";
 import { schema, type Database } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
@@ -429,11 +429,16 @@ describe("sync engine", () => {
     expect(l.lastError).toMatch(/1 new or grown document\b/);
   });
 
-  it("honours a paid organization's spend ceiling the same way, and lets paid plans past 100 MB", async () => {
+  it("holds a Team organization at its 1 GB the same way, and lets Team past 100 MB (D33)", async () => {
     const org = await makeOrg(db);
     await db
       .insert(schema.subscriptions)
-      .values({ organizationId: org, plan: "paid", spendCeilingCents: 0 });
+      .values({ organizationId: org, plan: "paid", state: "active" });
+    const full = await makeLibrary(db, org, {
+      status: "ready",
+      storedBytes: TEAM_VOLUME_BYTES,
+      createdAt: new Date(Date.now() - 60_000),
+    });
     const lib = await makeLibrary(db, org);
     const source = new FakeSource();
     source.put("a", "content");
@@ -441,14 +446,13 @@ describe("sync engine", () => {
     expect(capped.outcome).toBe("succeeded");
     const l = await library(lib.id);
     expect(l.status).toBe("limit_reached");
-    expect(l.lastError).toMatch(/spending limit of \$0\.00/);
+    expect(l.lastError).toMatch(/The Team plan's 1 GB of indexed text is full/);
     expect(l.lastError).toMatch(/1 new or grown document\b/);
 
     await db
-      .update(schema.subscriptions)
-      .set({ spendCeilingCents: null })
-      .where(eq(schema.subscriptions.organizationId, org));
-    await makeLibrary(db, org, { storedBytes: FREE_TIER.maxStoredBytes * 2 });
+      .update(schema.libraries)
+      .set({ storedBytes: FREE_TIER.maxStoredBytes * 2 })
+      .where(eq(schema.libraries.id, full.id));
     expect((await runSyncSlice(engineDeps(db, source), req(lib))).outcome).toBe("succeeded");
     expect(await library(lib.id)).toMatchObject({ status: "ready", lastError: null });
   });
