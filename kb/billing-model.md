@@ -125,7 +125,7 @@ stateDiagram-v2
 - **Upgrade.** Checkout charges $20 at once and the limits rise immediately; what waited in the queue proceeds. Renewals are charged in advance, with no proration and no usage line.
 - **Payment failure** (D18, unchanged): 7 days of grace with syncing, then syncing stops and search keeps working.
 - **Ending for non-payment** (D18 and N7, unchanged except for the free size): the owner is emailed; at day 14, libraries over 100 MB (oldest kept first) stop being searchable; at day 30 they are deleted.
-- **Cancel.** The team returns to Free at the end of the paid month. Its content over 100 MB stays searchable for 30 days, then follows the non-payment schedule (hidden, then deleted), after an email. Today, before the build, nothing is deleted and everything stays searchable.
+- **Cancel.** The team returns to Free at the end of the paid month. Its content over 100 MB stays searchable for 30 days, then follows the non-payment schedule (hidden, then deleted), after an email. Built by #379 and switched off (`CANCELLED_TEAM_SCHEDULE_FROM` in `packages/billing/src/pricing.ts`) until #381 publishes the terms that say so and the owners have been emailed; until then nothing is deleted and everything stays searchable.
 - **Downgrade below a limit.** Adding waits; nothing is deleted while the team is in good standing.
 - **A paid team ends in an organization with free teams.** **[R]** The free teams it unlocked stay searchable; adding to them waits until a team pays again.
 
@@ -138,6 +138,8 @@ Once the build ships, flat prices paid in advance make these unnecessary:
 - the credit tiers by paid invoices ($50, $500, maximum) and the invoices that count (#356);
 - Stripe billing thresholds;
 - the sync-frequency multiplier, the billable floors for frequent syncs, and daily-only sync on Free.
+
+Removed by #379 (2026-12-08), with their settings, emails, notices and screens, except daily-only sync on Free, which is #377's. Their tables and columns stay until a later migration drops them (`kb/quality.md`, item 6).
 
 The $5 minimum becomes the $20 Team price. A price paid in advance has no arrears to secure, and that is what N7's credit control existed for.
 

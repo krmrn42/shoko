@@ -23,7 +23,7 @@ C4Context
   Rel(shoko, sources, "Reads content", "REST / GraphQL")
   Rel(shoko, tpuf, "Writes and queries chunks", "HTTPS")
   Rel(shoko, embed, "Embeds chunks and queries", "HTTPS")
-  Rel(shoko, stripe, "Reports usage, takes payment", "HTTPS")
+  Rel(shoko, stripe, "Takes payment: Team, $20 a month in advance", "HTTPS")
   Rel(shoko, mail, "Sends email", "HTTPS")
 ```
 
@@ -78,7 +78,7 @@ C4Component
     Component(search, "@shoko/search", "TypeScript", "turbopuffer client, chunking, embeddings, glob/grep/search/read")
     Component(conn, "@shoko/connectors", "TypeScript", "One interface, one implementation per source")
     Component(tools, "@shoko/mcp-tools", "MCP SDK", "Tool definitions built on access + search")
-    Component(billing, "@shoko/billing", "TypeScript", "Plans, limits, usage metering, Stripe")
+    Component(billing, "@shoko/billing", "TypeScript", "Plans, limits, Stripe")
     Component(config, "@shoko/config", "zod", "Typed environment configuration")
   }
   Rel(auth, db, "uses")
@@ -482,7 +482,7 @@ Two roles, in `company_members`: **owner** and **admin**. They are a separate th
 
 ### The free-team rule
 
-A team is **paid** when its subscription is on a paid plan and active or past due (`isPaidSql` in `packages/billing/src/free-allowance.ts` today; the Team plan once #379 ships). Every other team is free.
+A team is **paid** when its subscription is on a paid plan and active or past due (`isPaidSql` in `packages/billing/src/free-allowance.ts`; since #379 a paid plan is the Team plan). Every other team is free.
 
 - **Outside an organization, a person may create one team**: a team can be created there only while no team the same person created exists outside an organization (not being deleted). Sign-up's first team counts. This replaces D6's "3 organizations per person". It is checked where that limit is today (`organizationLimit` and `claimOrganizationSlot` in `packages/auth`, under the same per-person advisory lock), on every path, Better Auth's `POST /organization/create` included.
 - **Inside an organization, free teams are unlocked by paid ones.** Allowance = paid teams × `free_teams_per_paid_team`. The organization's free teams, ordered by `company_joined_at` (oldest first), take the allowance; the ones past it are **waiting**.
