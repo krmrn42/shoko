@@ -23,7 +23,7 @@ Overall: **NOT COMPLETE.** Delivered today: #448, #326 part 2, #452, #457, #76, 
 
 ## In flight
 
-- PR #477 (#379, Team plan; Part of #350), implementer settling round 2 at `e429dbb`: `reviewer` Medium (a Team subscription that stops matching is ignored for good; property and sequence test asked) + Low (billing loads the Stripe SDK) + `journey-tester` N1. Then `reviewer` re-checks; Stripe run needs #472 merged and `main` merged in; then gate; then owner (pricing.ts, volume.ts, decisions.md, architecture.md, one bullet of pricing.md) and owner steps: live price (`pnpm stripe:setup --live --base-url https://stillshoko.com`, which also rewrites the live portal configuration), `var.stripe_price_id`. Stripe live: 0 subscriptions not cancelled (issuecomment-7514218852).
+- PR #477 (#379, Team plan; Part of #350), head `ff45a69`: every finding settled; `reviewer` re-check no findings (issuecomment-7515915678), `journey-tester` PASS at `e429dbb` (later push: one help sentence). Stripe run needs #472 merged and `main` merged in; then gate; then owner (pricing.ts, volume.ts, decisions.md, architecture.md, one bullet of pricing.md) and owner steps: live price (`pnpm stripe:setup --live --base-url https://stillshoko.com`, which also rewrites the live portal configuration), `var.stripe_price_id`. Stripe live: 0 subscriptions not cancelled (issuecomment-7514218852).
 - PR #476 (#364, llms.txt "When to use"), CI green: gate only. #367 and #318 edit the same route, after it.
 - PR #475 (#362, changelog): DRAFT; post-validator FAIL gate 3 until the marketer adds claim rows (#362 comment 7511650032).
 
