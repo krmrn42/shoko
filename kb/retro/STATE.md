@@ -1,31 +1,34 @@
 # Retro state
 
-Last run: 2026-12-07 (UTC). The lead started this run on the owner's feedback about its status reports (015f76b6, 06:04:47). It was not a daily run; the last daily run covered #398 on 2026-12-06. Rewrite this file every run; keep it under 40 lines.
+Last run: 2026-12-08 (UTC), the daily run, started by lead session a5774d42. It covered the deliveries and failed deploys since 2026-12-06 21:30:21. Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ R-047 decided. 🚧 Changes PR #427 (R-047) waits for `merge-gate` and the owner. 🚧 This memory PR. ❌ The daily run for deliveries since 2026-12-06 21:30:21 was not done here; the next run does it.
+Overall: **NOT COMPLETE.** ✅ The run is done: R-048 and R-049 are decided, and R-044 is changed. 🚧 Changes PR #427 (R-047, R-048, R-049, R-044) waits for `merge-gate` and the owner. 🚧 This memory PR.
 
 ## Watermark
 
-- Deliveries: lead `015f76b6-8071-44db-a04d-5a1ec85fb5fb`, still read to `2026-12-06T21:30:21`. This run read only the lead's reports to the owner (15:39:19 and 23:30:45 on 12-06; 05:55:02 to 06:05:01 on 12-07) and the `OWNER` lines from 12-06 22:45 to 12-07 06:05 in `ac4a4ef8-5a25-4197-9008-7fb87abbd345` and `c6d3cd68-3339-4342-a7bb-359253cedb93`. The next daily run reads 015f76b6 from 21:30:21 and those two sessions in full.
+- Deliveries are read to `2026-12-08T04:27:51`. Sessions read: 015f76b6 from 21:30:21 to its end (2026-12-07 06:12:45), plus ac4a4ef8 (2026-12-06 22:45 to 2026-12-07 21:57), c6d3cd68 from 21:30:21 (to 05:55), and e95ba4d2 (20:33 to 20:59), each read whole. This run's caller is a5774d42 (from 04:23 on 12-08), which was not read beyond its PR #456.
 
 ## Covered
 
-- The owner's words, 015f76b6 06:01:20 and 06:04:37. The same complaint came from ac4a4ef8 at 04:11:51 ("are they blocked or ready for work? What are they blocked on?"), and the owner asked for `/owner-inbox` at 05:49:21 (#425, PR #426, merged 05:55:10). That is two corrections in two sessions, so it is a pattern.
-- Wrong: the 12-06 reports met the rule, but the rule did not say how to state an item's status. Chains appeared, and 5 items sat under "Blocked" with no cause. In the 15:39 report, 12 documentation gaps came before the state, and the report ran 7,522 characters. The cost was owner touches, plus a second session doing the lead's work at the same time. The owner is looking into that session; it is not this run's to judge.
-- Right, kept: when the owner asked (06:01:33), the lead wrote the status in four short lists. Told that a chat promise does not last (06:04:37), it started `retro` and did not edit its own rules. At 05:55:02 it stood down so that two leads would not gate the same work.
-- Checks on the brief: The brief said #350 was P0 from 12-02. Its timeline shows `P0` labelled on 2026-12-03 at 10:14:38 and `P1` at 04:16:08 on 12-07 (issuecomment-7471578803). "Item 3 holds every shipping merge while a P0 is open" is true only until R-043 (#386, 2026-12-06 16:24:55). Since then it holds only while the P0's next step is an agent's. The PRs #390, #394, #389, #405 and #409 are in the 12-06 reports as held, as stated.
+- Delivered: #248 (PR #409), #404 (#405), #420 (#424), #425 (#426), #438 (#439), #451 (#455). #350's path: #417 closed unmerged; #201 and #50 superseded. Merged but open: #330 (#340), #326 part 2 (#433). Failed deploys: 47912134947 (`6ef04c2`, #448, `main` cannot deploy until #454) and 47866540032 (`d17fd50`, Health timeout, #444). Over 7 Deploy runs since the watermark, 2 of 7 attempts failed. 0 rows were added to `kb/reliability.md`; neither failure has one.
+- Lead time, from `ready` to `## Live`: #248 5 d 6 h (built 12-06 16:38, waited 6 h 44 min for the owner's merge); #404 13 h 32 min; #420 6 h 53 min; #438 49 min; #451 10 min; #425 3 min from creation (short path, no `## Live`).
+- Cost, subagent output tokens. #248: 764,858, of which the implementer 383,562 and 8 `reviewer` runs 320,753, plus 55,304 shared with #404. #404: 25,458. #330 (#340): 323,030. #326 part 2 (#433): 647,174, counted by issue or PR name (R-009). #448 so far: 335,941. #350's closed path: 252,232. Lead: 015f76b6 239,344 in all, ac4a4ef8 242,995.
+- Right, kept: R-039's order made #448 fail before the migrations, with no customer harm. #340 stayed a draft until its bootstrap was done (R-037: 1 of 3, met). Before #433 merged, `release`'s read-only production checks found a bug that would have broken every deploy (a revision's image is a digest), which two `reviewer` rounds had missed. `release` acted on #416 within 2 h without waiting for its fix. A transient classifier error set #326 back to `ready` rather than leaving it `in-progress` with no agent.
+- Wrong, by cost: (1) rules that `main` had changed did not reach the sessions applying them (R-048). (2) Four sessions did lead work at once (R-049). (3) PR #456 closed P1 #448 through a quoted "fixes"; I reopened it 4 min 18 s later (R-027; #291 issuecomment-7506116749). (4) #439, a `.github/` change, deployed and went red (R-025; #272 issuecomment-7506117065).
+- Once, watched: the lead told the owner #409 had "two" follow-up steps when it had six (05:56). The owner's ruleset `PUT` read a stale root checkout and had to be run again (16:34). `/tmp` filled with Terraform test folders, fixed in #454. #444 is untriaged.
+- Brief checks: the 20:56:03 comment on #448 is true as stated, and #454's reviewer rounds are as listed. "#454 not merged" is still true, but #448 had been closed by #456 since the brief was written.
 
 ## Decided this run
 
-- R-047 (PR #427): a status names each ticket and PR once, under `Live`, `Can move now` or `Blocked` by one cause, in every report the lead gives the owner. Step 9 sets the order: actions, status, documentation gaps, the rest. 40 words fewer.
-- Once, watched: the lead promised in chat to change how it works ("From now on I'll…", 06:01:33). Its definition already says `retro` decides.
+- R-048 (#427, `team-lead.md`, -15 words): checkout at `origin/main` before each brief, and the rules and skills read again after a summary or a merge. R-035's PR list loses `--author krmrn42`, which found nothing.
+- R-049 (#427, `CLAUDE.md`, +11): a session no launcher started is not the lead, and delivery stays on the issue for the lead.
+- R-044 changed (#427, +2): only a High or Medium in the previous round's fix calls for a property. The PR in all: 41 words fewer than `main`.
 
 ## Due next
 
-- R-006, R-010, R-015 and R-019 on 2026-12-11. R-041 on 2026-12-17. R-004, R-007, R-011, R-014 and R-017 on 2026-12-18. R-047 on 2026-12-21. R-020 to R-032 on 2026-12-22. R-033 to R-035 on 2026-12-24. R-036 to R-038, R-040 and R-042 on 2026-12-31. R-043 to R-046 on 2027-01-06.
-- R-039 when #326 part 2 merges. R-008, R-012 and R-018 when 015f76b6 ends, or after one more lead session. R-009 after 1 more run. R-016 runs to 2027-01-04.
-- The daily run owes these deliveries: #248 (PR #409, merged 04:08 on 12-07, no `## Live` as of 05:55) and #404 (PR #405). It also owes #350's close path (#417 closed unmerged) and #409's 8 review rounds, which the lead's STATE lists "For the next `retro`".
+- R-006, R-010, R-015 and R-019 on 2026-12-11. R-041 on 2026-12-17. R-004, R-007, R-011, R-014 and R-017 on 2026-12-18. R-047 on 2026-12-21. R-020 to R-032 on 2026-12-22. R-033 to R-035 on 2026-12-24. R-036 to R-038, R-040 and R-042 on 2026-12-31. R-043 to R-046 on 2027-01-06. R-048 and R-049 on 2027-01-07.
+- R-009: decide whether to keep measuring. R-016 runs to 2027-01-04, R-039 (b) to 2027-01-31. #454's merge and Deploy go into R-004 and R-044.
 
 ## Could not examine
 
-- This run's own output tokens. Whether the owner's 04:11 correction in ac4a4ef8 counts as a lead session for R-047's measure (a): it did lead work under `CLAUDE.md`, so it was counted. The deliveries after the watermark.
+- This run's own output tokens. Session a5774d42 beyond PR #456. Input tokens of `release` jobs (R-018). Whether Glama's check passed (#449). The reason behind #444's slow first request.
