@@ -14,10 +14,10 @@
  * text of a chunk is prefixed with the document title and path and the tail of the
  * previous chunk (`overlapChars`), see `embeddingText`. That context is not stored, so it
  * cannot produce duplicate grep hits or break reassembly. It is bounded so that what the
- * embedding provider is sent stays within `EMBEDDED_BYTES_PER_COUNTED_BYTE` of what every
- * budget and limit counts (#398).
+ * embedding provider is sent and bills stays within `EMBEDDED_TOKENS_PER_COUNTED_BYTE` of
+ * what every budget and limit counts (#398, #400).
  */
-import { countLines, normalizeText } from "./text";
+import { countLines, estimateTokens, normalizeText } from "./text";
 
 export interface ChunkOptions {
   /** Hard cap on characters per chunk. */
@@ -132,19 +132,19 @@ export function chunkText(content: string, options: Partial<ChunkOptions> = {}):
 
 /**
  * Every embedding budget and volume limit counts a document's content bytes (`contentBytes`,
- * D5, D33), and the provider is paid for what it is sent. For every document the UTF-8 bytes
- * of all texts sent for it are at most this many times its content bytes (#398): the context
- * prefixed to a chunk is never longer than the chunk, and an empty chunk sends nothing.
+ * D5, D33), and the provider bills the tokens it is sent. For every document, the sum of
+ * `estimateTokens` (UTF-8 bytes of the NFC form, never below the tokens billed) over all
+ * texts sent for it is at most this many times its content bytes (#400), and so is the sum
+ * of their UTF-8 bytes (#398): each chunk's text is cut to this many times the chunk's own
+ * bytes, and an empty chunk sends nothing.
  */
-export const EMBEDDED_BYTES_PER_COUNTED_BYTE = 2;
+export const EMBEDDED_TOKENS_PER_COUNTED_BYTE = 2;
 
-/** At most this many bytes of the title (its start) and of the path (its end) go in a header. */
+/** The same bound in UTF-8 bytes sent (#398); `sentSize` counts both. */
+export const EMBEDDED_BYTES_PER_COUNTED_BYTE = EMBEDDED_TOKENS_PER_COUNTED_BYTE;
+
+/** At most this much of the title (its start) and of the path (its end) goes in a header. */
 const HEADER_PART_BYTES = 256;
-
-function utf8Bytes(code: number): number {
-  // A lone surrogate is sent as U+FFFD, 3 bytes, as `Buffer.byteLength` counts it.
-  return code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-}
 
 function isHigh(code: number) {
   return code >= 0xd800 && code <= 0xdbff;
@@ -154,43 +154,50 @@ function isLow(code: number) {
   return code >= 0xdc00 && code <= 0xdfff;
 }
 
-/** The longest start of `text` of at most `max` UTF-8 bytes, never splitting a character. */
-function headWithin(text: string, max: number): string {
-  let bytes = 0;
-  let i = 0;
-  while (i < text.length) {
-    const pair = isHigh(text.charCodeAt(i)) && isLow(text.charCodeAt(i + 1));
-    const n = pair ? 4 : utf8Bytes(text.charCodeAt(i));
-    if (bytes + n > max) break;
-    bytes += n;
-    i += pair ? 2 : 1;
-  }
-  return text.slice(0, i);
+/** What a text sent costs against the bound: its token estimate, or its bytes if more. */
+function sentSize(text: string): number {
+  return Math.max(Buffer.byteLength(text, "utf8"), estimateTokens(text));
 }
 
-/** The longest end of `text` of at most `max` UTF-8 bytes, never splitting a character. */
-function tailWithin(text: string, max: number): string {
-  let bytes = 0;
-  let i = text.length;
-  while (i > 0) {
-    const pair = isLow(text.charCodeAt(i - 1)) && i > 1 && isHigh(text.charCodeAt(i - 2));
-    const n = pair ? 4 : utf8Bytes(text.charCodeAt(i - 1));
-    if (bytes + n > max) break;
-    bytes += n;
-    i -= pair ? 2 : 1;
+/**
+ * The longest start (`head`) or end (`tail`) of `text` whose `sentSize` is at most `max`,
+ * never splitting a surrogate pair. Bisected over its length, and only a cut that was
+ * measured to fit is returned: NFC can make a longer cut cost less than a shorter one (it
+ * composes a character with the one before), so fitting is checked, never assumed.
+ */
+function cutWithin(text: string, max: number, keep: "head" | "tail"): string {
+  if (sentSize(text) <= max) return text;
+  const piece = (n: number) => {
+    if (keep === "head") {
+      const split = n > 0 && isHigh(text.charCodeAt(n - 1)) && isLow(text.charCodeAt(n));
+      return text.slice(0, split ? n - 1 : n);
+    }
+    const start = text.length - n;
+    const split = start > 0 && isLow(text.charCodeAt(start)) && isHigh(text.charCodeAt(start - 1));
+    return text.slice(split ? start + 1 : start);
+  };
+  let lo = 0;
+  let hi = text.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (sentSize(piece(mid)) <= max) lo = mid;
+    else hi = mid - 1;
   }
-  return text.slice(i);
+  return piece(lo);
 }
 
 /**
  * The text sent to the embedding model for one chunk: title and path for context, then
  * the tail of the previous chunk (cut at a line start when possible), then the chunk.
  *
- * Bounded (#398): the header keeps the first `HEADER_PART_BYTES` of the title and the last
- * of the path (where the file name is), and the whole context (header, blank line, overlap)
- * is cut to at most `EMBEDDED_BYTES_PER_COUNTED_BYTE - 1` times the chunk's own bytes: the
- * header first, keeping its end, then the overlap. A chunk too short for any header is sent
- * alone, and an empty chunk is sent as "" (the index sends no empty text).
+ * Bounded (#398, #400): its `sentSize` is at most `EMBEDDED_TOKENS_PER_COUNTED_BYTE` times
+ * the chunk's own bytes. The header keeps the first `HEADER_PART_BYTES` of the title and the
+ * last of the path (where the file name is), and the context (header, blank line, overlap)
+ * gets what the chunk leaves: the header first, keeping its end, then the overlap. A chunk
+ * that leaves no room for a header is sent alone; a token-dense chunk (NFC expands it past
+ * the bound on its own) is sent from its start, as much as fits, so its vector comes from
+ * part of its text while the whole is stored. An empty chunk is sent as "" (the index sends
+ * no empty text). Ordinary text (already NFC) is sent exactly as under the byte bound alone.
  */
 export function embeddingText(
   doc: { path: string; title?: string | undefined },
@@ -199,13 +206,16 @@ export function embeddingText(
   overlapChars = DEFAULT_CHUNK_OPTIONS.overlapChars,
 ): string {
   const chunk = chunks[index]!;
-  const path = tailWithin(doc.path, HEADER_PART_BYTES);
+  const budget = Buffer.byteLength(chunk.content, "utf8") * EMBEDDED_TOKENS_PER_COUNTED_BYTE;
+  const own = sentSize(chunk.content);
+  if (own > budget) return cutWithin(chunk.content, budget, "head");
+  const room = budget - own - 2; // "\n\n"
+  const path = cutWithin(doc.path, HEADER_PART_BYTES, "tail");
   const fullHeader =
     doc.title && doc.title !== doc.path
-      ? `${headWithin(doc.title, HEADER_PART_BYTES)}\n${path}`
+      ? `${cutWithin(doc.title, HEADER_PART_BYTES, "head")}\n${path}`
       : path;
-  const room = Buffer.byteLength(chunk.content, "utf8") * (EMBEDDED_BYTES_PER_COUNTED_BYTE - 1) - 2; // "\n\n"
-  const header = tailWithin(fullHeader, room);
+  const header = cutWithin(fullHeader, room, "tail");
   if (header.length === 0) return chunk.content;
   let overlap = "";
   if (index > 0 && overlapChars > 0) {
@@ -214,7 +224,12 @@ export function embeddingText(
     if (isLow(overlap.charCodeAt(0))) overlap = overlap.slice(1); // half of a split pair
     const nl = overlap.indexOf("\n");
     if (nl !== -1 && nl < overlap.length - 1) overlap = overlap.slice(nl + 1);
-    overlap = tailWithin(overlap, room - Buffer.byteLength(header, "utf8"));
+    overlap = cutWithin(overlap, room - sentSize(header), "tail");
   }
-  return `${header}\n\n${overlap}${chunk.content}`;
+  // NFC never joins a line break with its neighbours, so header, blank line and chunk add
+  // up; the overlap's end can join the chunk's start and cost more (é then U+0323: a byte).
+  const text = `${header}\n\n${overlap}${chunk.content}`;
+  if (sentSize(text) <= budget) return text;
+  const withoutOverlap = `${header}\n\n${chunk.content}`;
+  return sentSize(withoutOverlap) <= budget ? withoutOverlap : chunk.content;
 }

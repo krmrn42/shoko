@@ -10,6 +10,9 @@
 import type { Config, EmbeddingProvider } from "@shoko/config";
 import { createFakeEmbedder, type EmbedKind, type Embedder, type OnEmbedded } from "./embedder";
 import { SearchUnavailableError } from "./errors";
+import { estimateTokens } from "./text";
+
+export { estimateTokens };
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -201,12 +204,18 @@ async function postJson(
   }
 }
 
-/** Conservative token estimate (code is token-dense): about 3 characters per token. */
-export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 3);
-}
+/**
+ * Most `estimateTokens` one request carries by default. Voyage allows 1M tokens a request
+ * for voyage-4-lite, and the estimate never undercounts, so this keeps 3 times under it.
+ * Ordinary text goes about as many texts a request as under the old estimate (a third of
+ * the characters) and its cap of 100,000.
+ */
+export const DEFAULT_MAX_BATCH_TOKENS = 300_000;
 
-/** Group texts into batches under both an item cap and an estimated-token cap. */
+/**
+ * Group texts into batches under both an item cap and a cap on `estimateTokens`. A text
+ * past the token cap on its own goes alone.
+ */
 export function batchByTokens(texts: string[], maxItems: number, maxTokens: number): number[][] {
   const batches: number[][] = [];
   let current: number[] = [];
@@ -236,8 +245,12 @@ export interface VoyageOptions {
   apiKey: string;
   model?: string;
   dimensions?: number;
-  /** Voyage allows 1,000 inputs and 1M tokens (voyage-4-lite) per request; stay well under. */
+  /**
+   * Voyage allows 1,000 inputs and 1M tokens (voyage-4-lite) per request; stay well under
+   * (docs.voyageai.com/reference/embeddings-api, read 2026-12-08).
+   */
   maxBatchItems?: number;
+  /** Most `estimateTokens` a request carries. Default `DEFAULT_MAX_BATCH_TOKENS`. */
   maxBatchTokens?: number;
   fetch?: Fetch;
   retry?: Partial<RetryOptions>;
@@ -256,7 +269,7 @@ export function createVoyageEmbedder(options: VoyageOptions): Embedder {
   const limit = options.rateLimit;
   const tpm = limit?.tokensPerMinute ?? null;
   // One request must fit the per-minute token budget, or it could never succeed.
-  const maxTokens = Math.min(options.maxBatchTokens ?? 100_000, tpm ?? Infinity);
+  const maxTokens = Math.min(options.maxBatchTokens ?? DEFAULT_MAX_BATCH_TOKENS, tpm ?? Infinity);
   const clock = limit?.now ?? Date.now;
   const window =
     limit && (limit.requestsPerMinute || tpm)
