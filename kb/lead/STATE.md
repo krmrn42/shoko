@@ -29,8 +29,7 @@ Overall: **NOT COMPLETE.** Delivered today: #448, #326 part 2, #452, #457, #76, 
 
 ## Ready, not merged (one shipping merge at a time; order after #472)
 
-- #473 → #476 → #342 → #389 → #394 (#375, `e7491ac`, reviewer clean; needs Stripe pass, gate) → #390 (#377; Stripe pass, gate, owner) → #477.
-- #419 (#262): needs `main` merged in (missing ifttt-lint), which dismisses the owner's approval; shares its file with #473.
+- #473 → #476 → #342 → #389 → #394 (#375, `e7491ac`, reviewer clean; needs Stripe pass, gate) → #390 (#377; Stripe pass, gate, owner) → #477. #419 (#262): needs `main` merged in (missing ifttt-lint), which dismisses the owner's approval; shares its file with #473.
 
 ## Ready to start (not briefed)
 
