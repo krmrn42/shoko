@@ -96,7 +96,7 @@ If the free organizations you created hold more than {{freeMb}} MB, which can on
 
 ## On the paid plan
 
-There is no size limit, only the monthly spending limit the owner sets in **Settings**, **Billing** ($50 to start). When the projected bill for the month would pass it, a sync adds only what fits and the library shows **Limit reached**, the same way as at the free plan's {{freeMb}} MB. Raise the limit to index the rest.
+A paid organization's limits on text stored and on updates in a billing period are shown in **Settings**, **Billing**. At a limit, a sync adds only what fits and the library shows **Limit reached**, the same way as at the free plan's {{freeMb}} MB; deletions are still applied and everything indexed stays searchable.
 
 Hourly libraries are billed as at least {{minHourlyMb}} MB and every-5-minutes libraries as at least {{minLiveMb}} MB, whatever they hold. See [Billing](/docs/billing).
 

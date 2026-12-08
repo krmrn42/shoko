@@ -30,10 +30,6 @@ const faqs: { q: string; a: string }[] = [
     a: `No. The free ${pricing.freeMegabytes} MB is the free plan. On the paid plan the $${pricing.minimumMonthly} monthly minimum includes what 1 GB at daily sync uses in 30 days, and usage above that is billed at the rates above.`,
   },
   {
-    q: "Can I cap my bill?",
-    a: "Yes. Set a monthly spending limit in Settings, Billing ($50 to start). When the projected bill reaches it, new content waits, deletions are still applied, and what is indexed stays searchable.",
-  },
-  {
     q: "Is there a smallest size for fast syncs?",
     a: `Yes. Hourly libraries are billed as at least ${pricing.minHourlyMegabytes} MB and every-5-minutes libraries as at least ${pricing.minLiveMegabytes} MB, because each sync between the daily full syncs costs the same whatever the size. Daily libraries are billed at their size.`,
   },

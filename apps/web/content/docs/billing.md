@@ -35,13 +35,7 @@ Shoko measures each library's size every 5 minutes, and each day counts that lib
 
 So 1 GB with daily sync costs ${{rateDaily}} for a 30-day month. Billing months follow the day you upgraded and run 28 to 31 days, so the same GB is $5.17 in a 31-day month, and the ${{minimum}} minimum applies in a short one. The day you upgrade and the day the paid plan ends count only the hours the paid plan covered. Adding or removing a library changes the bill only for the days affected.
 
-You pay by card. The ${{minimum}} minimum is charged when you upgrade and at the start of each month after that. Usage above what it includes is billed after the month, on the same invoice as the next month's minimum, so the minimum is never charged twice. To see the month so far, by library, and the projected total, open **Settings** in the dashboard (the row with your name at the bottom of the sidebar), then **Billing**.
-
-## Spending limit
-
-A paid organization has a monthly spending limit, $50 to start. The owner changes it in **Settings**, **Billing**. A new paid organization can raise it to at most $50 until its first monthly invoice is paid, then to at most $500 until three are paid, then to any amount up to $100,000. Only invoices that charged for usage above what the minimum includes, paid in full, count: the payment at upgrade and a month that cost only the minimum do not. While a payment is failing the limit is at most $50, and after a paid plan ends because it was not paid, the count starts again. Once a month's usage reaches $500 ($50 before the first monthly invoice is paid), Stripe invoices it straight away instead of waiting for the end of the month. When the projected bill for the month would pass the limit, syncs add only what fits, the same way as at the free plan's {{freeMb}} MB: deletions and changes that do not grow a document are still applied, new and growing content waits, and the library shows **Limit reached**. Everything indexed stays searchable. Billing says so. Raise the limit to index the rest.
-
-Each owner of the organization gets an email, at most one a month, the first time the projected bill reaches the limit or the limit holds back new content. It gives the limit, the projected bill, what the next month would cost if the indexed text stays at today's size, what happens now, and a link to **Settings**, **Billing** to raise the limit. It names no library.
+You pay by card. The ${{minimum}} minimum is charged when you upgrade and at the start of each month after that. Usage above what it includes is billed after the month, on the same invoice as the next month's minimum, so the minimum is never charged twice. To see your plan and its limits, open **Settings** in the dashboard (the row with your name at the bottom of the sidebar), then **Billing**.
 
 ## Upgrade, manage, cancel
 
