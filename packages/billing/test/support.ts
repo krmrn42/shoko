@@ -15,6 +15,8 @@ export function fakeSubscription(input: {
   /** `cancellation_details.reason` (N7: `payment_failed` is a non-payment ending). */
   cancellationReason?: Stripe.Subscription.CancellationDetails.Reason | null;
   endedAt?: Date | null;
+  /** The items' prices and quantities; Team's one $20 item by default. */
+  items?: Array<{ lookupKey: string | null; quantity?: number; unitAmount?: number | null }>;
 }): Stripe.Subscription {
   const start = input.start ?? new Date("2026-11-10T09:30:00Z");
   const periodStart = input.periodStart ?? start;
@@ -38,19 +40,19 @@ export function fakeSubscription(input: {
     items: {
       object: "list",
       // What Checkout makes (D33): one item, Team's licensed $20 monthly price.
-      data: [
-        {
+      data: (input.items ?? [{ lookupKey: "shoko_team_monthly_v1", unitAmount: 2000 }]).map(
+        (i, n) => ({
           price: {
-            id: "price_team",
-            lookup_key: "shoko_team_monthly_v1",
-            unit_amount: 2000,
+            id: `price_${i.lookupKey ?? n}`,
+            lookup_key: i.lookupKey,
+            unit_amount: i.unitAmount ?? null,
             recurring: { interval: "month", interval_count: 1, usage_type: "licensed" },
           },
-          quantity: 1,
+          quantity: i.quantity ?? 1,
           current_period_start: s(periodStart),
           current_period_end: s(periodEnd),
-        },
-      ],
+        }),
+      ),
     },
   } as unknown as Stripe.Subscription;
 }

@@ -107,7 +107,16 @@ function subscription(
     cancel_at: null,
     cancel_at_period_end: false,
     metadata: {},
-    items: { data: [{ current_period_start: now - 3600, current_period_end: now + 30 * 86_400 }] },
+    items: {
+      data: [
+        {
+          price: { id: "price_fixture", lookup_key: "shoko_team_monthly_v1" },
+          quantity: 1,
+          current_period_start: now - 3600,
+          current_period_end: now + 30 * 86_400,
+        },
+      ],
+    },
     ...extra,
   } as unknown as Stripe.Subscription;
 }
@@ -441,11 +450,12 @@ describe("Team on Billing (D33)", () => {
       state: s.state,
       canBuy: false,
       storedBytes: 0,
-      cancelledScheduleFrom: new Date(t.now.getTime() - DAY),
+      // The switch is before this paid month began: it follows the schedule.
+      cancelledScheduleFrom: new Date(t.now.getTime() - 4 * DAY),
     }).find((n) => n.title.startsWith("The Team plan ends on"))!;
     const after = cancelledTeamSchedule(
       { ...s.state.row!, plan: "free", stripeStatus: "canceled", endedAt: cancelAt },
-      new Date(t.now.getTime() - DAY),
+      new Date(t.now.getTime() - 4 * DAY),
     )!;
     const day = (d: Date) =>
       d.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
@@ -769,6 +779,7 @@ describe("a paid plan that ends for non-payment (N7)", () => {
       stripeStatus: "canceled",
       stripeCustomerId: `cus_cx_${t.orgId.slice(0, 8)}`,
       stripeSubscriptionId: `sub_cx_${t.orgId.slice(0, 8)}`,
+      currentPeriodStart: new Date("2026-12-05T09:30:00Z"),
       endedAt: ended,
     });
     const sent: Array<{ to: string; subject: string; text: string }> = [];
@@ -790,8 +801,9 @@ describe("a paid plan that ends for non-payment (N7)", () => {
       cancelledScheduleFrom: new Date(ended.getTime() + 1000),
     });
     expect(sent.filter((m) => m.to === t.owner.email)).toEqual([]);
-    // On: one email, 30 days searchable, then hidden, then deleted 16 days later.
-    const from = new Date("2027-01-01T00:00:00Z");
+    // On, before the last paid month began: one email, 30 days searchable, then hidden, then
+    // deleted 16 days later.
+    const from = new Date("2026-12-01T00:00:00Z");
     await sendNonPaymentNotices(db, {
       send,
       webUrl: "http://web.test",

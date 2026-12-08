@@ -7,6 +7,7 @@ import {
   handleStripeEvent,
   loadBillingState,
   loadOrgLimits,
+  loadVolumeLimits,
 } from "../src/index";
 import {
   checkoutCompleted,
@@ -50,6 +51,62 @@ async function paidOrg() {
 }
 
 describe("Stripe webhook handling", () => {
+  describe("only Team's price makes an organization Team (D33; #379 review, L1)", () => {
+    const D5 = [
+      { lookupKey: "shoko_minimum_monthly_v1", unitAmount: 500 },
+      { lookupKey: "shoko_weighted_gb_days_v2" },
+    ];
+    it.each<[string, Parameters<typeof fakeSubscription>[0]["items"]]>([
+      ["D5's two prices (minimum and metered)", D5],
+      ["D5's minimum alone", [D5[0]!]],
+      ["a price with no lookup key, made in the Dashboard", [{ lookupKey: null, unitAmount: 0 }]],
+      ["Team's price, quantity 0", [{ lookupKey: "shoko_team_monthly_v1", quantity: 0 }]],
+      ["Team's price, quantity 2", [{ lookupKey: "shoko_team_monthly_v1", quantity: 2 }]],
+      ["Team's price and another item", [{ lookupKey: "shoko_team_monthly_v1" }, D5[1]!]],
+      ["no item", []],
+    ])("%s: not applied, nothing written, not cancelled", async (_, items) => {
+      const org = await fixtures(t.db).organization();
+      const api = fakeStripeApi();
+      // An unpaid D5 subscription is recorded as free; its owner pays its open invoice.
+      await t.db.insert(schema.subscriptions).values({
+        organizationId: org.id,
+        plan: "free",
+        state: "canceled",
+        stripeStatus: "unpaid",
+        stripeCustomerId: "cus_d5",
+        stripeSubscriptionId: "sub_d5",
+      });
+      api.subscriptions.set(
+        "sub_d5",
+        fakeSubscription({
+          id: "sub_d5",
+          customer: "cus_d5",
+          status: "active",
+          organizationId: org.id,
+          items,
+        }),
+      );
+      const before = await subscriptionOf(t.db, org.id);
+      for (const e of [
+        fakeEvent("invoice.paid", invoiceFor("sub_d5")),
+        fakeEvent("customer.subscription.updated", { id: "sub_d5", object: "subscription" }),
+      ]) {
+        expect(await handleStripeEvent(t.db, e, api.deps)).toEqual({
+          outcome: "other_price",
+          organizationId: org.id,
+        });
+      }
+      expect(await subscriptionOf(t.db, org.id)).toEqual(before);
+      expect((await loadVolumeLimits(t.db, org.id, new Date())).plan).toBe("free");
+      expect(api.calls.cancelled).toEqual([]);
+    });
+
+    it("Team's price, one item, quantity 1: applied", async () => {
+      const { org } = await paidOrg();
+      expect((await loadVolumeLimits(t.db, org.id, new Date())).plan).toBe("team");
+    });
+  });
+
   it("marks the organization paid (Team) on checkout completion, with no spending limit", async () => {
     const { org } = await paidOrg();
     const row = await subscriptionOf(t.db, org.id);

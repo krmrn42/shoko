@@ -3,6 +3,7 @@ import type Stripe from "stripe";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
 import { isPaidRow, type SubscriptionRow } from "./limits";
+import { STRIPE_IDS } from "./stripe";
 
 /**
  * Stripe webhook handling (D18, D33: a paid subscription is the Team plan). The caller verifies the signature (stripe.ts); this
@@ -32,7 +33,8 @@ export type WebhookOutcome =
   | "unknown_organization"
   | "customer_mismatch"
   | "duplicate_subscription"
-  | "other_subscription";
+  | "other_subscription"
+  | "other_price";
 
 export interface WebhookResult {
   outcome: WebhookOutcome;
@@ -188,6 +190,16 @@ export async function syncSubscription(
   if (row?.stripeCustomerId && customerId && row.stripeCustomerId !== customerId) {
     return { outcome: "customer_mismatch", organizationId };
   }
+  if (!isTeamSubscription(sub)) {
+    // D33: Team is the only plan Shoko sells, and a paid organization is on Team's limits,
+    // so a subscription to any other price (D5's, or one made by hand in the Dashboard)
+    // changes nothing here. Shoko neither applies it nor cancels it: someone must look.
+    deps.logger?.warn("stripe subscription not on Team's price; not applied", {
+      organizationId,
+      subscriptionId: sub.id,
+    });
+    return { outcome: "other_price", organizationId };
+  }
   const mapped = mapStatus(sub.status);
   if (row?.stripeSubscriptionId && row.stripeSubscriptionId !== sub.id) {
     if (isPaidRow(row)) {
@@ -288,6 +300,19 @@ export async function syncSubscription(
       );
   }
   return { outcome: "applied", organizationId };
+}
+
+/**
+ * D33 (#379 review, L1): a subscription is Team's when its one item is one Team: the price
+ * with Team's lookup key (setup.ts; Checkout sells only it), quantity 1.
+ */
+export function isTeamSubscription(sub: Pick<Stripe.Subscription, "items">): boolean {
+  const items = sub.items?.data ?? [];
+  return (
+    items.length === 1 &&
+    items[0]!.price?.lookup_key === STRIPE_IDS.priceLookupKey &&
+    (items[0]!.quantity ?? 1) === 1
+  );
 }
 
 /**
