@@ -1,0 +1,110 @@
+name: Marked pairs
+
+# A pull request that changes one side of a marked pair of lines fails until it changes the
+# other side too (issue #438, part of #437). A pair is two blocks, each between an IfChange
+# and a ThenChange comment that names the other; kb/dev-guide.md, "Marked pairs", has the
+# syntax and when to add one. The checker is simonepri/ifttt-lint (MIT), chosen in
+# kb/research/ifttt-change-coupling-check.md.
+#
+# Runs on every pull request, with no paths filter and no `if:`, so the `main` ruleset can
+# require it by name: a required check that never starts leaves the pull request waiting.
+#
+# No mutable ref runs. Upstream's own action installs Rust with `dtolnay/rust-toolchain@stable`,
+# a branch, so it is not used: the job downloads one release asset of one tag and checks it
+# against the SHA-256 below before it runs anything. To move to another release, change all
+# three values in one pull request, the hash from the release's own `.sha256` asset and the
+# asset's `digest` in `gh api repos/simonepri/ifttt-lint/releases/tags/<tag>`, which must agree.
+#
+# The one skip is the tool's own: a line `NO_IFTTT=<reason>` in a commit message of the pull
+# request skips the co-change check. The tool also takes `NO_IFTTT=` with nothing after it;
+# this workflow does not. No skip covers a malformed marker: a pass over every file in the
+# repository checks the markers first.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run: only the newest commit can merge.
+concurrency:
+  group: marked-pairs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IFTTT_LINT_TAG: v0.11.3
+  IFTTT_LINT_ASSET: ifttt-lint-x86_64-unknown-linux-gnu.tar.gz
+  # Read on 2026-12-07: the release's .sha256 asset, GitHub's digest of the asset and
+  # sha256sum of a download all give this value.
+  IFTTT_LINT_SHA256: b2a05de923d53c602cc9fa2215421651b0267c9e46f1e557a62b89b8df0b8fa6
+
+jobs:
+  check:
+    name: Marked pairs (ifttt-lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Before the checkout, and outside it, so nothing of the pull request can stand in for it.
+      - name: Download ifttt-lint and check its SHA-256
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/ifttt-lint"
+          mkdir -p "$dir"
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 \
+            --output "$dir/$IFTTT_LINT_ASSET" \
+            "https://github.com/simonepri/ifttt-lint/releases/download/$IFTTT_LINT_TAG/$IFTTT_LINT_ASSET"
+          # A mismatch exits non-zero here, before the archive is opened.
+          echo "$IFTTT_LINT_SHA256  $dir/$IFTTT_LINT_ASSET" | sha256sum --check --strict
+          tar -xzf "$dir/$IFTTT_LINT_ASSET" -C "$dir" ifttt-lint
+          "$dir/ifttt-lint" --version
+          echo "$dir" >> "$GITHUB_PATH"
+
+      # The pull request's head commit, not the merge commit GitHub would check out: the tool
+      # reads the files on disk and the commit messages of base..head. Full history, so the
+      # merge base of the two is here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that each changed side of a pair changed with its other side
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          # The tool reads an all-zero ref as "nothing to compare" and passes. Never here.
+          for sha in "$BASE_SHA" "$HEAD_SHA"; do
+            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ || "$sha" =~ ^0+$ ]]; then
+              echo "::error::The pull request's base or head commit is missing or invalid, so its change cannot be checked."
+              exit 1
+            fi
+          done
+          # Without the merge base the diff cannot be read: fail, never pass.
+          if ! git merge-base "$BASE_SHA" "$HEAD_SHA" > /dev/null; then
+            echo "::error::The history between the base and the head could not be read, so the change cannot be checked. Re-run the job; if it fails again, merge the base branch into the pull request's branch."
+            exit 1
+          fi
+
+          # Every marker in the repository is well formed and names a file and label that
+          # exist. This pass runs whatever the commit messages say: the tool's NO_IFTTT skip
+          # also drops its checks of the changed files' markers.
+          ifttt-lint '**/*'
+
+          # The tool skips when any commit message of base..head has a line that starts with
+          # NO_IFTTT=, even with nothing after it. A skip needs a reason a reviewer can read:
+          # when every such line is empty, the job fails instead. A later commit with a reason
+          # puts it right, so no history has to be rewritten.
+          git log --format=%B "$BASE_SHA..$HEAD_SHA" > "$RUNNER_TEMP/commit-messages"
+          if grep -q '^NO_IFTTT=' "$RUNNER_TEMP/commit-messages" &&
+            ! grep -qE '^NO_IFTTT=.*[^[:space:]]' "$RUNNER_TEMP/commit-messages"; then
+            echo "::error::NO_IFTTT= has no reason after it, so the check is not skipped. To skip it, push a commit whose message has a line NO_IFTTT=<why the other side need not change> (kb/dev-guide.md, \"Marked pairs\")."
+            exit 1
+          fi
+
+          # The co-change check of base...head, and of the markers in what it deleted. Exit 1:
+          # a finding. Exit 2: it could not run (no diff, no git). Both fail the job.
+          ifttt-lint --diff "$BASE_SHA...$HEAD_SHA"

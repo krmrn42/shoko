@@ -9,27 +9,42 @@ name: Deploy
 # a concurrency group: a newer push replaces an older one that is still waiting, and
 # its commit contains the older one, so main is always rolled out in order.
 #
-# Order inside a run: images, migrations, services, health, smoke test. A failed
-# migration stops the run before any service changes. Nothing here rolls back: after a
-# failure in or after "Roll out the services", the `release` agent finds out what
-# production runs and rolls back (kb/infra.md, "Roll back").
+# Three jobs, in order:
+# 1. `build`, as the `deployer` service account: builds and pushes the three images. It
+#    reads the Terraform state (the public URLs the web image bakes in) and writes nothing
+#    else but images. Its token is reachable from the image builds, which run files outside
+#    .github/CODEOWNERS (.dockerignore, apps/*/Dockerfile*), so it may write neither the state
+#    nor anything the apply job reads (infra/iam.tf, deployer_state).
+# 2. `apply`, the reusable workflow terraform-apply.yml, as `terraform-applier`: all of
+#    infra/ with the services on the tags they run, then the migrations, then all of infra/
+#    with the new tags (infra/ci-apply.sh). A failed infrastructure change runs no migration
+#    and changes no service image; a failed migration stops the run before any service
+#    changes its image. It refuses a commit that is not what main ships now (a re-run of an
+#    older run, or a run a newer merge overtook): nothing applied, the run green with the
+#    warning "Not applied", and step 3 skipped. Last, it fails the run unless each service's
+#    latest revision is ready, takes all the traffic and runs this commit's image: a revision
+#    that never starts takes no traffic, and the next apply sees no change, so health alone
+#    would pass on the old code.
+# 3. `verify`, as `deployer`: health and the smoke test.
+# Nothing here rolls back: after a failure in or after the apply's third step, the `release`
+# agent finds out what production runs and rolls back (kb/infra.md, "Roll back").
 #
-# The same steps as infra/deploy.sh, run as the `deployer` service
-# account through Workload Identity Federation (no keys, no secrets in GitHub).
-# The deployer can push images, update and run Cloud Run services and jobs, and
-# read/write the Terraform state. It has no Secret Manager role of its own, but it
-# deploys images that run as the runtime accounts, and those read their mounted
-# secrets: whoever can run this workflow can in effect read production secrets.
-# So only this file, on main, in the `production` environment may impersonate the
-# deployer (infra/wif.tf); the environment has no required reviewer, so a merge to
-# main is the approval. It cannot change
-# IAM, so first-time creation, IAM, Scheduler and domain changes go through
-# infra/deploy.sh run by the owner (see kb/infra.md), which stays the working path.
+# Every change to infra/ reaches production through this run, never a targeted apply (the
+# owner's decisions of 2026-12-03 and 2026-12-07 on #326, D8). infra/deploy.sh, run by hand,
+# is for bootstrap and incident recovery only, and each such run is recorded in kb/infra.md.
+#
+# Both identities sign in through Workload Identity Federation (no keys, no secrets in
+# GitHub), each only from its own file on main in the `production` environment (infra/wif.tf,
+# infra/apply.tf); the environment has no required reviewer, so a merge to main is the
+# approval. The deployer has no Secret Manager role but the smoke key, but it can push images
+# that run as the runtime accounts, which read their mounted secrets, and the applier can
+# change any IAM: whoever can run this workflow can in effect read production secrets.
 on:
   push:
     branches: [main]
     # What ships nothing. Keep in step with "What the Deploy workflow must do" in
-    # .claude/skills/shoko-deploy/SKILL.md.
+    # .claude/skills/shoko-deploy/SKILL.md, and with SHIPS_NOTHING in infra/ci-apply.sh
+    # (packages/config/test/terraform-apply.test.ts checks the second).
     paths-ignore:
       - "kb/**"
       - ".claude/**"
@@ -49,11 +64,12 @@ env:
   REGISTRY: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/shoko
 
 jobs:
-  deploy:
+  build:
+    name: Build and push images
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
     environment: production
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -71,19 +87,13 @@ jobs:
           terraform_version: 1.15.9
           terraform_wrapper: false
 
-      # Same tags as infra/deploy.sh: the web image bakes in the public URLs, so its tag
-      # carries a hash of them.
-      - name: Build and push images (tag = 12-character commit SHA)
+      # The tags the apply job derives from the same commit: TAG (12-character commit SHA) and
+      # WEB_TAG (TAG and a hash of the public URLs the web image bakes in).
+      - name: Image tags
+        run: infra/ci-apply.sh tags >> "$GITHUB_ENV"
+
+      - name: Build and push images
         run: |
-          terraform -chdir=infra init -input=false >/dev/null
-          tf_local() {
-            echo "local.$1" | terraform -chdir=infra console \
-              -var web_image_tag=x -var mcp_image_tag=x -var worker_image_tag=x | tr -d '"'
-          }
-          WEB_URL="$(tf_local web_public_url)"
-          MCP_URL="$(tf_local mcp_public_url)"
-          TAG="${GITHUB_SHA::12}"
-          WEB_TAG="${TAG}-$(printf '%s %s' "$WEB_URL" "$MCP_URL" | sha256sum | cut -c1-6)"
           for app in web mcp worker; do
             tag="$TAG"; args=()
             if [ "$app" = web ]; then
@@ -95,27 +105,32 @@ jobs:
               -f "apps/${app}/Dockerfile" -t "${REGISTRY}/${app}:${tag}" .
             docker push --quiet "${REGISTRY}/${app}:${tag}"
           done
-          echo "TAG=${TAG}" >> "$GITHUB_ENV"
-          echo "WEB_TAG=${WEB_TAG}" >> "$GITHUB_ENV"
 
-      # Targeted applies with -refresh=false: the deployer may only change Cloud Run
-      # revisions and jobs. Everything else must already match the state.
-      - name: Point the migrate job at the new worker image
-        working-directory: infra
-        run: |
-          terraform apply -input=false -auto-approve -refresh=false \
-            -target=google_cloud_run_v2_job.migrate \
-            -var "web_image_tag=${WEB_TAG}" -var "mcp_image_tag=${TAG}" -var "worker_image_tag=${TAG}"
+  apply:
+    name: Apply
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/terraform-apply.yml
+    permissions:
+      contents: read
+      id-token: write
 
-      - name: Run migrations
-        run: gcloud run jobs execute migrate --project "${{ vars.GCP_PROJECT_ID }}" --region "${{ vars.GCP_REGION }}" --wait
+  verify:
+    name: Health and smoke test
+    needs: apply
+    if: github.ref == 'refs/heads/main' && needs.apply.outputs.applied == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Roll out the services
-        working-directory: infra
-        run: |
-          terraform apply -input=false -auto-approve -refresh=false \
-            -target=google_cloud_run_v2_service.svc \
-            -var "web_image_tag=${WEB_TAG}" -var "mcp_image_tag=${TAG}" -var "worker_image_tag=${TAG}"
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
 
       - name: Health
         run: |

@@ -8,6 +8,7 @@ export * from "./pricing";
 export * from "./usage";
 export * from "./free-allowance";
 export * from "./limits";
+export * from "./volume";
 export * from "./report";
 export * from "./webhook";
 export * from "./free-identity";

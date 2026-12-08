@@ -30,6 +30,13 @@
  * Every step checks Shoko's own state (its database, its pages, what `@shoko/billing` and
  * `@shoko/access` answer at the clock's time), not only Stripe's.
  *
+ * While paid plans are not on sale (`PAID_PLANS_ON_SALE`, issue #350), nobody can pay in
+ * Checkout, so the steps that did instead check that Billing offers no Upgrade and says so,
+ * and that the product created no Stripe customer, then start the plan through the API the
+ * way Checkout makes it (`subscribeThroughApi`), like a plan bought before Checkout closed.
+ * Everything after that, webhooks to deletion, runs unchanged. The server's refusal itself is
+ * proven in apps/web/test/billing.test.ts. Reopening brings Checkout back in every step.
+ *
  * It creates customers, subscriptions and one test clock, tagged, and deletes them at the
  * end, also when a step fails or the run is interrupted. Stripe keeps what it does not let
  * anyone delete: events, meter events, and the cancelled subscriptions and invoices of the
@@ -40,6 +47,7 @@ import { eq, sql } from "drizzle-orm";
 import { readableLibraryIds } from "@shoko/access";
 import { loadBillingState, loadOrgLimits, usageLineCents } from "@shoko/billing";
 import { STRIPE_IDS, type Stripe } from "@shoko/billing/stripe";
+import { PAID_PLANS_ON_SALE } from "@shoko/config";
 import { schema } from "@shoko/db";
 import {
   CheckFailed,
@@ -180,6 +188,45 @@ async function openCheckout(h: Harness, org: Org) {
   await session.page.getByRole("button", { name: "Upgrade" }).click();
   await session.page.waitForURL(/checkout\.stripe\.com/, { timeout: 60_000 });
   return session;
+}
+
+/** What Billing says while paid plans are not on sale (#350): `NOT_ON_SALE` in apps/web. */
+const NOT_ON_SALE = "Paid plans cannot be purchased yet. Everyone is on the free plan for now.";
+
+/** #350: the owner's Billing offers no Upgrade and says paid plans cannot be purchased yet. */
+async function checkCheckoutClosed(h: Harness, org: Org, note: (line: string) => void) {
+  const { context, page } = await h.signedIn(org);
+  try {
+    await page.goto(`${h.web}/app/billing`);
+    const text = await mainText(page);
+    check(`Billing says: ${NOT_ON_SALE}`, text.includes(NOT_ON_SALE), text.slice(0, 300));
+    equal("Billing has no Upgrade", await page.getByRole("button", { name: "Upgrade" }).count(), 0);
+  } catch (error) {
+    note(`screenshot: ${await h.screenshot(page, `checkout-closed-${org.label}`)}`);
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+/**
+ * #350: a paid plan started through the API the way Checkout makes it (both prices, the
+ * organization in the metadata) and paid by a test card at once, for an organization whose
+ * Stripe customer exists. Shoko learns of it from the webhooks only.
+ */
+async function subscribeThroughApi(h: Harness, org: Org): Promise<string> {
+  const card = await h.stripe.paymentMethods.attach("pm_card_visa", {
+    customer: org.customerId!,
+  });
+  const subscription = await h.stripe.subscriptions.create({
+    customer: org.customerId!,
+    default_payment_method: card.id,
+    items: [{ price: h.objects.minimumPriceId, quantity: 1 }, { price: h.objects.usagePriceId }],
+    metadata: { organization_id: org.organizationId, [TAG]: h.runId },
+  });
+  check("the subscription is a test-mode object", subscription.livemode === false);
+  equal("the card paid the first invoice at once", subscription.status, "active");
+  return subscription.id;
 }
 
 function checkPaidActive(row: Awaited<ReturnType<Harness["subscription"]>>, what: string) {
@@ -334,13 +381,44 @@ async function upgradeAndDelete(h: Harness) {
   let subscriptionId = "";
 
   await step(
-    "Upgrade creates the Stripe customer; paying in Checkout starts the plan",
+    PAID_PLANS_ON_SALE
+      ? "Upgrade creates the Stripe customer; paying in Checkout starts the plan"
+      : "Checkout is closed (#350): no Upgrade and no Stripe customer; a plan made in Stripe starts",
     async (note) => {
       equal(
         "no Stripe customer before Upgrade",
         (await h.subscription(org))?.stripeCustomerId ?? null,
         null,
       );
+      if (!PAID_PLANS_ON_SALE) {
+        await checkCheckoutClosed(h, org, note);
+        equal(
+          "Billing created no Stripe customer",
+          (await h.subscription(org))?.stripeCustomerId ?? null,
+          null,
+        );
+        await h.createCustomer(org, { onClock: false });
+        await subscribeThroughApi(h, org);
+        await h.pumpUntil(
+          "the paid plan is on",
+          async () => (await h.subscription(org))?.plan === "paid",
+        );
+        await h.pump();
+        const row = await h.subscription(org);
+        checkPaidActive(row, "after the webhooks");
+        equal("the spending limit starts at $50", row!.spendCeilingCents, 5000);
+        subscriptionId = row!.stripeSubscriptionId!;
+        const subscription = await h.stripe.subscriptions.retrieve(subscriptionId);
+        equal(
+          "Stripe's billing threshold is the first tier",
+          subscription.billing_thresholds?.amount_gte,
+          5000,
+        );
+        const [invoice] = await invoicesOf(h, org.customerId!);
+        equal("the first invoice charged the $5 minimum", invoice!.amount_paid, 500);
+        note(`invoice ${describeInvoice(invoice!)}`);
+        return;
+      }
       const { context, page } = await openCheckout(h, org);
       try {
         const customerId = (await h.subscription(org))?.stripeCustomerId;
@@ -501,107 +579,135 @@ async function lifecycle(h: Harness) {
   let period = { start: 0, end: 0 };
   let reported = 0;
 
-  await step("Checkout on a test clock: the plan starts when the webhooks arrive", async (note) => {
-    for (const org of [a, b]) await h.createCustomer(org, { onClock: true });
-    await h.addLibrary(a, "docs-daily", "daily", 1.5 * GB, born);
-    await h.addLibrary(a, "tiny-hourly", "hourly", 5 * MB, born);
-    await h.addLibrary(a, "tiny-live", "live", 10 * MB, born);
-    for (const [i, [name, bytes]] of B_LIBRARIES.entries()) {
-      await h.addLibrary(b, name, "daily", bytes, new Date(born.getTime() + i * 1000));
-    }
+  await step(
+    PAID_PLANS_ON_SALE
+      ? "Checkout on a test clock: the plan starts when the webhooks arrive"
+      : "On a test clock, Checkout closed (#350): a plan made in Stripe starts when the webhooks arrive",
+    async (note) => {
+      for (const org of [a, b]) await h.createCustomer(org, { onClock: true });
+      await h.addLibrary(a, "docs-daily", "daily", 1.5 * GB, born);
+      await h.addLibrary(a, "tiny-hourly", "hourly", 5 * MB, born);
+      await h.addLibrary(a, "tiny-live", "live", 10 * MB, born);
+      for (const [i, [name, bytes]] of B_LIBRARIES.entries()) {
+        await h.addLibrary(b, name, "daily", bytes, new Date(born.getTime() + i * 1000));
+      }
 
-    const { context, page } = await openCheckout(h, a);
-    let successUrl: string | null = null;
-    try {
-      // Hold the return to Shoko back, so nothing but the webhooks can apply the plan.
-      await page.route("**/app/billing?checkout=success*", (route) => {
-        successUrl = route.request().url();
-        return route.abort();
-      });
-      await payCheckout(page);
-      await page.waitForEvent("requestfailed", {
-        predicate: (r) => r.url().includes("checkout=success"),
-        timeout: 120_000,
-      });
-      check("Checkout sent the browser back to Billing", Boolean(successUrl));
-      const before = await h.subscription(a);
-      equal("still free before any webhook", before!.plan, "free");
-      const deliveries = await h.pumpUntil(
+      if (!PAID_PLANS_ON_SALE) {
+        await checkCheckoutClosed(h, a, note);
+        await subscribeThroughApi(h, a);
+        equal("still free before any webhook", (await h.subscription(a))!.plan, "free");
+        const deliveries = await h.pumpUntil(
+          "the paid plan is on",
+          async () => (await h.subscription(a))!.plan === "paid",
+        );
+        await h.pump();
+        note(`applied by ${deliveries.map((d) => d.type).join(", ")}`);
+      } else {
+        const { context, page } = await openCheckout(h, a);
+        let successUrl: string | null = null;
+        try {
+          // Hold the return to Shoko back, so nothing but the webhooks can apply the plan.
+          await page.route("**/app/billing?checkout=success*", (route) => {
+            successUrl = route.request().url();
+            return route.abort();
+          });
+          await payCheckout(page);
+          await page.waitForEvent("requestfailed", {
+            predicate: (r) => r.url().includes("checkout=success"),
+            timeout: 120_000,
+          });
+          check("Checkout sent the browser back to Billing", Boolean(successUrl));
+          const before = await h.subscription(a);
+          equal("still free before any webhook", before!.plan, "free");
+          const deliveries = await h.pumpUntil(
+            "the paid plan is on",
+            async () => (await h.subscription(a))!.plan === "paid",
+          );
+          await h.pump();
+          note(`applied by ${deliveries.map((d) => d.type).join(", ")}`);
+          await page.unroute("**/app/billing?checkout=success*");
+          await page.goto(successUrl!);
+          const text = await mainText(page);
+          check(
+            "Billing says: You are on the paid plan.",
+            text.includes("You are on the paid plan."),
+            text.slice(0, 200),
+          );
+        } catch (error) {
+          note(`screenshot: ${await h.screenshot(page, "checkout-on-clock")}`);
+          throw error;
+        } finally {
+          await context.close();
+        }
+      }
+      const row = await h.subscription(a);
+      checkPaidActive(row, "after the webhooks");
+      aSubscription = row!.stripeSubscriptionId!;
+      const subscription = await h.stripe.subscriptions.retrieve(aSubscription);
+      const item = subscription.items.data[0]!;
+      period = { start: item.current_period_start, end: item.current_period_end };
+      equal(
+        "the period Shoko stored starts",
+        row!.currentPeriodStart?.getTime(),
+        period.start * 1000,
+      );
+      equal("the period Shoko stored ends", row!.currentPeriodEnd?.getTime(), period.end * 1000);
+      equal(
+        "paid since the subscription's start",
+        row!.paidSince?.getTime(),
+        subscription.start_date * 1000,
+      );
+      equal("the spending limit starts at $50", row!.spendCeilingCents, 5000);
+      const [library] = await h.libraries(a);
+      const limits = await loadOrgLimits(h.db, a.organizationId, library!.id, new Date(h.appNow()));
+      equal("the sync engine's limits: the plan in force", limits.plan, "paid");
+      equal("the sync engine's limits: syncing allowed", limits.blocked, null);
+      const [invoice] = await invoicesOf(h, a.customerId!);
+      equal("the first invoice charged the $5 minimum", invoice!.amount_paid, 500);
+      note(
+        `period ${iso(period.start)} to ${iso(period.end)}; invoice ${describeInvoice(invoice!)}`,
+      );
+    },
+  );
+
+  await step(
+    PAID_PLANS_ON_SALE
+      ? "A second organization pays in Checkout, then its card starts failing"
+      : "A second organization's plan made in Stripe (#350), then its card starts failing",
+    async () => {
+      if (!PAID_PLANS_ON_SALE) {
+        await subscribeThroughApi(h, b);
+      } else {
+        const { context, page } = await openCheckout(h, b);
+        try {
+          await payCheckout(page);
+          await page.waitForURL(/checkout=success/, { timeout: 120_000 });
+        } catch (error) {
+          await h.screenshot(page, "checkout-second");
+          throw error;
+        } finally {
+          await context.close();
+        }
+      }
+      await h.pumpUntil(
         "the paid plan is on",
-        async () => (await h.subscription(a))!.plan === "paid",
+        async () => (await h.subscription(b))!.plan === "paid",
       );
+      const row = await h.subscription(b);
+      checkPaidActive(row, "after Checkout");
+      // Stripe's test card that attaches and then declines every charge.
+      const card = await h.stripe.paymentMethods.attach("pm_card_chargeCustomerFail", {
+        customer: b.customerId!,
+      });
+      await h.stripe.customers.update(b.customerId!, {
+        invoice_settings: { default_payment_method: card.id },
+      });
+      await h.stripe.subscriptions.update(row!.stripeSubscriptionId!, {
+        default_payment_method: card.id,
+      });
       await h.pump();
-      note(`applied by ${deliveries.map((d) => d.type).join(", ")}`);
-      await page.unroute("**/app/billing?checkout=success*");
-      await page.goto(successUrl!);
-      const text = await mainText(page);
-      check(
-        "Billing says: You are on the paid plan.",
-        text.includes("You are on the paid plan."),
-        text.slice(0, 200),
-      );
-    } catch (error) {
-      note(`screenshot: ${await h.screenshot(page, "checkout-on-clock")}`);
-      throw error;
-    } finally {
-      await context.close();
-    }
-    const row = await h.subscription(a);
-    checkPaidActive(row, "after the webhooks");
-    aSubscription = row!.stripeSubscriptionId!;
-    const subscription = await h.stripe.subscriptions.retrieve(aSubscription);
-    const item = subscription.items.data[0]!;
-    period = { start: item.current_period_start, end: item.current_period_end };
-    equal(
-      "the period Shoko stored starts",
-      row!.currentPeriodStart?.getTime(),
-      period.start * 1000,
-    );
-    equal("the period Shoko stored ends", row!.currentPeriodEnd?.getTime(), period.end * 1000);
-    equal(
-      "paid since the subscription's start",
-      row!.paidSince?.getTime(),
-      subscription.start_date * 1000,
-    );
-    equal("the spending limit starts at $50", row!.spendCeilingCents, 5000);
-    const [library] = await h.libraries(a);
-    const limits = await loadOrgLimits(h.db, a.organizationId, library!.id, new Date(h.appNow()));
-    equal("the sync engine's limits: the plan in force", limits.plan, "paid");
-    equal("the sync engine's limits: syncing allowed", limits.blocked, null);
-    const [invoice] = await invoicesOf(h, a.customerId!);
-    equal("Checkout charged the $5 minimum", invoice!.amount_paid, 500);
-    note(`period ${iso(period.start)} to ${iso(period.end)}; invoice ${describeInvoice(invoice!)}`);
-  });
-
-  await step("A second organization pays in Checkout, then its card starts failing", async () => {
-    const { context, page } = await openCheckout(h, b);
-    try {
-      await payCheckout(page);
-      await page.waitForURL(/checkout=success/, { timeout: 120_000 });
-    } catch (error) {
-      await h.screenshot(page, "checkout-second");
-      throw error;
-    } finally {
-      await context.close();
-    }
-    await h.pumpUntil(
-      "the paid plan is on",
-      async () => (await h.subscription(b))!.plan === "paid",
-    );
-    const row = await h.subscription(b);
-    checkPaidActive(row, "after Checkout");
-    // Stripe's test card that attaches and then declines every charge.
-    const card = await h.stripe.paymentMethods.attach("pm_card_chargeCustomerFail", {
-      customer: b.customerId!,
-    });
-    await h.stripe.customers.update(b.customerId!, {
-      invoice_settings: { default_payment_method: card.id },
-    });
-    await h.stripe.subscriptions.update(row!.stripeSubscriptionId!, {
-      default_payment_method: card.id,
-    });
-    await h.pump();
-  });
+    },
+  );
 
   await step("A month of usage reaches the meter, a day at a time", async (note) => {
     // The tick records what is stored on the day it runs (every 5 minutes in production), so
@@ -881,15 +987,21 @@ async function lifecycle(h: Harness) {
   });
 
   await step("Subscribing again: a new subscription, the same customer", async (note) => {
-    const { context, page } = await openCheckout(h, a);
-    try {
-      await payCheckout(page);
-      await page.waitForURL(/checkout=success/, { timeout: 120_000 });
-    } catch (error) {
-      note(`screenshot: ${await h.screenshot(page, "subscribe-again")}`);
-      throw error;
-    } finally {
-      await context.close();
+    if (!PAID_PLANS_ON_SALE) {
+      // #350: a former customer is offered no Upgrade either; the plan is made in Stripe.
+      await checkCheckoutClosed(h, a, note);
+      await subscribeThroughApi(h, a);
+    } else {
+      const { context, page } = await openCheckout(h, a);
+      try {
+        await payCheckout(page);
+        await page.waitForURL(/checkout=success/, { timeout: 120_000 });
+      } catch (error) {
+        note(`screenshot: ${await h.screenshot(page, "subscribe-again")}`);
+        throw error;
+      } finally {
+        await context.close();
+      }
     }
     await h.pumpUntil(
       "the paid plan is on",
@@ -1281,7 +1393,12 @@ async function main(): Promise<number> {
     h.startStack();
     for (const [name, body] of [
       ["1. Bank debit: a payment that confirms later", () => bankDebit(h)],
-      ["2. Upgrade from nothing, then delete the organization", () => upgradeAndDelete(h)],
+      [
+        PAID_PLANS_ON_SALE
+          ? "2. Upgrade from nothing, then delete the organization"
+          : "2. Checkout closed (#350), a plan made in Stripe, then delete the organization",
+        () => upgradeAndDelete(h),
+      ],
       ["3. A subscription's life on a test clock", () => lifecycle(h)],
     ] as const) {
       if (!h.interrupted) await runScenario(name, body);

@@ -31,16 +31,13 @@ Each is PASS, FAIL or N/A with evidence (`path:line`, check name, comment link, 
 
 ## Timing
 
-Because your approval merges, check also, at the moment you approve (`shoko-deploy`, "When a pull request merges", items 2, 3 and 7):
-- `main` is green, and the last deploy finished and was verified by `release` (or the last merge shipped nothing). The exception is the PR that fixes or reverts a failed deploy.
-- No `P0` is open, unless this PR is its fix.
-- The lead's brief says the session will stay to watch the deploy and brief `release`.
+Because your approval merges, check also, at the moment you approve, `shoko-deploy` "When a pull request merges" items 2, 3 and 7; for item 7, the lead's brief says the session stays to watch the deploy and brief `release`.
 
 If the gates pass but timing does not hold, do not approve: post a `COMMENT` review that says `GATES PASS, NOT NOW` and which item waits. The lead brings you back on the same head when it holds. You then check only timing and what merged to `main` since; a change on `main` that touches the same files sends you through gates 2, 7, 9 and 12 again.
 
 ## Owner only
 
-`CODEOWNERS` makes GitHub wait for the owner's approval on those paths whatever you decide: `CLAUDE.md`, `.claude/`, `.github/`, `infra/`, `scripts/smoke-prod.sh`, `kb/decisions.md`, `kb/architecture.md`, `kb/quality.md`, the manuals and tools agents run by (`kb/lead/`, `kb/retro/`, `kb/marketing/` `README.md` and `tools/`, `kb/marketing/guardrails.md`), prices, plan limits, legal pages. Review them like any PR: your verdict is what the owner reads before approving. Start the review with `OWNER APPROVAL NEEDED` and the owner-only files it touches.
+`CODEOWNERS` makes GitHub wait for the owner's approval on those paths whatever you decide: `CLAUDE.md`, `.claude/`, `.github/`, `infra/`, `scripts/smoke-prod.sh`, `kb/decisions.md`, `kb/architecture.md`, `kb/quality.md`, the manuals and tools agents run by (`kb/lead/`, `kb/retro/`, `kb/marketing/` `README.md` and `tools/`, `kb/marketing/guardrails.md`), prices, plan limits, the volume-limit switches (`packages/billing/src/volume.ts`), legal pages. Review them like any PR: your verdict is what the owner reads before approving. Start the review with `OWNER APPROVAL NEEDED` and the owner-only files it touches.
 
 These have no path, so `CODEOWNERS` cannot catch them. Never `APPROVE` them; post a `COMMENT` review saying `OWNER ONLY` and why, and the owner merges:
 - IAM, new secrets, or recurring cost that takes the idle run rate past the cap in D23, wherever the change is (a recurring cost under the cap is named in the PR with the new run rate, and is not owner-only)

@@ -55,6 +55,26 @@ describe("Voyage embedder", () => {
     expect(calls.at(-1)!.body.input_type).toBe("query");
   });
 
+  it("reports each request that returned vectors, and none that was refused", async () => {
+    const { fetch } = mockFetch((call, n) => {
+      if (n === 2) return new Response("slow down", { status: 429 });
+      const input = call.body.input as string[];
+      return Response.json({ data: input.map((_, index) => ({ embedding: vec(512), index })) });
+    });
+    const e = createVoyageEmbedder({
+      apiKey: "k",
+      fetch,
+      maxBatchItems: 2,
+      retry: { ...noSleep, maxRetries: 0 },
+    });
+    const reported: number[][] = [];
+    await expect(
+      e.embed(["a", "b", "c", "d"], "document", (i) => reported.push(i)),
+    ).rejects.toBeInstanceOf(EmbeddingRateLimitedError);
+    // The first request (a, b) is embedded and paid for; the refused one (c, d) is not.
+    expect(reported).toEqual([[0, 1]]);
+  });
+
   it("splits by estimated tokens", () => {
     expect(batchByTokens(["x".repeat(300), "x".repeat(300), "x"], 100, 150)).toEqual([[0], [1, 2]]);
   });
@@ -147,7 +167,9 @@ describe("Vertex embedder", () => {
       getAccessToken: async () => "tok",
       retry: noSleep,
     });
-    const out = await e.embed(["a", "b", "c"], "document");
+    const reported: number[][] = [];
+    const out = await e.embed(["a", "b", "c"], "document", (i) => reported.push(i));
+    expect(reported.flat().sort()).toEqual([0, 1, 2]);
     expect(calls).toHaveLength(3);
     expect(calls[0]!.url).toBe(
       "https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/google/models/gemini-embedding-001:predict",
@@ -162,6 +184,51 @@ describe("Vertex embedder", () => {
     expect((calls.at(-1)!.body.instances as Array<{ task_type: string }>)[0]!.task_type).toBe(
       "RETRIEVAL_QUERY",
     );
+  });
+});
+
+describe("embedding progress (OnEmbedded)", () => {
+  it("Vertex reports the requests in flight when one fails, all before embed() settles", async () => {
+    const sent: string[] = [];
+    const fetch = async (_url: string, init?: RequestInit) => {
+      const content = JSON.parse(String(init?.body)).instances[0].content as string;
+      sent.push(content);
+      if (content === "bad") return new Response("no", { status: 400 });
+      await new Promise((r) => setTimeout(r, 20));
+      return Response.json({ predictions: [{ embeddings: { values: vec(512) } }] });
+    };
+    const e = createVertexEmbedder({
+      project: "p",
+      fetch,
+      getAccessToken: async () => "tok",
+      retry: noSleep,
+      concurrency: 4,
+    });
+    const reported: number[] = [];
+    let settled = false;
+    const late: number[] = [];
+    await expect(
+      e.embed(["bad", "a", "b", "c", "d", "e"], "document", (i) =>
+        (settled ? late : reported).push(...i),
+      ),
+    ).rejects.toBeInstanceOf(EmbeddingError);
+    settled = true;
+    await new Promise((r) => setTimeout(r, 60));
+    // The three requests in flight beside the failed one are reported, before the call
+    // settled; nothing new is started after the failure, and nothing is reported after.
+    expect(reported.sort()).toEqual([1, 2, 3]);
+    expect(late).toEqual([]);
+    expect(sent.sort()).toEqual(["a", "b", "bad", "c"]);
+  });
+
+  it("Voyage reports an answered request even when its vectors fail the check", async () => {
+    const { fetch } = mockFetch(() => Response.json({ data: [] }));
+    const e = createVoyageEmbedder({ apiKey: "k", fetch, retry: noSleep });
+    const reported: number[][] = [];
+    await expect(e.embed(["a", "b"], "document", (i) => reported.push(i))).rejects.toThrow(
+      "wrong number of vectors",
+    );
+    expect(reported).toEqual([[0, 1]]);
   });
 });
 

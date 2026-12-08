@@ -1,6 +1,7 @@
 "use client";
 
 import { Field, Select } from "@shoko/ui";
+import { PAID_PLANS_ON_SALE } from "@shoko/config/paid-plans";
 import type { FormAction } from "@/lib/dashboard/result";
 import { ActionForm, SubmitButton, TextField } from "../../_components/action";
 
@@ -56,7 +57,10 @@ export function FrequencyForm({
               htmlFor="frequency"
               hint={
                 free
-                  ? "The free plan syncs once a day. Faster syncs come with the paid plan."
+                  ? // #350: the paid plan is named only while it can be bought.
+                    PAID_PLANS_ON_SALE
+                    ? "The free plan syncs once a day. Faster syncs come with the paid plan."
+                    : "The free plan syncs once a day."
                   : undefined
               }
               error={fieldErrors.syncFrequency}
