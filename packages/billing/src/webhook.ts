@@ -3,7 +3,7 @@ import type Stripe from "stripe";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
 import { isPaidRow, type SubscriptionRow } from "./limits";
-import { STRIPE_IDS } from "./stripe";
+import { STRIPE_IDS } from "./stripe-ids";
 
 /**
  * Stripe webhook handling (D18, D33: a paid subscription is the Team plan). The caller verifies the signature (stripe.ts); this
@@ -190,17 +190,23 @@ export async function syncSubscription(
   if (row?.stripeCustomerId && customerId && row.stripeCustomerId !== customerId) {
     return { outcome: "customer_mismatch", organizationId };
   }
-  if (!isTeamSubscription(sub)) {
-    // D33: Team is the only plan Shoko sells, and a paid organization is on Team's limits,
-    // so a subscription to any other price (D5's, or one made by hand in the Dashboard)
-    // changes nothing here. Shoko neither applies it nor cancels it: someone must look.
-    deps.logger?.warn("stripe subscription not on Team's price; not applied", {
+  // D33: Team is the only plan Shoko sells, and only a Team subscription makes an
+  // organization paid (#379 review, L1). A subscription that is not Team's (D5's, or one
+  // edited or made by hand in the Dashboard) is logged; Shoko never cancels it.
+  // - Another subscription than the organization's own: nothing is written.
+  // - The organization's own (it was Team, then edited): its status, period and ending are
+  //   still applied, so a cancellation or an ending for non-payment always takes effect, but
+  //   its plan is Free (#379 review, M1). Never an earlier state of it left in force.
+  const team = isTeamSubscription(sub);
+  if (!team) {
+    deps.logger?.warn("stripe subscription not on Team's product; never applied as paid", {
       organizationId,
       subscriptionId: sub.id,
     });
-    return { outcome: "other_price", organizationId };
+    if (row?.stripeSubscriptionId !== sub.id) return { outcome: "other_price", organizationId };
   }
-  const mapped = mapStatus(sub.status);
+  const status = mapStatus(sub.status);
+  const mapped = team ? status : { ...status, plan: "free" as const };
   if (row?.stripeSubscriptionId && row.stripeSubscriptionId !== sub.id) {
     if (isPaidRow(row)) {
       if (mapped.plan === "paid") {
@@ -299,19 +305,25 @@ export async function syncSubscription(
         ),
       );
   }
-  return { outcome: "applied", organizationId };
+  return { outcome: team ? "applied" : "other_price", organizationId };
 }
 
 /**
- * D33 (#379 review, L1): a subscription is Team's when its one item is one Team: the price
- * with Team's lookup key (setup.ts; Checkout sells only it), quantity 1.
+ * D33 (#379 review, L1, M1): a subscription is Team's when its one item is one Team: a
+ * licensed monthly price of Team's product (`shoko_team`), quantity 1. By the product, not
+ * the price's lookup key, which setup moves to a new price when Team's definition changes
+ * while existing subscriptions keep theirs.
  */
 export function isTeamSubscription(sub: Pick<Stripe.Subscription, "items">): boolean {
   const items = sub.items?.data ?? [];
+  if (items.length !== 1) return false;
+  const { price, quantity } = items[0]!;
+  const product = typeof price?.product === "string" ? price.product : price?.product?.id;
   return (
-    items.length === 1 &&
-    items[0]!.price?.lookup_key === STRIPE_IDS.priceLookupKey &&
-    (items[0]!.quantity ?? 1) === 1
+    product === STRIPE_IDS.productId &&
+    price.recurring?.usage_type === "licensed" &&
+    price.recurring.interval === "month" &&
+    (quantity ?? 1) === 1
   );
 }
 

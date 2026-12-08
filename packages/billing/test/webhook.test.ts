@@ -51,59 +51,283 @@ async function paidOrg() {
 }
 
 describe("Stripe webhook handling", () => {
-  describe("only Team's price makes an organization Team (D33; #379 review, L1)", () => {
-    const D5 = [
-      { lookupKey: "shoko_minimum_monthly_v1", unitAmount: 500 },
-      { lookupKey: "shoko_weighted_gb_days_v2" },
-    ];
-    it.each<[string, Parameters<typeof fakeSubscription>[0]["items"]]>([
-      ["D5's two prices (minimum and metered)", D5],
-      ["D5's minimum alone", [D5[0]!]],
-      ["a price with no lookup key, made in the Dashboard", [{ lookupKey: null, unitAmount: 0 }]],
-      ["Team's price, quantity 0", [{ lookupKey: "shoko_team_monthly_v1", quantity: 0 }]],
-      ["Team's price, quantity 2", [{ lookupKey: "shoko_team_monthly_v1", quantity: 2 }]],
-      ["Team's price and another item", [{ lookupKey: "shoko_team_monthly_v1" }, D5[1]!]],
+  /**
+   * The property (D33; #379 review, L1 and M1): a subscription makes its organization paid
+   * (Team) only while it is Team's (one item: a licensed monthly price of product
+   * `shoko_team`, quantity 1), and every event about the organization's own subscription
+   * applies what Stripe says of it now: its status, its period and its ending. A subscription
+   * that is not Team's is never cancelled by Shoko.
+   */
+  describe("only Team's product makes an organization Team; its own subscription always ends (D33)", () => {
+    type Items = NonNullable<Parameters<typeof fakeSubscription>[0]["items"]>;
+    const TEAM = { product: "shoko_team", lookupKey: "shoko_team_monthly_v1", unitAmount: 2000 };
+    const D5_MINIMUM = {
+      product: "shoko_minimum",
+      lookupKey: "shoko_minimum_monthly_v1",
+      unitAmount: 500,
+    };
+    const D5_USAGE = {
+      product: "shoko_index",
+      lookupKey: "shoko_weighted_gb_days_v2",
+      usageType: "metered" as const,
+    };
+    const notTeam: Array<[string, Items]> = [
+      ["D5's two prices (minimum and metered)", [D5_MINIMUM, D5_USAGE]],
+      ["D5's minimum alone", [D5_MINIMUM]],
+      [
+        "another product's price, made in the Dashboard",
+        [{ product: "prod_other", lookupKey: null, unitAmount: 0 }],
+      ],
+      ["Team's product, metered", [{ ...TEAM, usageType: "metered" }]],
+      ["Team's product, yearly", [{ ...TEAM, interval: "year" }]],
+      ["Team's price, quantity 0", [{ ...TEAM, quantity: 0 }]],
+      ["Team's price, quantity 2", [{ ...TEAM, quantity: 2 }]],
+      ["Team's price and another item", [TEAM, D5_USAGE]],
       ["no item", []],
-    ])("%s: not applied, nothing written, not cancelled", async (_, items) => {
-      const org = await fixtures(t.db).organization();
-      const api = fakeStripeApi();
-      // An unpaid D5 subscription is recorded as free; its owner pays its open invoice.
-      await t.db.insert(schema.subscriptions).values({
-        organizationId: org.id,
-        plan: "free",
-        state: "canceled",
-        stripeStatus: "unpaid",
-        stripeCustomerId: "cus_d5",
-        stripeSubscriptionId: "sub_d5",
-      });
+    ];
+
+    it.each(notTeam)(
+      "%s, not the organization's own subscription: nothing written, not cancelled",
+      async (_, items) => {
+        const org = await fixtures(t.db).organization();
+        const api = fakeStripeApi();
+        await t.db
+          .insert(schema.subscriptions)
+          .values({ organizationId: org.id, stripeCustomerId: "cus_x" });
+        api.subscriptions.set(
+          "sub_x",
+          fakeSubscription({
+            id: "sub_x",
+            customer: "cus_x",
+            status: "active",
+            organizationId: org.id,
+            items,
+          }),
+        );
+        const before = await subscriptionOf(t.db, org.id);
+        for (const e of [
+          fakeEvent(
+            "checkout.session.completed",
+            checkoutCompleted({ organizationId: org.id, customer: "cus_x", subscription: "sub_x" }),
+          ),
+          fakeEvent("invoice.paid", invoiceFor("sub_x")),
+        ]) {
+          expect(await handleStripeEvent(t.db, e, api.deps)).toEqual({
+            outcome: "other_price",
+            organizationId: org.id,
+          });
+        }
+        expect(await subscriptionOf(t.db, org.id)).toEqual(before);
+        expect((await loadVolumeLimits(t.db, org.id, new Date())).plan).toBe("free");
+        expect(api.calls.cancelled).toEqual([]);
+      },
+    );
+
+    it.each(notTeam)(
+      "%s, the organization's own D5 subscription paid again: still Free, not cancelled",
+      async (_, items) => {
+        const org = await fixtures(t.db).organization();
+        const api = fakeStripeApi();
+        // An unpaid D5 subscription is recorded as free; its owner pays its open invoice.
+        await t.db.insert(schema.subscriptions).values({
+          organizationId: org.id,
+          plan: "free",
+          state: "canceled",
+          stripeStatus: "unpaid",
+          stripeCustomerId: "cus_d5",
+          stripeSubscriptionId: "sub_d5",
+        });
+        api.subscriptions.set(
+          "sub_d5",
+          fakeSubscription({
+            id: "sub_d5",
+            customer: "cus_d5",
+            status: "active",
+            organizationId: org.id,
+            items,
+          }),
+        );
+        expect(
+          await handleStripeEvent(t.db, fakeEvent("invoice.paid", invoiceFor("sub_d5")), api.deps),
+        ).toEqual({ outcome: "other_price", organizationId: org.id });
+        expect(await subscriptionOf(t.db, org.id)).toMatchObject({
+          plan: "free",
+          stripeStatus: "active",
+        });
+        expect((await loadVolumeLimits(t.db, org.id, new Date())).plan).toBe("free");
+        expect(api.calls.cancelled).toEqual([]);
+      },
+    );
+
+    it("a new price for Team (setup moved the lookup key) is still Team: renewals apply", async () => {
+      const { org, api } = await paidOrg();
+      const P2 = new Date("2026-12-10T09:30:00Z");
+      const P3 = new Date("2027-01-10T09:30:00Z");
       api.subscriptions.set(
-        "sub_d5",
+        "sub_1",
         fakeSubscription({
-          id: "sub_d5",
-          customer: "cus_d5",
+          id: "sub_1",
+          customer: "cus_1",
           status: "active",
           organizationId: org.id,
-          items,
+          periodStart: P2,
+          periodEnd: P3,
+          items: [{ product: "shoko_team", lookupKey: null, unitAmount: 2000 }],
         }),
       );
-      const before = await subscriptionOf(t.db, org.id);
-      for (const e of [
-        fakeEvent("invoice.paid", invoiceFor("sub_d5")),
-        fakeEvent("customer.subscription.updated", { id: "sub_d5", object: "subscription" }),
-      ]) {
-        expect(await handleStripeEvent(t.db, e, api.deps)).toEqual({
-          outcome: "other_price",
-          organizationId: org.id,
-        });
-      }
-      expect(await subscriptionOf(t.db, org.id)).toEqual(before);
-      expect((await loadVolumeLimits(t.db, org.id, new Date())).plan).toBe("free");
-      expect(api.calls.cancelled).toEqual([]);
+      expect(
+        (await handleStripeEvent(t.db, fakeEvent("invoice.paid", invoiceFor("sub_1")), api.deps))
+          .outcome,
+      ).toBe("applied");
+      expect(await subscriptionOf(t.db, org.id)).toMatchObject({
+        plan: "paid",
+        currentPeriodEnd: P3,
+      });
+      expect((await loadVolumeLimits(t.db, org.id, P2)).plan).toBe("team");
     });
 
-    it("Team's price, one item, quantity 1: applied", async () => {
-      const { org } = await paidOrg();
-      expect((await loadVolumeLimits(t.db, org.id, new Date())).plan).toBe("team");
+    /**
+     * Every sequence of up to two events after a Team plan started through Checkout, over the
+     * states Stripe can put the same subscription in: after each event the row is what the
+     * property says of the subscription as Stripe has it then. Covers "applied as Team, then
+     * no longer Team's, then it ends" (#379 review, M1) in each of its forms.
+     */
+    describe("every short sequence of one Team subscription's states", () => {
+      const P1 = { start: new Date("2026-11-10T09:30:00Z"), end: new Date("2026-12-10T09:30:00Z") };
+      const P2 = { start: P1.end, end: new Date("2027-01-10T09:30:00Z") };
+      const ENDED = new Date("2027-01-10T09:30:00Z");
+      type State = {
+        status: "active" | "past_due" | "unpaid" | "canceled";
+        items: Items;
+        period: typeof P1;
+        team: boolean;
+        reason?: "cancellation_requested" | "payment_failed";
+      };
+      const states: Record<string, State> = {
+        renewed: { status: "active", items: [TEAM], period: P2, team: true },
+        "new Team price": {
+          status: "active",
+          items: [{ ...TEAM, lookupKey: null, unitAmount: 2500 }],
+          period: P2,
+          team: true,
+        },
+        "quantity 2": {
+          status: "active",
+          items: [{ ...TEAM, quantity: 2 }],
+          period: P2,
+          team: false,
+        },
+        "moved to D5's price": { status: "active", items: [D5_MINIMUM], period: P2, team: false },
+        "past due": { status: "past_due", items: [TEAM], period: P2, team: true },
+        "past due, quantity 2": {
+          status: "past_due",
+          items: [{ ...TEAM, quantity: 2 }],
+          period: P2,
+          team: false,
+        },
+        unpaid: { status: "unpaid", items: [TEAM], period: P2, team: true },
+        "unpaid, D5's price": { status: "unpaid", items: [D5_MINIMUM], period: P2, team: false },
+        "cancelled by the owner": {
+          status: "canceled",
+          items: [TEAM],
+          period: P2,
+          team: true,
+          reason: "cancellation_requested",
+        },
+        "cancelled by the owner, quantity 2": {
+          status: "canceled",
+          items: [{ ...TEAM, quantity: 2 }],
+          period: P2,
+          team: false,
+          reason: "cancellation_requested",
+        },
+        "cancelled for non-payment": {
+          status: "canceled",
+          items: [TEAM],
+          period: P2,
+          team: true,
+          reason: "payment_failed",
+        },
+        "cancelled for non-payment, new Team price": {
+          status: "canceled",
+          items: [{ ...TEAM, lookupKey: null }],
+          period: P2,
+          team: true,
+          reason: "payment_failed",
+        },
+        "cancelled for non-payment, D5's price": {
+          status: "canceled",
+          items: [D5_MINIMUM],
+          period: P2,
+          team: false,
+          reason: "payment_failed",
+        },
+      };
+      const names = Object.keys(states);
+      // A cancelled subscription stays cancelled in Stripe.
+      const sequences = [
+        ...names.map((a) => [a]),
+        ...names.flatMap((a) =>
+          states[a]!.status === "canceled"
+            ? names.filter((b) => states[b]!.status === "canceled").map((b) => [a, b])
+            : names.map((b) => [a, b]),
+        ),
+      ];
+
+      it(`holds after every event (${sequences.length} sequences)`, async () => {
+        for (const sequence of sequences) {
+          await t.truncateAll();
+          const { org, api } = await paidOrg();
+          for (const name of sequence) {
+            const st = states[name]!;
+            api.subscriptions.set(
+              "sub_1",
+              fakeSubscription({
+                id: "sub_1",
+                customer: "cus_1",
+                status: st.status,
+                organizationId: org.id,
+                start: P1.start,
+                periodStart: st.period.start,
+                periodEnd: st.period.end,
+                items: st.items,
+                ...(st.status === "canceled"
+                  ? { endedAt: ENDED, cancellationReason: st.reason }
+                  : {}),
+              }),
+            );
+            const type =
+              st.status === "canceled"
+                ? "customer.subscription.deleted"
+                : "customer.subscription.updated";
+            const r = await handleStripeEvent(
+              t.db,
+              fakeEvent(type, { id: "sub_1", object: "subscription" }),
+              api.deps,
+            );
+            const where = `${sequence.join(" -> ")}, after "${name}"`;
+            expect(r.outcome, where).toBe(st.team ? "applied" : "other_price");
+            const row = (await subscriptionOf(t.db, org.id))!;
+            const paid = st.team && (st.status === "active" || st.status === "past_due");
+            expect(row.plan, where).toBe(paid ? "paid" : "free");
+            expect(row.stripeStatus, where).toBe(st.status);
+            expect(row.currentPeriodEnd, where).toEqual(st.period.end);
+            const nonPayment = st.status === "unpaid" || st.reason === "payment_failed";
+            expect(row.endedForNonpaymentAt !== null, where).toBe(nonPayment);
+            expect(row.endedAt, where).toEqual(st.status === "canceled" ? ENDED : null);
+            const later = new Date(ENDED.getTime() + 20 * DAY);
+            expect((await loadVolumeLimits(t.db, org.id, later)).plan, where).toBe(
+              paid ? "team" : "free",
+            );
+            if (nonPayment) {
+              expect((await loadBillingState(t.db, org.id, later)).ending?.reason, where).toBe(
+                "nonpayment",
+              );
+            }
+            expect(api.calls.cancelled, where).toEqual([]);
+          }
+        }
+      }, 120_000);
     });
   });
 

@@ -16,7 +16,14 @@ export function fakeSubscription(input: {
   cancellationReason?: Stripe.Subscription.CancellationDetails.Reason | null;
   endedAt?: Date | null;
   /** The items' prices and quantities; Team's one $20 item by default. */
-  items?: Array<{ lookupKey: string | null; quantity?: number; unitAmount?: number | null }>;
+  items?: Array<{
+    product: string;
+    lookupKey?: string | null;
+    quantity?: number;
+    unitAmount?: number | null;
+    usageType?: "licensed" | "metered";
+    interval?: "month" | "year";
+  }>;
 }): Stripe.Subscription {
   const start = input.start ?? new Date("2026-11-10T09:30:00Z");
   const periodStart = input.periodStart ?? start;
@@ -40,19 +47,26 @@ export function fakeSubscription(input: {
     items: {
       object: "list",
       // What Checkout makes (D33): one item, Team's licensed $20 monthly price.
-      data: (input.items ?? [{ lookupKey: "shoko_team_monthly_v1", unitAmount: 2000 }]).map(
-        (i, n) => ({
-          price: {
-            id: `price_${i.lookupKey ?? n}`,
-            lookup_key: i.lookupKey,
-            unit_amount: i.unitAmount ?? null,
-            recurring: { interval: "month", interval_count: 1, usage_type: "licensed" },
+      data: (
+        input.items ?? [
+          { product: "shoko_team", lookupKey: "shoko_team_monthly_v1", unitAmount: 2000 },
+        ]
+      ).map((i, n) => ({
+        price: {
+          id: `price_${i.lookupKey ?? n}`,
+          product: i.product,
+          lookup_key: i.lookupKey ?? null,
+          unit_amount: i.unitAmount ?? null,
+          recurring: {
+            interval: i.interval ?? "month",
+            interval_count: 1,
+            usage_type: i.usageType ?? "licensed",
           },
-          quantity: i.quantity ?? 1,
-          current_period_start: s(periodStart),
-          current_period_end: s(periodEnd),
-        }),
-      ),
+        },
+        quantity: i.quantity ?? 1,
+        current_period_start: s(periodStart),
+        current_period_end: s(periodEnd),
+      })),
     },
   } as unknown as Stripe.Subscription;
 }

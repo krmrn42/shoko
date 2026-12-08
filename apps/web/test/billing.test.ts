@@ -110,7 +110,12 @@ function subscription(
     items: {
       data: [
         {
-          price: { id: "price_fixture", lookup_key: "shoko_team_monthly_v1" },
+          price: {
+            id: "price_fixture",
+            product: "shoko_team",
+            lookup_key: "shoko_team_monthly_v1",
+            recurring: { interval: "month", usage_type: "licensed" },
+          },
           quantity: 1,
           current_period_start: now - 3600,
           current_period_end: now + 30 * 86_400,

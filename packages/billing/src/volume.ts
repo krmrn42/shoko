@@ -86,8 +86,8 @@ export function volumeAmounts(
 
 /**
  * The volume plan of an organization's billing state: a paid organization is on Team (#379),
- * the one price Checkout sells. Only a subscription to Team's price makes an organization
- * paid: the webhook applies no other (`isTeamSubscription`). Stripe live held no subscription
+ * the one price Checkout sells. Only a Team subscription makes an organization paid
+ * (`isTeamSubscription`, webhook.ts). Stripe live held no subscription
  * on D5's prices that was not cancelled when `release` counted on 2026-12-08 (#379).
  */
 export function volumePlan(billing: Pick<BillingState, "plan">): VolumePlan {

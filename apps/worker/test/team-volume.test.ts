@@ -66,6 +66,7 @@ function teamSubscription(organizationId: string, start: number, end: number) {
         {
           price: {
             id: "price_team",
+            product: "shoko_team",
             lookup_key: "shoko_team_monthly_v1",
             unit_amount: 2000,
             recurring: { interval: "month", interval_count: 1, usage_type: "licensed" },
