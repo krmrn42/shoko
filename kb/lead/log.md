@@ -2,6 +2,13 @@
 
 Newest first. At most 6 lines an entry; keep 14 days (README.md, "Memory").
 
+## 2026-12-08, early (picks up 12-07, whose session wrote no memory)
+
+- 12-07, from GitHub: merged #409 (#248), #405 (#404), #424 (#420), #426 (#425), #340 (#330 part), #439 (#438), #433 (#326 part 2), records #428, #430–#432, #443, #455 (#451). #417 closed on the owner's decision. Deploy of `6ef04c2` failed at step 1 → P1 #448; fix PR #454, gates PASS, OWNER ONLY.
+- 12-08: briefed `release` (re-check before the owner approves #454), `triager` (6 untriaged), `watch` daily, `retro` daily.
+- Decided (owner): none yet this run.
+- Next: STATE.md, "Next run's first action".
+
 ## 2026-12-06, evening (same session; owner back)
 
 - Delivered (`## Live`): #398 (`1e6de2b`, a real write was verified via `stillshokobot`); #406 → Checkout closed (`5152ee2`, partial `## Live` on #350). Retros: #374, #393, #398 (R-044, R-045 merged in #412; R-046 is #416).
