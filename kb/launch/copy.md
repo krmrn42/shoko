@@ -1,10 +1,10 @@
 # Launch copy
 
-Ready to paste, except the Show HN section, which is a facts sheet to write from. Voice: plain, no hype, no exclamation marks. Every claim below was re-checked against `kb/` and the code on 2026-11-26, and the sign-up and sign-in claims again on 2026-11-27 (after Google sign-in went live); the whole file against the merged changes up to PR #314 on 2026-12-02 (webhooks, Claude Code, analytics); the source is in the claims table at the end. Where a claim could not be checked it is left out. The promise and vocabulary follow `kb/marketing/messaging.md`.
+Ready to paste, except the Show HN section, which is a facts sheet to write from. Voice: plain, no hype, no exclamation marks. Every claim below was re-checked against `kb/` and the code on 2026-11-26, and the sign-up and sign-in claims again on 2026-11-27 (after Google sign-in went live); the whole file against the merged changes up to PR #314 on 2026-12-02 (webhooks, Claude Code, analytics), and again up to PR #443 on 2026-12-07 (Checkout closed, #406; query-embedding allowance, #359); the source is in the claims table at the end. Where a claim could not be checked it is left out. The promise and vocabulary follow `kb/marketing/messaging.md`.
 
 Before pasting, two facts decide the wording. Check them on the day:
 
-1. **Billing.** Stripe live billing has been on in production since 2026-11-23 (`kb/plan.md` phase 4, `kb/launch-checklist.md` step 11, which is still 🚧). Paid plans can be bought today, so every text below states the prices. Not yet shown in live mode: metered usage on a customer's invoice (issue #50), renewals and failed payments. Do not write about how billing behaves beyond the prices on the pricing page.
+1. **Billing.** Stripe live billing has been on in production since 2026-11-23 (`kb/plan.md` phase 4, `kb/launch-checklist.md` step 11, which is still 🚧). Paid plans cannot be bought until the paid-plan bound is live (#350, #406; Checkout closed in production 2026-12-06, `PAID_PLANS_ON_SALE = false`, verified in #411). State prices only as the pricing page shows them; never invite an upgrade. Not yet shown in live mode: metered usage on a customer's invoice (issue #50), renewals and failed payments. Do not write about how billing behaves beyond the prices on the pricing page.
 2. **GitHub needs the app.** Since D25 every GitHub repository, public ones included, is added by installing the Shoko GitHub App on the account that owns it. Nobody can paste an arbitrary public repository to try Shoko, so do not write "try it on any public repo": say "install the GitHub App on your account and tick repositories".
 
 ## One line (under 80 characters)
@@ -42,10 +42,10 @@ Access is granted per library, to people and agents, through groups. Shoko does 
 
 GitHub connects through the Shoko GitHub App: tick repositories, no token. Linear, Notion, Jira and Confluence take a pasted token for now and have only been tested against recorded responses. Tokens are encrypted; deleting a library removes its index.
 
-Free: 100 MB, 3 libraries, synced daily. Paid, per GB of extracted text: $5 daily, $8 hourly, $12 every five minutes, $5 monthly minimum. No seats. Searches are not metered.
+Free: 100 MB, 3 libraries, synced daily. Paid, per GB of extracted text: $5 daily, $8 hourly, $12 every five minutes, $5 monthly minimum. No seats. Searches are not metered. Paid plans cannot be bought yet.
 ```
 
-About 165 words.
+About 170 words.
 
 ## Show HN
 
@@ -68,7 +68,7 @@ Limits to state plainly
 - No sign-up-free way to try it: an account is needed (email and password with a verified address, or Continue with Google for Gmail and Google Workspace addresses, no password and no verification email), and a public repository cannot be indexed without installing the app on its account. Sign-in with Google is each person's choice; Shoko has no enforced single sign-on.
 
 Numbers
-- Free: 100 MB and 3 libraries, daily sync, no card. Paid: per GB of extracted text per month, $5 daily, $8 hourly, $12 every five minutes, $5 monthly minimum, no seats, searches not metered. Stripe live since 2026-11-23.
+- Free: 100 MB and 3 libraries, daily sync, no card. Paid: per GB of extracted text per month, $5 daily, $8 hourly, $12 every five minutes, $5 monthly minimum, no seats, searches not billed (fair-use rate limits apply, including a daily allowance of semantic-search query tokens per organization, PR #359). Stripe live since 2026-11-23; Checkout closed since 2026-12-06, so paid plans cannot be bought yet.
 - Indexed text goes to turbopuffer (search) and Voyage AI (embeddings); hosting is Google Cloud in the United States; Shoko does not train on content, and Shoko has opted out of training at Voyage (`security.md`).
 
 One open design question you may want to ask the thread
@@ -87,7 +87,7 @@ No. All five tools are read-only and are annotated that way. The Shoko GitHub Ap
 Whoever you grant it to, through groups, people or agents. Owners and admins read every library in their organization. Shoko does not copy per-page permissions from your source: a restricted Confluence page in an indexed space is searchable by everyone granted that library. Index only what the whole group may read.
 
 **What does it cost?**
-Free: 100 MB of text and 3 libraries, synced daily, no card. Paid plans are priced per GB of extracted text per month by how often it syncs ($5 daily, $8 hourly, $12 every five minutes), with a $5 monthly minimum, no seats, and searches not metered. You pay when you need a 4th library, more than 100 MB, or hourly sync.
+Free: 100 MB of text and 3 libraries, synced daily, no card. Paid plans are priced per GB of extracted text per month by how often it syncs ($5 daily, $8 hourly, $12 every five minutes), with a $5 monthly minimum, no seats, and searches not metered. Paid plans cannot be bought yet, so everyone is on the free plan for now.
 
 **Where does my data go, and can I delete it?**
 Extracted text is stored in the search index at turbopuffer and sent to Voyage AI to compute embeddings. Hosting is on Google Cloud in the United States. Deleting a library removes its index, document records and stored token, usually within minutes. Shoko does not use your content to train models.
@@ -105,10 +105,11 @@ Shoko is an index, so it lags the source by up to the sync interval: a day on th
 | Search modes keyword, semantic, hybrid | D3, `tools.md` |
 | Free 100 MB, 3 libraries, daily sync | D6, `_lib/pricing.ts` via the pricing page |
 | $5 / $8 / $12 per GB, $5 minimum, no seats, searches not metered | D5, `content/pages/pricing.md` |
-| Stripe live billing in production; paid plans can be bought | `kb/launch-checklist.md` step 11, `kb/plan.md` phase 4 (first real payment 2026-11-23) |
+| Stripe live billing in production; paid plans cannot be bought until the paid-plan bound is live (#350, #406) | `kb/launch-checklist.md` step 11, `kb/plan.md` phase 4 (first real payment 2026-11-23); `packages/config/src/paid-plans.ts` (`PAID_PLANS_ON_SALE = false`); `kb/infra.md` (Checkout closed since `5152ee2`, 0 open sessions, 0 paid organizations; #411) |
 | No per-page permissions | D2, `content/pages/security.md` |
 | Tokens encrypted at rest | D15, `security.md` (AES-256-GCM, key in Secret Manager) |
 | GitHub App: two read permissions, no token | D24, `security.md` "GitHub" |
+| Listed in the Official MCP Registry as `com.stillshoko/shoko` 0.1.0, one `streamable-http` remote `https://mcp.stillshoko.com/mcp`, namespace proved by a DNS TXT record on stillshoko.com; published 2026-12-07 UTC | `server.json`; registry API `https://registry.modelcontextprotocol.io/v0.1/servers?search=stillshoko` read 2026-12-07 (`publishedAt` 2026-12-07T03:37:49Z); issue #76, comment of 2026-12-07 |
 | Deleting a library removes index, records, token within minutes | `security.md`, "Deletion" |
 | turbopuffer, Voyage AI, Google Cloud US | `security.md`, "Where your data lives" |
 | No training on your data, Voyage opt-out | `security.md` (the opt-out is the owner's statement, `kb/launch-checklist.md` step 9) |
@@ -121,4 +122,4 @@ Shoko is an index, so it lags the source by up to the sync interval: a day on th
 | No SOC 2, no SSO, no uptime guarantee | `security.md`, "What we do not have" (no SAML or enforced single sign-on; sign-in with Google is each person's own choice) |
 | Sign-up by email and password or Continue with Google (Gmail and Workspace addresses; no password, no verification email); Google sees only name, email, picture | `apps/web/content/docs/quickstart.md:14-17`, `security.md:27-29`; live on stillshoko.com/sign-in since 2026-11-27 (PR #93 mounted the secrets; web revision `web-00022-gzp`, PR #107's record; page read 2026-11-27) |
 
-Left out because it could not be checked: any speed claim ("in minutes", "fast"), any user or customer count, any comparison number against a vendor server, uptime, and any claim about ChatGPT, Cursor or VS Code working in production. Also left out, because they are switched off or not live: the spending-limit email to owners (D32, PR #306, off until `release` mounts the key), and any statement about analytics other than "none today" (PostHog, D31, PR #274, is off in production; it goes live only after the privacy and subprocessor pages say so, issue #262; `kb/infra.md`, "Verified on 2026-12-02 UTC").
+Left out because it could not be checked: any speed claim ("in minutes", "fast"), any user or customer count, any comparison number against a vendor server, uptime, and any claim about ChatGPT, Cursor or VS Code working in production. Also left out, because they are switched off or not live: the spending-limit email to owners (D32, PR #306; on in production since `353f0d5`, 2026-12-03, but it goes only to owners of paid organizations and there are none, so no claim is made; D33 removes the spending limit), and any statement about analytics other than "none today" (PostHog, D31, PR #274, is off in production; it goes live only after the privacy and subprocessor pages say so, issue #262; `kb/infra.md`, "Verified on 2026-12-02 UTC").

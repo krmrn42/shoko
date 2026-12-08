@@ -45,6 +45,7 @@ export {
   chunkText,
   embeddingText,
   DEFAULT_CHUNK_OPTIONS,
+  EMBEDDED_BYTES_PER_COUNTED_BYTE,
   type Chunk,
   type ChunkOptions,
 } from "./chunking";

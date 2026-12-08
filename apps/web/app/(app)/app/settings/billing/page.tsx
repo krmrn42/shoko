@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Facts, Meter, Notice, Section, TBody, THead, Table, Td, Th, Tr } from "@shoko/ui";
 import { getDashboardContext } from "@/lib/dashboard/server";
-import { billingSummary, confirmCheckout } from "@/lib/dashboard/billing";
+import { NOT_ON_SALE, billingSummary, confirmCheckout } from "@/lib/dashboard/billing";
 import { MIN_BILLABLE_BYTES } from "@shoko/billing";
 import { FREE_LIBRARY_CREATIONS_PER_DAY } from "@shoko/billing/units";
 import { FREE_PERSON_DAILY_EMBED_BYTES } from "@shoko/config/free-embedding";
@@ -110,18 +110,23 @@ export default async function BillingPage({
             owner && b.available ? (
               free ? (
                 // F5: a former customer pays an unpaid invoice (and sees old ones) in Manage
-                // billing; Upgrade is refused until nothing is unpaid.
-                <div className="flex flex-wrap gap-3">
-                  <UpgradeButton />
-                  {row?.stripeCustomerId ? <PortalButton /> : null}
-                </div>
+                // billing; Upgrade is refused until nothing is unpaid. #350: no Upgrade while
+                // paid plans are not on sale.
+                b.canBuy || row?.stripeCustomerId ? (
+                  <div className="flex flex-wrap gap-3">
+                    {b.canBuy ? <UpgradeButton /> : null}
+                    {row?.stripeCustomerId ? <PortalButton /> : null}
+                  </div>
+                ) : null
               ) : row?.stripeCustomerId ? (
                 <PortalButton />
               ) : null
             ) : null
           }
         >
-          {!b.available ? (
+          {free && !b.canBuy ? (
+            <p className="text-sm text-muted">{NOT_ON_SALE}</p>
+          ) : !b.available ? (
             <p className="text-sm text-muted">
               Paid plans are not available yet. Everyone is on the free plan for now.
             </p>
@@ -286,7 +291,9 @@ export default async function BillingPage({
             <li>
               Not paid in the end: when Stripe gives up and the paid plan ends, the owners get an
               email. Libraries over the free plan stop being searchable 14 days after the failed
-              payment and are deleted after 30. Upgrade again before then to keep them.
+              payment and are deleted after 30.
+              {/* #350: no upgrade is offered while paid plans are not on sale. */}
+              {b.canBuy ? " Upgrade again before then to keep them." : null}
             </li>
             <li>
               Cancelled: the paid plan runs to the end of the period, then the free plan applies.

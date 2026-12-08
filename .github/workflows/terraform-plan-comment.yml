@@ -1,0 +1,156 @@
+name: Terraform plan comment
+
+# Posts the plan of each `Terraform plan` run (terraform-plan.yml) as one comment on its pull
+# request, updated on each push. Issue #330.
+#
+# Why a workflow of its own: the plan job runs the pull request's code, so it must not hold a
+# token that can write to pull requests. This one runs on `workflow_run`, which always runs the
+# default branch's copy of this file, and it checks out the default branch only: no code of the
+# pull request runs here. The plan run's artifact (its output and exit code) is the pull
+# request's own text and is treated as data: `infra/plan-report.sh` from the default branch
+# quotes it in a code block it cannot close.
+#
+# What this cannot vouch for: the plan text comes from the pull request's code. When the pull
+# request changes anything that runs in the plan job (the plan workflow, any file under infra/
+# that is not a .tf file, which takes in deploy.sh, *.tf.json and the lock file, or a .tf file
+# that adds a data, module, provider, provisioner or terraform block in either label form), the
+# comment says so and names the files, so a reader checks those first. terraform-plan.yml
+# refuses every provider but google, so an `external` data source cannot run at all.
+#
+# The comment goes only to the run's own pull request: one GitHub lists for the run, from this
+# repository, still open, on the run's branch and with the run's commit as its head.
+on:
+  workflow_run:
+    workflows: ["Terraform plan"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: terraform-plan-comment-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  comment:
+    name: Post the plan on the pull request
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion != 'skipped' &&
+      github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # The plan run's artifact.
+      actions: read
+      pull-requests: write
+    steps:
+      # The default branch: infra/plan-report.sh as merged, never the pull request's copy.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Post or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+        run: |
+          set -euo pipefail
+          marker='<!-- terraform-plan -->'
+
+          # The run's own pull request: one GitHub lists for this run, still open, from this
+          # repository, on the run's branch, and with the run's commit as its head. Another
+          # pull request at the same commit gets nothing; a run of an older commit that
+          # finishes late changes nothing.
+          prs=""
+          for pr in $(printf '%s' "$RUN_PRS" | jq -r '.[].number'); do
+            ok="$(gh api "repos/$REPO/pulls/$pr" | jq -r \
+              --arg sha "$HEAD_SHA" --arg branch "$HEAD_BRANCH" --arg repo "$REPO" \
+              '.state == "open" and .head.sha == $sha and .head.ref == $branch and .head.repo.full_name == $repo')" || ok=false
+            if [ "$ok" = true ]; then prs="$prs $pr"; fi
+          done
+          if [ -z "$prs" ]; then
+            echo "No open pull request of this run has $HEAD_SHA as its head; nothing to post."
+            exit 0
+          fi
+
+          dir="$RUNNER_TEMP/terraform-plan"
+          rc=""
+          if gh run download "$RUN_ID" --repo "$REPO" --name terraform-plan --dir "$dir"; then
+            # Regular files only: a link could point the report at something on this runner.
+            for f in plan.txt rc.txt; do
+              if [ -L "$dir/$f" ] || { [ -e "$dir/$f" ] && [ ! -f "$dir/$f" ]; }; then
+                echo "::warning::$f in the artifact is not a regular file; ignored."
+                rm -rf "${dir:?}/$f"
+              fi
+            done
+            rc="$(head -n1 "$dir/rc.txt" 2>/dev/null || true)"
+          else
+            echo "::warning::The run has no terraform-plan artifact; reporting that the plan did not run."
+          fi
+
+          for pr in $prs; do
+            # Everything that runs in the plan job: the plan workflow; infra/versions.tf (the
+            # provider and backend settings, where one added line can send the planner's token to
+            # another host); any file under infra/ that is not a .tf file; a rename out of infra/;
+            # a file whose patch GitHub omits; and .tf files whose added lines open a block that
+            # can fetch or run code, or mention provider, terraform, backend, a custom endpoint
+            # or a comment's end.
+            machinery="$(gh api --paginate "repos/$REPO/pulls/$pr/files" --jq '.[] |
+              select(
+                (.filename == ".github/workflows/terraform-plan.yml")
+                or (.filename == "infra/versions.tf")
+                or ((.filename | startswith("infra/")) and (
+                  (.filename | endswith(".tf") | not)
+                  or (.patch == null)
+                  or (.patch | test("(^|\\n)\\+\\s*(data|module|provider|provisioner|terraform)\\b|(^|\\n)\\+[^\\n]*(\\*/|_custom_endpoint|\\b(provider|terraform|backend)\\b|required_providers|\\bsource\\s*=)"))
+                ))
+                or ((.previous_filename // "") | startswith("infra/"))
+              ) | .filename')"
+
+            # And any changed .tf file that holds a provider, terraform or backend block at the
+            # head, wherever in it the change is: a line added inside such a block is enough.
+            # Comments are dropped first; a block header is one line in HCL.
+            tf_list="$(gh api --paginate "repos/$REPO/pulls/$pr/files" --jq '.[] |
+              select(.status != "removed" and (.filename | startswith("infra/")) and (.filename | endswith(".tf")))
+              | [.filename, (.filename | split("/") | map(@uri) | join("/"))] | @tsv')"
+            block='(^|[^A-Za-z0-9_."/-])(provider|terraform|backend)[[:space:]]*("|\{|[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*\{)'
+            while IFS=$'\t' read -r name path; do
+              [ -n "$name" ] || continue
+              # A file that cannot be read counts as flagged. grep reads all its input (no -q),
+              # so pipefail cannot turn a match into a miss.
+              if ! content="$(gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$path?ref=$HEAD_SHA")"; then
+                machinery="$machinery"$'\n'"$name"
+              elif printf '%s\n' "$content" | sed -E 's/(^|[[:space:]])(#|\/\/).*$//' | grep -E "$block" >/dev/null; then
+                machinery="$machinery"$'\n'"$name"
+              fi
+            done <<< "$tf_list"
+            machinery="$(printf '%s\n' "$machinery" | sed '/^$/d' | sort -u)"
+
+            note="Posted by \`terraform-plan-comment.yml\` from the default branch. The plan text is what this pull request's own run printed."
+            if [ -n "$machinery" ]; then
+              list="$(printf '%s\n' "$machinery" | sed 's/^/`/; s/$/`/' | paste -sd, - | sed 's/,/, /g')"
+              note="$note
+
+          > **This pull request changes what produces the plan** ($list): the plan below is its own claim. Review those changes before relying on it."
+            fi
+
+            env -u GH_TOKEN infra/plan-report.sh "$dir/plan.txt" "$rc" "$HEAD_SHA" "$RUN_URL" 60000 "$note" > "$RUNNER_TEMP/comment-$pr.md"
+
+            # One comment per pull request: this workflow's own, found by its first line.
+            id="$(gh api --paginate "repos/$REPO/issues/$pr/comments" \
+              --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | tail -n1)"
+            if [ -n "$id" ]; then
+              gh api --method PATCH "repos/$REPO/issues/comments/$id" -F "body=@$RUNNER_TEMP/comment-$pr.md" >/dev/null
+              echo "Updated the plan comment on #$pr."
+            else
+              gh api --method POST "repos/$REPO/issues/$pr/comments" -F "body=@$RUNNER_TEMP/comment-$pr.md" >/dev/null
+              echo "Posted the plan comment on #$pr."
+            fi
+          done

@@ -14,6 +14,9 @@
 /.github/                           @krmrn42
 /infra/                             @krmrn42
 /scripts/smoke-prod.sh              @krmrn42
+# Attributes can rewrite infra/ and .github/ on checkout (line endings, encodings), and the
+# Deploy workflow's apply job runs what it checks out (#326).
+/.gitattributes                     @krmrn42
 
 # Canon: decisions, architecture, quality attributes.
 /kb/decisions.md                    @krmrn42
@@ -29,9 +32,11 @@
 /kb/marketing/tools/                @krmrn42
 /kb/marketing/guardrails.md         @krmrn42
 
-# Prices, plan limits and legal pages.
+# Prices, plan limits, the volume-limit switches (D33: switching a limit on changes the
+# decisions, the terms and the pricing page in the same PR, issue #404) and legal pages.
 /packages/billing/src/pricing.ts    @krmrn42
 /packages/billing/src/free-allowance.ts @krmrn42
+/packages/billing/src/volume.ts     @krmrn42
 /apps/web/content/pages/pricing.md  @krmrn42
 /apps/web/content/pages/terms.md    @krmrn42
 /apps/web/content/pages/privacy.md  @krmrn42

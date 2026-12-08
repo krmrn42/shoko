@@ -1,9 +1,16 @@
 /**
  * One volume limit per team (D33, issue #374): the text a team stores, and the text it
- * updates in a period. An update is a document that was already indexed, written again
- * (re-embedded) because it changed; a document's first indexing and deletions are not
- * updates. Updates are our largest cost (`kb/billing-model.md`), and before this nothing
- * bounded them on a paid plan (#350).
+ * updates in a period. Every text a sync embeds is an update except a first import:
+ * - a document already indexed, written again (re-embedded) because it changed, counts whole;
+ * - a new document (no manifest row) counts too, except the part of it that raises the
+ *   scope's stored total above the highest it reached in the period (#393). That part is the
+ *   first import. So a renamed or moved document (on GitHub its id is its path), one deleted
+ *   and added back, or a library deleted and added back is an update, and what a scope embeds
+ *   in a period is at most its highest stored total plus its updates limit. (The highest
+ *   stored total counts text a failed batch embedded and did not store: paid for, its retry
+ *   is an update. See `capToLimits` in the worker for the invariant.)
+ * Deletions are not updates. Updates are our largest cost (`kb/billing-model.md`), and before
+ * this nothing bounded them on a paid plan (#350).
  *
  * | Plan | Text stored | Updates a period | Period |
  * |---|---|---|---|
@@ -17,10 +24,12 @@
  * enforced only once their switch is on (below); Team's applies as soon as #379 creates it.
  *
  * The count lives in `counters` (no migration), one row per scope and period: the scope is
- * the free pool (`free:` and `freePoolKey`) on Free, the organization on a paid plan.
+ * the free pool (`free:` and `freePoolKey`) on Free, the organization on a paid plan. So does
+ * the highest stored total of the period (`storedPeakCounter`).
  */
 import { and, eq, gte, isNull, lte, sql } from "drizzle-orm";
 import { schema } from "@shoko/db";
+import { PAID_PLANS_ON_SALE } from "@shoko/config/paid-plans";
 import { peekCounter } from "@shoko/db/counters";
 import { BYTES_PER_GB, FREE_TIER, formatBytes } from "./units";
 import { billingWindow, usageDay, type BillingWindow } from "./pricing";
@@ -131,6 +140,18 @@ export function updatesCounter(scope: string, period: BillingWindow): UpdatesCou
   };
 }
 
+/**
+ * #393: the highest stored total a scope reached in the period, kept as a `counters` row's
+ * count beside the updates count. The engine raises it under the storage lock, so it starts
+ * at the scope's stored total at the period's first check.
+ */
+export function storedPeakCounter(scope: string, period: BillingWindow): UpdatesCounter {
+  return {
+    key: `volume-stored-peak:${scope}:${period.start.toISOString()}`,
+    windowMs: period.end.getTime() - period.start.getTime(),
+  };
+}
+
 export interface VolumeLimits {
   plan: VolumePlan;
   stored: {
@@ -151,6 +172,11 @@ export interface VolumeLimits {
     shared: boolean;
     period: BillingWindow;
     counter: UpdatesCounter;
+    /**
+     * #393: the highest stored total recorded for the scope in the period (0 before its first
+     * check). New text below it is an update; above it, a first import.
+     */
+    storedPeak: { recordedBytes: number; counter: UpdatesCounter };
   };
 }
 
@@ -221,6 +247,8 @@ export async function resolveVolume(
   const amounts = volumeAmounts(plan, { largestStoredBytes: largestStored }, switches);
   const counter = updatesCounter(scope, period);
   const { count } = await peekCounter(db, counter.key, counter.windowMs, now);
+  const peakCounter = storedPeakCounter(scope, period);
+  const peak = await peekCounter(db, peakCounter.key, peakCounter.windowMs, now);
   return {
     volume: {
       plan,
@@ -234,6 +262,7 @@ export async function resolveVolume(
         shared,
         period,
         counter,
+        storedPeak: { recordedBytes: peak.count, counter: peakCounter },
       },
     },
     pool,
@@ -254,30 +283,49 @@ export function formatResetDay(at: Date): string {
   });
 }
 
-const changed = (n: number) => `${n} changed document${n === 1 ? "" : "s"}`;
+const documents = (n: number) => `${n} document${n === 1 ? "" : "s"}`;
 
 function whoseUpdates(volume: VolumeLimits): string {
   switch (volume.plan) {
     case "free":
-      return `The free plan updates up to ${formatBytes(volume.updates.limitBytes)} of changed text a month${volume.updates.shared ? " across the free organizations created by the same person" : ""}`;
+      return "the free plan's";
     case "team":
-      return `The Team plan updates up to ${formatBytes(volume.updates.limitBytes)} of changed text a billing period`;
+      return "the Team plan's";
     case "metered":
-      return `Your paid plan updates up to ${formatBytes(volume.updates.limitBytes)} of changed text a billing period${volume.updates.risesWithStored ? `, the larger of ${formatBytes(TEAM_VOLUME_BYTES)} and the most text your organization stored in it` : ""}`;
+      return "your paid plan's";
   }
 }
 
 /**
- * The sync's message when the updates limit held `held` changed documents back: which limit,
- * its number and its use, that the indexed versions stay searchable, and when the wait ends.
+ * The sync's message when the updates limit held `held` documents back, for whoever opens the
+ * library (an owner or a member). It says what this limit held back (named so, apart from
+ * what the storage cap's paragraph beside it did not add), then what an update is (#393: also
+ * new text that replaces text deleted in the period, such as renamed files or a library
+ * deleted and added back), what stays searchable, and when the held documents go in: by
+ * themselves after the reset, or sooner where there is a way and who can take it (on Free, an
+ * owner: only owners change billing; only while paid plans are on sale, #350). It promises nothing about documents another limit left
+ * out: the storage cap's message, beside it, says what that one needs.
  */
-export function updatesHeldMessage(volume: VolumeLimits, held: number): string {
-  const reset = formatResetDay(volume.updates.period.end);
-  const raise =
+export function updatesHeldMessage(
+  volume: VolumeLimits,
+  held: number,
+  onSale = PAID_PLANS_ON_SALE,
+): string {
+  const u = volume.updates;
+  const reset = formatResetDay(u.period.end);
+  const period = volume.plan === "free" ? "this month" : "this billing period";
+  const shared = u.shared ? " across the free organizations created by the same person" : "";
+  const rises = u.risesWithStored
+    ? ` The limit is the larger of ${formatBytes(TEAM_VOLUME_BYTES)} and the most text your organization stored ${period}.`
+    : "";
+  // #350: no upgrade is offered while paid plans are not on sale.
+  const sooner =
     volume.plan === "free"
-      ? ", or after an upgrade"
-      : volume.updates.risesWithStored
-        ? ", or once the limit rises with the text your organization stores"
+      ? onSale
+        ? ", or sooner once an owner upgrades in Settings, Billing"
+        : ""
+      : u.risesWithStored
+        ? ", or sooner once the limit rises with the text your organization stores"
         : "";
-  return `${whoseUpdates(volume)}, and ${formatBytes(volume.updates.usedBytes)} of it is used, so this sync did not update ${changed(held)}. Their indexed versions stay searchable, and new documents and deletions are still applied. They are updated by themselves within a day after the limit resets on ${reset}${raise}.`;
+  return `The updates limit held back ${documents(held)}: ${whoseUpdates(volume)} updates are used up, ${formatBytes(u.usedBytes)} of ${formatBytes(u.limitBytes)} so far ${period}${shared}.${rises} Updates are changed documents, and new text that replaces text deleted ${period}, such as renamed or moved files or a library deleted and added back. Of the documents held back, changed ones stay searchable as they were; the others are not searchable yet. Deletions are applied. The documents held back go in by themselves within a day after the limit resets on ${reset}${sooner}.`;
 }

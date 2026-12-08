@@ -139,7 +139,7 @@ describe.each(["updates", "text stored"] as const)("a library held by the %s lim
     expect((await runSyncSlice(deps, { ...req, trigger: "scheduled" })).outcome).toBe("succeeded");
     const [held] = await db.select().from(schema.libraries).where(eq(schema.libraries.id, lib.id));
     expect(held!.status).toBe("limit_reached");
-    expect(held!.lastError).toMatch(limit === "updates" ? /did not update 1 changed/ : /full/);
+    expect(held!.lastError).toMatch(limit === "updates" ? /held back 1 document\b/ : /full/);
 
     const found = await call(principal, search, "search", {
       query: "blue lever",

@@ -2,10 +2,11 @@ import Link from "next/link";
 import { LabeledSection, Notice, buttonClass } from "@shoko/ui";
 import { pageMetadata } from "../_lib/metadata";
 import { frequencies, pricing } from "../_lib/pricing";
-import { billingAvailable } from "../_lib/site";
+import { paidPlansCanBeBought } from "../_lib/site";
 import { Calculator } from "./calculator";
 
-// Whether paid plans can be bought follows the running deployment's Stripe configuration.
+// Whether paid plans can be bought follows PAID_PLANS_ON_SALE (#350) and the running
+// deployment's Stripe configuration.
 export const dynamic = "force-dynamic";
 
 export const metadata = pageMetadata({
@@ -84,7 +85,7 @@ export default function PricingPage() {
         <p className="mt-4 text-sm text-muted">
           Paid plans have a ${pricing.minimumMonthly} monthly minimum.
         </p>
-        {billingAvailable() ? null : (
+        {paidPlansCanBeBought() ? null : (
           <Notice className="mt-6 max-w-text" title="Paid plans cannot be purchased yet.">
             Checkout is not available. Everyone is on the free plan for now. These are the prices
             that will apply when it opens.

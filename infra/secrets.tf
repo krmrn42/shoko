@@ -61,6 +61,22 @@ resource "google_secret_manager_secret" "s" {
   depends_on = [google_project_service.api]
 }
 
+# Issue #248 (D34): the connection string of the login role `counts_agent`, which may only
+# select from the views of the `counts` schema (counts and statuses, no customer data). One
+# reader: the service account of the Cloud Run job `counts` (infra/counts.tf). No service
+# mounts it, so it is not in `s`, whose readers are derived from the services' mounts. The
+# Deploy workflow's apply creates the container; the owner adds its version (kb/infra.md,
+# "Read production counts").
+resource "google_secret_manager_secret" "database_url_readonly" {
+  secret_id = "database-url-readonly"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.api]
+}
+
 resource "google_secret_manager_secret_iam_member" "accessor" {
   for_each  = local.secret_accessors
   secret_id = google_secret_manager_secret.s[each.value.secret].secret_id

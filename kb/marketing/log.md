@@ -3,6 +3,20 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-12-07 (daily run)
+
+- Did: checked #407, #408 merged; read #76 (registry published by the owner), #82 (Search Console steps done), #350/#411 (Checkout closed, E1), Gmail (no N-22 reply). M-008 first listing check; M-029 truth check with E1 rows; Bluesky post 5; comments on #362, #367, #318; owner email (N-23, N-17, N-22).
+- Result: 🚧 In progress, NOT COMPLETE. PR https://github.com/krmrn42/shoko/pull/445 (merged), PR /pull/446; post https://bsky.app/profile/stillshoko.com/post/3n43tyjqtdc2k (PASS, 276 graphemes); Glama https://glama.ai/mcp/connectors/com.stillshoko/shoko (re-fetched by a second agent). Bluesky 5 posts, 0 followers.
+- Decided: E1 applied on `release`'s record #411 (no `## Live` needed per the switch plan); GitHub registry email is a directory submission, not outreach (validator ruled the same); the registry date is the registry's own `publishedAt`, not the issue's local day. One email (rule (a)).
+- Next: see `STATE.md`, "Next run's first action".
+
+## 2026-12-06 (daily run)
+
+- Did: checked #368, #369 merged; read the lead's D33 notes on #139, #318, #362, #364, #367, the owner's decisions on #350 and #381, and page 1's `## Live` (#138); Gmail (no reply to N-22). Sonnet audited page 1 and inventoried every D5/D6 line; opus wrote the D33 switch plan and positioning; marketing's words posted on #381; M-032 first row.
+- Result: 🚧 In progress, NOT COMPLETE. Page 1 live, every Shoko claim true today (sonnet audit; I checked `units.ts:79`, `volume.ts:69`, `billing-model.md:16-22,142`). Comment https://github.com/krmrn42/shoko/issues/381#issuecomment-7461510988; PR https://github.com/krmrn42/shoko/pull/407. Findability: 0 of 12, registry 0 (re-checked).
+- Decided: D33 is three events (Checkout closed, free sync every 5 minutes, switch day), each acted on only from a `## Live`; open `marketing` issues are not rewritten now (true today; #139, #318 are `ready` and could ship first). Bluesky post 5 stays Monday (2 this calendar week). No email.
+- Next: see `STATE.md`, "Next run's first action".
+
 ## 2026-12-05 (daily run)
 
 - Did: checked #365 and #366 merged, #358 (still held on P0 #350), #362 and #364 (no triage), Gmail (no reply to N-22); M-031 re-check of the "not verified" listing places; M-024 filed; `messaging.md` vendor framing fixed.

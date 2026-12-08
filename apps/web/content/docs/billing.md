@@ -5,6 +5,8 @@ description: How Shoko charges: per GB of extracted text per month, by sync freq
 
 # Billing
 
+{{paidPlansNote}}
+
 ## What you pay for
 
 Per GB of extracted text per month, multiplied only by how often it syncs:
@@ -43,7 +45,7 @@ Each owner of the organization gets an email, at most one a month, the first tim
 
 ## Upgrade, manage, cancel
 
-- **Upgrade**: the owner presses **Upgrade** in **Settings**, **Billing** and enters a card on Stripe's page. The plan changes as soon as Stripe confirms. Libraries added on the free plan keep syncing every 5 minutes and are billed at that rate until you choose another frequency on each library's page. A library whose frequency you chose on an earlier paid plan goes back to that frequency. **Billing** shows, under **By library**, the frequency each library will have.
+- **Upgrade**: {{upgradeStep}} After an upgrade, libraries added on the free plan keep syncing every 5 minutes and are billed at that rate until you choose another frequency on each library's page. A library whose frequency you chose on an earlier paid plan goes back to that frequency. **Billing** shows, under **By library**, the frequency each library will have.
 - **Manage billing** opens Stripe's page for the card, billing details and invoices.
 - **Cancel** there too. The paid plan runs to the end of the month already started. Its usage, up to the moment it ends, is billed after it; no new minimum is charged. Then the free plan applies. Nothing is deleted: libraries keep what they have indexed and stay searchable. Only the {{freeLibraries}} oldest libraries keep syncing, every 5 minutes. While they hold more than {{freeMb}} MB, their syncs still apply deletions and changes that do not grow a document, but add nothing new. Delete libraries, or upgrade again.
 

@@ -77,11 +77,15 @@ resource "google_project_iam_member" "deployer_service_usage" {
   member  = "serviceAccount:${local.sa_email["deployer"]}"
 }
 
-# The workflow runs a targeted `terraform apply` for image tags. It needs the
-# state bucket (state and lock objects) and nothing else.
+# Read only. The Deploy workflow's build job reads the public URLs with `terraform console`
+# (infra/ci-apply.sh tags), which reads the state and takes no lock. The deployer applies
+# nothing: every apply is terraform-applier's (apply.tf). It may not write the state, because
+# its token is reachable from the image builds, which run files outside .github/CODEOWNERS
+# (.dockerignore, apps/*/Dockerfile*), and a full apply destroys whatever the state lists that
+# the configuration lacks (PR #340, reviewer M1; #326 part 2, way 1).
 resource "google_storage_bucket_iam_member" "deployer_state" {
   bucket = "stillshoko-tfstate"
-  role   = "roles/storage.objectAdmin"
+  role   = "roles/storage.objectViewer"
   member = "serviceAccount:${local.sa_email["deployer"]}"
 }
 

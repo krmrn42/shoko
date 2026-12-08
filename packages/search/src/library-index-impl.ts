@@ -62,6 +62,17 @@ export interface LibraryIndexOptions {
 const MAX_KEY_BYTES = 4000;
 const DELETE_IDS_PER_REQUEST = 1000;
 
+/**
+ * The vector of a chunk that sends no text (an empty document): every row needs one, and
+ * the path must stay listable for glob and read. A fixed unit vector, so it ranks by one
+ * coordinate of the query in semantic search, where an empty chunk has nothing to match.
+ */
+function textlessVector(dimensions: number): number[] {
+  const v = new Array<number>(dimensions).fill(0);
+  v[0] = 1;
+  return v;
+}
+
 export function rowId(sourceId: string, chunk: number): string {
   return `${createHash("sha256").update(sourceId).digest("hex").slice(0, 32)}:${chunk}`;
 }
@@ -135,16 +146,26 @@ export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
     onEmbedded: UpsertOptions["onEmbedded"],
   ) {
     const started = performance.now();
-    const texts = batch.flatMap((p) => p.texts);
-    const owners = batch.flatMap((p) => p.texts.map(() => p.doc.sourceId));
-    const vectors = await embedder.embed(
-      texts,
-      "document",
-      onEmbedded && ((indices) => onEmbedded([...new Set(indices.map((i) => owners[i]!))])),
+    // An empty text (an empty document's one chunk) is not sent: it would cost a request
+    // for no meaning, and a document's texts must stay within 2 x its counted bytes (#398).
+    const sent = batch.flatMap((p) =>
+      p.texts.flatMap((text) => (text ? [{ text, owner: p.doc.sourceId }] : [])),
     );
-    if (vectors.length !== texts.length) throw new Error("embedder returned too few vectors");
+    const vectors = sent.length
+      ? await embedder.embed(
+          sent.map((s) => s.text),
+          "document",
+          onEmbedded && ((indices) => onEmbedded([...new Set(indices.map((i) => sent[i]!.owner))])),
+        )
+      : [];
+    if (vectors.length !== sent.length) throw new Error("embedder returned too few vectors");
     let v = 0;
-    const upsertRows = batch.flatMap((p) => p.rows.map((r) => ({ ...r, vector: vectors[v++]! })));
+    const upsertRows = batch.flatMap((p) =>
+      p.rows.map((r, i) => ({
+        ...r,
+        vector: p.texts[i] ? vectors[v++]! : textlessVector(embedder.dimensions),
+      })),
+    );
     const stale: Filter[] = batch.map((p) => [
       "And",
       [
