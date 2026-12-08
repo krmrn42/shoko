@@ -72,6 +72,7 @@ import {
 import { USAGE, cleanupAgeLimit, parseArguments } from "./stripe-e2e/arguments";
 import { StripeStackError } from "./stack-stripe";
 import { StripeTestKeyError } from "./stripe-test-key";
+import type { Page } from "playwright-core";
 
 const out = (line: string) => process.stdout.write(line + "\n");
 
@@ -166,6 +167,35 @@ async function runScenario(name: string, body: () => Promise<void>): Promise<voi
 const GB = 1_000_000_000;
 const MB = 1_000_000;
 
+/** At most this much of a page's text goes into the log of a failed step. */
+const PAGE_TEXT_LIMIT = 2000;
+
+/**
+ * What the browser showed when a step failed, kept for whoever reads the run: a screenshot
+ * under `.stack/stripe-e2e/` (the workflow keeps those as the run's artifact), the page's
+ * host and its visible text on one line, cut to PAGE_TEXT_LIMIT characters. The pages are
+ * Shoko's and Stripe's and change; without this a failure on Stripe's page says only what
+ * was not found. The address is reduced to its host: a portal or Checkout path is a session.
+ */
+async function evidence(h: Harness, page: Page, name: string, note: (line: string) => void) {
+  note(`screenshot: ${await h.screenshot(page, name)}`);
+  let host = "";
+  try {
+    host = new URL(page.url()).host;
+  } catch {
+    host = page.url().slice(0, 40);
+  }
+  const text = await page
+    .locator("body")
+    .innerText({ timeout: 5_000 })
+    .then((t) => t.replace(/\s+/g, " ").trim())
+    .catch(
+      (e: unknown) => `(no text: ${e instanceof Error ? e.message.split("\n")[0] : String(e)})`,
+    );
+  const cut = text.length > PAGE_TEXT_LIMIT ? `${text.slice(0, PAGE_TEXT_LIMIT)} [cut]` : text;
+  note(`page on ${host || "(no address)"} shows: ${cut}`);
+}
+
 const idOf = (v: string | { id: string } | null | undefined) =>
   v == null ? null : typeof v === "string" ? v : v.id;
 
@@ -202,7 +232,7 @@ async function checkCheckoutClosed(h: Harness, org: Org, note: (line: string) =>
     check(`Billing says: ${NOT_ON_SALE}`, text.includes(NOT_ON_SALE), text.slice(0, 300));
     equal("Billing has no Upgrade", await page.getByRole("button", { name: "Upgrade" }).count(), 0);
   } catch (error) {
-    note(`screenshot: ${await h.screenshot(page, `checkout-closed-${org.label}`)}`);
+    await evidence(h, page, `checkout-closed-${org.label}`, note);
     throw error;
   } finally {
     await context.close();
@@ -440,7 +470,7 @@ async function upgradeAndDelete(h: Harness) {
           text.slice(0, 200),
         );
       } catch (error) {
-        note(`screenshot: ${await h.screenshot(page, "upgrade-and-delete")}`);
+        await evidence(h, page, "upgrade-and-delete", note);
         throw error;
       } finally {
         await context.close();
@@ -487,7 +517,7 @@ async function upgradeAndDelete(h: Harness) {
       await form.getByRole("button", { name: "Delete organization" }).click();
       await page.waitForURL(/no-organization|sign-in/, { timeout: 60_000 });
     } catch (error) {
-      note(`screenshot: ${await h.screenshot(page, "delete-organization")}`);
+      await evidence(h, page, "delete-organization", note);
       throw error;
     } finally {
       await context.close();
@@ -634,7 +664,7 @@ async function lifecycle(h: Harness) {
             text.slice(0, 200),
           );
         } catch (error) {
-          note(`screenshot: ${await h.screenshot(page, "checkout-on-clock")}`);
+          await evidence(h, page, "checkout-on-clock", note);
           throw error;
         } finally {
           await context.close();
@@ -674,7 +704,7 @@ async function lifecycle(h: Harness) {
     PAID_PLANS_ON_SALE
       ? "A second organization pays in Checkout, then its card starts failing"
       : "A second organization's plan made in Stripe (#350), then its card starts failing",
-    async () => {
+    async (note) => {
       if (!PAID_PLANS_ON_SALE) {
         await subscribeThroughApi(h, b);
       } else {
@@ -683,7 +713,7 @@ async function lifecycle(h: Harness) {
           await payCheckout(page);
           await page.waitForURL(/checkout=success/, { timeout: 120_000 });
         } catch (error) {
-          await h.screenshot(page, "checkout-second");
+          await evidence(h, page, "checkout-second", note);
           throw error;
         } finally {
           await context.close();
@@ -948,7 +978,7 @@ async function lifecycle(h: Harness) {
         );
       }
     } catch (error) {
-      note(`screenshot: ${await h.screenshot(page, "cancel-and-undo")}`);
+      await evidence(h, page, "cancel-and-undo", note);
       throw error;
     } finally {
       await context.close();
@@ -997,7 +1027,7 @@ async function lifecycle(h: Harness) {
         await payCheckout(page);
         await page.waitForURL(/checkout=success/, { timeout: 120_000 });
       } catch (error) {
-        note(`screenshot: ${await h.screenshot(page, "subscribe-again")}`);
+        await evidence(h, page, "subscribe-again", note);
         throw error;
       } finally {
         await context.close();
@@ -1220,7 +1250,7 @@ async function lifecycle(h: Harness) {
         await form.getByRole("button", { name: "Delete organization" }).click();
         await page.waitForURL(/no-organization|sign-in/, { timeout: 60_000 });
       } catch (error) {
-        note(`screenshot: ${await h.screenshot(page, "delete-paying-organization")}`);
+        await evidence(h, page, "delete-paying-organization", note);
         throw error;
       } finally {
         await context.close();
