@@ -1,5 +1,6 @@
 import Stripe from "stripe";
 import type { Logger } from "@shoko/config/logger";
+import { STRIPE_IDS } from "./stripe-ids";
 import type { WebhookDeps } from "./webhook";
 
 /**
@@ -12,18 +13,8 @@ export { Stripe };
 
 export const STRIPE_API_VERSION = Stripe.API_VERSION;
 
-/** Fixed identifiers the setup script creates or finds (setup.ts). */
-export const STRIPE_IDS = {
-  /** Team's product. Custom product id: Stripe allows choosing it, which makes setup idempotent. */
-  productId: "shoko_team",
-  /**
-   * Team's price (STRIPE_PRICE_ID, D33): $20 a month, licensed, billed in advance, so
-   * Checkout charges the first month at once and each renewal the next one's.
-   */
-  priceLookupKey: "shoko_team_monthly_v1",
-  /** Metadata marker on the portal configuration and webhook endpoint. */
-  metadataKey: "shoko",
-} as const;
+/** Fixed identifiers the setup script creates or finds (setup.ts); in an SDK-free module. */
+export { STRIPE_IDS };
 
 export interface StripeSettings {
   secretKey: string;
