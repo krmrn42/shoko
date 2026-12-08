@@ -1,66 +1,12 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { readdirSync, readFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseConfig, SERVICE_ENV, services, type Service } from "../src/index";
+import { evaluateInfra, everything, type Infra, serviceEnv } from "./terraform-env";
 
 /**
  * Every variable is declared for exactly the services that read it (SERVICE_ENV), each
  * service starts with only its own, and infra/services.tf mounts exactly those.
  */
-
-const key = Buffer.alloc(32, 7).toString("base64");
-
-/** Production values for every variable any service reads. */
-const everything: Record<string, string> = {
-  NODE_ENV: "production",
-  LOG_LEVEL: "info",
-  DATABASE_URL: "postgres://u:p@db.example/neondb",
-  DATABASE_POOL_MAX: "5",
-  WEB_PUBLIC_URL: "https://stillshoko.com",
-  MCP_PUBLIC_URL: "https://mcp.stillshoko.com",
-  MCP_ALLOWED_ORIGINS: "https://example.com",
-  TRUSTED_PROXY_HOPS: "0",
-  OAUTH_KNOWN_PUBLISHERS: "claude.ai,chatgpt.com,openai.com,vscode.dev,cursor.com",
-  BETTER_AUTH_SECRET: "x".repeat(40),
-  API_KEY_PEPPER: "p".repeat(40),
-  TURBOPUFFER_API_KEY: "tpuf_test",
-  TURBOPUFFER_REGION: "gcp-us-central1",
-  TURBOPUFFER_NAMESPACE_PREFIX: "lib_",
-  EMBEDDING_PROVIDER: "voyage",
-  VOYAGE_API_KEY: "pa-test",
-  VOYAGE_MODEL: "voyage-4-lite",
-  VOYAGE_REQUESTS_PER_MINUTE: "3",
-  VOYAGE_TOKENS_PER_MINUTE: "10000",
-  VERTEX_LOCATION: "us-central1",
-  VERTEX_MODEL: "gemini-embedding-001",
-  TOKEN_ENCRYPTION_KEY: key,
-  TOKEN_ENCRYPTION_KEY_ID: "k1",
-  WORKER_URL: "https://worker.example",
-  GCP_PROJECT_ID: "p",
-  TASKS_LOCATION: "us-central1",
-  TASKS_QUEUE: "sync-jobs",
-  TASKS_QUEUE_FREE: "sync-jobs-free",
-  TASKS_INVOKER_SA: "sa@p.iam.gserviceaccount.com",
-  FREE_DAILY_EMBED_BYTES: "200000000",
-  SYNC_SLICE_SECONDS: "900",
-  GITHUB_APP_SLUG: "stillshoko",
-  GITHUB_APP_ID: "5879629",
-  GITHUB_APP_CLIENT_ID: "Iv23liTestClient",
-  GITHUB_APP_CLIENT_SECRET: "client-secret-test",
-  GITHUB_APP_WEBHOOK_SECRET: "w".repeat(32),
-  GITHUB_APP_PRIVATE_KEY: "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n",
-  GOOGLE_CLIENT_ID: "1234-abc.apps.googleusercontent.com",
-  GOOGLE_CLIENT_SECRET: "GOCSPX-test-secret",
-  RESEND_API_KEY: "re_test",
-  EMAIL_FROM: "Shoko <hello@stillshoko.com>",
-  STRIPE_SECRET_KEY: "rk_live_test",
-  STRIPE_WEBHOOK_SECRET: "whsec_test",
-  STRIPE_PRICE_ID: "price_test",
-  STRIPE_METER_EVENT_NAME: "shoko_gb_days",
-  STRIPE_PORTAL_CONFIGURATION_ID: "bpc_test",
-  STRIPE_AUTOMATIC_TAX: "false",
-  EDGE_SECRET: "edge",
-  POSTHOG_PROJECT_KEY: "phc_TestProjectKey0123456789",
-};
 
 const own = (service: Service) =>
   Object.fromEntries(
@@ -305,39 +251,35 @@ describe("web needs email in production (gap C)", () => {
 
 /**
  * infra/services.tf: the env each service gets (plain and secret) is a subset of what it
- * declares, and holds every secret it requires. Read from the HCL with a small parser for
- * the shapes used there (`name = {` maps of `KEY = value` and `merge(local.a, ..., {...})`).
+ * declares, and holds every secret it requires. Read through Terraform (terraform-env.ts).
  */
 describe("infra/services.tf", () => {
-  const tf = readFileSync(new URL("../../../infra/services.tf", import.meta.url), "utf8");
+  let infra: Infra;
+  /** With every variable a map leaves out when empty set, and the worker's email off. */
+  let variant: Infra;
+  beforeAll(() => {
+    infra = evaluateInfra();
+    variant = evaluateInfra({
+      vars: {
+        posthog_project_key: "phc_TestProjectKey0123456789",
+        stripe_automatic_tax: "true",
+        voyage_requests_per_minute: "3",
+        voyage_tokens_per_minute: "10000",
+        worker_budget_email: "false",
+      },
+    });
+  }, 120_000);
+  afterAll(() => {
+    infra?.cleanup();
+    variant?.cleanup();
+  });
 
-  /** The text of the `{ ... }` block that starts at `from` (balanced braces). */
-  const block = (from: number): string => {
-    const start = tf.indexOf("{", from);
-    let depth = 0;
-    for (let i = start; i < tf.length; i++) {
-      if (tf[i] === "{") depth++;
-      if (tf[i] === "}" && --depth === 0) return tf.slice(start + 1, i);
-    }
-    throw new Error("unbalanced");
-  };
-  const envKeys = (text: string) =>
-    [...text.matchAll(/^\s*([A-Z][A-Z0-9_]+)\s*=/gm)].map((m) => m[1]!);
-  /** The keys of a local that is a map; none for any other local (a URL, a list). */
-  const local = (name: string) => {
-    const at = tf.search(new RegExp(`\\n  ${name} = \\{`));
-    return at < 0 ? [] : envKeys(block(at));
-  };
-
-  const plain = (service: Service): string[] => {
-    const body = block(tf.indexOf("\n  plain_env = {"));
-    const line = body.slice(body.indexOf(`${service} = merge(`));
-    const call = line.slice(0, line.indexOf("})") + 2);
-    const locals = [...call.matchAll(/local\.([a-z_]+)/g)].map((m) => m[1]!);
-    return [...locals.flatMap(local), ...envKeys(call.slice(call.indexOf("{")))];
-  };
-  const secrets = (service: Service): string[] =>
-    envKeys(block(tf.indexOf(`${service} = {`, tf.indexOf("\n  secret_env = {"))));
+  /** Every plain variable the service gets with some setting of the variables. */
+  const plain = (service: Service): string[] => [
+    ...new Set([...Object.keys(infra.plain[service]), ...Object.keys(variant.plain[service])]),
+  ];
+  /** Every secret the service may mount, mounted now or once its secret has a version. */
+  const secrets = (service: Service): string[] => Object.keys(infra.secretEnv[service]);
 
   /**
    * Variables the code stopped reading that infra/services.tf may still mount until
@@ -347,17 +289,13 @@ describe("infra/services.tf", () => {
   const RETIRED: string[] = [];
 
   it("mounts only declared variables, and what each service requires", () => {
-    const image = ["NODE_ENV", "SHOKO_SERVICE"];
     for (const service of services) {
       const mounted = [...plain(service), ...secrets(service)].filter((k) => !RETIRED.includes(k));
       expect(mounted.length, service).toBeGreaterThan(3);
       const undeclared = mounted.filter((k) => !(SERVICE_ENV[service] as string[]).includes(k));
       expect(undeclared, service).toEqual([]);
-      // Starting with only what Terraform gives it (values from the table above) works.
-      const env = Object.fromEntries(
-        [...mounted, ...image].map((k) => [k, k === "SHOKO_SERVICE" ? service : everything[k]]),
-      );
-      expect(() => parseConfig(env), service).not.toThrow();
+      // Starting with what Terraform gives it, at Terraform's values, works.
+      expect(() => parseConfig(serviceEnv(infra, service)), service).not.toThrow();
     }
     expect(plain("web")).toContain("TRUSTED_PROXY_HOPS");
     expect(plain("worker")).toContain("TASKS_QUEUE_FREE");
@@ -370,12 +308,9 @@ describe("infra/services.tf", () => {
     for (const service of ["mcp", "worker"] as const) {
       expect(secrets(service).filter((name) => /GOOGLE/.test(name))).toEqual([]);
     }
-    const optional = tf.slice(
-      tf.indexOf("optional_secret_ids = ["),
-      tf.indexOf("mounted_secret_env"),
+    expect(infra.optionalSecretIds).toEqual(
+      expect.arrayContaining(["google-client-id", "google-client-secret"]),
     );
-    expect(optional).toContain('"google-client-id"');
-    expect(optional).toContain('"google-client-secret"');
     expect(secrets("worker")).toContain("GITHUB_APP_PRIVATE_KEY");
     expect(secrets("web")).not.toContain("GITHUB_APP_PRIVATE_KEY");
     expect(secrets("mcp")).not.toContain("GITHUB_APP_PRIVATE_KEY");
@@ -384,16 +319,51 @@ describe("infra/services.tf", () => {
     expect(plain("worker")).toEqual(expect.arrayContaining(["WEB_PUBLIC_URL", "EMAIL_FROM"]));
     expect(plain("worker")).not.toContain("MCP_PUBLIC_URL");
     expect(secrets("worker")).toContain("RESEND_API_KEY");
-    expect(tf).toMatch(/svc == "worker" && name == "RESEND_API_KEY" && !var\.worker_budget_email/);
-    expect(tf).toMatch(/variable "worker_budget_email" \{[^}]*default\s*=\s*true/);
+    expect(infra.mounted.worker.RESEND_API_KEY).toBe("resend-api-key");
+    expect(variant.mounted.worker).not.toHaveProperty("RESEND_API_KEY");
     // D31: the PostHog project token is plain (public by design), web's only, and mounted
     // only when the Terraform variable is set.
-    expect(plain("web")).toContain("POSTHOG_PROJECT_KEY");
-    expect(local("analytics_env")).toEqual(["POSTHOG_PROJECT_KEY"]);
-    expect(tf).toMatch(/POSTHOG_PROJECT_KEY = var\.posthog_project_key\s*\} : k => v if v != ""/);
+    expect(infra.plain.web).not.toHaveProperty("POSTHOG_PROJECT_KEY");
+    expect(variant.plain.web.POSTHOG_PROJECT_KEY).toBe("phc_TestProjectKey0123456789");
     for (const service of ["mcp", "worker"] as const) {
       expect(plain(service)).not.toContain("POSTHOG_PROJECT_KEY");
     }
     for (const service of services) expect(secrets(service)).not.toContain("POSTHOG_PROJECT_KEY");
+  });
+});
+
+/**
+ * Issue #248 (D34): `database-url-readonly` has one reader, the service account of the Cloud
+ * Run job `counts`. No service mounts it, no other account may read it, and none of it is in
+ * what the Deploy workflow applies, which the deployer could not create.
+ */
+describe("infra: database-url-readonly and the counts job", () => {
+  const dir = new URL("../../../infra/", import.meta.url);
+  const tf = (f: string) => readFileSync(new URL(f, dir), "utf8");
+  const files = readdirSync(dir).filter((f) => f.endsWith(".tf"));
+  const all = files.map(tf).join("\n");
+  const refs = (pattern: RegExp) => files.filter((f) => pattern.test(tf(f))).sort();
+
+  it("has one reader, the counts job's own account, and no mount in any service", () => {
+    expect(all.match(/"database-url-readonly"/g)).toHaveLength(1);
+    expect(all).toMatch(
+      /resource "google_secret_manager_secret" "database_url_readonly" \{\s*secret_id = "database-url-readonly"/,
+    );
+    // Only the counts job and its binding refer to the secret and to the job's account.
+    expect(refs(/google_secret_manager_secret\.database_url_readonly\b/)).toEqual(["counts.tf"]);
+    expect(refs(/google_service_account\.counts\b/)).toEqual(["counts.tf"]);
+    const counts = tf("counts.tf");
+    expect(counts.match(/resource "google_secret_manager_secret_iam_member"/g)).toHaveLength(1);
+    expect(counts).toMatch(
+      /secret_id = google_secret_manager_secret\.database_url_readonly\.secret_id\s*role\s*= "roles\/secretmanager\.secretAccessor"\s*member\s*= "serviceAccount:\$\{google_service_account\.counts\.email\}"/,
+    );
+    expect(counts).toMatch(/service_account = google_service_account\.counts\.email/);
+    expect(counts).not.toMatch(/google_project_iam/);
+    // Not one of the secrets whose readers are derived from what services mount.
+    const ids = all.slice(all.indexOf("secret_ids = ["), all.indexOf("secrets = {"));
+    expect(ids).not.toContain("readonly");
+    for (const service of services) {
+      expect(SERVICE_ENV[service]).not.toContain("COUNTS_DATABASE_URL");
+    }
   });
 });

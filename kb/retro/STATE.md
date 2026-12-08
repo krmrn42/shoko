@@ -1,38 +1,34 @@
 # Retro state
 
-Last run: 2026-12-03 (UTC), the twenty-ninth: #343 (P0, log redaction quadratic time; PR #349, `7b4047e`, `## Live` issuecomment-7374505107). Rewrite this file every run; keep it under 40 lines.
+Last run: 2026-12-08 (UTC), the daily run, started by lead session a5774d42. It covered the deliveries and failed deploys since 2026-12-06 21:30:21. Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PR #347 (R-040 to R-042, now with `d33dd41`): the push dismissed `merge-gate`'s approval (pullrequestreview-6167459122), so it needs the gate again, then the owner. Memory PR: the one carrying this file. Once #347 merges, the next run is the lead's daily one (R-041).
+Overall: **NOT COMPLETE.** ✅ The run is done: R-048 and R-049 are decided, and R-044 is changed. 🚧 Changes PR #427 (R-047, R-048, R-049, R-044) waits for `merge-gate` and the owner. 🚧 This memory PR.
 
 ## Watermark
 
-- Lead `1facb25f-ff8e-425d-b710-7d7c2e23b331` to `2026-12-03T09:58:17`, read from 08:46:12; #343's lines from 08:41:16. `show` needs the full session id.
+- Deliveries are read to `2026-12-08T04:27:51`. Sessions read: 015f76b6 from 21:30:21 to its end (2026-12-07 06:12:45), plus ac4a4ef8 (2026-12-06 22:45 to 2026-12-07 21:57), c6d3cd68 from 21:30:21 (to 05:55), and e95ba4d2 (20:33 to 20:59), each read whole. This run's caller is a5774d42 (from 04:23 on 12-08), which was not read beyond its PR #456.
 
-## Covered: #343
+## Covered
 
-- Filed 08:24:40 by the #338 implementer (found while fixing #338, not built into it); triaged P0 with a production timing 08:46:24; implementer and `watch` started 08:47:16 and 08:47:20; PR 09:03:42; review 09:19:07 (no High or Medium, 4 Lows); one settling push 09:21:43; gate refused 09:37:00 (gates 5, 10); re-check 09:40:40; approved 09:41:40; merged 09:41:43; deployed 09:46:37; `## Live` 09:56:40.
-- Lead time `ready` to `## Live` 70 min 14 s (filed to live 92 min). Round trips: 1 DO NOT MERGE, 2 `reviewer` heads. Commits after the first review: 1. Owner touches: 0 (one notification, "no action needed", 08:47:29).
-- Cost, output tokens of `#343` subagents: 251,159 (triager 24,834, `watch` 9,005, implementer 82,588, `reviewer` 62,239, `merge-gate` 27,324, `release` 45,169), this run not counted. Lead session total at 09:58: 462,187.
-- Brief's facts checked on GitHub and in the digest: all true. The implementer's worktree move: 08:47:24 to 08:47:35, before any edit. The 0.98 s and the DCR client row are `release`'s statements; the row is #352.
-- Right, kept: the finder filed instead of widening #338; triage reproduced and timed before rating; `watch` ran in parallel and answered in 2 min; #344 waited behind #349 (`packages/config` single-writer); the reviewer proved its verdict (400,000-case cut fuzz, 1,000,000-text differential); the fix tested every secret shape at every cut position before the first review (R-036/R-040's property shape); the lead re-read its rules after the 08:56 summary before the next brief (R-034); the gate wrote `release`'s five checks and `release` ran them; `## Live` 10 min after the deploy.
-- Wrong, by cost: (1) Gate 5 refusal: the lead sent the Lows' push straight to the gate (09:19:32), as unmerged R-040 says; the push changed the sanitizer, no `reviewer` had seen it. About 8 min on a P0, a second gate run (4,609) and the re-check (13,817). Seen on #306 too: R-040 changed. (2) Gate 10: the `[cut]` marker named no written rule; fixed by a PR-body sentence, no extra cost here. Once: watched.
+- Delivered: #248 (PR #409), #404 (#405), #420 (#424), #425 (#426), #438 (#439), #451 (#455). #350's path: #417 closed unmerged; #201 and #50 superseded. Merged but open: #330 (#340), #326 part 2 (#433). Failed deploys: 47912134947 (`6ef04c2`, #448, `main` cannot deploy until #454) and 47866540032 (`d17fd50`, Health timeout, #444). Over 7 Deploy runs since the watermark, 2 of 7 attempts failed. 0 rows were added to `kb/reliability.md`; neither failure has one.
+- Lead time, from `ready` to `## Live`: #248 5 d 6 h (built 12-06 16:38, waited 6 h 44 min for the owner's merge); #404 13 h 32 min; #420 6 h 53 min; #438 49 min; #451 10 min; #425 3 min from creation (short path, no `## Live`).
+- Cost, subagent output tokens. #248: 764,858, of which the implementer 383,562 and 8 `reviewer` runs 320,753, plus 55,304 shared with #404. #404: 25,458. #330 (#340): 323,030. #326 part 2 (#433): 647,174, counted by issue or PR name (R-009). #448 so far: 335,941. #350's closed path: 252,232. Lead: 015f76b6 239,344 in all, ac4a4ef8 242,995.
+- Right, kept: R-039's order made #448 fail before the migrations, with no customer harm. #340 stayed a draft until its bootstrap was done (R-037: 1 of 3, met). Before #433 merged, `release`'s read-only production checks found a bug that would have broken every deploy (a revision's image is a digest), which two `reviewer` rounds had missed. `release` acted on #416 within 2 h without waiting for its fix. A transient classifier error set #326 back to `ready` rather than leaving it `in-progress` with no agent.
+- Wrong, by cost: (1) rules that `main` had changed did not reach the sessions applying them (R-048). (2) Four sessions did lead work at once (R-049). (3) PR #456 closed P1 #448 through a quoted "fixes"; I reopened it 4 min 18 s later (R-027; #291 issuecomment-7506116749). (4) #439, a `.github/` change, deployed and went red (R-025; #272 issuecomment-7506117065).
+- Once, watched: the lead told the owner #409 had "two" follow-up steps when it had six (05:56). The owner's ruleset `PUT` read a stale root checkout and had to be run again (16:34). `/tmp` filled with Terraform test folders, fixed in #454. #444 is untriaged.
+- Brief checks: the 20:56:03 comment on #448 is true as stated, and #454's reviewer rounds are as listed. "#454 not merged" is still true, but #448 had been closed by #456 since the brief was written.
 
 ## Decided this run
 
-- R-040 changed before merge (`d33dd41` on #347): the push that settles a review gets the reviewer's diff check, started with its CI. #347 stays 9 words shorter than `main` (21,799 to 21,790). No new suggestion. No issue filed.
-- No measure was due (R-001, R-002 due 2026-12-04).
+- R-048 (#427, `team-lead.md`, -15 words): checkout at `origin/main` before each brief, and the rules and skills read again after a summary or a merge. R-035's PR list loses `--author krmrn42`, which found nothing.
+- R-049 (#427, `CLAUDE.md`, +11): a session no launcher started is not the lead, and delivery stays on the issue for the lead.
+- R-044 changed (#427, +2): only a High or Medium in the previous round's fix calls for a property. The PR in all: 41 words fewer than `main`.
 
 ## Due next
 
-- R-001, R-002 2026-12-04; R-008, R-012, R-018 2026-12-04 or 3 lead sessions; R-010, R-015, R-019 2026-12-11; R-041 2026-12-17; R-004, R-007, R-011, R-014, R-017 2026-12-18; R-020 to R-032 2026-12-22; R-033 to R-035 2026-12-24; R-036 to R-038, R-040, R-042 2026-12-31; R-039 when #326 part 2 merges; R-009 after 3 more runs; R-016 to 2027-01-04.
-- R-041: each Result cell keeps only its latest measurement; trim rows when next touched.
-
-## Watched, not changed
-
-- Worktrees added inside another checkout (a relative `.claude/worktrees/` from the caller's directory): 5 seen (`lead/.claude/worktrees/release-307`, `research-335`, `agent-a2758d06b303da42d/.../ev315`, `agent-a3dc545f4442ccfd8/.../jt281-main`, #343's, moved in 11 s). No loss yet; a rule costs every agent words.
-- `release` checks with little margin for a cold start (0.98 s against 1 s). Production residue from `release`'s OAuth check (#352).
-- The lead's report restates every open owner ask (39 of 274 reports). Owner-login merges with no approval (#173 to #287, 8).
+- R-006, R-010, R-015 and R-019 on 2026-12-11. R-041 on 2026-12-17. R-004, R-007, R-011, R-014 and R-017 on 2026-12-18. R-047 on 2026-12-21. R-020 to R-032 on 2026-12-22. R-033 to R-035 on 2026-12-24. R-036 to R-038, R-040 and R-042 on 2026-12-31. R-043 to R-046 on 2027-01-06. R-048 and R-049 on 2027-01-07.
+- R-009: decide whether to keep measuring. R-016 runs to 2027-01-04, R-039 (b) to 2027-01-31. #454's merge and Deploy go into R-004 and R-044.
 
 ## Could not examine
 
-- Whether the DCR client row is removed by the cleanup (#352; needs a database read). The #338 implementer's share of finding #343 (counted to #338). #340's 4th round: no findings at `3af87fd` (pullrequestreview-6166373996), 4 heads in all.
+- This run's own output tokens. Session a5774d42 beyond PR #456. Input tokens of `release` jobs (R-018). Whether Glama's check passed (#449). The reason behind #444's slow first request.

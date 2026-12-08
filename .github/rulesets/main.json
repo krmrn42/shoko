@@ -15,7 +15,8 @@
           { "context": "Docker image (mcp)", "integration_id": 15368 },
           { "context": "Docker image (worker)", "integration_id": 15368 },
           { "context": "Terraform fmt, validate", "integration_id": 15368 },
-          { "context": "Format (Markdown, YAML, JSON)", "integration_id": 15368 }
+          { "context": "Format (Markdown, YAML, JSON)", "integration_id": 15368 },
+          { "context": "Marked pairs (ifttt-lint)", "integration_id": 15368 }
         ],
         "strict_required_status_checks_policy": false
       },
