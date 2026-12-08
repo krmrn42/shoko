@@ -1,14 +1,16 @@
 /**
  * #375: web's one Better Auth instance (`lib/auth.ts`) enforces the plan's member limit
- * exactly as `FREE_MEMBER_LIMIT_ON` says, where paid plans can be bought (Stripe is
- * configured, as in production). It ships off, so today a free organization takes a third
- * member as before; the PR that turns it on (#379) sees this test follow it. Where no paid
- * plan can be bought there is no way out of the limit, so it is never enforced there.
+ * exactly as `FREE_MEMBER_LIMIT_ON` says, where a paid plan can be bought (`checkoutOpen`:
+ * Stripe is configured and `PAID_PLANS_ON_SALE`, #350). It ships off, so today a free
+ * organization takes a third member as before; the PR that turns it on (#379) sees this test
+ * follow it. Where no paid plan can be bought (no Stripe, or Checkout closed, as in
+ * production today) the refusal's Upgrade leads nowhere, so the limit is never enforced.
  */
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { memberLimitMessage } from "@shoko/auth";
 import { FREE_MEMBER_LIMIT, FREE_MEMBER_LIMIT_ON } from "@shoko/billing/units";
+import { PAID_PLANS_ON_SALE, type Config } from "@shoko/config";
 import type * as ConfigModule from "@shoko/config";
 import { schema } from "@shoko/db";
 import type * as DbModule from "@shoko/db";
@@ -33,30 +35,48 @@ vi.mock("@shoko/config", async (original) => ({
 
 const { getAuth } = await import("../lib/auth");
 
+/** The harness's configuration with paid plans on sale or not (`PAID_PLANS_ON_SALE`). */
+function withSale(config: Config, onSale: boolean): Config {
+  return { ...config, stripe: { ...config.stripe!, onSale } };
+}
+
 let h: Harness;
 beforeAll(async () => {
-  // Paid plans can be bought here (billingAvailable): nothing in these tests calls Stripe.
-  h = await setupDashboardTest({
+  // Stripe is configured (billingAvailable); nothing in these tests calls Stripe. Being on
+  // sale is the `PAID_PLANS_ON_SALE` constant, false since #350, so the instance below runs
+  // with Checkout opened by hand: there a paid plan can be bought and the switch decides.
+  const configured = await setupDashboardTest({
     STRIPE_SECRET_KEY: "sk_test_fixture",
     STRIPE_PRICE_ID: "price_fixture",
     STRIPE_WEBHOOK_SECRET: "whsec_fixture",
   });
+  h = { ...configured, config: withSale(configured.config, true) };
   current.h = h;
 });
 
 describe("memberLimitOn", () => {
   it.each([
-    { on: true, stripe: true, enforced: true },
-    { on: true, stripe: false, enforced: false },
-    { on: false, stripe: true, enforced: false },
-    { on: false, stripe: false, enforced: false },
-  ])("switch $on, paid plans for sale $stripe: enforced $enforced", ({ on, stripe, enforced }) => {
-    const config = stripe ? h.config : { stripe: null };
-    expect(memberLimitOn(config, on)).toBe(enforced);
-  });
+    { on: true, checkout: "open", enforced: true },
+    { on: true, checkout: "closed", enforced: false },
+    { on: true, checkout: "unconfigured", enforced: false },
+    { on: false, checkout: "open", enforced: false },
+    { on: false, checkout: "closed", enforced: false },
+    { on: false, checkout: "unconfigured", enforced: false },
+  ] as const)(
+    "switch $on, Checkout $checkout: enforced $enforced",
+    ({ on, checkout, enforced }) => {
+      const config =
+        checkout === "unconfigured" ? { stripe: null } : withSale(h.config, checkout === "open");
+      expect(memberLimitOn(config, on)).toBe(enforced);
+    },
+  );
 
-  it("follows the switch by default", () => {
+  it("follows both switches by default", () => {
     expect(memberLimitOn(h.config)).toBe(FREE_MEMBER_LIMIT_ON);
+    // As configured in production: Stripe set, on sale as `PAID_PLANS_ON_SALE` says.
+    expect(memberLimitOn(withSale(h.config, PAID_PLANS_ON_SALE))).toBe(
+      FREE_MEMBER_LIMIT_ON && PAID_PLANS_ON_SALE,
+    );
   });
 });
 

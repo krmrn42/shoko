@@ -84,7 +84,9 @@ export const FREE_MEMBER_LIMIT = 2;
 
 /**
  * #375: whether FREE_MEMBER_LIMIT is enforced. Off until the Team plan exists and the public
- * text says so (#379, #381): the pricing page still says "No seats" (D5).
+ * text says so (#379, #381): the pricing page still says "No seats" (D5). Even on, web
+ * enforces it only while a paid plan can be bought (`memberLimitOn`: `checkoutOpen`, so
+ * `PAID_PLANS_ON_SALE` too), since the refusal's way out is Upgrade.
  */
 export const FREE_MEMBER_LIMIT_ON = false;
 
