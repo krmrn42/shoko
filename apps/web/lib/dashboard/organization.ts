@@ -1,7 +1,6 @@
 import { isAcceptableName } from "@shoko/auth/text";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { finishOrganizationDeletion, parseRoles } from "@shoko/access";
-import { isPaidRow, recordStorageSnapshot, reportFinalUsage } from "@shoko/billing";
 import { billingAvailable } from "@shoko/config";
 import { schema } from "@shoko/db";
 import { audit } from "./audit";
@@ -221,17 +220,12 @@ const ENDED_STRIPE_STATUSES = new Set(["canceled", "incomplete_expired"]);
 
 /**
  * Security review N8: cancel the organization's Stripe subscription before anything is
- * marked deleted, or the $5 minimum would keep being invoiced. Usage not yet reported, the
- * final partial day included, is reported first (I-7), then the subscription is cancelled
- * now with `invoice_now` (a final invoice for that usage) and no proration credit (the
- * minimum is per period started and was paid in advance). If any of it fails, the
- * deletion is refused with a clear message and nothing changes.
+ * marked deleted, or Team's $20 would keep being invoiced. It is cancelled now, with no
+ * final invoice (nothing is metered, D33) and no proration credit (the month was paid in
+ * advance). If Stripe refuses or cannot be reached, the deletion is refused with a clear
+ * message and nothing changes.
  */
-async function cancelPaidPlanForDeletion(
-  ctx: DashboardContext,
-  org: { id: string; name: string },
-  now: Date,
-) {
+async function cancelPaidPlanForDeletion(ctx: DashboardContext, org: { id: string; name: string }) {
   const [row] = await ctx.db
     .select()
     .from(schema.subscriptions)
@@ -241,13 +235,6 @@ async function cancelPaidPlanForDeletion(
   const failed = `Stripe could not cancel the paid plan of ${org.name}, so nothing was deleted. Try again in a few minutes.`;
   if (!billingAvailable(ctx.config) || !ctx.billing) throw new ActionError(failed);
   try {
-    if (isPaidRow(row)) {
-      await recordStorageSnapshot(ctx.db, org.id, { at: now });
-      await reportFinalUsage(ctx.db, ctx.billing.meterSink(), {
-        organizationId: org.id,
-        endsAt: now,
-      });
-    }
     await ctx.billing.cancelSubscriptionNow(row.stripeSubscriptionId);
   } catch {
     throw new ActionError(failed);
@@ -265,7 +252,7 @@ export async function deleteOrganization(ctx: DashboardContext, confirmation: un
   if (String(confirmation ?? "").trim() !== org.name) {
     throw new ValidationError({ confirmation: "Type the organization name exactly." });
   }
-  await cancelPaidPlanForDeletion(ctx, { id: orgId, name: org.name }, new Date());
+  await cancelPaidPlanForDeletion(ctx, { id: orgId, name: org.name });
   const [{ libraries } = { libraries: 0 }] = await ctx.db
     .select({ libraries: sql<number>`count(*)::int` })
     .from(schema.libraries)
@@ -354,12 +341,10 @@ export async function deleteAccount(
     );
   }
   // N8: every paid plan is cancelled before anything is deleted; one failure stops it all.
-  const now = new Date();
   for (const org of plan.deletes) {
     await cancelPaidPlanForDeletion(
       { ...ctx, actor: { ...ctx.actor, organizationId: org.id } },
       org,
-      now,
     );
   }
   for (const org of plan.deletes) {

@@ -26,10 +26,7 @@ describe("SERVICE_ENV", () => {
     expect(web.edgeSecret).toBeNull();
     const worker = parseConfig({ ...everything, SHOKO_SERVICE: "worker" });
     expect(() => worker.auth.secret).toThrow(/BETTER_AUTH_SECRET.*worker/);
-    expect(worker.stripe).toMatchObject({
-      secretKey: "rk_live_test",
-      meterEventName: "shoko_gb_days",
-    });
+    expect(worker.stripe).toMatchObject({ secretKey: "rk_live_test" });
     const mcp = parseConfig({ ...everything, SHOKO_SERVICE: "mcp" });
     expect(mcp.tokenEncryption).toBeNull();
     expect(mcp.stripe).toBeNull();

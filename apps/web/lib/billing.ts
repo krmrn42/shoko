@@ -15,7 +15,6 @@ export function getBillingGateway(config: Config): BillingGateway | null {
         secretKey: s.secretKey,
         priceId: s.priceId,
         webhookSecret: s.webhookSecret,
-        meterEventName: s.meterEventName,
         portalConfigurationId: s.portalConfigurationId,
         automaticTax: s.automaticTax,
         mode: s.mode,

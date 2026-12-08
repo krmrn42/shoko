@@ -46,11 +46,7 @@ const FREE_LIMIT = 100 * MB;
 const MID_MONTH = Date.parse("2026-11-10T12:00:00Z");
 
 const OFF: VolumeSwitches = VOLUME_SWITCHES;
-const ON: VolumeSwitches = {
-  ...VOLUME_SWITCHES,
-  freeUpdatesEnforced: true,
-  meteredUpdatesEnforced: true,
-};
+const ON: VolumeSwitches = { ...VOLUME_SWITCHES, freeUpdatesEnforced: true };
 
 /** A free organization; `owner` puts it in that person's pool (D6). */
 async function freeOrg(owner?: string) {
@@ -63,7 +59,8 @@ async function freeOrg(owner?: string) {
   return org;
 }
 
-async function meteredOrg(period = { start: "2026-11-05T09:30:00Z", end: "2026-12-05T09:30:00Z" }) {
+/** On Team: the subscription's row as the webhook writes it (team-volume.test.ts subscribes). */
+async function teamOrg(period = { start: "2026-11-05T09:30:00Z", end: "2026-12-05T09:30:00Z" }) {
   const org = await makeOrg(db);
   await db.insert(schema.subscriptions).values({
     organizationId: org,
@@ -212,37 +209,43 @@ describe.each(["full", "delta"] as const)("updates limit x %s sync", (kind) => {
     },
   );
 
-  it("metered, switch off: past 1 GB everything is updated and counted", async () => {
+  it.each([
+    ["off", OFF],
+    ["on", ON],
+  ] as const)(
+    "team, Free's switch %s, at its limit: changes held, the message names the Team plan",
+    async (_, switches) => {
+      vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
+      const org = await teamOrg();
+      const { source, change } = changingSource();
+      const { lib, deps, run } = await indexed(org, source, switches);
+      await useUpdates(org, TEAM_VOLUME_BYTES);
+      change();
+      advance();
+      await run();
+      expect(contents(deps.index, lib.id)).toEqual(HELD);
+      const l = await library(lib.id);
+      expect(l.status).toBe("limit_reached");
+      expect(l.lastError).toMatch(
+        /^The updates limit held back 2 documents: the Team plan's updates are used up, 1 GB of 1 GB so far this billing period\. .* resets on 5 December 2026\.$/,
+      );
+      expect(l.lastError).not.toMatch(/upgrade|spending limit/i);
+      expect(await used(org)).toBe(TEAM_VOLUME_BYTES);
+    },
+  );
+
+  it("team, under its limit: the changes are updated and counted", async () => {
     vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
-    const org = await meteredOrg();
+    const org = await teamOrg();
     const { source, change } = changingSource();
     const { lib, deps, run } = await indexed(org, source, OFF);
-    await useUpdates(org, 5 * TEAM_VOLUME_BYTES);
+    await useUpdates(org, TEAM_VOLUME_BYTES - 80);
     change();
     advance();
     await run();
     expect(contents(deps.index, lib.id)).toEqual(UPDATED);
     expect((await library(lib.id)).status).toBe("ready");
-    expect(await used(org)).toBe(5 * TEAM_VOLUME_BYTES + 80);
-  });
-
-  it("metered, switch on, at its limit: changes held, the message names the paid plan", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
-    const org = await meteredOrg();
-    const { source, change } = changingSource();
-    const { lib, deps, run } = await indexed(org, source, ON);
-    await useUpdates(org, TEAM_VOLUME_BYTES);
-    change();
-    advance();
-    await run();
-    expect(contents(deps.index, lib.id)).toEqual(HELD);
-    const l = await library(lib.id);
-    expect(l.status).toBe("limit_reached");
-    expect(l.lastError).toMatch(
-      /^The updates limit held back 2 documents: your paid plan's updates are used up, 1 GB of 1 GB so far this billing period\. The limit is the larger of 1 GB and the most text your organization stored this billing period\. .* resets on 5 December 2026, or sooner once the limit rises with the text your organization stores\.$/,
-    );
-    // The paid plan's own message: the spending limit's alert does not take it for its own.
-    expect(l.lastError).not.toMatch(/spending limit/);
+    expect(await used(org)).toBe(TEAM_VOLUME_BYTES);
   });
 });
 
@@ -340,34 +343,6 @@ describe.each(["full", "delta"] as const)("text stored x %s sync, with each swit
       );
     }
     expect(o.used).toBe(FREE_LIMIT);
-  });
-});
-
-describe("metered paid: how much it may update (the owner's answer on #350, part 2)", () => {
-  /** An organization that stored 2 GB earlier in the period and updated 1.5 GB since. */
-  async function scenario(rule: VolumeSwitches["meteredUpdatesRule"]) {
-    vi.useFakeTimers({ toFake: ["Date"], now: MID_MONTH });
-    const org = await meteredOrg();
-    await db.insert(schema.usageDays).values({
-      organizationId: org,
-      day: "2026-11-07",
-      storedBytes: 2 * TEAM_VOLUME_BYTES,
-    });
-    const { source, change } = changingSource();
-    const { lib, deps, run } = await indexed(org, source, { ...ON, meteredUpdatesRule: rule });
-    await useUpdates(org, 1.5 * TEAM_VOLUME_BYTES);
-    change();
-    vi.setSystemTime(MID_MONTH + HOUR);
-    await run();
-    return { status: (await library(lib.id)).status, docs: contents(deps.index, lib.id) };
-  }
-
-  it("A, the larger of 1 GB and the most stored in the period: 2 GB, so it is updated", async () => {
-    expect(await scenario("larger-of-1gb-and-stored")).toMatchObject({ status: "ready" });
-  });
-
-  it("B, 1 GB whatever it stores: held", async () => {
-    expect(await scenario("1gb")).toMatchObject({ status: "limit_reached" });
   });
 });
 

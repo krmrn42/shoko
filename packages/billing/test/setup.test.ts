@@ -3,54 +3,57 @@ import { ensureStripeObjects } from "../src/setup";
 import { STRIPE_IDS, createBillingGateway } from "../src/stripe";
 import { fakeStripeClient } from "./fake-stripe";
 
-const options = { baseUrl: "https://stillshoko.example", meterEventName: "shoko_gb_days" };
+const options = { baseUrl: "https://stillshoko.example" };
 
-describe("stripe:setup (N7: the minimum is charged up front)", () => {
-  it("creates a $5 licensed minimum and a usage price whose first 30 GB-days are $0", async () => {
+/** D5's two prices as setup made them before #379: a $5 minimum and metered usage. */
+async function d5Prices(s: ReturnType<typeof fakeStripeClient>) {
+  const minimum = await s.client.prices.create({
+    currency: "usd",
+    product: "shoko_minimum",
+    lookup_key: "shoko_minimum_monthly_v1",
+    unit_amount: 500,
+    recurring: { interval: "month", usage_type: "licensed" },
+  } as never);
+  const usage = await s.client.prices.create({
+    currency: "usd",
+    product: "shoko_index",
+    lookup_key: "shoko_weighted_gb_days_v2",
+    billing_scheme: "tiered",
+    tiers_mode: "graduated",
+    recurring: { interval: "month", usage_type: "metered", meter: "mtr_old" },
+    tiers: [
+      { up_to: 30, unit_amount: 0 },
+      { up_to: "inf", unit_amount_decimal: "16.666666666667" },
+    ],
+  } as never);
+  return { minimum, usage };
+}
+
+describe("stripe:setup (D33: Team, $20 a month in advance)", () => {
+  it("creates Team's product and one licensed $20.00 monthly price, billed in advance", async () => {
     const s = fakeStripeClient();
     const r = await ensureStripeObjects(s.client, options);
-
-    const minimum = s.prices.get(r.minimumPriceId)!;
-    expect(minimum).toMatchObject({
-      product: STRIPE_IDS.minimumProductId,
-      lookup_key: STRIPE_IDS.minimumPriceLookupKey,
-      currency: "usd",
-      unit_amount: 500,
-      tax_behavior: "exclusive",
-      // Licensed prices are billed in advance: Checkout charges the $5 at once.
-      recurring: { interval: "month", usage_type: "licensed" },
-    });
-    const usage = s.prices.get(r.priceId)!;
-    expect(usage).toMatchObject({
+    const price = s.prices.get(r.priceId)!;
+    expect(price).toMatchObject({
       product: STRIPE_IDS.productId,
-      lookup_key: STRIPE_IDS.priceLookupKey,
-      billing_scheme: "tiered",
-      tiers_mode: "graduated",
-      recurring: { interval: "month", usage_type: "metered", meter: r.meterId },
+      lookup_key: "shoko_team_monthly_v1",
+      currency: "usd",
+      unit_amount: 2000,
+      billing_scheme: "per_unit",
+      tax_behavior: "exclusive",
+      // Licensed prices are billed in advance: Checkout charges the $20 at once, and each
+      // renewal the next month's. Nothing is metered.
+      recurring: { interval: "month", interval_count: 1, usage_type: "licensed", meter: null },
     });
-    // No flat $5 inside the usage price any more, so nobody pays the minimum twice.
-    expect(usage.tiers).toEqual([
-      {
-        up_to: 30,
-        flat_amount: null,
-        flat_amount_decimal: null,
-        unit_amount: 0,
-        unit_amount_decimal: null,
-      },
-      {
-        up_to: null,
-        flat_amount: null,
-        flat_amount_decimal: null,
-        unit_amount: null,
-        unit_amount_decimal: "16.666666666667",
-      },
-    ]);
-    expect(s.products.get(STRIPE_IDS.minimumProductId)).toMatchObject({
-      name: "Shoko monthly minimum",
+    expect(r.productId).toBe("shoko_team");
+    expect(s.products.get("shoko_team")).toMatchObject({
+      name: "Shoko Team",
+      description: "One team on Shoko, billed monthly in advance.",
     });
-    // The minimum's product has no "GB-day" unit label (it would read "1 GB-day" on invoices).
-    expect(s.products.get(STRIPE_IDS.minimumProductId)!.unit_label ?? null).toBeNull();
+    // No meter: nothing is reported to Stripe any more.
+    expect(s.calls.some((c) => c.method.startsWith("meters."))).toBe(false);
     expect(r.webhookSecret).toBe("whsec_fake");
+    expect(r).not.toHaveProperty("meterId");
   });
 
   it("is idempotent: a second run creates and archives nothing", async () => {
@@ -60,59 +63,57 @@ describe("stripe:setup (N7: the minimum is charged up front)", () => {
     const second = await ensureStripeObjects(s.client, options);
     const after = s.calls.slice(before).map((c) => c.method);
     expect(after.filter((m) => /create|prices\.update|products\.update|del/.test(m))).toEqual([]);
-    expect(second).toMatchObject({
-      priceId: first.priceId,
-      minimumPriceId: first.minimumPriceId,
-      meterId: first.meterId,
-      webhookSecret: null,
-    });
+    expect(second).toMatchObject({ priceId: first.priceId, webhookSecret: null });
   });
 
-  it("archives the v1 usage price (minimum inside it) and keeps its lookup key on it", async () => {
+  it("leaves D5's prices as they are: other branches' test-mode runs still read them", async () => {
     const s = fakeStripeClient();
-    const legacy = await s.client.prices.create({
-      currency: "usd",
-      product: STRIPE_IDS.productId,
-      lookup_key: STRIPE_IDS.legacyPriceLookupKey,
-      billing_scheme: "tiered",
-      tiers_mode: "graduated",
-      recurring: { interval: "month", usage_type: "metered", meter: "mtr_old" },
-      tiers: [
-        { up_to: 30, flat_amount: 500, unit_amount: 0 },
-        { up_to: "inf", unit_amount_decimal: "16.666666666667" },
-      ],
-    } as never);
-    const r = await ensureStripeObjects(s.client, options);
-    expect(s.prices.get(legacy.id)).toMatchObject({
-      active: false,
-      lookup_key: STRIPE_IDS.legacyPriceLookupKey,
-    });
-    expect(r.priceId).not.toBe(legacy.id);
-    expect(r.notes.join("\n")).toMatch(/archived; existing subscriptions keep it/);
-    // Archived, never deleted: the price is still there.
-    expect(s.prices.has(legacy.id)).toBe(true);
+    const d5 = await d5Prices(s);
+    await ensureStripeObjects(s.client, options);
+    expect(s.prices.get(d5.minimum.id)).toMatchObject({ active: true });
+    expect(s.prices.get(d5.usage.id)).toMatchObject({ active: true });
   });
 
   it("replaces a price whose definition changed and moves its lookup key", async () => {
     const s = fakeStripeClient();
     const first = await ensureStripeObjects(s.client, options);
-    s.prices.get(first.minimumPriceId)!.unit_amount = 600;
+    s.prices.get(first.priceId)!.unit_amount = 2500;
     const second = await ensureStripeObjects(s.client, options);
-    expect(second.minimumPriceId).not.toBe(first.minimumPriceId);
-    expect(s.prices.get(first.minimumPriceId)).toMatchObject({ active: false, lookup_key: null });
-    expect(s.prices.get(second.minimumPriceId)).toMatchObject({
-      unit_amount: 500,
-      lookup_key: STRIPE_IDS.minimumPriceLookupKey,
+    expect(second.priceId).not.toBe(first.priceId);
+    expect(s.prices.get(first.priceId)).toMatchObject({ active: false, lookup_key: null });
+    expect(s.prices.get(second.priceId)).toMatchObject({
+      unit_amount: 2000,
+      lookup_key: STRIPE_IDS.priceLookupKey,
     });
+    expect(second.notes.join("\n")).toMatch(/archived; existing subscriptions keep it/);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    [
+      "billed after the month (metered)",
+      { recurring: { interval: "month", usage_type: "metered" } },
+    ],
+    ["yearly", { recurring: { interval: "year", usage_type: "licensed" } }],
+    [
+      "every two months",
+      { recurring: { interval: "month", interval_count: 2, usage_type: "licensed" } },
+    ],
+    ["in another currency", { currency: "eur" }],
+    ["on another product", { product: "shoko_minimum" }],
+  ])("replaces a price that is not $20 a month in advance: %s", async (_, change) => {
+    const s = fakeStripeClient();
+    const first = await ensureStripeObjects(s.client, options);
+    Object.assign(s.prices.get(first.priceId)!, change);
+    const second = await ensureStripeObjects(s.client, options);
+    expect(second.priceId).not.toBe(first.priceId);
   });
 });
 
-describe("Checkout (N7)", () => {
+describe("Checkout (D33)", () => {
   const settings = (priceId: string) => ({
     secretKey: "sk_test_fixture",
     priceId,
     webhookSecret: "whsec_x",
-    meterEventName: "shoko_gb_days",
     portalConfigurationId: null,
     automaticTax: false,
     mode: "test" as const,
@@ -124,35 +125,29 @@ describe("Checkout (N7)", () => {
     cancelUrl: "https://x/no",
   };
 
-  it("subscribes to the minimum (quantity 1, charged at once) and the usage price", async () => {
+  it("subscribes to Team's price once (quantity 1, charged at once), and nothing else", async () => {
     const s = fakeStripeClient();
     const r = await ensureStripeObjects(s.client, options);
     const gw = createBillingGateway(settings(r.priceId), s.client);
     await gw.createCheckoutSession(input);
     const call = s.calls.find((c) => c.method === "checkout.create")!;
     expect((call.args[0] as { line_items: unknown }).line_items).toEqual([
-      { price: r.minimumPriceId, quantity: 1 },
-      { price: r.priceId },
+      { price: r.priceId, quantity: 1 },
     ]);
   });
 
-  it("refuses a STRIPE_PRICE_ID that is not the current usage price (double minimum)", async () => {
+  it("refuses a STRIPE_PRICE_ID that is not Team's price (D5's metered price, still configured)", async () => {
     const s = fakeStripeClient();
-    const legacy = await s.client.prices.create({
-      currency: "usd",
-      product: STRIPE_IDS.productId,
-      lookup_key: STRIPE_IDS.legacyPriceLookupKey,
-      recurring: { interval: "month", usage_type: "metered" },
-    } as never);
+    const d5 = await d5Prices(s);
     await ensureStripeObjects(s.client, options);
-    const gw = createBillingGateway(settings(legacy.id), s.client);
+    const gw = createBillingGateway(settings(d5.usage.id), s.client);
     await expect(gw.createCheckoutSession(input)).rejects.toThrow(
-      /STRIPE_PRICE_ID is not the current usage price/,
+      /STRIPE_PRICE_ID is not Team's price/,
     );
     expect(s.calls.some((c) => c.method === "checkout.create")).toBe(false);
   });
 
-  it("cancels for a deletion now, invoicing usage, with no proration credit (N8)", async () => {
+  it("cancels for a deletion now, with no final invoice and no proration credit (N8)", async () => {
     const s = fakeStripeClient();
     s.subscriptions.set("sub_live", { id: "sub_live", status: "active" });
     s.subscriptions.set("sub_done", { id: "sub_done", status: "canceled" });
@@ -166,7 +161,7 @@ describe("Checkout (N7)", () => {
         args: [
           "sub_live",
           {
-            invoice_now: true,
+            invoice_now: false,
             prorate: false,
             cancellation_details: { comment: "Organization deleted in Shoko" },
           },
@@ -176,7 +171,7 @@ describe("Checkout (N7)", () => {
     await expect(gw.cancelSubscriptionNow("sub_missing")).rejects.toThrow(/No such/);
   });
 
-  it("refuses when setup has not created the prices", async () => {
+  it("refuses when setup has not created the price", async () => {
     const s = fakeStripeClient();
     const gw = createBillingGateway(settings("price_x"), s.client);
     await expect(gw.createCheckoutSession(input)).rejects.toThrow(/Run pnpm stripe:setup/);

@@ -491,9 +491,10 @@ export const libraries = pgTable(
     manualSyncAt: timestamp("manual_sync_at", { withTimezone: true }),
     /**
      * Security review N7: not searchable since then, because the paid plan ended for
-     * non-payment and this library is over the free allowance (set and cleared by the
-     * worker's tick; cleared when the organization pays again). `@shoko/access` leaves it
-     * out of every read; the tick deletes it at the 30-day step.
+     * non-payment (or, D33, a cancelled Team plan ended 30 days ago, once switched on) and
+     * this library is over the free allowance (set and cleared by the worker's tick; cleared
+     * when the organization pays again). `@shoko/access` leaves it out of every read; the
+     * tick deletes it at the delete step.
      */
     withheldForNonpaymentAt: timestamp("withheld_for_nonpayment_at", { withTimezone: true }),
     /**
@@ -696,9 +697,10 @@ export const syncRuns = pgTable(
 // ---------------------------------------------------------------------------
 
 /**
- * One row per organization per UTC day (D18). `weighted_gb_days` is the sum of the day's
- * per-library peaks (`library_usage_days`) and is what goes to the Stripe meter once the
- * day has closed. 1 GB = 10^9 bytes.
+ * One row per organization per UTC day (D18). Since #379 (D33) only `ingested_bytes` is
+ * written (by the sync, for the operators' counts, #350); the meter's columns
+ * (`weighted_gb_days`, `stored_bytes`, the reported ones) are history, dropped by a later
+ * migration. 1 GB = 10^9 bytes.
  */
 export const usageDays = pgTable(
   "usage_days",
@@ -719,8 +721,8 @@ export const usageDays = pgTable(
 );
 
 /**
- * Each library's peak for the day. No foreign key to `libraries`: a library deleted
- * mid-month still counts for the days it was stored, and the bill keeps its name.
+ * Each library's peak for the day, for D5's meter. Not written since #379 (D33); dropped by
+ * a later migration. No foreign key to `libraries`.
  */
 export const libraryUsageDays = pgTable(
   "library_usage_days",
@@ -753,7 +755,7 @@ export const subscriptions = pgTable(
     stripeSubscriptionId: text("stripe_subscription_id"),
     /** Stripe's own status (`active`, `past_due`, `unpaid`, ...), kept for support. */
     stripeStatus: text("stripe_status"),
-    /** Monthly ceiling the customer set, in US cents. Null = no ceiling. */
+    /** D5's spending limit, in US cents. Neither written nor read since #379 (D33). */
     spendCeilingCents: integer("spend_ceiling_cents"),
     currentPeriodStart: timestamp("current_period_start", { withTimezone: true }),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
@@ -781,13 +783,11 @@ export const subscriptions = pgTable(
      * stop being searchable and are later deleted. Null for a voluntary cancellation.
      */
     endedForNonpaymentAt: timestamp("ended_for_nonpayment_at", { withTimezone: true }),
-    /** N7: the owners were emailed about that ending (once). */
+    /** N7: the owners were emailed about the plan's ending (once; D33: a cancelled one too). */
     nonpaymentNoticeSentAt: timestamp("nonpayment_notice_sent_at", { withTimezone: true }),
     /**
-     * Security review F5: the last ending for non-payment. Only invoices paid after it count
-     * toward the spending limit's tier, so a defaulted organization starts again from the
-     * first tier. Never cleared (unlike `ended_for_nonpayment_at`, which a new subscription
-     * clears).
+     * Security review F5: the last ending for non-payment, for D5's credit tiers. Neither
+     * written nor read since #379 (D33) removed them.
      */
     creditHistorySince: timestamp("credit_history_since", { withTimezone: true }),
     createdAt: createdAt(),
@@ -801,6 +801,7 @@ export const subscriptions = pgTable(
 );
 
 /**
+ * Not written or read since #379 (D33) removed the credit tiers; dropped by a later migration.
  * Paid Stripe invoices that collected usage (security review N7): renewal, threshold and
  * final invoices with an amount, not the Checkout invoice (`subscription_create`, which
  * only carries the $5 paid in advance). Their count per organization sets the spending
@@ -823,6 +824,8 @@ export const billingPaidInvoices = pgTable(
 );
 
 /**
+ * Not written or read since #379 (D33) removed the spending limit and its email (D32);
+ * dropped by a later migration.
  * Issue #277: the spending-limit email, at most one per owner of a paid organization per
  * billing period; `period_start` is the Stripe period's start. One row per owner who was
  * due it (D32; the state machine is `apps/worker/src/budget-alert-send.ts`):

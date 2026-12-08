@@ -268,7 +268,6 @@ const envObject = z.object({
   STRIPE_PUBLISHABLE_KEY: optionalString,
   STRIPE_WEBHOOK_SECRET: optionalString,
   STRIPE_PRICE_ID: optionalString,
-  STRIPE_METER_EVENT_NAME: z.preprocess(emptyToUndefined, z.string().default("shoko_gb_days")),
   /** Customer portal configuration made by the setup script; Stripe's default when unset. */
   STRIPE_PORTAL_CONFIGURATION_ID: optionalString,
   /**
@@ -365,7 +364,6 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "STRIPE_SECRET_KEY",
     "STRIPE_WEBHOOK_SECRET",
     "STRIPE_PRICE_ID",
-    "STRIPE_METER_EVENT_NAME",
     "STRIPE_PORTAL_CONFIGURATION_ID",
     "STRIPE_AUTOMATIC_TAX",
     "STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION",
@@ -423,13 +421,14 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "FAKE_OAUTH_URL",
     "FAKE_OAUTH_CLIENT_ID",
     "FAKE_OAUTH_CLIENT_SECRET",
-    // Daily usage to the Stripe meter (D18).
+    // Read by nothing since #379 removed the usage meter (D33), but infra/services.tf still
+    // mounts the secret on the worker, and this list must equal what it mounts. Both go in
+    // one owner-approved change to infra/ (least privilege).
     "STRIPE_SECRET_KEY",
-    "STRIPE_METER_EVENT_NAME",
     "STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION",
-    // Issue #277: the spending-limit email to owners, with its link to Settings, Billing.
-    // Optional: without RESEND_API_KEY the worker sends none. WEB_PUBLIC_URL also keeps the
-    // console fallback (which prints whole messages) off in production.
+    // Read by nothing since #379 removed the spending-limit email (issue #277), but
+    // infra/services.tf still mounts them on the worker, and this list must equal what it
+    // mounts. The limit alerts of #378 are sent from the tick and will read them again.
     "RESEND_API_KEY",
     "EMAIL_FROM",
     "WEB_PUBLIC_URL",
@@ -697,7 +696,6 @@ export interface Config {
     publishableKey: string | null;
     webhookSecret: string | null;
     priceId: string | null;
-    meterEventName: string;
     portalConfigurationId: string | null;
     automaticTax: boolean;
     mode: "test" | "live";
@@ -968,7 +966,6 @@ export function parseConfig(
           publishableKey: e.STRIPE_PUBLISHABLE_KEY ?? null,
           webhookSecret: e.STRIPE_WEBHOOK_SECRET ?? null,
           priceId: e.STRIPE_PRICE_ID ?? null,
-          meterEventName: e.STRIPE_METER_EVENT_NAME,
           portalConfigurationId: e.STRIPE_PORTAL_CONFIGURATION_ID ?? null,
           automaticTax: e.STRIPE_AUTOMATIC_TAX === "true",
           mode: isLiveStripeKey(e.STRIPE_SECRET_KEY) ? "live" : "test",

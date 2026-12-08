@@ -1,12 +1,17 @@
-import { and, eq, inArray, isNotNull, isNull, notInArray } from "drizzle-orm";
-import { librariesOverFreeAllowance, nonPaymentSchedule } from "@shoko/billing";
+import { and, eq, inArray, isNotNull, isNull, notInArray, or } from "drizzle-orm";
+import {
+  CANCELLED_TEAM_SCHEDULE_FROM,
+  endingSchedule,
+  librariesOverFreeAllowance,
+} from "@shoko/billing";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
 
 /**
- * Security review N7: what happens after a paid plan ended for non-payment (the dates are
- * `nonPaymentSchedule` in @shoko/billing; the owners were emailed by the web app when it
- * ended). Run by the 5-minute tick:
+ * Security review N7: what happens after a paid plan ended for non-payment, and (D33, once
+ * `CANCELLED_TEAM_SCHEDULE_FROM` switches it on) after a cancelled Team plan ended. The dates
+ * are `endingSchedule` in @shoko/billing; the owners were emailed by the web app when it
+ * ended. Run by the 5-minute tick:
  *
  * - from the hide date, libraries of the organization that are over the free allowance
  *   (`librariesOverFreeAllowance`) are withheld: `libraries.withheld_for_nonpayment_at`
@@ -27,9 +32,15 @@ export async function enforceNonPayment(
     db: Database;
     logger: Logger;
     enqueueDeletion?: (job: { organizationId: string; libraryId: string }) => Promise<void>;
+    /** D33: a cancelled team's schedule applies to plans ended from then; null: off. */
+    cancelledScheduleFrom?: Date | null;
   },
   at: Date,
 ): Promise<NonPaymentResult> {
+  const cancelledFrom =
+    deps.cancelledScheduleFrom !== undefined
+      ? deps.cancelledScheduleFrom
+      : CANCELLED_TEAM_SCHEDULE_FROM;
   const { db } = deps;
   const S = schema.subscriptions;
   const L = schema.libraries;
@@ -37,12 +48,19 @@ export async function enforceNonPayment(
   const ended = await db
     .select()
     .from(S)
-    .where(and(isNotNull(S.endedForNonpaymentAt), eq(S.plan, "free")));
+    .where(
+      and(
+        eq(S.plan, "free"),
+        cancelledFrom
+          ? or(isNotNull(S.endedForNonpaymentAt), isNotNull(S.endedAt))
+          : isNotNull(S.endedForNonpaymentAt),
+      ),
+    );
   for (const row of ended) {
-    const schedule = nonPaymentSchedule(row);
-    if (!schedule?.ended || at < schedule.hideAt) continue;
+    const schedule = endingSchedule(row, cancelledFrom);
+    if (!schedule || at < schedule.hideAt) continue;
     const orgId = row.organizationId;
-    const over = await librariesOverFreeAllowance(db, orgId, row.endedForNonpaymentAt!);
+    const over = await librariesOverFreeAllowance(db, orgId, schedule.endedAt);
     const overIds = over.map((l) => l.id);
     if (overIds.length) {
       result.withheld += (
@@ -77,10 +95,12 @@ export async function enforceNonPayment(
     for (const lib of over) {
       if (await requestLibraryDeletion(deps, { organizationId: orgId, libraryId: lib.id })) {
         result.deletionsRequested++;
-        deps.logger.info("library deleted for non-payment", {
-          organizationId: orgId,
-          libraryId: lib.id,
-        });
+        deps.logger.info(
+          schedule.reason === "nonpayment"
+            ? "library deleted for non-payment"
+            : "library deleted after a cancelled plan",
+          { organizationId: orgId, libraryId: lib.id },
+        );
       }
     }
   }

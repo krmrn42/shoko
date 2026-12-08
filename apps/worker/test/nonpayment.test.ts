@@ -2,6 +2,9 @@
  * Security review N7: after a paid plan ends for non-payment, libraries over the free
  * allowance stop being searchable at the hide date and are deleted at the delete date,
  * through the tick. Before, a card that stopped paying kept everything indexed on free.
+ *
+ * D33 (#379): a cancelled Team plan follows the same steps, 30 days after it ends, once its
+ * switch (`CANCELLED_TEAM_SCHEDULE_FROM`) is on; as merged it is off and nothing happens.
  */
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -50,7 +53,7 @@ async function setup() {
     endedForNonpaymentAt: endedAt,
   });
   const deletions: Array<{ organizationId: string; libraryId: string }> = [];
-  const tick = (at: Date) =>
+  const tick = (at: Date, cancelledScheduleFrom?: Date | null) =>
     runTick({
       db,
       logger,
@@ -60,6 +63,7 @@ async function setup() {
       },
       sliceBudgetMs: 60_000,
       now: () => at.getTime(),
+      ...(cancelledScheduleFrom !== undefined ? { cancelledScheduleFrom } : {}),
     });
   const owner_ = { type: "user" as const, id: owner.id, organizationId: org.id };
   const readable = async () => {
@@ -114,14 +118,55 @@ describe("non-payment steps in the tick (N7)", () => {
     expect(again.nonPaymentDeletions).toBe(0);
   });
 
-  it("does nothing after a voluntary cancellation", async () => {
+  it("an ending for non-payment keeps its dates whatever the cancel switch says", async () => {
+    const s = await setup();
+    const r = await s.tick(new Date(failedAt.getTime() + 14 * DAY), new Date(0));
+    expect(r.librariesWithheld).toBe(3);
+  });
+});
+
+describe("a cancelled Team plan in the tick (D33)", () => {
+  /** The same libraries; the plan cancelled by its owner, ended at `endedAt`. */
+  async function cancelled() {
     const s = await setup();
     await db
       .update(schema.subscriptions)
-      .set({ endedForNonpaymentAt: null, paymentFailedAt: null })
+      .set({ endedForNonpaymentAt: null, paymentFailedAt: null, stripeStatus: "canceled", endedAt })
       .where(eq(schema.subscriptions.organizationId, s.org.id));
-    const r = await s.tick(new Date(failedAt.getTime() + 40 * DAY));
+    return s;
+  }
+  const at = (days: number) => new Date(endedAt.getTime() + days * DAY);
+
+  it("switched off, as merged: nothing withheld or deleted, however long after", async () => {
+    const s = await cancelled();
+    const r = await s.tick(at(400));
     expect(r).toMatchObject({ librariesWithheld: 0, nonPaymentDeletions: 0 });
     expect(await s.readable()).toHaveLength(5);
+    // Explicitly off, too.
+    expect((await s.tick(at(401), null)).librariesWithheld).toBe(0);
+  });
+
+  it("a plan that ended before the switch keeps everything, as its terms promised", async () => {
+    const s = await cancelled();
+    const r = await s.tick(at(400), new Date(endedAt.getTime() + 1));
+    expect(r).toMatchObject({ librariesWithheld: 0, nonPaymentDeletions: 0 });
+  });
+
+  it("switched on: searchable for 30 days, withheld on the 30th, deleted 16 days later", async () => {
+    const s = await cancelled();
+    const on = new Date(endedAt.getTime() - DAY);
+    const all = ["lib-0", "lib-1", "lib-2", "lib-3", "lib-4"];
+    await s.tick(new Date(at(30).getTime() - 60_000), on);
+    expect(await s.readable()).toEqual(all);
+    const r = await s.tick(at(30), on);
+    expect(r.librariesWithheld).toBe(3);
+    expect(await s.readable()).toEqual(["lib-0", "lib-1"]);
+    await s.tick(new Date(at(46).getTime() - 60_000), on);
+    expect(s.deletions).toEqual([]);
+    const d = await s.tick(at(46), on);
+    expect(d.nonPaymentDeletions).toBe(3);
+    expect(s.deletions.map((x) => x.libraryId).sort()).toEqual(
+      [s.libs[2]!.id, s.libs[3]!.id, s.libs[4]!.id].sort(),
+    );
   });
 });

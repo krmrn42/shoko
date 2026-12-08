@@ -1,18 +1,30 @@
 /**
- * Decisions D5 and D6, for the public pages. Every number comes from @shoko/billing, the
- * same definitions the meter, the Stripe price and the sync limits use.
+ * Decisions D5 and D6, for the public pages. The free plan's numbers come from
+ * @shoko/billing, the same definitions the sync limits use.
+ *
+ * D5's paid prices are the published ones until #381 replaces the pricing page with D33's
+ * plans; since #379 nothing charges them (Team is one $20 monthly price, and paid plans are
+ * not on sale, #350), so they are kept here, for these pages only.
  */
 import {
-  BILLING_DAYS_PER_MONTH,
   BYTES_PER_GB,
   BYTES_PER_MB,
   FREE_LIBRARY_CREATIONS_PER_DAY,
   FREE_TIER,
-  MIN_BILLABLE_BYTES,
-  PAID_MINIMUM_CENTS,
-  PRICE_CENTS_PER_GB_MONTH,
 } from "@shoko/billing/units";
 import { FREE_PERSON_DAILY_EMBED_BYTES } from "@shoko/config/free-embedding";
+
+/** D5, as published until #381: US cents per GB a month by sync frequency. */
+const PRICE_CENTS_PER_GB_MONTH = { daily: 500, hourly: 800, live: 1200 } as const;
+/** D5, as published until #381: the paid plan's monthly minimum. */
+const PAID_MINIMUM_CENTS = 500;
+/** D5, as published until #381: the smallest size billed for hourly and 5-minute sync. */
+const MIN_BILLABLE_BYTES = {
+  daily: 0,
+  hourly: 10 * BYTES_PER_MB,
+  live: 20 * BYTES_PER_MB,
+} as const;
+const BILLING_DAYS_PER_MONTH = 30;
 
 export const frequencies = [
   { id: "daily", label: "Daily", every: "Once a day", rate: PRICE_CENTS_PER_GB_MONTH.daily / 100 },

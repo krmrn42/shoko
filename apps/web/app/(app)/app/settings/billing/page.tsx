@@ -2,12 +2,12 @@ import Link from "next/link";
 import { Facts, Meter, Notice, Section, TBody, THead, Table, Td, Th, Tr } from "@shoko/ui";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { NOT_ON_SALE, billingSummary, confirmCheckout } from "@/lib/dashboard/billing";
-import { MIN_BILLABLE_BYTES } from "@shoko/billing";
+import { formatResetDay } from "@shoko/billing";
 import { FREE_LIBRARY_CREATIONS_PER_DAY } from "@shoko/billing/units";
 import { FREE_PERSON_DAILY_EMBED_BYTES } from "@shoko/config/free-embedding";
 import { FREQUENCY_LABEL, formatBytes, formatCents, formatDate } from "@/lib/format";
 import { AutoRefresh } from "../../_components/auto-refresh";
-import { PortalButton, SpendCeilingForm, UpgradeButton } from "./billing-forms";
+import { PortalButton, UpgradeButton } from "./billing-forms";
 
 export const metadata = { title: "Billing" };
 
@@ -32,11 +32,17 @@ export default async function BillingPage({
   const row = b.state.row;
   const owner = b.canManage;
   const waitingForStripe = checkout === "success" && free;
+  const price = formatCents(b.teamPriceCents);
+  const team = b.volume.plan === "team" ? b.volume : null;
+  // #381: Team's terms are quoted to a team that pays, or once paid plans are on sale; until
+  // then the public pricing page still quotes D5, and nothing can be bought.
+  const quoteTeam = !free || b.canBuy;
 
   return (
     <>
       <p className="mb-10 max-w-prose text-sm text-muted">
-        You pay for the text Shoko stores, by how often it syncs. Searches are not metered.
+        {quoteTeam ? `Team is ${price} a month for one team, paid in advance. ` : null}Searches are
+        not metered.
       </p>
       <AutoRefresh active={waitingForStripe} />
       <div className="space-y-12">
@@ -46,7 +52,7 @@ export default async function BillingPage({
             title={
               free
                 ? "Back from Stripe. The plan updates in a few seconds."
-                : "You are on the paid plan."
+                : "You are on the Team plan."
             }
           />
         ) : checkout === "cancelled" ? (
@@ -66,10 +72,10 @@ export default async function BillingPage({
               value: free
                 ? "Free"
                 : b.state.row?.state === "past_due"
-                  ? "Paid, payment failed"
+                  ? "Team, payment failed"
                   : row?.cancelAtPeriodEnd && row.cancelAt
-                    ? `Paid until ${formatDate(row.cancelAt)}`
-                    : "Paid",
+                    ? `Team until ${formatDate(row.cancelAt)}`
+                    : "Team",
             },
             { label: "Stored text", value: formatBytes(b.usage.storedBytes) },
             { label: "Libraries", value: b.usage.libraries },
@@ -81,30 +87,27 @@ export default async function BillingPage({
                   },
                 ]
               : []),
-            ...(free
-              ? []
-              : [
+            ...(team
+              ? [
                   {
-                    label: "This period",
-                    value: `${formatDate(b.window.start)} to ${formatDate(b.window.end)}`,
+                    label: "This billing period",
+                    value: `${formatDate(team.updates.period.start)} to ${formatDate(team.updates.period.end)}`,
                   },
-                  { label: "So far", value: formatCents(b.accruedCents) },
-                  { label: "Projected", value: formatCents(b.projection.cents) },
-                  {
-                    label: "Spending limit",
-                    value: b.ceilingCents === null ? "None" : formatCents(b.ceilingCents),
-                  },
-                ]),
+                  { label: "Price", value: `${price} a month, paid in advance` },
+                ]
+              : []),
           ]}
         />
 
         <Section
           id="plan"
-          title={free ? "Paid plan" : "Payment"}
+          title={!free ? "Payment" : quoteTeam ? "Team plan" : "Paid plans"}
           description={
-            free
-              ? `Pay per GB with no size limit, hourly and 5-minute sync, any number of libraries. $${b.minimumCents / 100} a month minimum.`
-              : "Invoices, card and cancelling are in Manage billing, on Stripe."
+            !free
+              ? "Invoices, card and cancelling are in Manage billing, on Stripe. Cancelling keeps the Team plan to the end of the month paid for; nothing is refunded or prorated."
+              : quoteTeam
+                ? `${price} a month for one team, paid in advance: 1 GB of indexed text, 1 GB of updates a billing period, any number of libraries, hourly and 5-minute sync.`
+                : undefined
           }
           actions={
             owner && b.available ? (
@@ -162,39 +165,34 @@ export default async function BillingPage({
               </p>
             </div>
           </Section>
-        ) : (
+        ) : team ? (
           <Section
-            id="limit"
-            title="Spending limit"
-            description={`New content stops being indexed when adding it would take the projected bill for the period over the limit. Search keeps working. The $${b.minimumCents / 100} minimum includes what 1 GB at daily sync uses in 30 days, so a projected bill of $${b.minimumCents / 100}.00 alone does not mean the limit is reached.`}
+            id="limits"
+            title="Team limits"
+            description="For this organization. At a limit, nothing new is indexed. Search keeps working."
           >
-            {b.ceilingTier.condition ? (
-              <p className="mb-4 max-w-prose text-sm text-muted">
-                The limit can be at most {formatCents(b.ceilingTier.maxCents)}{" "}
-                {b.ceilingTier.condition}
-                {b.ceilingTier.next ? `, then ${formatCents(b.ceilingTier.next.maxCents)}` : ""}.
-                Paid invoices so far: {b.ceilingTier.paidInvoices}.
+            <div className="max-w-form space-y-6">
+              <Meter
+                label="Indexed text"
+                value={team.stored.usedBytes}
+                max={team.stored.limitBytes}
+                detail={`${formatBytes(team.stored.usedBytes)} of ${formatBytes(team.stored.limitBytes)}`}
+              />
+              <Meter
+                label="Updates this billing period"
+                value={team.updates.usedBytes}
+                max={team.updates.limitBytes}
+                detail={`${formatBytes(team.updates.usedBytes)} of ${formatBytes(team.updates.limitBytes)}, resets on ${formatResetDay(team.updates.period.end)}`}
+              />
+              <p className="text-sm text-muted">
+                Updates are changed documents, and new text that replaces text deleted this billing
+                period, such as renamed or moved files or a library deleted and added back.
               </p>
-            ) : null}
-            {owner ? (
-              <div className="max-w-form">
-                <SpendCeilingForm
-                  dollars={b.ceilingCents === null ? null : Math.round(b.ceilingCents / 100)}
-                />
-              </div>
-            ) : null}
+            </div>
           </Section>
-        )}
+        ) : null}
 
-        <Section
-          id="by-library"
-          title={free ? "By library" : "This period by library"}
-          description={
-            free
-              ? undefined
-              : "Before the minimum. Each day counts a library's largest size that day."
-          }
-        >
+        <Section id="by-library" title="By library">
           {b.libraries.length === 0 ? (
             <p className="text-sm text-muted">
               No libraries yet. <Link href="/app/libraries/new">Add one</Link>.
@@ -206,75 +204,25 @@ export default async function BillingPage({
                   <Th>Library</Th>
                   <Th className="hidden sm:table-cell">Sync</Th>
                   <Th className="text-right">Stored</Th>
-                  {free ? null : (
-                    <>
-                      <Th className="text-right">So far</Th>
-                      <Th className="hidden text-right sm:table-cell">Per 30 days</Th>
-                    </>
-                  )}
                 </Tr>
               </THead>
               <TBody>
                 {b.libraries.map((l) => (
                   <Tr key={l.id}>
                     <Td>
-                      {l.deleted ? (
-                        <span className="text-muted">{l.name} (deleted)</span>
-                      ) : (
-                        <Link href={`/app/libraries/${l.id}`} className="font-medium">
-                          {l.name}
-                        </Link>
-                      )}
+                      <Link href={`/app/libraries/${l.id}`} className="font-medium">
+                        {l.name}
+                      </Link>
                     </Td>
-                    <Td className="hidden sm:table-cell">
-                      {l.deleted ? "—" : FREQUENCY_LABEL[l.frequency]}
-                    </Td>
+                    <Td className="hidden sm:table-cell">{FREQUENCY_LABEL[l.frequency]}</Td>
                     <Td className="text-right whitespace-nowrap tabular-nums">
-                      {l.deleted ? "—" : formatBytes(l.storedBytes)}
-                      {!free && !l.deleted && l.billedBytes > l.storedBytes ? (
-                        <span className="block text-xs text-muted">
-                          billed as {formatBytes(l.billedBytes)}
-                        </span>
-                      ) : null}
+                      {formatBytes(l.storedBytes)}
                     </Td>
-                    {free ? null : (
-                      <>
-                        <Td className="text-right tabular-nums">{formatCents(l.costSoFarCents)}</Td>
-                        <Td className="hidden text-right tabular-nums sm:table-cell">
-                          {l.deleted ? "—" : formatCents(l.monthlyCents)}
-                        </Td>
-                      </>
-                    )}
                   </Tr>
                 ))}
               </TBody>
             </Table>
           )}
-        </Section>
-
-        <Section
-          id="prices"
-          title="Prices"
-          description={`Per GB of stored text, per month. 1 GB is 1,000,000,000 bytes. $${b.minimumCents / 100} minimum on the paid plan; it includes the first GB at daily sync. Hourly libraries are billed as at least ${formatBytes(MIN_BILLABLE_BYTES.hourly)}, every-5-minutes libraries as at least ${formatBytes(MIN_BILLABLE_BYTES.live)}.`}
-        >
-          <div className="max-w-form">
-            <Table>
-              <THead>
-                <Tr>
-                  <Th>Sync</Th>
-                  <Th className="text-right">Per GB a month</Th>
-                </Tr>
-              </THead>
-              <TBody>
-                {(["daily", "hourly", "live"] as const).map((f) => (
-                  <Tr key={f}>
-                    <Td>{FREQUENCY_LABEL[f]}</Td>
-                    <Td className="text-right tabular-nums">{formatCents(b.prices[f])}</Td>
-                  </Tr>
-                ))}
-              </TBody>
-            </Table>
-          </div>
         </Section>
 
         <Section id="at-limits" title="At a limit">
@@ -283,23 +231,37 @@ export default async function BillingPage({
               Free allowance full: syncs keep applying deletions and changes that fit, nothing new
               is added, and the library shows Limit reached. What is indexed stays searchable.
             </li>
-            <li>Spending limit reached: the same. Raise the limit to index the rest.</li>
+            {quoteTeam ? (
+              <>
+                <li>
+                  Team's 1 GB of indexed text full: the same. Delete a library, or narrow one, to
+                  make room.
+                </li>
+                <li>
+                  Team's 1 GB of updates used up: changed documents keep their indexed version,
+                  searchable, until the limit resets at the start of the next billing period.
+                </li>
+              </>
+            ) : null}
             <li>
               Payment failed: libraries keep syncing for 7 days, then stop until the card is fixed.
               Search keeps working.
             </li>
             <li>
-              Not paid in the end: when Stripe gives up and the paid plan ends, the owners get an
+              Not paid in the end: when Stripe gives up and the Team plan ends, the owners get an
               email. Libraries over the free plan stop being searchable 14 days after the failed
               payment and are deleted after 30.
               {/* #350: no upgrade is offered while paid plans are not on sale. */}
               {b.canBuy ? " Upgrade again before then to keep them." : null}
             </li>
             <li>
-              Cancelled: the paid plan runs to the end of the period, then the free plan applies.
-              Nothing is deleted. Only the {b.limits.maxLibraries} oldest libraries keep syncing,
-              and nothing new is added while they hold more than{" "}
-              {formatBytes(b.limits.maxStoredBytes)}.
+              Cancelled: the Team plan runs to the end of the month paid for, then the free plan
+              applies.{" "}
+              {b.cancelledSchedule
+                ? `Libraries over the free plan stay searchable for ${b.cancelledSchedule.searchableDays} days, then stop being searchable and are deleted, after an email to the owners.`
+                : "Nothing is deleted."}{" "}
+              Only the {b.limits.maxLibraries} oldest libraries keep syncing, and nothing new is
+              added while they hold more than {formatBytes(b.limits.maxStoredBytes)}.
             </li>
           </ul>
         </Section>

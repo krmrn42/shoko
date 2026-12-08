@@ -1,11 +1,10 @@
 import { and, eq, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { finishOrganizationDeletion, organizationsBeingDeleted } from "@shoko/access";
-import { recordStorageSnapshot, SYNC_INTERVAL_MS } from "@shoko/billing";
+import { SYNC_INTERVAL_MS } from "@shoko/billing";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
 import { deleteExpiredCounters } from "@shoko/db/counters";
 import type { SyncJob } from "@shoko/jobs";
-import { sendBudgetAlerts, type BudgetAlertDeps } from "./budget-alert";
 import { connectionHousekeeping, type Connections } from "./connections";
 import { deleteExpiredOAuthTokens, deleteUnusedOAuthClients } from "./maintenance/oauth-clients";
 import { enforceNonPayment } from "./nonpayment";
@@ -17,7 +16,7 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  *    overlapping ticks never enqueue the same library twice;
  * 2. resume runs that stopped without a successor (lost task, crashed instance), and fail
  *    the ones that have been stuck too long;
- * 3. write today's `usage_days` storage snapshot for every organization with libraries;
+ * 3. (none since #379: the usage meter's daily storage snapshot is gone with the meter, D33)
  * 4. re-ask for deletions that did not finish (the worker refused while a slice held the
  *    lease, or a direct local call was lost), so a library whose deletion was requested
  *    (`deletion_requested_at`, second security review N2) never lingers;
@@ -26,16 +25,14 @@ import { effectiveFrequency, isPaid } from "./sync/limits";
  * 6. delete OAuth access- and refresh-token rows expired over a minute ago (issue #352),
  *    then dynamically registered OAuth clients a day old with no consent and no token row
  *    left, counter rows whose window is over, and expired entries of the revoked-token list;
- * 7. after a paid plan ended for non-payment (security review N7), withhold libraries over
- *    the free allowance from the hide date and delete them from the delete date
- *    (nonpayment.ts);
+ * 7. after a paid plan ended for non-payment (security review N7), or a cancelled Team plan
+ *    ended once its switch is on (D33), withhold libraries over the free allowance from the
+ *    hide date and delete them from the delete date (nonpayment.ts);
  * 8. connections (D25, connections.ts): the connections of organizations being deleted
  *    become `removed`; revocations of removed connections that still hold tokens are sent
  *    (again); authorization flows whose state or result expired and removed connections
  *    nothing references are deleted; refreshes whose answer was lost are retried, and
- *    connections whose refresh token would expire unused are refreshed;
- * 9. issue #277: email each owner of a paid organization once per period when the
- *    projected bill reaches the spending limit (budget-alert.ts), when email is configured.
+ *    connections whose refresh token would expire unused are refreshed.
  */
 export interface TickDeps {
   db: Database;
@@ -50,15 +47,14 @@ export interface TickDeps {
   now?: () => number;
   /** Max libraries enqueued per tick. */
   batch?: number;
-  /** Issue #277: how to send the spending-limit email. Absent: step 9 is off. */
-  budgetAlerts?: Pick<BudgetAlertDeps, "send" | "webUrl">;
+  /** D33: when a cancelled team's schedule applies (`CANCELLED_TEAM_SCHEDULE_FROM`; tests). */
+  cancelledScheduleFrom?: Date | null;
 }
 
 export interface TickResult {
   enqueued: number;
   resumed: number;
   abandoned: number;
-  usageOrganizations: number;
   deletionsRetried: number;
   organizationsDeleted: number;
   /** Issue #352: OAuth token rows whose expiry has passed, revoked or not. */
@@ -77,13 +73,13 @@ export interface TickResult {
   connectionsDeleted: number;
   /** D25: connections refreshed to keep them alive or to recover a lost answer. */
   connectionsRefreshed: number;
-  /** N7: libraries withheld, made searchable again, and deleted for non-payment. */
+  /**
+   * N7, D33: libraries withheld, made searchable again, and deleted after a paid plan ended
+   * (for non-payment, or a cancelled team's once switched on).
+   */
   librariesWithheld: number;
   librariesRestored: number;
   nonPaymentDeletions: number;
-  /** Issue #277: spending-limit emails sent, and sends that failed. */
-  budgetAlertsSent: number;
-  budgetAlertsFailed: number;
 }
 
 /** A freshly created library gets its initial sync from the dashboard; give it this long. */
@@ -107,7 +103,6 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     enqueued: 0,
     resumed: 0,
     abandoned: 0,
-    usageOrganizations: 0,
     deletionsRetried: 0,
     organizationsDeleted: 0,
     oauthAccessTokensDeleted: 0,
@@ -123,8 +118,6 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     librariesWithheld: 0,
     librariesRestored: 0,
     nonPaymentDeletions: 0,
-    budgetAlertsSent: 0,
-    budgetAlertsFailed: 0,
   };
   const paidCache = new Map<string, boolean>();
   const paid = async (org: string) => {
@@ -250,17 +243,6 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     }
   }
 
-  // 3. Usage snapshot, per organization with libraries.
-  const orgs = await db.selectDistinct({ id: L.organizationId }).from(L);
-  for (const org of orgs) {
-    const isPaidOrg = await paid(org.id);
-    await recordStorageSnapshot(db, org.id, {
-      at,
-      effectiveFrequency: (f) => effectiveFrequency(isPaidOrg, f),
-    });
-    result.usageOrganizations++;
-  }
-
   // 4. Deletions that did not finish.
   if (deps.enqueueDeletion) {
     const stuck = await db
@@ -327,13 +309,16 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     deps.logger.error("tick housekeeping failed", { error });
   }
 
-  // 7. Non-payment steps (N7).
+  // 7. The steps after a paid plan ended (N7; D33 once switched on).
   try {
     const np = await enforceNonPayment(
       {
         db,
         logger: deps.logger,
         ...(deps.enqueueDeletion ? { enqueueDeletion: deps.enqueueDeletion } : {}),
+        ...(deps.cancelledScheduleFrom !== undefined
+          ? { cancelledScheduleFrom: deps.cancelledScheduleFrom }
+          : {}),
       },
       at,
     );
@@ -372,20 +357,6 @@ export async function runTick(deps: TickDeps): Promise<TickResult> {
     }
   } catch (error) {
     deps.logger.error("tick connections step failed", { error });
-  }
-
-  // 9. Spending-limit emails (issue #277), after step 3's snapshot.
-  if (deps.budgetAlerts) {
-    try {
-      const alerts = await sendBudgetAlerts(
-        { db, logger: deps.logger, ...deps.budgetAlerts, clock: () => new Date(now()) },
-        at,
-      );
-      result.budgetAlertsSent = alerts.sent;
-      result.budgetAlertsFailed = alerts.failed;
-    } catch (error) {
-      deps.logger.error("tick budget alert step failed", { error });
-    }
   }
 
   return result;

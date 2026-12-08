@@ -40,9 +40,11 @@ interface Account {
 }
 
 const standing = (): Account => ({
+  // D5's prices stay in the account (other branches' runs read them); Team's is the one used.
   prices: [
     { id: "price_min", lookup_key: "shoko_minimum_monthly_v1" },
     { id: "price_use", lookup_key: "shoko_weighted_gb_days_v2" },
+    { id: "price_team", lookup_key: "shoko_team_monthly_v1" },
   ],
   meters: [{ id: "mtr_1", event_name: "shoko_gb_days" }],
   portals: [
@@ -106,21 +108,17 @@ function fakeStripe(account: Account) {
 }
 
 describe("the standing test-mode objects", () => {
-  it("are found by lookup key, event name and the setup script's mark", async () => {
+  it("are found by lookup key and the setup script's mark: Team's price, the portal", async () => {
     const { stripe } = fakeStripe(standing());
     expect(await findStandingObjects(stripe)).toEqual({
       account: "acct_test",
-      usagePriceId: "price_use",
-      minimumPriceId: "price_min",
-      meterId: "mtr_1",
+      teamPriceId: "price_team",
       portalConfigurationId: "bpc_ours",
     });
   });
 
   it.each([
-    ["the minimum price", (a: Account) => a.prices.shift(), /shoko_minimum_monthly_v1/],
-    ["the usage price", (a: Account) => a.prices.pop(), /shoko_weighted_gb_days_v2/],
-    ["the meter", (a: Account) => a.meters.pop(), /no active meter for shoko_gb_days/],
+    ["Team's price", (a: Account) => a.prices.pop(), /no active price shoko_team_monthly_v1/],
     ["the portal configuration", (a: Account) => a.portals.pop(), /no customer portal/],
   ])("without %s it stops and points at pnpm stripe:setup", async (_what, remove, message) => {
     const account = standing();
@@ -134,14 +132,14 @@ describe("the standing test-mode objects", () => {
 
   it("refuses an account that answers with live-mode objects", async () => {
     const account = standing();
-    account.prices[0]!.livemode = true;
+    account.prices[2]!.livemode = true;
     await expect(findStandingObjects(fakeStripe(account).stripe)).rejects.toThrow(/live-mode/);
   });
 
   it("are counted, so a run can show it changed none", async () => {
     expect(await standingInventory(fakeStripe(standing()).stripe)).toEqual({
       products: 2,
-      prices: 2,
+      prices: 3,
       meters: 1,
       portalConfigurations: 2,
       webhookEndpoints: 0,
@@ -239,7 +237,7 @@ describe("what a run may delete", () => {
     ).toEqual({ clocks: 2, customers: 3 });
     expect(after.clocks.map((c) => c.id)).toEqual(["clock_owner"]);
     expect(after.customers.map((c) => c.id)).toEqual(["cus_owner", "cus_on_owner"]);
-    expect(after.prices).toHaveLength(2);
+    expect(after.prices).toHaveLength(3);
     expect(after.meters).toHaveLength(1);
     expect(after.portals).toHaveLength(2);
   });
@@ -306,7 +304,7 @@ describe("the command line", () => {
 describe("the hint when a standing object is missing", () => {
   it("puts no key in a command and says who runs setup", async () => {
     const broken = standing();
-    broken.meters = [];
+    broken.prices = [];
     const error = (await findStandingObjects(fakeStripe(broken).stripe).catch(
       (e: unknown) => e,
     )) as Error;

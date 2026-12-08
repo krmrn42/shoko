@@ -316,7 +316,6 @@ describe("Stripe settings (D18)", () => {
     expect(c.stripe).toMatchObject({
       secretKey: "sk_test_x",
       priceId: "price_x",
-      meterEventName: "shoko_gb_days",
       portalConfigurationId: null,
       automaticTax: false,
       mode: "test",

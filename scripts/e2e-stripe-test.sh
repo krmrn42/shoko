@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The paid path end to end against Stripe TEST MODE with Shoko in a local stack: Checkout,
-# usage on the renewal invoice, a failed payment through to deletion, cancellations,
-# organization deletion, webhook replay. About ten minutes; exit 0 only if every step passed
-# and nothing of the run is left in Stripe. What it does and checks:
+# Team's $20 renewing in advance with no usage line, a failed payment through to deletion,
+# cancellations, organization deletion, webhook replay. About ten minutes; exit 0 only if
+# every step passed and nothing of the run is left in Stripe. What it does and checks:
 # apps/mcp/scripts/stripe-e2e.ts. When to run it: kb/dev-guide.md, "Stripe test-mode run".
 #
 #   scripts/e2e-stripe-test.sh              # the run

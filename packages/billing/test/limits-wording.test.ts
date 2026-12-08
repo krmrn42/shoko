@@ -4,10 +4,9 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  CANCELLED_WITHHELD_MESSAGE,
   SUSPENDED_MESSAGE,
   WITHHELD_MESSAGE,
-  ceilingMessage,
-  ceilingTier,
   freeCapMessage,
 } from "../src/limits";
 
@@ -15,16 +14,10 @@ describe("messages that send a person to Billing", () => {
   it.each([
     ["plan ended for non-payment", WITHHELD_MESSAGE, "Upgrade again in Settings, Billing"],
     ["sync suspended", SUSPENDED_MESSAGE, "Update the card in Settings, Billing"],
-    ["spending limit", ceilingMessage(5000, 2), "Raise the limit in Settings, Billing"],
     [
-      "spending limit of a new paid organization",
-      ceilingMessage(5000, 2, ceilingTier(0)),
-      "then it can be raised in Settings, Billing.",
-    ],
-    [
-      "spending limit while a payment is failing",
-      ceilingMessage(5000, 2, { ...ceilingTier(0), pastDue: true }),
-      "update the card in Settings, Billing to restore it.",
+      "a cancelled team's library over the free plan (D33, once switched on)",
+      CANCELLED_WITHHELD_MESSAGE,
+      "Subscribe again in Settings, Billing",
     ],
   ])("%s: says Settings, Billing", (_name, message, expected) => {
     expect(message).toContain(expected);

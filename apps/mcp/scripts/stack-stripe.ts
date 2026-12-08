@@ -17,9 +17,8 @@ export class StripeStackError extends Error {
 
 export interface StripeStandingObjects {
   account: string;
-  usagePriceId: string;
-  minimumPriceId: string;
-  meterId: string;
+  /** Team's licensed $20 monthly price (D33), the one Checkout sells. */
+  teamPriceId: string;
   portalConfigurationId: string;
 }
 
@@ -32,32 +31,19 @@ const SETUP_HINT =
   "The standing test-mode objects are made once per Stripe account by `pnpm stripe:setup` (packages/billing/src/setup-cli.ts: it reads the key from its environment or the .env files, never from an argument, and refuses a live key unless --live is given). Ask the owner or the release agent to run it in test mode; this tooling only reads those objects.";
 
 /** The standing test-mode objects, or an error saying which is missing. Read-only. */
-export async function findStandingObjects(
-  stripe: Stripe,
-  meterEventName: string = STRIPE_IDS.defaultMeterEventName,
-): Promise<StripeStandingObjects> {
+export async function findStandingObjects(stripe: Stripe): Promise<StripeStandingObjects> {
   const { data: prices } = await stripe.prices.list({
-    lookup_keys: [STRIPE_IDS.minimumPriceLookupKey, STRIPE_IDS.priceLookupKey],
+    lookup_keys: [STRIPE_IDS.priceLookupKey],
     active: true,
     limit: 10,
   });
   if (prices.some((p) => p.livemode)) {
     throw new StripeStackError("Stripe answered with live-mode objects: refused.");
   }
-  const minimum = prices.find((p) => p.lookup_key === STRIPE_IDS.minimumPriceLookupKey);
-  const usage = prices.find((p) => p.lookup_key === STRIPE_IDS.priceLookupKey);
-  if (!minimum || !usage) {
+  const team = prices.find((p) => p.lookup_key === STRIPE_IDS.priceLookupKey);
+  if (!team) {
     throw new StripeStackError(
-      `Stripe test mode has no active price ${!minimum ? STRIPE_IDS.minimumPriceLookupKey : STRIPE_IDS.priceLookupKey}. ${SETUP_HINT}`,
-    );
-  }
-  let meterId: string | undefined;
-  for await (const meter of stripe.billing.meters.list({ status: "active", limit: 100 })) {
-    if (meter.event_name === meterEventName) meterId = meter.id;
-  }
-  if (!meterId) {
-    throw new StripeStackError(
-      `Stripe test mode has no active meter for ${meterEventName}. ${SETUP_HINT}`,
+      `Stripe test mode has no active price ${STRIPE_IDS.priceLookupKey}. ${SETUP_HINT}`,
     );
   }
   let portalConfigurationId: string | undefined;
@@ -70,13 +56,7 @@ export async function findStandingObjects(
     );
   }
   const account = await stripe.accounts.retrieveCurrent();
-  return {
-    account: account.id,
-    usagePriceId: usage.id,
-    minimumPriceId: minimum.id,
-    meterId,
-    portalConfigurationId,
-  };
+  return { account: account.id, teamPriceId: team.id, portalConfigurationId };
 }
 
 export interface StripeStackEnv {
@@ -87,7 +67,6 @@ export interface StripeStackEnv {
     STRIPE_PRICE_ID: string;
     STRIPE_PORTAL_CONFIGURATION_ID: string;
     STRIPE_WEBHOOK_SECRET: string;
-    STRIPE_METER_EVENT_NAME: string;
   };
   objects: StripeStandingObjects;
 }
@@ -97,11 +76,10 @@ export async function stripeStackEnv(testKey: string): Promise<StripeStackEnv> {
   return {
     secret: { STRIPE_SECRET_KEY: testKey },
     settings: {
-      STRIPE_PRICE_ID: objects.usagePriceId,
+      STRIPE_PRICE_ID: objects.teamPriceId,
       STRIPE_PORTAL_CONFIGURATION_ID: objects.portalConfigurationId,
       // Made here, known only to this stack: nothing in Stripe signs with it.
       STRIPE_WEBHOOK_SECRET: `whsec_${randomBytes(24).toString("base64url")}`,
-      STRIPE_METER_EVENT_NAME: STRIPE_IDS.defaultMeterEventName,
     },
     objects,
   };
