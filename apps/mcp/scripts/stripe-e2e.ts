@@ -167,6 +167,30 @@ async function runScenario(name: string, body: () => Promise<void>): Promise<voi
 const GB = 1_000_000_000;
 const MB = 1_000_000;
 
+/**
+ * The customer portal offers cancellation: the plan's control to cancel it is there and
+ * visible. It is not clicked: what follows it is Stripe's own dialog (kb/dev-guide.md, "Stripe
+ * test-mode run", "What it cannot show"). Since December 2026 (first seen 2026-12-08) the
+ * overview lists the active plans as links and the plan's own page offers `link "Cancel plan"`;
+ * before, the overview itself offered "Cancel subscription" (issue #471). Either passes; a portal
+ * with neither, or with no plan to open, fails. Returns the control's text, for the log.
+ */
+async function portalOffersCancel(page: Page): Promise<string> {
+  const name = /^Cancel (plan|subscription)$/;
+  const cancel = page.getByRole("link", { name }).or(page.getByRole("button", { name })).first();
+  const plans = page.getByRole("region", { name: "Active plans" }).getByRole("link");
+  await cancel.or(plans.first()).first().waitFor({ timeout: 60_000 });
+  let where = "on the overview";
+  if (!(await cancel.isVisible())) {
+    equal("active plans the portal lists", await plans.count(), 1);
+    // Opening the plan is the portal's navigation, not one of its dialogs.
+    await plans.first().click();
+    await cancel.waitFor({ timeout: 60_000 });
+    where = "on the plan's page";
+  }
+  return `"${(await cancel.innerText()).trim()}" ${where}`;
+}
+
 /** At most this much of a page's text goes into the log of a failed step. */
 const PAGE_TEXT_LIMIT = 2000;
 
@@ -179,12 +203,7 @@ const PAGE_TEXT_LIMIT = 2000;
  */
 async function evidence(h: Harness, page: Page, name: string, note: (line: string) => void) {
   note(`screenshot: ${await h.screenshot(page, name)}`);
-  let host = "";
-  try {
-    host = new URL(page.url()).host;
-  } catch {
-    host = page.url().slice(0, 40);
-  }
+  const host = URL.canParse(page.url()) ? new URL(page.url()).host : "";
   const text = await page
     .locator("body")
     .innerText({ timeout: 5_000 })
@@ -938,8 +957,7 @@ async function lifecycle(h: Harness) {
       await page.goto(`${h.web}/app/billing`);
       await page.getByRole("button", { name: "Manage billing" }).click();
       await page.waitForURL(/billing\.stripe\.com/, { timeout: 60_000 });
-      await page.getByText("Cancel subscription").first().waitFor({ timeout: 60_000 });
-      note("the customer portal opens and offers Cancel subscription");
+      note(`the customer portal opens and offers ${await portalOffersCancel(page)}`);
 
       // The portal's own dialogs are Stripe's and are not clicked here. What reaches Shoko
       // is the subscription's end date, which Stripe records in two ways: the portal sets
