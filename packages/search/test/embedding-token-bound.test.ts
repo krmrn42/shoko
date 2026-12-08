@@ -263,7 +263,7 @@ describe("what is stored and what ordinary text sends (#400)", () => {
       const spy = vi.spyOn(String.prototype, "normalize");
       try {
         chunks.forEach((_, i) => embeddingText({ path: "notion/page.md", title }, chunks, i));
-        return spy.mock.contexts.reduce((n, s) => n + String(s).length, 0);
+        return spy.mock.contexts.reduce((n: number, s) => n + String(s).length, 0);
       } finally {
         spy.mockRestore();
       }
