@@ -19,13 +19,13 @@ export const TEAM_PRICE_CENTS = 2_000;
 export const CANCELLED_SEARCHABLE_DAYS = 30;
 
 /**
- * The switch for that schedule: a team whose Team plan ends at or after this instant follows
- * it; one that ended earlier keeps everything, as the terms promised when it paid. `null`:
- * switched off, every cancelled team keeps everything searchable (the terms say so today,
- * `terms.md`: "then the free plan applies and nothing is deleted").
+ * The switch for that schedule: a team whose last paid month started at or after this
+ * instant follows it; one whose last month started earlier keeps everything, as the terms
+ * promised when it paid for that month (`terms.md`: "a change applies to you from your next
+ * billing period"). `null`: switched off, every cancelled team keeps everything searchable
+ * (the terms say so today: "then the free plan applies and nothing is deleted").
  *
- * Switched on only by the PR that publishes the new terms (#381) and after the owners have
- * been emailed about the change, set to a date no earlier than that email (the terms: "a
- * change applies to you from your next billing period").
+ * Switched on only by the PR that publishes the new terms (#381), after the owners have been
+ * emailed about the change, set to an instant no earlier than that email.
  */
 export const CANCELLED_TEAM_SCHEDULE_FROM: Date | null = null;

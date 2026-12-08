@@ -126,12 +126,20 @@ describe("non-payment steps in the tick (N7)", () => {
 });
 
 describe("a cancelled Team plan in the tick (D33)", () => {
-  /** The same libraries; the plan cancelled by its owner, ended at `endedAt`. */
+  /** The same libraries; the plan cancelled by its owner, its last month paid from `lastMonth`
+   * and ended at `endedAt`. */
+  const lastMonth = new Date(endedAt.getTime() - 31 * DAY);
   async function cancelled() {
     const s = await setup();
     await db
       .update(schema.subscriptions)
-      .set({ endedForNonpaymentAt: null, paymentFailedAt: null, stripeStatus: "canceled", endedAt })
+      .set({
+        endedForNonpaymentAt: null,
+        paymentFailedAt: null,
+        stripeStatus: "canceled",
+        currentPeriodStart: lastMonth,
+        endedAt,
+      })
       .where(eq(schema.subscriptions.organizationId, s.org.id));
     return s;
   }
@@ -146,15 +154,18 @@ describe("a cancelled Team plan in the tick (D33)", () => {
     expect((await s.tick(at(401), null)).librariesWithheld).toBe(0);
   });
 
-  it("a plan that ended before the switch keeps everything, as its terms promised", async () => {
+  it("a plan whose last month began before the switch keeps everything, as its terms promised", async () => {
     const s = await cancelled();
-    const r = await s.tick(at(400), new Date(endedAt.getTime() + 1));
-    expect(r).toMatchObject({ librariesWithheld: 0, nonPaymentDeletions: 0 });
+    // The switch came during the last paid month (#379 review, L3), or after the end.
+    for (const on of [new Date(lastMonth.getTime() + 1), new Date(endedAt.getTime() + 1)]) {
+      const r = await s.tick(at(400), on);
+      expect(r).toMatchObject({ librariesWithheld: 0, nonPaymentDeletions: 0 });
+    }
   });
 
   it("switched on: searchable for 30 days, withheld on the 30th, deleted 16 days later", async () => {
     const s = await cancelled();
-    const on = new Date(endedAt.getTime() - DAY);
+    const on = lastMonth;
     const all = ["lib-0", "lib-1", "lib-2", "lib-3", "lib-4"];
     await s.tick(new Date(at(30).getTime() - 60_000), on);
     expect(await s.readable()).toEqual(all);

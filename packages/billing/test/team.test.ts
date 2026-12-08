@@ -274,11 +274,23 @@ describe("cancelling: Free at the end of the paid month (D33)", () => {
 
   it.each<[string, Date | null, Date, { hideAt: Date; deleteAt: Date } | null]>([
     ["switched off", null, periodEnd, null],
-    // Only teams whose plan ends once the switch is on: the terms apply from the next period.
-    ["ended a second before the switch", new Date(periodEnd.getTime() + 1000), periodEnd, null],
+    // Only teams whose last paid month started once the switch is on: a change of terms
+    // applies from the next billing period (terms.md; #379 review, L3).
     [
-      "ended at the switch",
+      "the switch set during the last paid month (the owners' email went out then)",
+      new Date(periodStart.getTime() + 10 * DAY),
       periodEnd,
+      null,
+    ],
+    [
+      "the last month started a second before the switch",
+      new Date(periodStart.getTime() + 1000),
+      periodEnd,
+      null,
+    ],
+    [
+      "the last month started at the switch",
+      periodStart,
       periodEnd,
       {
         hideAt: new Date(periodEnd.getTime() + 30 * DAY),
@@ -286,7 +298,7 @@ describe("cancelling: Free at the end of the paid month (D33)", () => {
       },
     ],
     [
-      "ended a month after the switch",
+      "the last month started after the switch",
       new Date("2026-12-01T00:00:00Z"),
       periodEnd,
       {
@@ -314,6 +326,8 @@ describe("cancelling: Free at the end of the paid month (D33)", () => {
     const { row } = await cancelledAt(periodEnd);
     expect(cancelledTeamSchedule({ ...row, endedForNonpaymentAt: periodEnd }, from)).toBeNull();
     expect(cancelledTeamSchedule({ ...row, plan: "paid", state: "active" }, from)).toBeNull();
+    // No known last month: nothing to measure the switch against, so nothing is deleted.
+    expect(cancelledTeamSchedule({ ...row, currentPeriodStart: null }, from)).toBeNull();
     // A Checkout that was never paid expires; it was never a Team plan.
     expect(cancelledTeamSchedule({ ...row, stripeStatus: "incomplete_expired" }, from)).toBeNull();
   });

@@ -122,14 +122,17 @@ type EndingRow = Pick<
   | "paymentFailedAt"
   | "endedForNonpaymentAt"
   | "endedAt"
+  | "currentPeriodStart"
 >;
 
 /**
  * D33: a Team plan the owner cancelled ends at the end of its paid month (Stripe's
  * `ended_at`). Its content over the free plan stays searchable for 30 days, then follows the
  * non-payment schedule: hidden, then deleted as many days later as on non-payment (16). Only
- * for a plan that ended at or after `from` (`CANCELLED_TEAM_SCHEDULE_FROM`); none while that
- * is null, the switch being off.
+ * for a plan whose last paid month started at or after `from` (`CANCELLED_TEAM_SCHEDULE_FROM`):
+ * a team that paid for its last month under terms promising nothing is deleted keeps
+ * everything (the terms: a change applies from the next billing period; #379 review, L3).
+ * None while `from` is null, the switch being off.
  */
 export function cancelledTeamSchedule(
   row: EndingRow | null,
@@ -137,7 +140,8 @@ export function cancelledTeamSchedule(
 ): EndingSchedule | null {
   if (!from || !row || row.plan !== "free" || row.endedForNonpaymentAt) return null;
   // A subscription that was paid and then cancelled; an unpaid Checkout expires instead.
-  if (row.stripeStatus !== "canceled" || !row.endedAt || row.endedAt < from) return null;
+  if (row.stripeStatus !== "canceled" || !row.endedAt) return null;
+  if (!row.currentPeriodStart || row.currentPeriodStart < from) return null;
   const hideAt = new Date(row.endedAt.getTime() + CANCELLED_SEARCHABLE_DAYS * DAY_MS);
   return {
     reason: "cancelled",
