@@ -66,6 +66,46 @@ describe("stripe:setup (D33: Team, $20 a month in advance)", () => {
     expect(second).toMatchObject({ priceId: first.priceId, webhookSecret: null });
   });
 
+  it("brings an archived or renamed Team product back as it should be", async () => {
+    const s = fakeStripeClient();
+    s.products.set("shoko_team", {
+      id: "shoko_team",
+      active: false,
+      name: "Old name",
+      description: "Old",
+      unit_label: null,
+    } as never);
+    await ensureStripeObjects(s.client, options);
+    expect(s.products.get("shoko_team")).toMatchObject({ active: true, name: "Shoko Team" });
+    expect(s.calls.some((c) => c.method === "products.create")).toBe(false);
+  });
+
+  it("makes no webhook endpoint for a local or malformed base URL, and says why", async () => {
+    for (const baseUrl of ["http://localhost:3200", "https://shoko.localhost", "not a url"]) {
+      const r = await ensureStripeObjects(fakeStripeClient().client, { baseUrl });
+      expect(r).toMatchObject({ webhookEndpointId: null, webhookSecret: null });
+      expect(r.notes.join(" ")).toMatch(/Stripe only delivers to a public HTTPS URL/);
+    }
+  });
+
+  it("keeps an endpoint on another API version unless told to recreate it", async () => {
+    const s = fakeStripeClient();
+    const first = await ensureStripeObjects(s.client, options);
+    await s.client.webhookEndpoints.update(first.webhookEndpointId!, {
+      api_version: "2020-08-27",
+    } as never);
+    const kept = await ensureStripeObjects(s.client, options);
+    expect(kept.webhookEndpointId).toBe(first.webhookEndpointId);
+    expect(kept.webhookSecret).toBeNull();
+    expect(kept.notes.join(" ")).toMatch(/uses API version 2020-08-27.*--recreate-webhook/);
+    const recreated = await ensureStripeObjects(s.client, { ...options, recreateWebhook: true });
+    expect(s.calls.filter((c) => c.method === "webhooks.del").map((c) => c.args[0])).toEqual([
+      first.webhookEndpointId,
+    ]);
+    expect(recreated.webhookEndpointId).not.toBe(first.webhookEndpointId);
+    expect(recreated.webhookSecret).toBe("whsec_fake");
+  });
+
   it("leaves D5's prices as they are: other branches' test-mode runs still read them", async () => {
     const s = fakeStripeClient();
     const d5 = await d5Prices(s);
