@@ -1,4 +1,4 @@
-import { billingAvailableFromEnv, loadLocalEnvFiles } from "@shoko/config";
+import { PAID_PLANS_ON_SALE, checkoutOpenFromEnv, loadLocalEnvFiles } from "@shoko/config";
 
 /**
  * Site-wide facts for the public pages. Everything the owner must fill in or switch lives
@@ -27,14 +27,15 @@ export function mcpEndpoint(): string {
 }
 
 /**
- * Paid plans can be bought: the Stripe key, price and webhook secret are configured
- * (D18). Read at request time, so it follows the deployment's real configuration instead
- * of a constant. Only pages rendered per request may show it (the pricing page and the
- * raw-markdown route); prerendered pages would freeze the build machine's answer.
+ * Paid plans can be bought: they are on sale (`PAID_PLANS_ON_SALE`, issue #350) and the
+ * Stripe key, price and webhook secret are configured (D18). Read at request time, so it
+ * follows the deployment's real configuration. Only pages rendered per request may show it
+ * (the pricing page and the raw-markdown route); prerendered pages would freeze the build
+ * machine's answer.
  */
-export function billingAvailable(): boolean {
+export function paidPlansCanBeBought(onSale: boolean = PAID_PLANS_ON_SALE): boolean {
   loadLocalEnvFiles();
-  return billingAvailableFromEnv(process.env);
+  return checkoutOpenFromEnv(process.env, onSale);
 }
 
 export const siteConfig = {

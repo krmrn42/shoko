@@ -157,4 +157,15 @@
     letter-spacing: var(--tracking-wider);
     border-bottom-color: var(--color-edge);
   }
+  /* Below `sm` (40rem) a table of four columns needs the room: tighter gaps between columns. */
+  @media (width < 40rem) {
+    .prose-shoko th,
+    .prose-shoko td {
+      padding-right: var(--spacing-2);
+    }
+  }
+  /* A flag or file name in a column head keeps its case: `--add-dir`, not `--ADD-DIR`. */
+  .prose-shoko th code {
+    text-transform: none;
+  }
 }

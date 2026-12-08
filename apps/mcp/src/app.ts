@@ -13,6 +13,7 @@ import {
 } from "@shoko/auth/verify";
 import {
   CALLER_KEY,
+  createQueryEmbeddingLimiter,
   createShokoMcpHandler,
   methodNotAllowed,
   type RateLimiter,
@@ -65,6 +66,10 @@ export function createMcpApp({
     db,
     search: search === undefined ? createSearchServiceFromConfig(config) : search,
     ...(rateLimiter !== undefined ? { rateLimiter } : {}),
+    // Issue #354: refused query embeddings, counted by reason, at most one line a minute.
+    queryEmbeddings: createQueryEmbeddingLimiter({
+      onRefused: (refused) => logger.warn("query embeddings refused", { refused }),
+    }),
     onerror: (error) => logger.warn("mcp handler error", { error }),
     // Never log arguments: they carry query text (dev-guide: no query text in logs).
     // Activity counter write failed: never affects the call; logged through the sanitiser.

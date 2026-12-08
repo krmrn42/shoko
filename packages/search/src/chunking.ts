@@ -13,7 +13,9 @@
  * Overlap: the stored content never overlaps. For semantic search quality the *embedded*
  * text of a chunk is prefixed with the document title and path and the tail of the
  * previous chunk (`overlapChars`), see `embeddingText`. That context is not stored, so it
- * cannot produce duplicate grep hits or break reassembly.
+ * cannot produce duplicate grep hits or break reassembly. It is bounded so that what the
+ * embedding provider is sent stays within `EMBEDDED_BYTES_PER_COUNTED_BYTE` of what every
+ * budget and limit counts (#398).
  */
 import { countLines, normalizeText } from "./text";
 
@@ -129,8 +131,66 @@ export function chunkText(content: string, options: Partial<ChunkOptions> = {}):
 }
 
 /**
+ * Every embedding budget and volume limit counts a document's content bytes (`contentBytes`,
+ * D5, D33), and the provider is paid for what it is sent. For every document the UTF-8 bytes
+ * of all texts sent for it are at most this many times its content bytes (#398): the context
+ * prefixed to a chunk is never longer than the chunk, and an empty chunk sends nothing.
+ */
+export const EMBEDDED_BYTES_PER_COUNTED_BYTE = 2;
+
+/** At most this many bytes of the title (its start) and of the path (its end) go in a header. */
+const HEADER_PART_BYTES = 256;
+
+function utf8Bytes(code: number): number {
+  // A lone surrogate is sent as U+FFFD, 3 bytes, as `Buffer.byteLength` counts it.
+  return code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+}
+
+function isHigh(code: number) {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLow(code: number) {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+/** The longest start of `text` of at most `max` UTF-8 bytes, never splitting a character. */
+function headWithin(text: string, max: number): string {
+  let bytes = 0;
+  let i = 0;
+  while (i < text.length) {
+    const pair = isHigh(text.charCodeAt(i)) && isLow(text.charCodeAt(i + 1));
+    const n = pair ? 4 : utf8Bytes(text.charCodeAt(i));
+    if (bytes + n > max) break;
+    bytes += n;
+    i += pair ? 2 : 1;
+  }
+  return text.slice(0, i);
+}
+
+/** The longest end of `text` of at most `max` UTF-8 bytes, never splitting a character. */
+function tailWithin(text: string, max: number): string {
+  let bytes = 0;
+  let i = text.length;
+  while (i > 0) {
+    const pair = isLow(text.charCodeAt(i - 1)) && i > 1 && isHigh(text.charCodeAt(i - 2));
+    const n = pair ? 4 : utf8Bytes(text.charCodeAt(i - 1));
+    if (bytes + n > max) break;
+    bytes += n;
+    i -= pair ? 2 : 1;
+  }
+  return text.slice(i);
+}
+
+/**
  * The text sent to the embedding model for one chunk: title and path for context, then
  * the tail of the previous chunk (cut at a line start when possible), then the chunk.
+ *
+ * Bounded (#398): the header keeps the first `HEADER_PART_BYTES` of the title and the last
+ * of the path (where the file name is), and the whole context (header, blank line, overlap)
+ * is cut to at most `EMBEDDED_BYTES_PER_COUNTED_BYTE - 1` times the chunk's own bytes: the
+ * header first, keeping its end, then the overlap. A chunk too short for any header is sent
+ * alone, and an empty chunk is sent as "" (the index sends no empty text).
  */
 export function embeddingText(
   doc: { path: string; title?: string | undefined },
@@ -138,14 +198,23 @@ export function embeddingText(
   index: number,
   overlapChars = DEFAULT_CHUNK_OPTIONS.overlapChars,
 ): string {
-  const header = doc.title && doc.title !== doc.path ? `${doc.title}\n${doc.path}` : doc.path;
   const chunk = chunks[index]!;
+  const path = tailWithin(doc.path, HEADER_PART_BYTES);
+  const fullHeader =
+    doc.title && doc.title !== doc.path
+      ? `${headWithin(doc.title, HEADER_PART_BYTES)}\n${path}`
+      : path;
+  const room = Buffer.byteLength(chunk.content, "utf8") * (EMBEDDED_BYTES_PER_COUNTED_BYTE - 1) - 2; // "\n\n"
+  const header = tailWithin(fullHeader, room);
+  if (header.length === 0) return chunk.content;
   let overlap = "";
   if (index > 0 && overlapChars > 0) {
     const prev = chunks[index - 1]!.content;
     overlap = prev.slice(-overlapChars);
+    if (isLow(overlap.charCodeAt(0))) overlap = overlap.slice(1); // half of a split pair
     const nl = overlap.indexOf("\n");
     if (nl !== -1 && nl < overlap.length - 1) overlap = overlap.slice(nl + 1);
+    overlap = tailWithin(overlap, room - Buffer.byteLength(header, "utf8"));
   }
   return `${header}\n\n${overlap}${chunk.content}`;
 }

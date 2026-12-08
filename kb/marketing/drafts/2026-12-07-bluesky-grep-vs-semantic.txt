@@ -1,0 +1,1 @@
+Grep misses meaning: a search for retry will not find code that only says backoff. Semantic search misses exact strings: an error code or function name can rank below text that sounds close. For an AI agent: grep for identifiers, semantic for concepts, then merge the results.

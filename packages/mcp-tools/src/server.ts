@@ -19,6 +19,7 @@ import {
   type ConcurrencyLimiter,
   type RateLimiter,
 } from "./rate-limit";
+import { createQueryEmbeddingLimiter, type QueryEmbeddingLimiter } from "./query-embeddings";
 import { tools } from "./tools/index";
 import { toolError, type ToolContext } from "./types";
 
@@ -151,6 +152,11 @@ export interface ShokoMcpHandlerOptions {
   orgRateLimiter?: RateLimiter | null;
   /** Concurrent greps per organization. Defaults to 2 per instance. */
   grepConcurrency?: ConcurrencyLimiter | null;
+  /**
+   * Bounds on query embeddings (issue #354): per organization per UTC day in Postgres, per
+   * instance per minute in memory. Defaults to the production bounds; cannot be switched off.
+   */
+  queryEmbeddings?: QueryEmbeddingLimiter;
   onerror?: (e: Error) => void;
   /** Unexpected errors inside tools (logged; the agent sees a generic tool error). */
   onToolError?: (error: unknown, context: Record<string, unknown>) => void;
@@ -185,6 +191,7 @@ export function createShokoMcpHandler(opts: ShokoMcpHandlerOptions): McpHttpHand
     opts.grepConcurrency === undefined
       ? createConcurrencyLimiter(DEFAULT_GREP_CONCURRENCY_PER_ORG)
       : opts.grepConcurrency;
+  const queryEmbeddings = opts.queryEmbeddings ?? createQueryEmbeddingLimiter();
   const factory = ({ authInfo }: Pick<McpRequestContext, "authInfo">) => {
     const caller = authInfo?.extra?.[CALLER_KEY] as
       Pick<ToolContext, "principal" | "via" | "clientId"> | undefined;
@@ -194,6 +201,7 @@ export function createShokoMcpHandler(opts: ShokoMcpHandlerOptions): McpHttpHand
         ...caller,
         db: opts.db,
         search: opts.search ?? null,
+        queryEmbeddings,
         ...(opts.onToolError ? { onError: opts.onToolError } : {}),
       },
       {

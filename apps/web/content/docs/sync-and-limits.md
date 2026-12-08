@@ -63,6 +63,7 @@ If the source suddenly returns nothing for a library that had documents, Shoko k
 | Tool calls                  | About 60 in a burst, then 1 per second, per person or agent       |
 | Tool calls per organization | About 300 in a burst, then 5 per second; 2 `grep` calls at a time |
 | Searches                    | Not metered                                                       |
+| Semantic search queries     | 10,000,000 query tokens a day (UTC) per organization; see below   |
 | Organizations you create    | 3, including the one made at sign-up                              |
 
 The free plan's {{freeMb}} MB and {{freeLibraries}} libraries belong to the person who created the organization: they are shared by all the free organizations that person created, not given again to each one.
@@ -72,6 +73,8 @@ On the free plan, each person may index up to {{freeDailyMb}} MB of text a day a
 Free-plan indexing also shares a daily capacity across all free accounts. It is larger than one person's {{freeDailyMb}} MB, and part of it is kept for people starting their first sync of the day, so no single person can use it up. Only if many people index a lot on the same day can it run out; then free-plan syncs pause until 00:00 UTC with a note on the library, what is already indexed stays searchable, and the sync resumes by itself. Paid plans are not affected by either limit.
 
 Free-plan syncs also take turns: a free sync works for a few minutes at a time, then waits behind the other free libraries in line before it continues. A large first sync on the free plan can therefore take longer than on a paid plan. When the free plan's {{freeMb}} MB is full, a sync stops downloading new documents it could not add.
+
+Searches are not metered or billed, but `semantic` and `hybrid` search turn each query into a vector, and an organization may do that for 10,000,000 query tokens a day (UTC), on every plan. A query counts its length in bytes, after Unicode normalization (NFC), plus 64: a typical 60-character question counts 124, so about 80,000 such searches a day; the longest query (1,000 characters) at least 1,064. Past it, `hybrid` search returns keyword results with a note saying so, `semantic` search returns an error, and both rank by meaning again at 00:00 UTC. `keyword` search, `grep`, `glob` and `read` are not affected. An organization also makes at most about one semantic search a second (66 a minute), and when many organizations search at once across Shoko, `hybrid` can fall back to keyword results for a while, with a note saying semantic search is busy. The exact notes are in the [Tools reference](/docs/tools), under Limits.
 
 Sizes are decimal: 1 MB is 1,000,000 bytes and 1 GB is 1,000,000,000 bytes.
 
@@ -85,7 +88,7 @@ When a sync would take them over {{freeMb}} MB, Shoko keeps syncing that library
 - Changes that keep a document the same size or make it smaller are indexed.
 - New documents, and changes that make a document larger, are indexed while they fit. The rest are left out, and a document whose change was left out keeps its last indexed version.
 
-The sync finishes normally and the library shows **Limit reached** with a message saying how many new or grown documents were not added. Everything that is indexed stays searchable, and agents see `limit_reached` in `list_libraries` and a note under their results. The library keeps syncing, so deletions and changes that fit keep being applied. The daily full sync tries the left-out documents again (a changes-only sync tries one again only if it changed). To make room, delete a library, narrow this one to fewer repositories, projects, spaces or teams, or upgrade. Then press **Sync now**: on a library at its limit it runs a full sync, which adds what fits, and the library shows **Ready** again once nothing is left out.
+The sync finishes normally and the library shows **Limit reached** with a message saying how many new or grown documents were not added. Everything that is indexed stays searchable, and agents see `limit_reached` in `list_libraries` and a note under their results. The library keeps syncing, so deletions and changes that fit keep being applied. The daily full sync tries the left-out documents again (a changes-only sync tries one again only if it changed). To make room, delete a library or narrow this one to fewer repositories, projects, spaces or teams{{orUpgrade}}. Then press **Sync now**: on a library at its limit it runs a full sync, which adds what fits, and the library shows **Ready** again once nothing is left out.
 
 If there are more than {{freeLibraries}} libraries on the free plan, for example after a paid plan ends, only the {{freeLibraries}} oldest sync. The others keep what they had indexed and show why they do not sync.
 

@@ -73,3 +73,14 @@ Data for A1 to A6 needs read access to the funnel (`needs.md` N-04); queries exi
 
 - Research segment 2 (support/ops lead on Atlassian) is demoted to "not now": the product cannot back it yet (see table above). Segment 1 is narrowed from "Atlassian or Notion plus GitHub" to **multi-repo GitHub teams on Claude Code**, because GitHub and Claude Code are the only paths verified in production.
 - Research segment 3 (consultants) is folded into segment 2: what they buy is the agent identity, and the 3-organization limit caps the "one org per client" model.
+
+## Under D33 (not live yet)
+
+D33 (2026-12-05, `kb/billing-model.md`) is decided, not built; the tables above stay in force until switch day. Triggers and line list: [drafts/2026-12-06-d33-switch-plan.md](drafts/2026-12-06-d33-switch-plan.md).
+
+- **Payment triggers change** (`billing-model.md:18-21`, `:36-37`): a third member, a 4th library (Free keeps 3), more text or more changes a month than Free holds, a second team. Sync drops out: every plan syncs every 5 minutes (`:22`). Throughput joins once a number is published (owner, #381).
+- **Segment 1 moves up** (inference): a 5 to 50 person team has a third member almost by definition, and 4+ repositories still pass 3 libraries. One flat price stays under the ~$50 a lead decides alone (inference above).
+- **Segment 2 splits** (inference). A bot for one company has weaker triggers: an agent identity is not a member (`docs/teams-and-access.md:10` lists them apart; PR #394 counts members only), 5-minute sync is free, and throughput has no number yet. A consultant with several clients has a stronger one: one team per account until a team pays, then a team per client (`:36-37`; #380 not built).
+- **Solo developers stay untargeted.** Free got better for them, and a free team costs about $1.56 a month at the reference org's turnover (`:80`, inferred), so channels that bring solo users cost more per paying team than before (inference).
+- **Enterprises stay untargeted.** The plan table will say "contact us"; Enterprise limits are not designed (`:8`), and nothing on SOC 2 or SSO changes.
+- **A new assumption to test once the member limit is switched on:** "the third member is where they convert", read from refused invitations followed by an upgrade.

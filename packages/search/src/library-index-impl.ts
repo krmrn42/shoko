@@ -17,7 +17,12 @@ import type { Logger } from "@shoko/config/logger";
 import { chunkText, embeddingText, type ChunkOptions } from "./chunking";
 import type { Embedder } from "./embedder";
 import { namespaceForLibrary, PRODUCTION_NAMESPACE_PREFIX } from "./namespace";
-import type { IndexableDocument, IndexedDocumentResult, LibraryIndex } from "./library-index";
+import type {
+  IndexableDocument,
+  IndexedDocumentResult,
+  LibraryIndex,
+  UpsertOptions,
+} from "./library-index";
 import { contentBytes, contentHash } from "./text";
 import {
   CHUNK_SCHEMA,
@@ -56,6 +61,17 @@ export interface LibraryIndexOptions {
 /** Filterable string attributes are capped at 4 KiB by turbopuffer. */
 const MAX_KEY_BYTES = 4000;
 const DELETE_IDS_PER_REQUEST = 1000;
+
+/**
+ * The vector of a chunk that sends no text (an empty document): every row needs one, and
+ * the path must stay listable for glob and read. A fixed unit vector, so it ranks by one
+ * coordinate of the query in semantic search, where an empty chunk has nothing to match.
+ */
+function textlessVector(dimensions: number): number[] {
+  const v = new Array<number>(dimensions).fill(0);
+  v[0] = 1;
+  return v;
+}
 
 export function rowId(sourceId: string, chunk: number): string {
   return `${createHash("sha256").update(sourceId).digest("hex").slice(0, 32)}:${chunk}`;
@@ -122,13 +138,34 @@ export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
   const embedderFor = async (libraryId: string) =>
     typeof options.embedder === "function" ? options.embedder(libraryId) : options.embedder;
 
-  async function writeBatch(libraryId: string, ns: string, batch: Prepared[], embedder: Embedder) {
+  async function writeBatch(
+    libraryId: string,
+    ns: string,
+    batch: Prepared[],
+    embedder: Embedder,
+    onEmbedded: UpsertOptions["onEmbedded"],
+  ) {
     const started = performance.now();
-    const texts = batch.flatMap((p) => p.texts);
-    const vectors = await embedder.embed(texts, "document");
-    if (vectors.length !== texts.length) throw new Error("embedder returned too few vectors");
+    // An empty text (an empty document's one chunk) is not sent: it would cost a request
+    // for no meaning, and a document's texts must stay within 2 x its counted bytes (#398).
+    const sent = batch.flatMap((p) =>
+      p.texts.flatMap((text) => (text ? [{ text, owner: p.doc.sourceId }] : [])),
+    );
+    const vectors = sent.length
+      ? await embedder.embed(
+          sent.map((s) => s.text),
+          "document",
+          onEmbedded && ((indices) => onEmbedded([...new Set(indices.map((i) => sent[i]!.owner))])),
+        )
+      : [];
+    if (vectors.length !== sent.length) throw new Error("embedder returned too few vectors");
     let v = 0;
-    const upsertRows = batch.flatMap((p) => p.rows.map((r) => ({ ...r, vector: vectors[v++]! })));
+    const upsertRows = batch.flatMap((p) =>
+      p.rows.map((r, i) => ({
+        ...r,
+        vector: p.texts[i] ? vectors[v++]! : textlessVector(embedder.dimensions),
+      })),
+    );
     const stale: Filter[] = batch.map((p) => [
       "And",
       [
@@ -158,7 +195,7 @@ export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
   }
 
   return {
-    async upsertDocuments(libraryId, documents) {
+    async upsertDocuments(libraryId, documents, upsert?: UpsertOptions) {
       const ns = namespaceForLibrary(libraryId, prefix);
       // Last version of a sourceId wins; one id twice in one write is a 400.
       const unique = new Map<string, IndexableDocument>();
@@ -174,14 +211,14 @@ export function createLibraryIndex(options: LibraryIndexOptions): LibraryIndex {
       let size = 0;
       for (const p of prepared) {
         if (batch.length > 0 && size + p.estimatedBytes > maxRequestBytes) {
-          await writeBatch(libraryId, ns, batch, embedder);
+          await writeBatch(libraryId, ns, batch, embedder, upsert?.onEmbedded);
           batch = [];
           size = 0;
         }
         batch.push(p);
         size += p.estimatedBytes;
       }
-      if (batch.length > 0) await writeBatch(libraryId, ns, batch, embedder);
+      if (batch.length > 0) await writeBatch(libraryId, ns, batch, embedder, upsert?.onEmbedded);
       return prepared.map((p) => p.result);
     },
 

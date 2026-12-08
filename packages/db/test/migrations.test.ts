@@ -171,6 +171,7 @@ describe("migration chain", () => {
       "0020_counters_key_prefix",
       "0021_consent_return_addresses",
       "0022_budget_alerts",
+      "0023_counts_reader",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -778,6 +779,54 @@ describe("migration chain", () => {
       // Deleting the person or the organization removes their rows.
       await c.query(`DELETE FROM users WHERE id = 'u-a'`);
       expect((await c.query(`SELECT * FROM budget_alerts`)).rows).toEqual([]);
+    } finally {
+      await c.end();
+      await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
+    }
+  });
+
+  it("0023 only adds the counts views and their reader: public is unchanged, and the views count the data already there", async () => {
+    const name = dbName("mig_step22");
+    await recreate(name);
+    const through0022 = folderThrough("0022_budget_alerts");
+    tmpDirs.push(through0022);
+    await migrateTo(urlFor(name), through0022);
+    const c = new pg.Client({ connectionString: urlFor(name) });
+    await c.connect();
+    try {
+      await c.query(
+        `INSERT INTO users (id, name, email, email_verified, created_at, updated_at)
+         VALUES ('u-a', 'A', 'a@example.test', true, now(), now())`,
+      );
+      await c.query(
+        `INSERT INTO accounts (id, account_id, provider_id, user_id, created_at, updated_at)
+         VALUES ('a-1', 'a-1', 'credential', 'u-a', now(), now()),
+                ('a-2', 'g-1', 'google', 'u-a', now(), now())`,
+      );
+      await c.query(
+        `INSERT INTO oauth_clients (id, client_id, name, user_id, redirect_uris, created_at)
+         VALUES ('c-1', 'c-1', 'Release check', 'u-a', '{}', '2026-11-27 17:56:00')`,
+      );
+      const before = await schemaOf(urlFor(name));
+      // The code running now keeps working: 0023 changes nothing in public.
+      await migrateTo(urlFor(name), migrationsFolder);
+      expect(await schemaOf(urlFor(name))).toEqual(before);
+      const { rows: accounts } = await c.query(`SELECT * FROM counts.accounts`);
+      expect(accounts).toEqual([
+        { accounts: "2", credential: "1", google: "1", google_moved: "0", other_provider: "0" },
+      ]);
+      const { rows: clients } = await c.query(
+        `SELECT clients, release_check, user_gone FROM counts.oauth_clients`,
+      );
+      expect(clients).toEqual([{ clients: "1", release_check: "1", user_gone: "0" }]);
+      // The reader may use the schema and select the views, and nothing in public.
+      const { rows: grants } = await c.query(
+        `SELECT has_schema_privilege('counts_reader', 'counts', 'USAGE') AS counts_usage,
+                has_table_privilege('counts_reader', 'counts.accounts', 'SELECT') AS views,
+                has_table_privilege('counts_reader', 'public.accounts', 'SELECT') AS tables,
+                (SELECT rolcanlogin FROM pg_roles WHERE rolname = 'counts_reader') AS login`,
+      );
+      expect(grants).toEqual([{ counts_usage: true, views: true, tables: false, login: false }]);
     } finally {
       await c.end();
       await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));

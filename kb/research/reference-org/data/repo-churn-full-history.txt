@@ -1,0 +1,32 @@
+
+architecture: 106 commits over 234.3 days (60 days with changes)
+  stored now      MB     1.97  (embedded incl. headers     2.26)
+  per 30 days     whole-doc MB   changed-chunks MB   docs
+    daily            0.64            0.44      42
+    hourly           0.70            0.45      45
+    live             0.73            0.48      46
+  stored by month end (MB): 2026-04 0.18, 2026-05 0.25, 2026-06 0.31, 2026-07 0.84, 2026-08 0.97, 2026-09 1.12, 2026-10 1.47, 2026-11 1.69, 2026-12 1.97
+
+product: 658 commits over 203.8 days (113 days with changes)
+  stored now      MB    60.44  (embedded incl. headers    65.90)
+  per 30 days     whole-doc MB   changed-chunks MB   docs
+    daily           10.59            9.78      6668
+    hourly          11.50           10.28      6759
+    live            12.03           10.50      6806
+  stored by month end (MB): 2026-05 0.00, 2026-06 0.74, 2026-07 0.99, 2026-08 1.29, 2026-09 2.37, 2026-10 54.72, 2026-11 60.16, 2026-12 60.44
+
+handbook: 73 commits over 217.1 days (39 days with changes)
+  stored now      MB     0.75  (embedded incl. headers     0.85)
+  per 30 days     whole-doc MB   changed-chunks MB   docs
+    daily            0.32            0.18      32
+    hourly           0.34            0.19      34
+    live             0.35            0.19      35
+  stored by month end (MB): 2026-04 0.12, 2026-05 0.19, 2026-06 0.20, 2026-07 0.26, 2026-08 0.34, 2026-09 0.55, 2026-10 0.69, 2026-11 0.75
+
+openspec: 228 commits over 79.0 days (48 days with changes)
+  stored now      MB     6.51  (embedded incl. headers     7.61)
+  per 30 days     whole-doc MB   changed-chunks MB   docs
+    daily            4.19            3.78      398
+    hourly           5.12            4.16      461
+    live             5.26            4.20      468
+  stored by month end (MB): 2026-09 0.81, 2026-10 1.96, 2026-11 5.18, 2026-12 6.51

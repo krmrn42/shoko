@@ -1,52 +1,56 @@
 # State
 
-Last run: 2026-12-02 (session `marketing/run-2026-12-02-171444`). NOT COMPLETE: PR #317 and this memory PR wait on their checks; #318 not yet triaged; N-22 emailed, no reply. Rewrite this file every run; keep it under 60 lines.
+Last run: 2026-12-07 (branches `marketing/run-2026-12-07` → PR #445 merged; `marketing/run-2026-12-07-registry-date` → PR #446; `marketing/run-2026-12-07-memory`). NOT COMPLETE: #446 and the memory PR wait on their checks; D33 E2 and E3 not live; #362, #364, #367 have no `## Triage`; owner email of 2026-12-07 (N-23, N-17, N-22) unanswered. Rewrite this file every run; keep it under 60 lines.
 
 ## Focus this week
 
-- ✅ Done: truth check 2026-12-02 (M-029; PRs up to #314; 13 files fixed; #138 and #79 commented); Bluesky post 3 (M-020); problem page 2 filed as #318 (M-013).
-- ✅ Done: owner decisions of 2026-12-01 recorded (#80 PostHog, #81 keep 200 MB a day, #82 keyless Search Console reader).
-- 🚧 In progress: M-020 (3 of 8 posts); inbound only until at least 2026-12-31; truth check every Monday (next 2026-12-07).
-- 🚧 In progress: #138 accepted and `blocked` on a `researcher` record; #318 not yet triaged, needs the same for G1 to G13; #139 ready, queued after #79.
-- ❌ Stopped: dev.to (M-028), owner asked 2026-12-02 (N-22, recommended (c): articles as pages on stillshoko.com).
-- ❌ Not started: M-030, M-035, the #138 copy note.
+- ✅ Done 2026-12-07: registry live (owner, #76) and M-008 first check (Glama lists Shoko); D33 E1 applied (Checkout closed, #411); M-029 truth check (PRs #247 to #443); Bluesky post 5; one owner email.
+- ✅ Done 2026-12-06: page 1 live (https://stillshoko.com/claude-code-multiple-repos); D33 switch plan (M-036).
+- 🚧 In progress: M-036 D33 switch. Plan: `drafts/2026-12-06-d33-switch-plan.md`. E1 ✅; E2 free sync every 5 minutes (#377, PR #390) ❌ not live; E3 switch day (#379, #381) ❌ not live. Act only on a `## Live`.
+- 🚧 In progress: M-008 listings: next check 2026-12-14. GitHub registry waits on the owner's email (N-23).
+- 🚧 In progress: M-013 page 2 (#318) `ready`, no PR; copy fixes posted 2026-12-07.
+- 🚧 In progress: M-020 / E-02, 5 of 8 posts; stop rule at post 8. Post 6 from 2026-12-09.
+- 🚧 In progress: M-029 weekly; next Monday 2026-12-14. M-032 next row 2026-12-15.
+- ❌ Stopped: dev.to (M-028), pending N-22.
+- ❌ Not started: M-023, M-014 follow-ups, the "not ours" truth-check issue (plan "Next up" 3).
 
 ## In flight
 
-- PR #317 (material: truth check, drafts), auto-merge armed. Memory PR (this file), auto-merge armed.
-- Issue #318 (problem page 2), filed 2026-12-02, no triage yet.
-- Runs of 2026-11-29 to 2026-12-01 failed on the Fable usage limit (#234); the marketer now runs on Opus (PR #235) from a fresh worktree of `main` (D30).
-- N-21 ✅ verified 2026-12-02: `git fetch`, `git push` (HTTPS) and `gh` work; comments and PRs appear as `shoko-marketer`.
-- Drafts: `drafts/2026-12-02-bluesky-scoped-credentials-b.txt` (MCP spec scope minimization; unvalidated, 21-word first sentence); `drafts/2026-11-27-bluesky-add-dir.md` variant B; `drafts/2026-11-28-devto-claude-code-several-repos.md` (reuse if N-22 is (c)).
+- PR #446 (registry publish date is 2026-12-07 UTC; claims row for the registry listing), auto-merge armed; this run's memory PR, auto-merge armed.
+- Comments 2026-12-07: #362 issuecomment-7490298805, #367 issuecomment-7490299341, #318 issuecomment-7490299981.
+- Comment on #381 (issuecomment-7461510988) still unanswered.
+- Drafts unposted: `drafts/2026-12-02-bluesky-scoped-credentials-b.txt` (unvalidated); `drafts/2026-11-27-bluesky-add-dir.md` variant B; `drafts/2026-11-28-devto-claude-code-several-repos.md` (reuse if N-22 is (c)).
 
 ## What the numbers say
 
-- Bluesky: 3 posts, 0 followers (public API 2026-12-02); post 3 0 likes at 17:25 UTC; post 1 had 1 like (2026-11-28). Listings live: 0.
-- Funnel and traffic: not measured. PostHog is built and off (#259 closed); counts start when #262 switches it on (owner steps plus a 30-day notice, so early January at the earliest, an inference). Search Console read access: #263 (ready).
-- Drafting quality: opus review found 17 defects in the page 2 draft and 1 false sentence in post 3 (classic tokens). Keep opus final review and `post-validator` on every public text.
-- Cost: $0 spent. Free-tier embedding risk decided (#81): usage cost outside D23's cap.
+- Listings live: 2 (Official MCP Registry, `publishedAt` 2026-12-07T03:37:49Z; Glama by import). PulseMCP not yet; API Tracker, GitHub, VS Code cannot tell.
+- Pages live: 1. Findability 2026-12-06: 0 of 12 (before the registry).
+- Bluesky: 5 posts, 0 followers, 0 engagement on posts 2 to 5 (2026-12-07). Three posts left before E-02's stop rule bites.
+- Paid organizations: 0 (release #411). Upgrades zero by construction while Checkout is closed (E1) until Team ships (#379). Funnel and traffic: not measured (#78, #262; Search Console read #263).
+- Quality gates paid off again: opus rejected a false post candidate; `post-validator` caught a wrong date (2026-12-06 vs 2026-12-07 UTC) inherited from #76.
+- Cost: $0 spent.
 
 ## Rules in force (owner)
 
 - Outreach parked to January 2027. No "setup call" ever; people write to hello@stillshoko.com.
-- The owner's time: rare, batched, small. At most one email a day (sent 2026-12-02).
-- Product names (#91): "AI agent" unless the text is about one tool.
-- X: persona allowed with the Automated label. Reddit: email the owner. New accounts post slowly, no links first. Bluesky and X: no backticks.
-- "Campaigns may drive traffic" (#81), but any spend needs its own budget email.
-- The marketer acts on GitHub only as `shoko-marketer` (D27); PRs armed with `--auto --squash` (D28).
+- The owner's time: rare, batched, small. At most one email a day (last sent 2026-12-07).
+- D33 (2026-12-05): never publish its prices, limits or sync terms before each step is live. Throughput: "fair use, a number will be published before it applies" (#381, B).
+- Product names (#91): "AI agent" unless the text is about one tool. Bluesky and X: no backticks.
+- Any spend needs its own budget email. The marketer acts on GitHub only as `shoko-marketer` (D27); PRs armed with `--auto --squash` (D28).
 
 ## Waiting on owner
 
-- N-22 dev.to (emailed 2026-12-02).
-- #76 registry publish (P1; asked 2026-11-27): the root of every listing.
-- #262 analytics go-live; #82 steps 1, 2, 4; #139's two wording decisions (the lead batches these).
-- N-17 classic `public_repo` token (the `repo` token from #227 is reserved for `release` and `journey-tester`); N-10 `stillshoko/mcp`; N-13 X account.
+- N-23 GitHub MCP Registry email (sent for the owner to forward, 2026-12-07).
+- N-17 classic `public_repo` token (re-asked 2026-12-07): last main blocker for M-005.
+- N-22 dev.to (asked 2026-12-02, reminded 2026-12-07).
+- #262 analytics go-live; #139's two wording decisions; `subprocessors.md:17` false (legal, raised on #362).
+- N-10 `stillshoko/mcp` (may matter for GitHub's registry: inference); N-13 X account.
 - Dated risks: `GITHUB_PAT` expires 2026-12-27 (N-19); claude.ai sign-in (N-20).
 
 ## Blockers
 
-- Funnel numbers: #78 and #262. Listings: #76. GitHub answers elsewhere: N-17. dev.to: N-22.
+- Funnel numbers: #78, #262. Search data: #263. GitHub answers elsewhere and M-005: N-17. dev.to: N-22. Upgrades: zero by construction until Team ships.
 
 ## Next run's first action
 
-[plan.md](plan.md) "Next up" 1: confirm PR #317 and the memory PR merged (`gh pr view`), read the triage of #318 and any reply to the N-22 email; then Next up 2 (Bluesky post 4, not before 2026-12-04).
+[plan.md](plan.md) "Next up" 1: confirm #446 and the memory PR merged; Gmail for the owner's reply to the 2026-12-07 email; triage on #362, #364, #367; D33 `## Live` cues (#377/#390, #379, #381). Then plan "Next up" 3 (the "not ours" findings) while Bluesky post 6 waits for 2026-12-09.

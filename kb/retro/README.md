@@ -1,8 +1,10 @@
 # Retrospective manual
 
-The `retro` agent (`.claude/agents/retro.md`) is started by the team lead once for each ticket delivered to production, when its `## Live` comment is written, and once for each failed deploy, when production is back. It has no memory except these files.
+The `retro` agent (`.claude/agents/retro.md`) is started by the team lead once a day, over every ticket delivered (its `## Live` written) and every failed deploy since its last run. It has no memory except these files.
 
-Why then and not at the merge: the deploy, the verification and the time it all took are the outcome a retrospective is about, and at the merge they do not exist yet. Merges that deliver no ticket (records, kb, memory) get no run. Goal: every delivery teaches the team something, and every change to how we work is measured afterwards.
+Why daily and not per ticket: one ticket shows an instance, several show a pattern, and a pattern is what a general rule answers. Per-ticket runs (18 in lead session 1facb25f, 944,376 output tokens, the second-largest spender after implementers) wrote a rule per instance. Goal: the deliveries teach the team something, and every change to how we work is measured afterwards.
+
+**Word budget.** A changes PR adds no words, net, to what agents read (`CLAUDE.md`, `.claude/agents/`, `.claude/skills/`, `kb/lead/README.md`; `wc -w` before and after): a rule added removes at least as many words elsewhere. A general rule that replaces several specific ones is the best change; evidence goes in the ledger, not in the rule.
 
 ## File map
 
@@ -72,7 +74,7 @@ A measure over fewer than three deliveries is written with its count ("2 deliver
 ## Memory
 
 - `STATE.md`, at most 40 lines: last run's date; the watermark (session id and the timestamp read up to); the delivery it covered; what it decided; this run's two PR numbers; which ledger rows are due next and when; what it could not examine.
-- `ledger.md`: one row per suggestion, id `R-001` and up, with the change's PR and the date it merged, the measure and exactly how it is taken (the command or the count), baseline, target, check date. Status: proposed, waiting for the owner, merged, declined, undone. Result: worked, did not, cannot tell, with the numbers and the date.
+- `ledger.md`: one row per suggestion, id `R-001` and up, with the change's PR and the date it merged, the measure and exactly how it is taken (the command or the count), baseline, target, check date. Status: proposed, waiting for the owner, merged, declined, undone. Result: worked, did not, cannot tell, with the numbers and the date. A Result keeps the latest measurement and the verdict; earlier progress notes are dropped (git keeps them). The ledger is read whole on every run.
 - No secret, no personal data, no customer content, no text copied from a transcript beyond a short quote.
 
 ## Pull requests

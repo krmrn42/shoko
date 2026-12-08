@@ -133,6 +133,8 @@ Production runs on Cloud Run in the GCP project `stillshoko` with Neon Postgres.
 infra/deploy.sh <git-ref>         # infra/deploy.sh --plan checks for drift
 ```
 
+A pull request that changes `infra/` gets the full `terraform plan` of its head against production as a comment, computed by a read-only identity (`.github/workflows/terraform-plan.yml`, `infra/plan.tf`).
+
 URLs, secrets, rollback, logs, secret rotation and the custom-domain switch are in [`kb/infra.md`](kb/infra.md).
 
 ## Database

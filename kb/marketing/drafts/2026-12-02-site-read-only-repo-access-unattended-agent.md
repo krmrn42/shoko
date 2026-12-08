@@ -60,7 +60,7 @@ Choose it for one or two repositories on one server. Twenty repositories need tw
 
 Shoko keeps a searchable copy of the text in your repositories and gives your agent five read-only tools behind one MCP endpoint. The job holds one Shoko key, never a GitHub credential.
 
-1. Install the Shoko GitHub App on the repositories you choose. It asks for two permissions: read repository contents and read metadata. In a GitHub organization, installing needs an organization owner. Then tick the repositories in Shoko; each becomes a library. No token is pasted.
+1. Install the Shoko GitHub App on the repositories you choose. It asks for two permissions: read repository contents and read metadata. Then tick the repositories in Shoko; each becomes a library. No token is pasted.
 2. As an owner or admin, open **Agents**, create an agent identity and add it to a group that holds those libraries. New libraries are granted to the Everyone group by default; an agent is in it only if you add it.
 3. Create a key for the agent. It starts with `shk_` and is shown once. Store it where the job reads secrets.
 4. Send it on every request:
@@ -85,7 +85,7 @@ What it costs and misses, plainly:
 - Each agent gets about 60 tool calls in a burst, then one a second; an organization about 300, then five a second.
 - The text is stored at turbopuffer. Voyage AI computes embeddings of it and of semantic and hybrid search queries. Hosting is on Google Cloud in the United States.
 - Shoko is run by one person, has no SOC 2 report and no uptime guarantee. A job that must run needs a fallback.
-- Free: {{freeMb}} MB and {{freeLibraries}} libraries, no card. Paid: ${{rateDaily}}, ${{rateHourly}} or ${{rateLive}} per GB of text a month by sync frequency, ${{minimum}} monthly minimum, no seats.
+- Free: {{freeMb}} MB and {{freeLibraries}} libraries, no card. Paid: ${{rateDaily}}, ${{rateHourly}} or ${{rateLive}} per GB of text a month by sync frequency, ${{minimum}} monthly minimum, no seats. Paid plans cannot be bought yet (#350, #406).
 
 We have tested the key path against production with plain MCP requests only, not with an agent framework.
 
@@ -124,7 +124,7 @@ Questions: hello@stillshoko.com
 | S12 | Link "Other MCP clients and headless agents" to `/docs/connect/other` for client configuration | `apps/web/content/docs/connect/other.md:2,44-60` (title; the JSON shape, "Key names vary by client") | Read. The JSON block was cut from the page for length |
 | S13 | Key path tested against production with plain MCP requests only, not with an agent framework | `kb/infra.md:1024` (agent `release-bot`), `:1141` (`tools/list` 5 tools, all `readOnlyHint`, invalid key 401), `:1171` (agent `domain-bot`); smoke-test key of agent `release-smoke` used by the Deploy workflow: `kb/infra.md:162,401` | Recorded runs, plain JSON-RPC |
 | S14 | Shoko's GitHub App asks for read contents and read metadata only; no token pasted; Shoko never writes | `apps/web/content/pages/security.md:40,42`; `apps/web/content/docs/sources/github.md:12,33,41`; `packages/connectors/src/github-app.ts:61` (`READ_PERMISSIONS`), `:249-254` (`isReadOnlyScope`) | Code and docs read |
-| S15 | In a GitHub organization, installing needs an organization owner; you then tick repositories in Shoko, each a library | `apps/web/content/docs/sources/github.md:14-17,21` | Docs read |
+| S15 | You install the app on GitHub, then tick repositories in Shoko, each a library | `apps/web/content/docs/sources/github.md:14-17` | Docs read. The sentence "installing needs an organization owner" (`github.md:21`) was removed from this copy on 2026-12-07 (M-029): no `kb/research/` record and no GitHub page fetched that day states it |
 | S16 | The job never holds a GitHub credential | Inference from S2, S4, S14 (only the sync service holds the app's private key: `security.md:43`) | Inference, labelled |
 | S17 | Index, not live; daily on free, hourly or every 5 minutes on paid; `list_libraries` shows `last_synced_at` | `apps/web/content/docs/sync-and-limits.md:8,14-20,45`; `apps/web/content/docs/tools.md:59` | Read |
 | S18 | Default branch only; text files up to 1 MB | `apps/web/content/docs/sources/github.md:8,27,45,53`; `packages/billing/src/units.ts:90` | Read |
@@ -197,7 +197,7 @@ Defects found and fixed (17):
 |---|---|---|---|
 | 1 | "The identity belongs to the organization, so it keeps working when the person who made it leaves": the keys of a removed member are revoked by default (`teams-and-access.md:41`, D17 `decisions.md:73`, production `kb/infra.md:1217`). Set against "your job stops" for tokens, it overstated the advantage | Misleading | Says both cases: leaving on one's own keeps keys; removal revokes them unless unticked |
 | 2 | Step 1 said the GitHub App "ticks the repositories you choose" | False | You choose repositories on GitHub, then tick them in Shoko (`sources/github.md:14-17`) |
-| 3 | Step 1 omitted that installing in a GitHub organization needs an organization owner (`sources/github.md:21`) | Omission a reader hits | Added |
+| 3 | Step 1 omitted that installing in a GitHub organization needs an organization owner (`sources/github.md:21`) | Omission a reader hits | Added, then removed 2026-12-07: the rule has no source (M-029) |
 | 4 | Step 2 omitted that only owners and admins manage agents (`agents.ts:104,219`) | Omission | "As an owner or admin" |
 | 5 | Step 2 did not warn that agents are not in Everyone, to which new libraries go by default; the commonest reason for an empty `list_libraries` | Omission | Added (`teams-and-access.md:31,33`) |
 | 6 | Rate limit gave only the per-agent bucket; the per-organization bucket (300, 5 a second) binds many jobs in one organization | Omission | Added (`rate-limit.ts:14,21`, now verified in code, not only docs) |
