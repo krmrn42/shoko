@@ -17,8 +17,10 @@ import { hashStoredToken } from "./revocation";
  * `DCR_CONNECTION_LIMIT_S` after the authorization that started it (the code's exchange, at
  * most the code's 10 minutes after Allow), whether or not it refreshed in between. Its
  * refresh token is then refused with 400 `invalid_grant`, which MCP clients read as "sign
- * in again", and the person authorizes again: with #99 and #145 that is one browser trip
- * with no consent page while they are signed in to Shoko. A client with a metadata document
+ * in again", and the person authorizes again, on the consent page once their last Allow
+ * is 7 days old (`allowedWithinLimit`, below). Once the worker has deleted the connection's
+ * expired tokens (issue #352), Better Auth refuses the unknown token itself, also with 400
+ * `invalid_grant`. A client with a metadata document
  * (an `https` client id, published by its owner's site, named on the consent page) keeps
  * Better Auth's rule: each refresh token lasts `REFRESH_TOKEN_EXPIRES_IN_S` from its issue.
  *
