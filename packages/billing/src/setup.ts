@@ -15,7 +15,9 @@ import { STRIPE_API_VERSION, STRIPE_IDS, Stripe as StripeSdk } from "./stripe";
  * - a price whose definition changed is replaced: a new price takes over the lookup key
  *   (`transfer_lookup_key`) and the old one is archived, never deleted;
  * - a customer-portal configuration (marked with metadata): invoices, card, billing
- *   details, cancel at the end of the period with no proration, no plan switching;
+ *   details, cancel at the end of the period with no proration, no plan switching. Every
+ *   run rewrites the marked configuration to these settings, so a Dashboard edit to it is
+ *   undone (the other configurations are not touched);
  * - the webhook endpoint `<base>/api/stripe/webhook` for the events the handler uses, on
  *   the SDK's API version. Its signing secret is only returned when it is created.
  *

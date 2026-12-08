@@ -1,5 +1,5 @@
 /**
- * pnpm stripe:setup -- --base-url https://stillshoko.com [--secret-file path] [--recreate-webhook] [--live]
+ * pnpm stripe:setup --base-url https://stillshoko.com [--secret-file path] [--recreate-webhook] [--live]
  *
  * Creates or finds the Stripe objects for billing (setup.ts) with the key in
  * STRIPE_SECRET_KEY (or STRIPE_SK). Prints only object ids, never a key or secret. Refuses a
