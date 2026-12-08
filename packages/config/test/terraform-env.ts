@@ -7,6 +7,7 @@
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -142,12 +143,22 @@ export interface Infra {
 /** `terraform console`'s answer for a value it can know only after apply. */
 export const UNKNOWN = "(known after apply)";
 
-let pluginCache: string | undefined;
+/**
+ * Terraform's plugin cache: one folder in this checkout's node_modules, reused by every run, so
+ * the Google provider (about 117 MB) is downloaded once per checkout. It was a new folder in the
+ * system temp directory on every run, never removed, and 78 of them filled /tmp (PR #454).
+ * Terraform's cache is not safe for concurrent `init`s: test files here run one at a time
+ * (fileParallelism: false), and each checkout has its own node_modules.
+ */
+export function pluginCacheDir(): string {
+  const dir = join(repoRoot, "node_modules", ".cache", "terraform-plugins");
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
 
 /** Terraform's environment, without the caller's TF_* settings: only infra/'s defaults count. */
 function terraformEnv(): NodeJS.ProcessEnv {
-  // Per process: Terraform's plugin cache is not safe for concurrent `init`s.
-  pluginCache ??= mkdtempSync(join(tmpdir(), "tf-plugins-"));
+  const pluginCache = pluginCacheDir();
   return {
     ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("TF_"))),
     TF_IN_AUTOMATION: "1",

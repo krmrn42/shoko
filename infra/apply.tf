@@ -11,7 +11,10 @@
 # here, and no more:
 # - no secret value: secret containers and who reads them, never a version;
 # - no log entry, and no log sink (a sink would copy entries out);
-# - no object data but the state bucket's, no image download or upload, no queued task;
+# - no object data but the state bucket's, no queued task;
+# - no image upload, and image download on the `shoko` repository only (applier_image_read
+#   below: Cloud Run refuses to create or change a service or job whose image its caller
+#   cannot read);
 # - no billing-account IAM: a change to google_billing_account_iam_member stays the billing
 #   administrator's (the owner's) step.
 # It can change any IAM in the project, so it can grant itself more. That is inherent in a
@@ -75,7 +78,8 @@ locals {
   # Only the resource types named above: a permission on any other needs this list changed.
   applier_services = "^(serviceusage\\.services|artifactregistry\\.repositories|secretmanager\\.secrets|cloudscheduler\\.jobs|logging\\.exclusions)\\."
   # Never data, a copy of it, or a way to act on it: secret versions, objects, image contents,
-  # log entries and sinks, queued tasks, running a job now, purging a queue.
+  # log entries and sinks, queued tasks, running a job now, purging a queue. Image download is
+  # granted apart, on one repository (applier_image_read below), never in a project role.
   applier_data = "^(secretmanager\\.versions|storage\\.objects|artifactregistry\\.(repositories\\.(downloadArtifacts|uploadArtifacts|deleteArtifacts|exportArtifacts|readViaVirtualRepository)|files|versions|tags|packages|dockerimages)|logging\\.(logEntries|privateLogEntries|views|buckets|links|sinks)|cloudtasks\\.(tasks|queues\\.purge)|cloudscheduler\\.jobs\\.run|iam\\.serviceAccountKeys|cloudbuild\\.)"
 
   # The state bucket: the state and its lock (objects), and google_storage_bucket_iam_member
@@ -88,6 +92,23 @@ locals {
     "storage.buckets.get",    # google_storage_bucket_iam_member
     "storage.buckets.getIamPolicy",
     "storage.buckets.setIamPolicy",
+  ]
+
+  # Image read, on the `shoko` repository only (issue #448). Cloud Run checks that whoever
+  # creates or changes a service or job can read its image, on every update, a label alone
+  # included: "Artifact Registry Reader (roles/artifactregistry.reader) on the Artifact
+  # Registry repository of the deployed container image"
+  # (https://docs.cloud.google.com/run/docs/deploying, "Required roles", read 2026-12-07).
+  # Without it the first full apply was refused with a 403 on this permission for the migrate
+  # job and the three services (Deploy run 47912134947). Step 1 moves the migrate job to the
+  # new worker image and step 3 every service to its new image, so every Deploy needs it.
+  # The Reader role also lists, exports and reads files and versions (local.applier_data); this
+  # custom role holds only the one permission the 403 named. It adds no reach: the applier can
+  # already set this repository's IAM (artifactregistry.repositories.setIamPolicy above), so it
+  # could grant itself this, and the images are built by the Deploy run from the same commit
+  # its job checks out.
+  applier_image_read_permissions = [
+    "artifactregistry.repositories.downloadArtifacts",
   ]
 
   # The only predefined roles the applier may hold, each read with `gcloud iam roles describe`
@@ -139,8 +160,10 @@ resource "google_project_iam_custom_role" "applier" {
       condition = alltrue(concat(
         [for r in values(local.applier_project_roles) : contains(local.applier_predefined_roles, r)],
         [contains(local.applier_predefined_roles, local.applier_billing_role)],
+        # Predefined: no custom role (the image role among them, #448) passes as one.
+        [for r in local.applier_predefined_roles : startswith(r, "roles/")],
       ))
-      error_message = "terraform-applier may hold only the predefined roles in local.applier_predefined_roles. Issue #330."
+      error_message = "terraform-applier may hold only the predefined roles in local.applier_predefined_roles, each named roles/... Issue #330."
     }
   }
 }
@@ -170,6 +193,33 @@ resource "google_storage_bucket_iam_member" "applier_state" {
   bucket = "stillshoko-tfstate"
   role   = google_project_iam_custom_role.applier_state.id
   member = "serviceAccount:${local.applier_email}"
+}
+
+# Image read on the `shoko` repository (local.applier_image_read_permissions above), never on
+# the project. Every google_cloud_run_v2_service and _job depends on the binding, so an apply
+# that creates it creates it before it changes any of them. IAM still takes minutes to act
+# ("typically 2 minutes, potentially 7 minutes or longer",
+# https://docs.cloud.google.com/iam/docs/access-change-propagation), so infra/ci-apply.sh
+# retries, for a bounded time, an apply Cloud Run refused only for this permission.
+resource "google_project_iam_custom_role" "applier_image_read" {
+  role_id     = "terraformApplierImageRead"
+  title       = "Shoko Terraform apply: image read"
+  description = "Read the images Cloud Run checks its caller can read. Granted on the shoko repository only (infra/apply.tf, issue #448)."
+  permissions = local.applier_image_read_permissions
+
+  lifecycle {
+    precondition {
+      condition     = length(local.applier_image_read_permissions) == 1 && contains(local.applier_image_read_permissions, "artifactregistry.repositories.downloadArtifacts")
+      error_message = "terraform-applier's image role may hold only artifactregistry.repositories.downloadArtifacts, and only on the shoko repository. Issue #448."
+    }
+  }
+}
+
+resource "google_artifact_registry_repository_iam_member" "applier_image_read" {
+  repository = google_artifact_registry_repository.images.name
+  location   = var.region
+  role       = google_project_iam_custom_role.applier_image_read.id
+  member     = "serviceAccount:${local.applier_email}"
 }
 
 # google_billing_budget.monthly (budget.tf) lives on the billing account. Billing Account

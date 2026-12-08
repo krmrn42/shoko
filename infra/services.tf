@@ -314,6 +314,8 @@ resource "google_cloud_run_v2_service" "svc" {
   depends_on = [
     google_project_service.api,
     google_secret_manager_secret_iam_member.accessor,
+    # Cloud Run checks that the applier can read the image (infra/apply.tf).
+    google_artifact_registry_repository_iam_member.applier_image_read,
   ]
 }
 

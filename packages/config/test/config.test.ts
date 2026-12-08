@@ -1,7 +1,7 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import {
   ConfigError,
   DEFAULT_KNOWN_PUBLISHERS,
@@ -52,6 +52,7 @@ describe("parseConfig", () => {
     });
     const pem = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
     const dir = mkdtempSync(join(tmpdir(), "shoko-gh-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(join(dir, "key.pem"), pem);
     const fromFile = parseConfig({
       ...base,
@@ -288,6 +289,7 @@ describe("per-service configuration", () => {
 describe("loadLocalEnvFiles", () => {
   it("precedence: existing env > .env.local > .env; blanks in .env.local mask .env", () => {
     const root = mkdtempSync(join(tmpdir(), "shoko-env-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     writeFileSync(join(root, "pnpm-workspace.yaml"), "packages: []\n");
     writeFileSync(join(root, ".env"), "A=from-env\nB=from-env\nC=from-env\nMASKED=secret\n");
     writeFileSync(join(root, ".env.local"), "B=from-local\nC=from-local\nMASKED=\n");
