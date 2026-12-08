@@ -14,7 +14,7 @@
  * Ordinary text (already NFC) is sent exactly as before; token-dense text may be embedded
  * from part of its chunk, while what is stored and searched by text stays whole.
  */
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   chunkText,
   contentBytes,
@@ -254,6 +254,26 @@ describe("what is stored and what ordinary text sends (#400)", () => {
     expect(text).toBe(`題名\nja.md\n\n${chunks[0]!.content.slice(-200)}${chunks[1]!.content}`);
   });
 
+  it("measures the same text for a chunk's header whatever the title's length (review of #474, L1)", () => {
+    // A connector can give a title of any length (Notion joins up to 100 rich-text objects
+    // of 2,000 characters). Only the title's first 256 bytes go in the header, so the work
+    // per chunk must not grow with the rest: count the characters NFC-normalized.
+    const chunks = chunkText(prose(20_000)).chunks;
+    const normalized = (title: string) => {
+      const spy = vi.spyOn(String.prototype, "normalize");
+      try {
+        chunks.forEach((_, i) => embeddingText({ path: "notion/page.md", title }, chunks, i));
+        return spy.mock.contexts.reduce((n, s) => n + String(s).length, 0);
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    for (const ch of ["t", FB9, "e\u0301"]) {
+      const short = normalized(ch.repeat(1_000));
+      expect(normalized(ch.repeat(200_000)), ch).toBe(short);
+    }
+  });
+
   it("drops the overlap when NFC joins it with the chunk past the bound", () => {
     // "é" then U+0323: NFC reorders and composes them into U+1EB9 U+0301, 5 bytes from 4.
     expect(E("ẹ́")).toBe(E("é") + E("̣") + 1);
@@ -312,6 +332,34 @@ describe("requests to Voyage (#400)", () => {
       expect(cap).toBeLessThanOrEqual(1_000_000 / 3);
       // The old estimate put 128 of these texts, 1.5M tokens, in the first request.
       expect(v.requests.length).toBeGreaterThan(1);
+    }
+  });
+
+  it("sends no request past a tokens-per-minute cap below a chunk's E (review of #474, L2)", async () => {
+    // An account without a payment method: 3 requests and 10,000 tokens a minute
+    // (infra/variables.tf). One chunk of 1,999 x U+0FB9 is 11,995 E on its own.
+    const tokensPerMinute = 10_000;
+    const v = fakeVoyage();
+    const embedder = createVoyageEmbedder({
+      apiKey: "test",
+      fetch: v.fetch,
+      retry: { sleep: v.sleep },
+      rateLimit: { requestsPerMinute: 3, tokensPerMinute, now: v.now, maxWaitMs: 3_600_000 },
+    });
+    const doc = { sourceId: "dense5", path: "a.md", content: linesOf(FB9, 1999, 5) };
+    await createLibraryIndex({ client: tp, embedder }).upsertDocuments(LIB, [doc]);
+    const { chunks } = chunkText(doc.content);
+    const sent = v.requests.flatMap((r) => r.input);
+    expect(sent).toHaveLength(5);
+    // Each is its chunk's start, as much as fits the minute.
+    sent.forEach((text, i) => {
+      expect(chunks[i]!.content.startsWith(text)).toBe(true);
+      expect(E(text)).toBeLessThanOrEqual(tokensPerMinute);
+      expect(E(text)).toBeGreaterThan(tokensPerMinute - 6);
+    });
+    for (const r of v.requests) {
+      const inMinute = v.requests.filter((q) => q.at <= r.at && q.at > r.at - 60_000);
+      expect(inMinute.reduce((n, q) => n + requestE(q), 0)).toBeLessThanOrEqual(tokensPerMinute);
     }
   });
 

@@ -10,6 +10,7 @@
 import type { Config, EmbeddingProvider } from "@shoko/config";
 import { createFakeEmbedder, type EmbedKind, type Embedder, type OnEmbedded } from "./embedder";
 import { SearchUnavailableError } from "./errors";
+import { cutWithin } from "./chunking";
 import { estimateTokens } from "./text";
 
 export { estimateTokens };
@@ -71,18 +72,21 @@ export class RateWindow {
     private readonly now: () => number = Date.now,
   ) {}
 
-  /** 0 when a request of `tokens` may go now (and is recorded); else ms to wait first. */
+  /**
+   * 0 when a request of `tokens` may go now (and is recorded with all of them); else ms to
+   * wait first. The Voyage embedder never asks for more than the window's tokens per minute
+   * (review of PR #474, L2).
+   */
   tryAcquire(tokens: number): number {
     const t = this.now();
     this.entries = this.entries.filter((e) => e.at > t - WINDOW_MS);
-    const need = this.tpm ? Math.min(tokens, this.tpm) : tokens;
     let wait = Math.max(0, this.blockedUntil - t);
     if (this.rpm && this.entries.length >= this.rpm) {
       const expires = this.entries[this.entries.length - this.rpm]!.at + WINDOW_MS;
       wait = Math.max(wait, expires - t + WINDOW_SLACK_MS);
     }
     if (this.tpm) {
-      let excess = this.entries.reduce((n, e) => n + e.tokens, 0) + need - this.tpm;
+      let excess = this.entries.reduce((n, e) => n + e.tokens, 0) + tokens - this.tpm;
       for (const e of this.entries) {
         if (excess <= 0) break;
         excess -= e.tokens;
@@ -90,7 +94,7 @@ export class RateWindow {
       }
     }
     if (wait > 0) return wait;
-    this.entries.push({ at: t, tokens: need });
+    this.entries.push({ at: t, tokens });
     return 0;
   }
 
@@ -282,9 +286,16 @@ export function createVoyageEmbedder(options: VoyageOptions): Embedder {
     async embed(texts: string[], kind: EmbedKind, onEmbedded?: OnEmbedded) {
       const out = new Array<number[]>(texts.length);
       const giveUpAt = limit ? clock() + (limit.maxWaitMs ?? 120_000) : 0;
-      for (const batch of batchByTokens(texts, maxItems, maxTokens)) {
+      // A text whose estimate is over what one request may carry (only under a tokens-per-
+      // minute cap below 2 x a chunk's bytes, as on an account without a payment method) is
+      // sent from its start, as much as fits, so no request is over the window's minute and
+      // the window is charged what is sent (review of PR #474, L2).
+      const sent = texts.map((t) =>
+        estimateTokens(t) > maxTokens ? cutWithin(t, maxTokens, "head") : t,
+      );
+      for (const batch of batchByTokens(sent, maxItems, maxTokens)) {
         const body = {
-          input: batch.map((i) => texts[i]!),
+          input: batch.map((i) => sent[i]!),
           model,
           input_type: kind,
           output_dimension: dimensions,
@@ -303,7 +314,7 @@ export function createVoyageEmbedder(options: VoyageOptions): Embedder {
                 window,
                 giveUpAt,
                 now: clock,
-                tokens: batch.reduce((n, i) => n + estimateTokens(texts[i]!), 0),
+                tokens: batch.reduce((n, i) => n + estimateTokens(sent[i]!), 0),
               }
             : undefined,
         )) as { data?: Array<{ embedding: unknown; index: number }> };

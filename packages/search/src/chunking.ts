@@ -164,8 +164,15 @@ function sentSize(text: string): number {
  * never splitting a surrogate pair. Bisected over its length, and only a cut that was
  * measured to fit is returned: NFC can make a longer cut cost less than a shorter one (it
  * composes a character with the one before), so fitting is checked, never assumed.
+ *
+ * Its cost depends on `max`, never on the length of `text`: every UTF-16 unit is at least
+ * one byte, so a cut that fits has at most `max` units, and only `max + 1` of them are ever
+ * measured (review of PR #474, L1: a title of 200,000 characters was normalized whole for
+ * every chunk).
  */
-function cutWithin(text: string, max: number, keep: "head" | "tail"): string {
+export function cutWithin(text: string, max: number, keep: "head" | "tail"): string {
+  const limit = Math.max(0, max) + 1;
+  if (text.length > limit) text = keep === "head" ? text.slice(0, limit) : text.slice(-limit);
   if (sentSize(text) <= max) return text;
   const piece = (n: number) => {
     if (keep === "head") {
