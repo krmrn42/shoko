@@ -1,32 +1,31 @@
 # Retro state
 
-Last run: 2026-12-06 (UTC), the third daily run: #398 (PR #399, live at `1e6de2b`, `## Live` issuecomment-7465301137). Rewrite this file every run; keep it under 40 lines.
+Last run: 2026-12-07 (UTC). The lead started this run on the owner's feedback about its status reports (015f76b6, 06:04:47). It was not a daily run; the last daily run covered #398 on 2026-12-06. Rewrite this file every run; keep it under 40 lines.
 
-Overall: **NOT COMPLETE.** ✅ The run is done. 🚧 Changes PR #412 (R-044, R-045) has `GATES PASS, NOT NOW` at `895b322` (pullrequestreview-6213223668) and needs the owner; this run added nothing to it. Memory PR #414 carries this file: it had conflicted with #413's squash, and this run merged `origin/main` into it (`c79ab59`).
+Overall: **NOT COMPLETE.** ✅ R-047 decided. 🚧 Changes PR #427 (R-047) waits for `merge-gate` and the owner. 🚧 This memory PR. ❌ The daily run for deliveries since 2026-12-06 21:30:21 was not done here; the next run does it.
 
 ## Watermark
 
-- Lead `015f76b6-8071-44db-a04d-5a1ec85fb5fb` read to `2026-12-06T21:30:21` (this run's brief). #398's part from 12:35 was read again, since the last run left it in flight. Agent `team-lead`, no launcher, `SHOKO_AGENT_GITHUB` unset. Its output tokens: 212,165 for the whole session so far.
+- Deliveries: lead `015f76b6-8071-44db-a04d-5a1ec85fb5fb`, still read to `2026-12-06T21:30:21`. This run read only the lead's reports to the owner (15:39:19 and 23:30:45 on 12-06; 05:55:02 to 06:05:01 on 12-07) and the `OWNER` lines from 12-06 22:45 to 12-07 06:05 in `ac4a4ef8-5a25-4197-9008-7fb87abbd345` and `c6d3cd68-3339-4342-a7bb-359253cedb93`. The next daily run reads 015f76b6 from 21:30:21 and those two sessions in full.
 
 ## Covered
 
-- Lead time: #398 `ready` 13:29:51 to `## Live` 21:30:12, 8 h 0 min. The gate's verdict came 48 min after `ready`. Held at `GATES PASS, NOT NOW` from 14:18:15 to 21:19:00 (7 h 1 min, 88%), on P0 #350.
-- Round trips: #399 had 0 refusals, 1 `reviewer` head (`c0a80fb`) and 1 commit after the first review (`6611608`, kb only).
-- Cost in output tokens: #398 170,241 (implementer 50,427; `reviewer` 44,740; gate 19,766 + 20,748; `release` 34,560). The triager agent-a94c7e3e14da99872 (36,709) is shared with #396 and counted apart. #400's triage (36,324) belongs to #400.
-- Deploys: 0 failed of 1 attempt (47703121909). Escaped defects: none recorded. CI on `main` for `1e6de2b` finished green at 21:34:35, 11 min after the Deploy run and 4 min after the `## Live`. The gate's local check of the head merged with `867cbf3` was the only test of the merged tree before the deploy, because the ruleset is not strict. Kept on purpose.
-- Right, kept: Triage took 6 min and found worse than the report (an empty file sends its path for 0 counted). It kept the one-way door shut, so the owner was not asked. Brief to PR in 24 min. The property was in the PR body and a generated-corpus test was in place before the first review (R-036, R-040). One review round. Its Medium was already on `main`, so it was filed as #400 and not fixed here (R-001). The gate re-read its own timing reading when facts changed and approved the same head. The lead brought the gate back 17 min after #406's `## Live`. The `## Live` puts the ticket's own risk under Not verified (R-023).
-- Wrong, by cost: (1) The 7 h hold. 2 h 7 min of it ran under item 3's old wording with #350 waiting on the owner, the class R-043 removed at 16:24:55. The rest was #350's own work. The lead could have argued the fix-path exception from 16:37 but did not until 21:04 (about 1 h 14 min before #406 took the merge slot): once, watched. (2) Production has embedded no document since 2026-11-23, so 3 of 3 indexing deploys today could not show their change. `kb/infra.md:439` calls the change a person's step, but `stillshokobot` can make it (R-046, #416). (3) A brief cited #350's replaced "criterion 4". The gate corrected it at no cost (R-045, fifth in the session). (4) #350's `question` and `owner-action` labels outlived the owner's decision by 4 h 28 min: once, watched, and R-043's measure is clarified. (5) This run made one unwrapped local commit. It was reset before any push (R-021 note).
-- Checks on what the brief stated: all four held. The merge timing reviews and the not-strict ruleset (`strict_required_status_checks_policy: false`) are as stated. The criterion 4 correction matches issuecomment-7454309671. `release`'s limit matches PR #415.
+- The owner's words, 015f76b6 06:01:20 and 06:04:37. The same complaint came from ac4a4ef8 at 04:11:51 ("are they blocked or ready for work? What are they blocked on?"), and the owner asked for `/owner-inbox` at 05:49:21 (#425, PR #426, merged 05:55:10). That is two corrections in two sessions, so it is a pattern.
+- Wrong: the 12-06 reports met the rule, but the rule did not say how to state an item's status. Chains appeared, and 5 items sat under "Blocked" with no cause. In the 15:39 report, 12 documentation gaps came before the state, and the report ran 7,522 characters. The cost was owner touches, plus a second session doing the lead's work at the same time. The owner is looking into that session; it is not this run's to judge.
+- Right, kept: when the owner asked (06:01:33), the lead wrote the status in four short lists. Told that a chat promise does not last (06:04:37), it started `retro` and did not edit its own rules. At 05:55:02 it stood down so that two leads would not gate the same work.
+- Checks on the brief: The brief said #350 was P0 from 12-02. Its timeline shows `P0` labelled on 2026-12-03 at 10:14:38 and `P1` at 04:16:08 on 12-07 (issuecomment-7471578803). "Item 3 holds every shipping merge while a P0 is open" is true only until R-043 (#386, 2026-12-06 16:24:55). Since then it holds only while the P0's next step is an agent's. The PRs #390, #394, #389, #405 and #409 are in the 12-06 reports as held, as stated.
 
 ## Decided this run
 
-- R-046: issue #416, 0 words. No changes commit.
-- Progress notes on R-009 (4 of 5, 0 misses), R-021, R-023, R-036, R-040 (7 PRs, 2 above 2), R-041 (12-06 over 150k), R-043 (#399 apart; measure clarified), R-045. Fixed R-025's broken cell.
+- R-047 (PR #427): a status names each ticket and PR once, under `Live`, `Can move now` or `Blocked` by one cause, in every report the lead gives the owner. Step 9 sets the order: actions, status, documentation gaps, the rest. 40 words fewer.
+- Once, watched: the lead promised in chat to change how it works ("From now on I'll…", 06:01:33). Its definition already says `retro` decides.
 
 ## Due next
 
-- R-006, R-010, R-015, R-019 on 2026-12-11; R-041 on 2026-12-17; R-004, R-007, R-011, R-014, R-017 on 2026-12-18; R-020 to R-032 on 2026-12-22; R-033 to R-035 on 2026-12-24; R-036 to R-038, R-040 and R-042 on 2026-12-31; R-043 to R-046 on 2027-01-06; R-039 when #326 part 2 merges; R-008, R-012 and R-018 when 015f76b6 ends or after one more lead session; R-009 after 1 more run; R-016 runs to 2027-01-04; #409 (#248) was at round 8 by 21:05 and is still undelivered: the next run reads it.
+- R-006, R-010, R-015 and R-019 on 2026-12-11. R-041 on 2026-12-17. R-004, R-007, R-011, R-014 and R-017 on 2026-12-18. R-047 on 2026-12-21. R-020 to R-032 on 2026-12-22. R-033 to R-035 on 2026-12-24. R-036 to R-038, R-040 and R-042 on 2026-12-31. R-043 to R-046 on 2027-01-06.
+- R-039 when #326 part 2 merges. R-008, R-012 and R-018 when 015f76b6 ends, or after one more lead session. R-009 after 1 more run. R-016 runs to 2027-01-04.
+- The daily run owes these deliveries: #248 (PR #409, merged 04:08 on 12-07, no `## Live` as of 05:55) and #404 (PR #405). It also owes #350's close path (#417 closed unmerged) and #409's 8 review rounds, which the lead's STATE lists "For the next `retro`".
 
 ## Could not examine
 
-- This run's own output tokens (R-041 (a)): the next run takes them from the digest. Whether `stillshokobot`'s token can write to `testshoko/testpublic`: inferred from the test-accounts README, not tried. Production data: read only through `release`'s record.
+- This run's own output tokens. Whether the owner's 04:11 correction in ac4a4ef8 counts as a lead session for R-047's measure (a): it did lead work under `CLAUDE.md`, so it was counted. The deliveries after the watermark.

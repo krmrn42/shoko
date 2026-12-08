@@ -66,6 +66,18 @@ variable "worker_image_tag" {
   default = ""
 }
 
+variable "migrate_image_tag" {
+  description = "The worker image tag the migrate job runs. Empty = worker_image_tag. The Deploy workflow's first apply sets it to the new tag while the services keep the tags they run, so migrations run before new code serves (infra/ci-apply.sh, #326)."
+  type        = string
+  default     = ""
+}
+
+variable "counts_secret_ready" {
+  description = "database-url-readonly has an enabled version (the owner's step in kb/infra.md, \"Read production counts\"). The Cloud Run job counts, which reads it, is created only then: Cloud Run checks a job's secrets when it creates the job (https://docs.cloud.google.com/run/docs/configuring/jobs/secrets). The secret's container, the job's account and its binding exist either way (#326)."
+  type        = bool
+  default     = false
+}
+
 variable "web_public_url" {
   description = "Empty = the deterministic run.app URL. Since 2026-11-22 the custom domain, https://stillshoko.com (breaking change for connected clients, see kb/infra.md)."
   type        = string

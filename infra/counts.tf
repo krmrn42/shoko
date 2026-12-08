@@ -9,12 +9,13 @@
 # So the connection string never reaches an agent's machine, and the code that holds it is
 # the image built from `main`, not a checkout an agent can edit.
 #
-# None of this is in the Deploy workflow's targeted applies (the migrate job and the
-# services), which the deployer could not apply: it may create neither a service account
-# nor an IAM binding. `release` applies it by hand, on the owner's word, after the owner has
-# added the secret's version (kb/infra.md, "Read production counts"). The job keeps the
-# worker image of that apply until the next full `infra/deploy.sh`; it reads whatever views
-# the database has, so an older image still reads new ones. Costs nothing while not running.
+# The Deploy workflow applies all of this as terraform-applier (infra/ci-apply.sh, #326), like
+# everything in infra/. The secret's container, the account and its binding come with the
+# first full apply. The job comes once var.counts_secret_ready is true, after the owner has
+# added the secret's version (kb/infra.md, "Read production counts"): Cloud Run checks a job's
+# secrets when it creates it, so a job naming a secret with no version could fail that apply
+# and the Deploy run with it. Each deploy then moves the job to the new worker image, like the
+# migrate job; it reads whatever views the database has. Costs nothing while not running.
 
 resource "google_service_account" "counts" {
   account_id   = "counts-reader"
@@ -30,7 +31,7 @@ resource "google_secret_manager_secret_iam_member" "counts_reads_readonly_url" {
 }
 
 resource "google_cloud_run_v2_job" "counts" {
-  count               = var.deploy_services ? 1 : 0
+  count               = var.deploy_services && var.counts_secret_ready ? 1 : 0
   name                = "counts"
   location            = var.region
   deletion_protection = false

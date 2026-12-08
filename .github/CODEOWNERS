@@ -14,6 +14,9 @@
 /.github/                           @krmrn42
 /infra/                             @krmrn42
 /scripts/smoke-prod.sh              @krmrn42
+# Attributes can rewrite infra/ and .github/ on checkout (line endings, encodings), and the
+# Deploy workflow's apply job runs what it checks out (#326).
+/.gitattributes                     @krmrn42
 
 # Canon: decisions, architecture, quality attributes.
 /kb/decisions.md                    @krmrn42

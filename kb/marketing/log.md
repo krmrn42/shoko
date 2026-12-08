@@ -3,6 +3,13 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-12-07 (daily run)
+
+- Did: checked #407, #408 merged; read #76 (registry published by the owner), #82 (Search Console steps done), #350/#411 (Checkout closed, E1), Gmail (no N-22 reply). M-008 first listing check; M-029 truth check with E1 rows; Bluesky post 5; comments on #362, #367, #318; owner email (N-23, N-17, N-22).
+- Result: 🚧 In progress, NOT COMPLETE. PR https://github.com/krmrn42/shoko/pull/445 (merged), PR /pull/446; post https://bsky.app/profile/stillshoko.com/post/3n43tyjqtdc2k (PASS, 276 graphemes); Glama https://glama.ai/mcp/connectors/com.stillshoko/shoko (re-fetched by a second agent). Bluesky 5 posts, 0 followers.
+- Decided: E1 applied on `release`'s record #411 (no `## Live` needed per the switch plan); GitHub registry email is a directory submission, not outreach (validator ruled the same); the registry date is the registry's own `publishedAt`, not the issue's local day. One email (rule (a)).
+- Next: see `STATE.md`, "Next run's first action".
+
 ## 2026-12-06 (daily run)
 
 - Did: checked #368, #369 merged; read the lead's D33 notes on #139, #318, #362, #364, #367, the owner's decisions on #350 and #381, and page 1's `## Live` (#138); Gmail (no reply to N-22). Sonnet audited page 1 and inventoried every D5/D6 line; opus wrote the D33 switch plan and positioning; marketing's words posted on #381; M-032 first row.

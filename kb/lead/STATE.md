@@ -1,56 +1,54 @@
 # State
 
-Last run: 2026-12-06, until about 23:35 UTC (lead session 015f76b6; billing, limits and plans scope). Rewrite this file every run; keep it under 60 lines.
+Last run: 2026-12-08, from about 04:20 UTC (lead session https://claude.ai/code/session_01FFhAcnjYSrDoHDcWHZFjjQ). It picked up the 2026-12-07 work, whose session ended without writing this file. Rewrite this file every run; keep it under 60 lines.
 
-Overall: **NOT COMPLETE.** P0 #350 is open. Its last PR (#417) is held on one owner question (issuecomment-7466459854).
+Overall: **NOT COMPLETE.** `main` cannot reach production: P1 #448, fix PR #454 waits only on the owner's approval.
 
 ## Health
 
-- ✅ Production runs `1e6de2b` (#399): web-00054-hwt, mcp-00055-kqh, worker-00054-hdm. Verified by `release` (PRs #415, #421). A real write ran on it: 1 document updated, `volume-*` counters written. Rollback target `5152ee2`; never redeploy anything older (it reopens Checkout).
-- ✅ Checkout closed since `5152ee2` (#406). Live Stripe at 20:45: 0 open sessions, 0 subscriptions since 12-06, 0 paid organizations.
-- ✅ `main` green.
+- ❌ Deploy of `6ef04c2` (#433) failed at step 1, run 47912134947: 403 on image read for `terraform-applier` (#448). Never re-run it (#444). Before the 403 it created `database-url-readonly` (0 versions) and `counts-reader` (comment on #448, 20:56).
+- ✅ Production serves `d17fd50`: `web-00059-vml`, `mcp-00060-27n`, `worker-00059-lg5`, unlabelled (`release`, PR #454, 12-07 21:57). Rollback after #454's step 3: to the labelled revisions its step 1 makes, never to these.
+- ✅ CI on `main` (`0393a9b`) green. Checkout closed (`PAID_PLANS_ON_SALE = false`).
 
 ## Waiting on owner
 
-- #350: approve the updates rule for #417, `max(1 GB, GB-months billed last period, GB-months so far)`, integral cut at renewal. Also: capped or uncapped draw for Team (can wait for #380).
-- #409 (#248): owner only. When #350 closes: `gh pr ready 409`, arm auto-merge. The owner dismisses review 6212667200, then approves at `63b4f8f`. Then the six owner and `release` steps in the PR.
-- #390, #389: approved by the owner earlier; each needs re-arm and a re-gate after #417. #405 (CODEOWNERS for `volume.ts`): draft; ready, re-arm and re-gate after #417, then the owner merges.
+- PR #454 (#448): all gates PASS, OWNER ONLY (IAM, `infra/`). `release`'s read-only re-check right before approval: briefed 12-08. Approval merges it (auto-merge armed); the lead stays for the Deploy run.
+- PR #427 (`retro`, R-047): changes `team-lead.md` and this README; the owner reviews and merges.
+- #449: claim the Glama connector, then add its API-key test profile with Secret Manager `glama-health-agent-key` (#451 done).
+- #450: after #452 ships, the owner's library and one OAuth approval in a session here.
+- #350: closes when Team's limit is live (#379), owner decision issuecomment-7470609370. #417 closed.
 
 ## In flight
 
-- PR #417 (closes #350), draft, `0921731`. CI and the Stripe run are green. Round 1: the `reviewer` High is held on the owner; L1–L3 and the journey Lows are fixed or answered (issuecomment-7466021294). The implementer's worktree is `.claude/worktrees/350-paid-bound-on`. Once the owner answers, rework S per the answer and test the reviewer's three cases (`.claude/worktrees/review-417/apps/worker/test/review417.poc.test.ts`). Then `reviewer`: check of the diff; `journey-tester`: if UI text changed; gate; ready; owner approval.
-- PR #419 (#262, PostHog pages): not briefed by this session. Find its owner before acting.
+- PR #454 (#448), head `8e6e981`, gate review 6230323132. After the merge: watch Deploy; brief `release` with the gate's list, items 1 to 7; `## Live` on #448 and #326 (part 2).
+- Briefed 12-08, results pending: `release` (#454 pre-merge read), `triager` (#367, #364, #362, #444, #416, #410), `watch` daily, `retro` daily.
 
-## Ready, not merged
+## Ready, not merged (each after #454 is live, one shipping merge at a time)
 
-- #394 (#375): `8b4fada` GATES PASS, NOT NOW. Re-gate after each shipping merge.
-- One shipping merge at a time, after #417: #390 (touches `engine.ts`; its gate must judge against `main` ≥ `1e6de2b`), #394, #389 (renumber its migration if #409 lands first), #405.
+- #453 (#452, `.mcp.json`): not gated yet; it starts a Deploy run.
+- #419 (#262): owner approved 12-07 05:50; gate GATES PASS, NOT NOW at `d11799f`; its old CHANGES_REQUESTED stands until the gate approves.
+- #394 (#375) `8b4fada`, GATES PASS, NOT NOW. #390 (#377) and #389 (#376): DIRTY, need `main` merged in, re-arm and re-gate. #342 (#296): DIRTY, changes requested.
 
 ## Ready to start (not briefed)
 
-- #401 and #396 (P2): after #390 (`engine.ts`, `tick.ts`). #410 (rotation of the read-only credential, `security`): untriaged; triager. #416 (R-046): `release` did its criterion 1 in #421; triage and close or finish. #201: re-triage (superseded by D33; #345 closed).
+- #401, #396 (P2) after #390 (`engine.ts`, `tick.ts`). #379 (P1, Team plan): next feature; unblocks #350.
 
 ## For the librarian
 
-- `kb/security-review.md:169` names `capToStorage`. `limits.ts:300,303` say "changed document". The `kb/plan.md` stale paragraph. `billing-model.md` `[R]` items. `kb/plan.md` item 8 and `kb/owner-actions.md` Stripe go-live (Checkout closed 12-06). #152's checklist ("Neon console", "the permission rule") once #409 merges.
-
-## For the next `retro` (facts with evidence on the PRs)
-
-- #409: 8 review rounds, each finding new persistent state from a leaked login. The lead split out rotation (#410) at round 5; two more rounds followed on the first-creation path and the runbook.
-- #417: the `reviewer`'s High came from the owner's rule as worded. The lead's question (issuecomment-7454309890) quoted a cost figure that did not hold.
-- Retro owed: #350 when #417 ships; #248 when #409 ships. Done today: #374, #393 (#412, #413, #414), #398 (#414).
+- `kb/infra.md` Secrets row says `database-url-readonly` "Not created": it exists since 12-07 20:34 (after #454's deploy, `release` records it). `kb/security-review.md:169` names `capToStorage`. `limits.ts:300,303`. `kb/plan.md` stale paragraph and item 8; `kb/owner-actions.md` Stripe go-live. #152's checklist.
 
 ## Cadence
 
 | Check | Last done | Next |
 |---|---|---|
-| `watch`, daily | 2026-12-06 (weekly, healthy) | 2026-12-07 |
+| `watch`, daily | 2026-12-08 (briefed) | 2026-12-09 |
 | `watch`, weekly | 2026-12-06 (#383) | 2026-12-11 |
 | Security sweep, monthly | 2026-12-01, access (#245) | January: billing |
 | Kb audit, weekly | 2026-12-02 (#276) | owed |
 | Archive pass, monthly | never | not due before 2026-12-22 |
 | Backlog hygiene, weekly | never | owed |
+| `retro`, daily | 2026-12-08 (briefed, background) | 2026-12-09 |
 
 ## Next run's first action
 
-Read #350 for an `## Owner decision` on issuecomment-7466459854. If there is one, send it to #417's implementer, and run the checks and the gate. Otherwise: daily `watch`, then triage #410, #416 and #201.
+If PR #454 merged: read its Deploy run, brief `release` with merge-gate's list (review 6230323132), then `## Live` on #448. If not: put it first in the owner's ask. Then the next shipping PR from "Ready, not merged".

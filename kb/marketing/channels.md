@@ -77,6 +77,10 @@ Why this order: 1 and 2 are permanent and put Shoko where Claude Code users look
 - **Agent-facing proposals (M-030):** link the new pages from `llms.txt`, serve `server.json` and a server card; technical fixes stay in #79.
 - **Measure:** M-032 web-searches the target queries and "stillshoko" on 12-15 and 12-31 (baseline 2026-11-26: not found); Search Console impressions once #82 is done. The unattended run cannot ask Claude or ChatGPT directly; that check is manual, when the owner has time.
 
+## M-008 result, 2026-12-07
+
+The Official MCP Registry has listed `com.stillshoko/shoko` 0.1.0 (`active`) since 2026-12-06 (re-checked today: count 1). Listed: Glama (connectors search shows "Shoko", namespace com.stillshoko). Not yet: PulseMCP (0 results; submissions paused). Cannot tell: API Tracker, GitHub MCP Registry (page search not applied; the owner's email to GitHub is still owed), VS Code gallery (no public page). Details and quotes: `kb/launch/listings.md`, "Check 2026-12-07". Next check: 2026-12-14. Unlocked: the Glama badge for M-005 (the PR still needs the classic token, N-17).
+
 ## Skip for now
 
 | Channel | Why |
