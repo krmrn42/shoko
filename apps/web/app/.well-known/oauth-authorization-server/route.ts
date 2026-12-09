@@ -1,4 +1,5 @@
-import { authServerMetadata, getAuth } from "@shoko/auth";
+import { authServerMetadata } from "@shoko/auth";
+import { getAuth } from "@/lib/auth";
 
 // RFC 8414 metadata at the root, because the issuer is the bare web URL (research 1.2,
 // option A). Better Auth also serves it under /api/auth; MCP clients look here.

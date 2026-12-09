@@ -1,8 +1,7 @@
 import Link from "next/link";
 import { headers } from "next/headers";
-import { getAuth } from "@shoko/auth";
 import { AuthFrame, Notice } from "@shoko/ui";
-import { getSession } from "@/lib/auth";
+import { getAuth, getSession } from "@/lib/auth";
 import { invitationStateAction } from "./actions";
 import { InvitationActions } from "./invitation-actions";
 

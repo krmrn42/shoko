@@ -3,7 +3,7 @@ import { headers } from "next/headers";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { refresh } from "next/cache";
 import { ForbiddenError, getMemberRoles } from "@shoko/access";
-import { getAuth } from "@shoko/auth";
+import { getAuth } from "../auth";
 import { getConfig } from "@shoko/config";
 import { getDb } from "@shoko/db";
 import { createConnector, type SourceType } from "@shoko/connectors";

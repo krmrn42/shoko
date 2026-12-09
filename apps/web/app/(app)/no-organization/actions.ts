@@ -2,7 +2,7 @@
 
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { getAuth } from "@shoko/auth";
+import { getAuth } from "@/lib/auth";
 import { getDb } from "@shoko/db";
 import { audit } from "@/lib/dashboard/audit";
 import { authErrorMessage } from "@/lib/dashboard/members";

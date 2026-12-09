@@ -1,5 +1,18 @@
 import Link from "next/link";
-import { Badge, CopyButton, PageHeader, Section, TBody, THead, Table, Td, Th, Tr } from "@shoko/ui";
+import { memberLimitMessage } from "@shoko/auth";
+import {
+  Badge,
+  CopyButton,
+  Notice,
+  PageHeader,
+  Section,
+  TBody,
+  THead,
+  Table,
+  Td,
+  Th,
+  Tr,
+} from "@shoko/ui";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { listMembers } from "@/lib/dashboard/members";
 import { formatDate, roleLabel } from "@/lib/format";
@@ -11,7 +24,7 @@ export const metadata = { title: "Members" };
 
 export default async function MembersPage() {
   const ctx = await getDashboardContext("/app/members");
-  const { members, invitations, me, owners } = await listMembers(ctx);
+  const { members, invitations, me, owners, memberLimit } = await listMembers(ctx);
   const canManage = me.can("member.manage");
   const soleOwner = me.isOwner && owners <= 1;
 
@@ -55,7 +68,21 @@ export default async function MembersPage() {
           </TBody>
         </Table>
 
-        {canManage ? (
+        {canManage && memberLimit.reached && memberLimit.limit !== null ? (
+          // #375: the server refuses any invitation now; say so instead of offering the form.
+          <Section id="invite" title="Invite someone">
+            <Notice
+              title={memberLimitMessage(
+                memberLimit.limit,
+                me.can("billing.manage") ? "owner" : "other",
+              )}
+            >
+              {me.can("billing.manage") ? (
+                <Link href="/app/settings/billing">Go to Billing</Link>
+              ) : null}
+            </Notice>
+          </Section>
+        ) : canManage ? (
           <Section
             id="invite"
             title="Invite someone"
@@ -66,7 +93,15 @@ export default async function MembersPage() {
         ) : null}
 
         {canManage && invitations.length > 0 ? (
-          <Section id="pending" title={`Pending invitations (${invitations.length})`}>
+          <Section
+            id="pending"
+            title={`Pending invitations (${invitations.length})`}
+            description={
+              memberLimit.reached && memberLimit.limit !== null
+                ? `Nobody can accept these while this organization has ${memberLimit.limit} members or more.`
+                : undefined
+            }
+          >
             <Table>
               <THead>
                 <Tr>

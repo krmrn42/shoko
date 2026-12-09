@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { getAuth, resetLinkSetsFirstPassword, resetTokenState } from "@shoko/auth";
+import { resetLinkSetsFirstPassword, resetTokenState } from "@shoko/auth";
 import { AuthFrame } from "@shoko/ui";
-import { safeNext } from "@/lib/auth";
+import { getAuth, safeNext } from "@/lib/auth";
 import { first } from "@/lib/oauth";
 import { ResetPasswordForm, TokenRefused } from "./reset-password-form";
 

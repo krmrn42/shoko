@@ -99,6 +99,8 @@ const SHOKO_CODES: ReadonlySet<string> = new Set([
   "EMAIL_NOT_VERIFIED",
   "ORGANIZATION_CHANGED",
   "YOU_HAVE_REACHED_THE_MAXIMUM_NUMBER_OF_ORGANIZATIONS",
+  // #375, member-limit.ts (a string here: this module is the browser's).
+  "MEMBER_LIMIT_REACHED",
 ]);
 
 /** The words for an error the server answered with, or undefined when there are none to show. */

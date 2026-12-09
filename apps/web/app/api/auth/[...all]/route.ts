@@ -1,5 +1,5 @@
 import { toNextJsHandler } from "better-auth/next-js";
-import { getAuth } from "@shoko/auth";
+import { getAuth } from "@/lib/auth";
 
 // Better Auth: sign-in, organizations, and the OAuth 2.1 authorization server
 // (/api/auth/oauth2/*, /api/auth/jwks). Built lazily so `next build` needs no secrets.

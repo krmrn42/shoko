@@ -79,6 +79,22 @@ export const FREE_TIER = {
   allowedFrequencies: ["daily"] as readonly SyncFrequency[],
 } as const;
 
+/** D33 (#375): members a free organization may have, the owner included. */
+export const FREE_MEMBER_LIMIT = 2;
+
+/**
+ * #375: whether FREE_MEMBER_LIMIT is enforced. Off until the Team plan exists and the public
+ * text says so (#379, #381): the pricing page still says "No seats" (D5). Even on, web
+ * enforces it only while a paid plan can be bought (`memberLimitOn`: `checkoutOpen`, so
+ * `PAID_PLANS_ON_SALE` too), since the refusal's way out is Upgrade.
+ */
+export const FREE_MEMBER_LIMIT_ON = false;
+
+/** How many members an organization may have, or null for no limit (a paid one has none). */
+export function memberLimitFor(paid: boolean, on = FREE_MEMBER_LIMIT_ON): number | null {
+  return on && !paid ? FREE_MEMBER_LIMIT : null;
+}
+
 /**
  * Second security review N3: libraries one person may add per UTC day on the free plan,
  * across the free organizations they created. Deleting a library does not give one back,

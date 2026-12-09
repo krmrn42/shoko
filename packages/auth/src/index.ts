@@ -1,6 +1,5 @@
 export {
   createAuth,
-  getAuth,
   CHOOSE_PASSWORD_PATH,
   CHOOSE_PASSWORD_ENDPOINT,
   REMOVE_GOOGLE_IDENTITY_ENDPOINT,
@@ -38,3 +37,10 @@ export { registrationRedirectAllowed, VENDOR_CALLBACKS } from "./registration-re
 export * from "./constants";
 export * from "./api-keys";
 export { authServerMetadata, openIdConfigMetadata } from "./metadata";
+export {
+  MEMBER_LIMIT_REACHED,
+  atMemberLimit,
+  memberLimitMessage,
+  type MemberLimit,
+  type MemberLimitReader,
+} from "./member-limit";

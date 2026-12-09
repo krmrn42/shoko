@@ -1,9 +1,25 @@
 import "server-only";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { getAuth } from "@shoko/auth";
+import { createAuth, type Auth } from "@shoko/auth";
 import { getConfig } from "@shoko/config";
+import { getDb } from "@shoko/db";
+import { memberLimitOn, planMemberLimit } from "./member-limit";
 import { safeNext as safeNextOn } from "./safe-next";
+
+let shared: Auth | undefined;
+
+/**
+ * Web's one Better Auth instance, for every page, action and route. It enforces the plan's
+ * member limit (#375), which is why it is built here, where `@shoko/auth` and
+ * `@shoko/billing` meet, and not in `@shoko/auth`.
+ */
+export function getAuth(): Auth {
+  shared ??= createAuth({
+    memberLimit: planMemberLimit(getDb(), memberLimitOn(getConfig())),
+  });
+  return shared;
+}
 
 /** The current session, or null. Server components and route handlers only. */
 export async function getSession() {
