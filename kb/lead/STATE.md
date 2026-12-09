@@ -34,10 +34,7 @@ Overall: **NOT COMPLETE.** GitHub Actions refuses every job since 18:50 UTC ("re
 ## Ready to start (not briefed)
 
 - #152 (librarian: rewrite five ❌ record lines, close). #519 (release, after item 2). #489 then #488 (one implementer; #489 with #506's excerpt fix, `kb/research/search-miss-bearer-check.md`). #516 after #477. P1 #356: re-triage after #477 (tiers removed).
-
-## For the librarian
-
-- `kb/infra.md:56` and `kb/plan.md:23` still mention the spending-limit email (after #477 deploys). `kb/unit-economics.md` still models D5 (triager). #515 partial Live: logo live, registry not published.
+- Librarian, after #477 deploys: `kb/infra.md:56` and `kb/plan.md:23` (spending-limit email); `kb/unit-economics.md` still models D5. #515: logo live, registry not published.
 
 ## Cadence
 
