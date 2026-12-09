@@ -23,7 +23,7 @@ C4Context
   Rel(shoko, sources, "Reads content", "REST / GraphQL")
   Rel(shoko, tpuf, "Writes and queries chunks", "HTTPS")
   Rel(shoko, embed, "Embeds chunks and queries", "HTTPS")
-  Rel(shoko, stripe, "Reports usage, takes payment", "HTTPS")
+  Rel(shoko, stripe, "Reports usage, takes payment (no Checkout since 5152ee2, #350)", "HTTPS")
   Rel(shoko, mail, "Sends email", "HTTPS")
 ```
 
@@ -52,7 +52,7 @@ C4Container
   Rel(agent, web, "Authorizes", "OAuth 2.1 + PKCE")
   Rel(agent, mcp, "Calls tools", "MCP Streamable HTTP")
   Rel(web, db, "Reads and writes")
-  Rel(mcp, db, "Reads access rules and signing keys")
+  Rel(mcp, db, "Reads access rules and signing keys; counts tool calls and query embeddings")
   Rel(worker, db, "Reads libraries, writes sync state and usage")
   Rel(web, tasks, "Enqueues 'sync now'")
   Rel(tasks, worker, "Pushes sync slices", "HTTPS + OIDC")
@@ -80,6 +80,7 @@ C4Component
     Component(tools, "@shoko/mcp-tools", "MCP SDK", "Tool definitions built on access + search")
     Component(billing, "@shoko/billing", "TypeScript", "Plans, limits, usage metering, Stripe")
     Component(config, "@shoko/config", "zod", "Typed environment configuration")
+    Component(jobs, "@shoko/jobs", "Cloud Tasks client", "Enqueues syncs, library deletions and connection revocations (D14)")
   }
   Rel(auth, db, "uses")
   Rel(access, db, "uses")
@@ -87,6 +88,7 @@ C4Component
   Rel(tools, search, "queries")
   Rel(conn, config, "uses")
   Rel(billing, db, "uses")
+  Rel(jobs, config, "uses")
 ```
 
 ## Repository layout
@@ -95,7 +97,7 @@ C4Component
 apps/web        Next.js: (marketing), docs, dashboard, /api/auth, well-known metadata
 apps/mcp        Hono MCP server
 apps/worker     Hono ingestion worker
-packages/*      config, db, auth, access, search, connectors, mcp-tools, billing, ui
+packages/*      config, db, auth, access, search, connectors, mcp-tools, billing, jobs, ui
 infra/          Terraform
 kb/             this knowledge base
 ```
@@ -271,7 +273,7 @@ Syncing a library:
 
 ```mermaid
 sequenceDiagram
-  participant S as Scheduler / "Sync now"
+  participant S as 5-minute tick on the worker / "Sync now" on web
   participant T as Cloud Tasks
   participant K as worker
   participant X as Source
