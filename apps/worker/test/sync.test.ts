@@ -88,7 +88,9 @@ describe("sync engine", () => {
       lockedUntil: null,
     });
     expect(l.lastSyncedAt).not.toBeNull();
-    expect(l.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000);
+    // A free library syncs again in 5 minutes (#377).
+    expect(l.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 4 * 60_000);
+    expect(l.nextSyncAt!.getTime()).toBeLessThanOrEqual(Date.now() + 5 * 60_000);
     const [run] = await runs(lib.id);
     expect(run).toMatchObject({
       status: "succeeded",
@@ -383,7 +385,8 @@ describe("sync engine", () => {
     // #350: no upgrade is offered while paid plans are not on sale.
     expect(l.lastError).not.toMatch(/upgrade/i);
     expect(l.lastSyncedAt).not.toBeNull();
-    expect(l.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 23 * 3600_000);
+    expect(l.nextSyncAt!.getTime()).toBeGreaterThan(Date.now() + 4 * 60_000);
+    expect(l.nextSyncAt!.getTime()).toBeLessThanOrEqual(Date.now() + 5 * 60_000);
 
     // Room again: the next sync adds what was left out and the library is ready.
     await db
@@ -467,7 +470,9 @@ describe("sync engine", () => {
 
   it("fails with the connector's message on a bad credential, and retries soon on a transient error", async () => {
     const org = await makeOrg(db);
-    const lib = await makeLibrary(db, org);
+    // Paid and daily: a failure waits for the next interval, a transient one 15 minutes.
+    await db.insert(schema.subscriptions).values({ organizationId: org, plan: "paid" });
+    const lib = await makeLibrary(db, org, { syncFrequency: "daily" });
     const source = new FakeSource();
     source.listError = new ConnectorError("auth", "Linear did not accept the API key.");
     const outcome = await runSyncSlice(engineDeps(db, source), req(lib));
@@ -489,6 +494,48 @@ describe("sync engine", () => {
     const inMinutes = (l.nextSyncAt!.getTime() - Date.now()) / 60_000;
     expect(inMinutes).toBeGreaterThan(14);
     expect(inMinutes).toBeLessThan(16);
+  });
+
+  // #377 review L2 and L3. Property: after a transient failure the next sync is no sooner than
+  // max(15 minutes, the source's retry time) and no later than a day, whatever the plan or
+  // the interval.
+  it.each([
+    { plan: "free", frequency: "live", paid: false },
+    { plan: "paid, every 5 minutes", frequency: "live", paid: true },
+    { plan: "paid, hourly", frequency: "hourly", paid: true },
+    { plan: "paid, daily", frequency: "daily", paid: true },
+  ] as const)("waits for the source after a transient failure: $plan", async (c) => {
+    const MIN = 60_000;
+    const org = await makeOrg(db);
+    if (c.paid) await db.insert(schema.subscriptions).values({ organizationId: org, plan: "paid" });
+    const lib = await makeLibrary(db, org, { syncFrequency: c.frequency, status: "ready" });
+    const source = new FakeSource();
+    source.put("a", "a");
+    const t = Date.now();
+    const deps = engineDeps(db, source, { now: () => t });
+    const after = async (error: ConnectorError) => {
+      source.listError = error;
+      await runSyncSlice(deps, req(lib));
+      return ((await library(lib.id)).nextSyncAt!.getTime() - t) / MIN;
+    };
+
+    // No retry time from the source: 15 minutes.
+    expect(await after(new ConnectorError("unavailable", "GitHub is down."))).toBe(15);
+    // Rate limited for an hour: an hour, even past a 5-minute or hourly interval.
+    const hour = new ConnectorError("rate_limited", "Rate limited.", {
+      retryAt: new Date(t + 60 * MIN),
+    });
+    expect(await after(hour)).toBe(60);
+    // Asked to wait 2 minutes: still 15.
+    const soon = new ConnectorError("rate_limited", "Rate limited.", {
+      retryAt: new Date(t + 2 * MIN),
+    });
+    expect(await after(soon)).toBe(15);
+    // Asked to wait a century (#377 review L3): a day at most, so it stays scheduled.
+    const far = new ConnectorError("rate_limited", "Rate limited.", {
+      retryAt: new Date(t + 100 * 365 * 24 * 60 * MIN),
+    });
+    expect(await after(far)).toBe(24 * 60);
   });
 
   it("fails clearly when the stored token cannot be decrypted, and decrypts a good one", async () => {

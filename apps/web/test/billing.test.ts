@@ -518,6 +518,40 @@ describe("spending limit", () => {
     });
   });
 
+  it("shows a free library at the frequency and price it keeps once the organization pays (#377)", async () => {
+    const t = await team();
+    const add = (name: string, syncFrequency: "daily" | "live") =>
+      db.insert(schema.libraries).values({
+        organizationId: t.orgId,
+        name,
+        sourceType: "github",
+        sourceConfig: { repo: `a/${name}` },
+        embeddingProvider: "fake",
+        embeddingModel: "fake",
+        storedBytes: 50_000_000,
+        syncFrequency,
+      });
+    // Added on Free now: stored as every 5 minutes. Added before #377: stored daily until
+    // its next scheduled sync stores every 5 minutes (the worker's tick).
+    await add("docs", "live");
+    await add("legacy", "daily");
+    const shown = async () =>
+      Object.fromEntries(
+        (await billingSummary(t.asOwner)).libraries.map((l) => [
+          l.name,
+          { frequency: l.frequency, billedBytes: l.billedBytes, monthlyCents: l.monthlyCents },
+        ]),
+      );
+    const free = await shown();
+    expect(free).toEqual({
+      // 50 MB at $12 per GB: 60 cents.
+      docs: { frequency: "live", billedBytes: 50_000_000, monthlyCents: expect.closeTo(60, 6) },
+      legacy: { frequency: "daily", billedBytes: 50_000_000, monthlyCents: expect.closeTo(25, 6) },
+    });
+    await db.insert(schema.subscriptions).values({ organizationId: t.orgId, plan: "paid" });
+    expect(await shown()).toEqual(free);
+  });
+
   it("shows the projection, costs by library and the limit notice", async () => {
     const t = await team();
     const now = new Date();

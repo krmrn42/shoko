@@ -15,7 +15,7 @@ By default, Claude Code has access to the files in the folder you start it in. I
 | Best for      | Two or three repos cloned on one machine | A fixed set of repos that change together                                              | Many repos, a whole team, bots without a person's token                                                                                           |
 | Misses        | Repos nobody cloned; docs and tickets    | The same, and the map goes stale                                                       | Other branches, uncommitted work, writes; lags by the sync interval                                                                               |
 | Extra cost    | No other service to pay                  | No other service to pay, plus upkeep                                                   | Free to {{freeMb}} MB and {{freeLibraries}} libraries, then ${{rateDaily}}, ${{rateHourly}} or ${{rateLive}} per GB a month, ${{minimum}} minimum |
-| Freshness     | Your disk                                | Your last pull                                                                         | Daily on free; hourly or every 5 minutes on paid                                                                                                  |
+| Freshness     | Your disk                                | Your last pull                                                                         | Every 5 minutes on free; daily, hourly or every 5 minutes on paid                                                                                 |
 | Code location | Your machine                             | Your machine                                                                           | Your machine, plus a copy of the text in Shoko's search index (turbopuffer)                                                                       |
 
 ## 1. Claude Code's own multi-directory support
@@ -44,7 +44,7 @@ Good: repositories are added once for the whole team; each engineer adds the lin
 
 What it costs and misses, plainly:
 
-- It is an index, not a live query. A library syncs daily on the free plan, hourly or every 5 minutes on paid plans. `list_libraries` shows `last_synced_at`.
+- It is an index, not a live query. A library syncs every 5 minutes on the free plan, and daily, hourly or every 5 minutes on paid plans. `list_libraries` shows `last_synced_at`.
 - Only the default branch, and only text files up to 1 MB. Lockfiles and dependency or build directories are skipped. Issues, pull requests, submodules and symbolic links are not indexed.
 - It reads and never writes.
 - It does not mirror GitHub's repository permissions. Anyone granted a library can search all of it.

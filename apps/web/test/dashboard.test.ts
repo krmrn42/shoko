@@ -183,23 +183,33 @@ describe("libraries", () => {
     expect(await listLibraries(t.asAdmin)).toHaveLength(2);
   });
 
-  it("enforces the free tier: three libraries, 100 MB, daily sync only", async () => {
+  it("enforces the free tier: three libraries, 100 MB, every 5 minutes with no choice (#377)", async () => {
     const t = await team();
-    await expect(
-      createLibrary(t.asOwner, { ...publicRepo("octo/h"), syncFrequency: "hourly" }),
-    ).rejects.toMatchObject({
-      fieldErrors: { syncFrequency: expect.stringMatching(/once a day/) },
-    });
+    const frequency = async (id: string) =>
+      (await db.select().from(schema.libraries).where(eq(schema.libraries.id, id)))[0]!
+        .syncFrequency;
+    // The free plan has no frequency to choose: whatever a form posts, it syncs every 5 minutes.
     const ids = [];
-    for (const r of ["octo/one", "octo/two", "octo/three"]) {
-      ids.push((await createLibrary(t.asOwner, publicRepo(r))).id);
+    for (const [r, posted] of [
+      ["octo/one", undefined],
+      ["octo/two", "daily"],
+      ["octo/three", "hourly"],
+    ] as const) {
+      const { id } = await createLibrary(t.asOwner, { ...publicRepo(r), syncFrequency: posted });
+      expect(await frequency(id)).toBe("live");
+      ids.push(id);
     }
     await expect(createLibrary(t.asOwner, publicRepo("octo/four"))).rejects.toThrow(
       /holds 3 libraries/,
     );
-    await expect(
-      updateLibrary(t.asOwner, ids[0]!, { syncFrequency: "live" }),
-    ).rejects.toBeInstanceOf(ValidationError);
+    for (const other of ["daily", "hourly"]) {
+      await expect(
+        updateLibrary(t.asOwner, ids[0]!, { syncFrequency: other }),
+      ).rejects.toMatchObject({
+        fieldErrors: { syncFrequency: "The free plan syncs every 5 minutes." },
+      });
+    }
+    expect(await frequency(ids[0]!)).toBe("live");
 
     // A deleting library frees its slot; a full 100 MB blocks new libraries.
     await deleteLibrary(t.asOwner, ids[2]!, "three");

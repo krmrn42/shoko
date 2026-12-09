@@ -39,11 +39,11 @@ const faqs: { q: string; a: string }[] = [
   },
   {
     q: "What does a faster sync pick up?",
-    a: "Every library gets one full sync a day. Hourly and every-5-minutes libraries also ask the source for what changed since the last sync, which brings in new and edited documents quickly. From GitHub, deleted files go at the next sync too. Other sources do not always report deletions, so a deleted page or issue can stay searchable for up to a day, until the daily full sync.",
+    a: "Every library gets one full sync a day. Between them, every library except a paid daily one also asks the source for what changed since the last sync, which brings in new and edited documents quickly. From GitHub, deleted files go at the next sync too. Other sources do not always report deletions, so a deleted page or issue can stay searchable for up to a day, until the daily full sync.",
   },
   {
     q: "What happens at the free limit?",
-    a: `The free plan holds ${pricing.freeMegabytes} MB in ${pricing.freeLibraries} libraries with daily sync, shared by the free organizations you create (up to 3). When it is full, syncs keep applying deletions and changes that fit, and new content waits for room. What is indexed stays searchable. Each person may index up to ${pricing.freeDailyIndexMegabytes} MB of text and add up to ${pricing.freeLibraryAddsPerDay} libraries a day; deleting a library does not give either back. Free indexing also shares a daily capacity across all free accounts that no one person can use up; if many people use it on the same day, free syncs pause until midnight UTC.`,
+    a: `The free plan holds ${pricing.freeMegabytes} MB in ${pricing.freeLibraries} libraries, synced every 5 minutes, shared by the free organizations you create (up to 3). When it is full, syncs keep applying deletions and changes that fit, and new content waits for room. What is indexed stays searchable. Each person may index up to ${pricing.freeDailyIndexMegabytes} MB of text and add up to ${pricing.freeLibraryAddsPerDay} libraries a day; deleting a library does not give either back. Free indexing also shares a daily capacity across all free accounts that no one person can use up; if many people use it on the same day, free syncs pause until midnight UTC.`,
   },
   {
     q: "Are there seat fees?",
@@ -95,8 +95,8 @@ export default function PricingPage() {
 
       <LabeledSection label="Free" id="free">
         <p className="max-w-text text-lg">
-          {pricing.freeMegabytes} MB and {pricing.freeLibraries} libraries, with daily sync. No
-          card.
+          {pricing.freeMegabytes} MB and {pricing.freeLibraries} libraries, synced every 5 minutes.
+          No card.
         </p>
         <div className="mt-6">
           <Link href="/sign-up" className={buttonClass("primary")}>

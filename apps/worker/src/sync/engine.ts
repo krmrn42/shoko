@@ -461,21 +461,37 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     });
   };
 
-  const nextSyncAt = (paid: boolean, delayMs?: number) => {
-    const interval = SYNC_INTERVAL_MS[effectiveFrequency(paid, library.syncFrequency)];
-    return new Date(now() + Math.min(interval, delayMs ?? interval));
-  };
+  const nextSyncAt = (paid: boolean) =>
+    new Date(now() + SYNC_INTERVAL_MS[effectiveFrequency(paid, library.syncFrequency)]);
 
-  const fail = async (message: string, retry?: { at?: Date }) => {
+  /**
+   * `retry`: a transient failure. The source is not asked again before `retry.at` (its own
+   * retry time) nor within 15 minutes, whatever the plan or interval: a 5-minute interval,
+   * paid or free, must not ask a rate-limited or failing source again sooner (#377 review L2).
+   * Nor later than a day, so a far retry time cannot stop a library being scheduled (L3).
+   * `retry.until`: not before then, whatever the interval (a free budget renews at 00:00
+   * UTC; a free library's 5-minute interval must not retry it all day, #377).
+   * No `retry`: nothing changes until someone acts (the plan, a credential, the source), so a
+   * free library tries again a day later, as before #377, not every 5 minutes; a paid one at
+   * its own interval.
+   */
+  const fail = async (message: string, retry?: { at?: Date; until?: Date }) => {
     log.warn("sync failed", { error: message, retryable: Boolean(retry) });
     await checkpoint({ status: "failed", error: message, finishedAt: new Date(now()) });
+    const paid = limits?.plan === "paid";
+    // Never more than a day: a source's retry time has no ceiling of its own (#377 review L3).
     const delay = retry
-      ? Math.max(RETRY_AFTER_TRANSIENT_MS, (retry.at?.getTime() ?? 0) - now())
+      ? Math.min(
+          SYNC_INTERVAL_MS.daily,
+          Math.max(RETRY_AFTER_TRANSIENT_MS, (retry.at?.getTime() ?? 0) - now()),
+        )
       : undefined;
+    const until =
+      retry?.until ?? (!retry && !paid ? new Date(now() + SYNC_INTERVAL_MS.daily) : undefined);
     await release({
       status: "error",
       lastError: message,
-      nextSyncAt: nextSyncAt(limits?.plan === "paid", delay),
+      nextSyncAt: until ?? (delay !== undefined ? new Date(now() + delay) : nextSyncAt(paid)),
       ...(await totals(db, library.id)),
     });
     return { outcome: "failed" as const, runId, error: message };
@@ -854,7 +870,7 @@ export async function runSyncSlice(deps: SyncDeps, req: SyncRequest): Promise<Sl
     if (error instanceof StopSlice) {
       if (error.reason === "free_budget") {
         return await fail(error.userMessage ?? FREE_BUDGET_PAUSED, {
-          at: new Date(now() + error.retryAfterMs),
+          until: new Date(now() + error.retryAfterMs),
         });
       }
       if (error.reason === "gone") {

@@ -204,7 +204,13 @@ export function ConnectionResourcesForm({
                 ))}
               </Select>
             </Field>
-          ) : null}
+          ) : (
+            // #377: nothing to choose on the free plan.
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">Sync</p>
+              <p className="text-sm">Every 5 minutes</p>
+            </div>
+          )}
           <div className="space-y-3">
             <p
               id={countId}
@@ -216,7 +222,7 @@ export function ConnectionResourcesForm({
                 ? null
                 : over
                   ? `The free plan has room for ${more(room)}: untick ${selected.size - room}. Nothing is added until the selection fits.`
-                  : `The free plan has room for ${more(room)}, synced once a day.`}
+                  : `The free plan has room for ${more(room)}, synced every 5 minutes.`}
             </p>
             <SubmitButton
               pending={pending}

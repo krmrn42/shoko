@@ -72,11 +72,11 @@ export const NONPAYMENT_HIDE_DAYS = 14;
 export const NONPAYMENT_DELETE_DAYS = 30;
 export const NONPAYMENT_MIN_NOTICE_DAYS = 7;
 
-/** D6: free tier. */
+/** D6: free tier. It syncs every 5 minutes, with no choice (D33, #377). */
 export const FREE_TIER = {
   maxStoredBytes: 100 * BYTES_PER_MB,
   maxLibraries: 3,
-  allowedFrequencies: ["daily"] as readonly SyncFrequency[],
+  allowedFrequencies: ["live"] as readonly SyncFrequency[],
 } as const;
 
 /**
@@ -133,9 +133,9 @@ export function weightedGbDays(
   );
 }
 
-/** D6: free organizations sync daily whatever the library says. */
+/** D6, D33: free organizations sync every 5 minutes whatever the library says (#377). */
 export function effectiveFrequency(paid: boolean, frequency: SyncFrequency): SyncFrequency {
-  return paid ? frequency : "daily";
+  return paid ? frequency : "live";
 }
 
 const BYTE_UNITS = ["bytes", "KB", "MB", "GB", "TB"] as const;

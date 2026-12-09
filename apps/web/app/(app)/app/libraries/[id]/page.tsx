@@ -16,6 +16,7 @@ import {
   Th,
   Tr,
 } from "@shoko/ui";
+import { effectiveFrequency } from "@shoko/billing";
 import { connectionStoppedMessage } from "@shoko/connectors";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { getLibrary, libraryGroups, readersOf } from "@/lib/dashboard/libraries";
@@ -79,13 +80,11 @@ export default async function LibraryPage({
   const busy =
     library.status === "pending" || library.status === "syncing" || deleting || !!library.activeRun;
 
-  const [readers, groups, plan] = canManage
-    ? await Promise.all([
-        readersOf(ctx, id),
-        libraryGroups(ctx, id),
-        planFor(ctx.db, ctx.actor.organizationId),
-      ])
-    : [null, null, null];
+  const [readers, groups, plan] = await Promise.all([
+    canManage ? readersOf(ctx, id) : null,
+    canManage ? libraryGroups(ctx, id) : null,
+    planFor(ctx.db, ctx.actor.organizationId),
+  ]);
 
   // D33, #374: a limit holds the library: each limit's number and the organization's use.
   const volume =
@@ -134,7 +133,11 @@ export default async function LibraryPage({
     { label: "Documents", value: library.documentCount.toLocaleString("en") },
     { label: "Size", value: formatBytes(library.storedBytes) },
     ...volume,
-    { label: "Sync", value: FREQUENCY_LABEL[library.syncFrequency] },
+    // What it syncs at: every 5 minutes on Free, whatever was chosen while paid (#377).
+    {
+      label: "Sync",
+      value: FREQUENCY_LABEL[effectiveFrequency(plan === "paid", library.syncFrequency)],
+    },
     { label: "Last synced", value: formatRelative(library.lastSyncedAt) },
     {
       label: "Next sync",
@@ -451,12 +454,13 @@ export default async function LibraryPage({
             <Section id="settings" title="Settings">
               <div className="max-w-form space-y-8">
                 <RenameForm action={renameLibraryAction.bind(null, id)} name={library.name} />
-                <FrequencyForm
-                  action={setFrequencyAction.bind(null, id)}
-                  current={library.syncFrequency}
-                  allowed={[...allowedFrequencies(plan ?? "free")]}
-                  free={plan !== "paid"}
-                />
+                {plan === "paid" ? (
+                  <FrequencyForm
+                    action={setFrequencyAction.bind(null, id)}
+                    current={library.syncFrequency}
+                    allowed={[...allowedFrequencies(plan)]}
+                  />
+                ) : null}
                 {def?.credential ? (
                   <CredentialForm
                     action={replaceCredentialAction.bind(null, id)}

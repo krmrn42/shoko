@@ -30,7 +30,7 @@ What happens next depends on the source, so follow its page:
 
 A new GitHub library can be read by every person in the organization; change that on the library's page. For the other sources, **Everyone** is ticked by default under **Who can read it**: untick it and pick groups to narrow it. Owners and admins can always read every library.
 
-The first sync starts right away, then the library syncs on its schedule (daily on the free plan). You can search it while it is still indexing, but results are incomplete until the first sync finishes. The free plan holds {{freeLibraries}} libraries and {{freeMb}} MB of text.
+The first sync starts right away, then the library syncs on its schedule (every 5 minutes on the free plan). You can search it while it is still indexing, but results are incomplete until the first sync finishes. The free plan holds {{freeLibraries}} libraries and {{freeMb}} MB of text.
 
 Using Claude Code across several repositories? [Claude Code across many repos](/claude-code-multiple-repos) compares Shoko with Claude Code's own `--add-dir` and with a workspace-root repo.
 

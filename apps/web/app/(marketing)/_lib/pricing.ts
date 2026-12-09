@@ -50,9 +50,10 @@ export const pricing = {
 } as const;
 
 /**
- * Monthly price for a stored size at a sync frequency, for a 30-day month. Free only
- * inside the free tier (up to 100 MB with daily sync). The paid plan has no free
- * allowance: the $5 minimum already pays for the first GB at daily sync.
+ * Monthly price for a stored size at a sync frequency, for a 30-day month. Free inside the
+ * free tier: up to 100 MB at any frequency, since the free plan syncs every 5 minutes (#377).
+ * The paid plan has no free allowance: the $5 minimum already pays for the first GB at
+ * daily sync. Above 100 MB the hourly and every-5-minutes floors (10 and 20 MB) never apply.
  */
 export function monthlyPrice(
   gb: number,
@@ -60,11 +61,9 @@ export function monthlyPrice(
 ): { total: number; usage: number; minimumApplied: boolean; free: boolean } {
   const rate = frequencies.find((f) => f.id === frequency)!.rate;
   const safe = Number.isFinite(gb) && gb > 0 ? gb : 0;
-  const free = frequency === "daily" && safe * BYTES_PER_GB <= FREE_TIER.maxStoredBytes;
+  const free = safe * BYTES_PER_GB <= FREE_TIER.maxStoredBytes;
   if (free) return { total: 0, usage: 0, minimumApplied: false, free: true };
-  // Hourly and every-5-minutes libraries are billed as at least their floor.
-  const billed = Math.max(safe, MIN_BILLABLE_BYTES[frequency] / BYTES_PER_GB);
-  const usage = billed * rate;
+  const usage = safe * rate;
   const minimumApplied = usage < pricing.minimumMonthly;
   return { total: Math.max(usage, pricing.minimumMonthly), usage, minimumApplied, free: false };
 }

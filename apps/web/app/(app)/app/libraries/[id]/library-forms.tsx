@@ -1,7 +1,6 @@
 "use client";
 
 import { Field, Select } from "@shoko/ui";
-import { PAID_PLANS_ON_SALE } from "@shoko/config/paid-plans";
 import type { FormAction } from "@/lib/dashboard/result";
 import { ActionForm, SubmitButton, TextField } from "../../_components/action";
 
@@ -36,40 +35,26 @@ export function RenameForm({ action, name }: { action: FormAction; name: string 
   );
 }
 
+/** Paid plans only: the free plan has no frequency to choose (#377). */
 export function FrequencyForm({
   action,
   current,
   allowed,
-  free,
 }: {
   action: FormAction;
   current: string;
   allowed: string[];
-  free: boolean;
 }) {
   return (
     <ActionForm action={action} className="flex flex-wrap items-start gap-3" label="Sync frequency">
       {({ fieldErrors, pending }) => (
         <>
           <div className="min-w-field flex-1">
-            <Field
-              label="Sync"
-              htmlFor="frequency"
-              hint={
-                free
-                  ? // #350: the paid plan is named only while it can be bought.
-                    PAID_PLANS_ON_SALE
-                    ? "The free plan syncs once a day. Faster syncs come with the paid plan."
-                    : "The free plan syncs once a day."
-                  : undefined
-              }
-              error={fieldErrors.syncFrequency}
-            >
+            <Field label="Sync" htmlFor="frequency" error={fieldErrors.syncFrequency}>
               <Select id="frequency" name="syncFrequency" defaultValue={current}>
                 {FREQUENCIES.map((f) => (
                   <option key={f.value} value={f.value} disabled={!allowed.includes(f.value)}>
                     {f.label}
-                    {allowed.includes(f.value) ? "" : " (paid plan)"}
                   </option>
                 ))}
               </Select>

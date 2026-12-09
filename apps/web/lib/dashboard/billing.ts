@@ -15,7 +15,6 @@ import {
   creditTier,
   dailyUnits,
   effectiveCeilingCents,
-  effectiveFrequency,
   formatBytes,
   freePoolUsage,
   librariesOverFreeAllowance,
@@ -51,7 +50,11 @@ export interface LibraryBill {
   storedBytes: number;
   /** The size it is billed at: hourly and 5-minute libraries have a floor (MIN_BILLABLE_BYTES). */
   billedBytes: number;
-  /** The frequency it is billed at (free plans: daily). */
+  /**
+   * The frequency it syncs at and is billed at: the stored one. A free organization's
+   * library is stored as every 5 minutes (#377), so this is also what it keeps when the
+   * organization pays.
+   */
   frequency: SyncFrequency;
   /** Closed days this period, in cents, before the minimum. */
   costSoFarCents: number;
@@ -108,7 +111,7 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
   const accruedByLibrary = new Map(history.map((h) => [h.libraryId, Number(h.units)]));
 
   const libraries: LibraryBill[] = libs.map((l) => {
-    const frequency = effectiveFrequency(paid, l.syncFrequency);
+    const frequency = l.syncFrequency;
     return {
       id: l.id,
       name: l.name,
@@ -140,10 +143,7 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
   // Free: the allowance is the person's, shared by every free organization they created
   // (security review H2), so the meters show that pool, not this organization alone.
   const pool = paid ? null : await freePoolUsage(ctx.db, orgId);
-  const todayUnits = libs.reduce(
-    (s, l) => s + dailyUnits(l.storedBytes, effectiveFrequency(paid, l.syncFrequency)),
-    0,
-  );
+  const todayUnits = libs.reduce((s, l) => s + dailyUnits(l.storedBytes, l.syncFrequency), 0);
   const accrued = await accruedUnits(ctx.db, orgId, window, now);
   const projection = projectWindow({
     accruedUnits: accrued,
@@ -297,7 +297,7 @@ export function billingNotices(input: {
     notices.push({
       tone: "info",
       title: `The paid plan ends on ${date(cancelAt)}.`,
-      body: `Then the free plan applies: ${free}, ${FREE_TIER.maxLibraries} libraries, daily sync. Nothing is deleted and everything stays searchable. Only the ${FREE_TIER.maxLibraries} oldest libraries keep syncing, and nothing new is added while they hold more than ${free}.`,
+      body: `Then the free plan applies: ${free}, ${FREE_TIER.maxLibraries} libraries, synced every 5 minutes. Nothing is deleted and everything stays searchable. Only the ${FREE_TIER.maxLibraries} oldest libraries keep syncing, and nothing new is added while they hold more than ${free}.`,
     });
   }
   return notices;

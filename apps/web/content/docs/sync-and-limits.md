@@ -9,7 +9,7 @@ Shoko keeps a copy of the text from your sources and searches that copy. The cop
 
 ## Frequency
 
-Each library syncs on a schedule you choose:
+On the free plan, every library syncs every 5 minutes, and there is nothing to choose. On a paid plan, each library syncs on a schedule you choose, and you pay by it:
 
 | Frequency       | Syncs           | Price per GB per month |
 | --------------- | --------------- | ---------------------- |
@@ -17,7 +17,7 @@ Each library syncs on a schedule you choose:
 | Hourly          | Every hour      | ${{rateHourly}}        |
 | Every 5 minutes | Every 5 minutes | ${{rateLive}}          |
 
-The free plan syncs daily. Hourly and every 5 minutes need a paid plan; without one, a library syncs daily whatever its setting says. Owners and admins can also start a sync from the library's page with **Sync now**: once an hour per library on the free plan, every 5 minutes on a paid plan. The page shows when the next one is possible. Replacing a token starts a sync too, unless a manual sync ran within that time; then the next scheduled sync uses the new token.
+When an organization upgrades, libraries added on the free plan keep syncing every 5 minutes, billed at that rate, until you choose another frequency on the library's page. When a paid plan ends, every library syncs every 5 minutes from its next scheduled sync, and keeps the frequency you chose for when you upgrade again. Owners and admins can also start a sync from the library's page with **Sync now**: once an hour per library on the free plan, every 5 minutes on a paid plan. The page shows when the next one is possible. Replacing a token starts a sync too, unless a manual sync ran within that time; then the next scheduled sync uses the new token.
 
 The first sync starts as soon as you add a library. The library is searchable while it runs, and agents see a note that results may be incomplete until it finishes. Large libraries sync in slices, so the first sync can take a while.
 
@@ -26,7 +26,7 @@ The first sync starts as soon as you add a library. The library is searchable wh
 There are two kinds of sync:
 
 - A **full sync** reads the whole source, compares it with what is stored, updates what changed and removes what is gone. Every library gets one full sync a day.
-- A **changes-only sync** asks the source only for what changed since the last sync. It is fast and cheap, so hourly and every-5-minutes libraries run one between their daily full syncs. **Sync now** also runs one.
+- A **changes-only sync** asks the source only for what changed since the last sync. It is fast and cheap, so every library runs one between its daily full syncs, except a daily library on the paid plan. **Sync now** also runs one.
 
 A changes-only sync picks up new and edited documents. Whether it also picks up deletions depends on the source:
 
@@ -46,7 +46,7 @@ Each library shows when it last synced, and `list_libraries` returns the same ti
 
 ## When a sync fails
 
-The library shows the error and keeps what it had indexed; agents can still search it. A temporary error at the source, such as an outage or a rate limit, is retried after 15 minutes (later if the source asks), or at the next scheduled sync if that comes sooner. Other errors, such as an expired token, wait for the next scheduled sync, or for you to fix the cause and press **Sync now**. Replacing a token starts a sync.
+The library shows the error and keeps what it had indexed; agents can still search it. A temporary error at the source, such as an outage or a rate limit, is retried after 15 minutes, or later if the source asks, but never more than a day later. Other errors, such as an expired token, wait for the next scheduled sync (a day later on the free plan), or for you to fix the cause and press **Sync now**. Replacing a token starts a sync.
 
 If the source suddenly returns nothing for a library that had documents, Shoko keeps the existing index and fails the sync instead of emptying it. Usually the token, or the GitHub App installation, lost access. To empty a library on purpose, delete it.
 
@@ -56,7 +56,7 @@ If the source suddenly returns nothing for a library that had documents, Shoko k
 | --------------------------- | ----------------------------------------------------------------- |
 | Free plan size              | {{freeMb}} MB (100,000,000 bytes) of extracted text               |
 | Free plan libraries         | {{freeLibraries}}                                                 |
-| Free plan sync frequency    | Daily                                                             |
+| Free plan sync frequency    | Every 5 minutes                                                   |
 | Free plan text indexed      | {{freeDailyMb}} MB a day (UTC) per person                         |
 | Free plan libraries added   | {{freeAddsPerDay}} a day (UTC) per person                         |
 | Largest document indexed    | 1 MB (1,000,000 bytes) of text                                    |

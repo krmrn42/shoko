@@ -17,7 +17,7 @@ Per GB of extracted text per month, multiplied only by how often it syncs:
 | Hourly          | ${{rateHourly}}  |
 | Every 5 minutes | ${{rateLive}}    |
 
-- Free plan: {{freeMb}} MB and {{freeLibraries}} libraries with daily sync. No card. The allowance is yours, not each organization's: it is shared by all the free organizations you create (up to 3).
+- Free plan: {{freeMb}} MB and {{freeLibraries}} libraries, synced every 5 minutes. No card. The allowance is yours, not each organization's: it is shared by all the free organizations you create (up to 3).
 - Paid plan: ${{minimum}} monthly minimum, no size limit, any frequency, any number of libraries.
 - No seat fees. Searches are not metered, though fair-use rate limits apply.
 
@@ -45,9 +45,9 @@ Each owner of the organization gets an email, at most one a month, the first tim
 
 ## Upgrade, manage, cancel
 
-- **Upgrade**: {{upgradeStep}}
+- **Upgrade**: {{upgradeStep}} After an upgrade, libraries added on the free plan keep syncing every 5 minutes and are billed at that rate until you choose another frequency on each library's page. A library whose frequency you chose on an earlier paid plan goes back to that frequency. **Billing** shows, under **By library**, the frequency each library will have.
 - **Manage billing** opens Stripe's page for the card, billing details and invoices.
-- **Cancel** there too. The paid plan runs to the end of the month already started. Its usage, up to the moment it ends, is billed after it; no new minimum is charged. Then the free plan applies. Nothing is deleted: libraries keep what they have indexed and stay searchable. Only the {{freeLibraries}} oldest libraries keep syncing, daily. While they hold more than {{freeMb}} MB, their syncs still apply deletions and changes that do not grow a document, but add nothing new. Delete libraries, or upgrade again.
+- **Cancel** there too. The paid plan runs to the end of the month already started. Its usage, up to the moment it ends, is billed after it; no new minimum is charged. Then the free plan applies. Nothing is deleted: libraries keep what they have indexed and stay searchable. Only the {{freeLibraries}} oldest libraries keep syncing, every 5 minutes. While they hold more than {{freeMb}} MB, their syncs still apply deletions and changes that do not grow a document, but add nothing new. Delete libraries, or upgrade again.
 
 Only the organization's owner can upgrade, change the limit or manage billing. Admins and members can see **Settings**, **Billing**.
 
