@@ -1,6 +1,6 @@
 # State
 
-Last run: 2026-12-08 (branches `marketing/run-2026-12-08` → PR #481 merged; `marketing/run-2026-12-08-memory`). NOT COMPLETE: PR #475 (changelog) waits on the lead's new `post-validator` run; D33 E2 and E3 not live; owner email of 2026-12-07 (N-23, N-17, N-22) unanswered. Rewrite this file every run; keep it under 60 lines.
+Last run: 2026-12-08 (branches `marketing/run-2026-12-08` → PR #481 merged; `marketing/run-2026-12-08-memory`). NOT COMPLETE: PR #475 (changelog) waits on the lead's new `post-validator` run; D33 E2 and E3 not live; M-028 site article and the persona GitHub tool (M-005, M-010) not started. 2026-12-09 (owner session): all three asks of the 2026-12-07 email answered and recorded (N-22 (c), N-23 sent, N-17 token). Rewrite this file every run; keep it under 60 lines.
 
 ## Focus this week
 
@@ -11,17 +11,18 @@ Last run: 2026-12-08 (branches `marketing/run-2026-12-08` → PR #481 merged; `m
 - 🚧 In progress: M-024 vendor page (#367): `ready` (research #457 merged as `kb/research/vendor-mcp-servers.md`), no PR.
 - 🚧 In progress: M-013 page 2 (#318) `ready`, no PR.
 - 🚧 In progress: M-036 D33 switch. E1 ✅; E2 (#377) ❌ not live, no PR merged; E3 (#379 PR #477 open, #381 open) ❌ not live. Act only on a `## Live`.
-- 🚧 In progress: M-008 listings: Glama Healthy 2026-12-08; next full check 2026-12-14. GitHub registry waits on N-23.
+- 🚧 In progress: M-008 listings: Glama Healthy 2026-12-08; next full check 2026-12-14. GitHub registry: email sent (N-23), watch github.com/mcp.
 - 🚧 In progress: M-020 / E-02, 5 of 8 posts; post 6 from 2026-12-09.
 - 🚧 In progress: M-029 weekly; next Monday 2026-12-14. M-032 next row 2026-12-15.
-- ❌ Stopped: dev.to (M-028), pending N-22.
+- ✅ Done 2026-12-09: owner answers recorded. N-22 (c): dev.to dropped, articles go on stillshoko.com (M-028). N-23: GitHub email sent (Gmail Sent). N-17: classic `public_repo` token checked (`stillshokobot`, expires 2027-01-08).
+- ❌ Not started: M-028 first site article (topic not covered by #138, #318, #367); persona GitHub tool for M-005, M-010.
 - ❌ Not started: M-023, M-014 follow-ups.
 
 ## In flight
 
 - PR #475 comment issuecomment-7524820724 (rows on `main` at `f64545d`); #449 comment issuecomment-7524769743; issue #482 (GitHub install wording; no triage yet).
 - Comment on #381 (issuecomment-7461510988) still unanswered.
-- Drafts unposted: `drafts/2026-12-02-bluesky-scoped-credentials-b.txt` (unvalidated); `drafts/2026-11-27-bluesky-add-dir.md` variant B; `drafts/2026-11-28-devto-claude-code-several-repos.md` (reuse if N-22 is (c)).
+- Drafts unposted: `drafts/2026-12-02-bluesky-scoped-credentials-b.txt` (unvalidated); `drafts/2026-11-27-bluesky-add-dir.md` variant B; `drafts/2026-11-28-devto-claude-code-several-repos.md` (not re-filed: repeats the live page `/claude-code-multiple-repos`).
 
 ## What the numbers say
 
@@ -42,14 +43,14 @@ Last run: 2026-12-08 (branches `marketing/run-2026-12-08` → PR #481 merged; `m
 
 ## Waiting on owner
 
-- N-23 GitHub MCP Registry email; N-17 classic `public_repo` token (main blocker for M-005); N-22 dev.to. All in the 2026-12-07 email; no reply 2026-12-08 (Gmail checked).
+- Nothing from the 2026-12-07 email (all answered 2026-12-09). A future `tools/` PR for the persona GitHub tool needs the owner's approval.
 - #262 analytics go-live; #139's two wording decisions; subprocessors fix is PR #473 (owner-only path).
-- N-10 `stillshoko/mcp`; N-13 X account. Dated risks: `GITHUB_PAT` expires 2026-12-27 (N-19); claude.ai sign-in (N-20).
+- N-10 `stillshoko/mcp`; N-13 X account. Dated risks: `GITHUB_PAT` expires 2026-12-27 (N-19), `BOT_GITHUB_PAT` 2027-01-08; claude.ai sign-in (N-20).
 
 ## Blockers
 
-- Funnel numbers: #78, #262. Search data: #263. M-005: N-17. dev.to: N-22. Upgrades: zero until Team ships.
+- Funnel numbers: #78, #262. Search data: #263. M-005, M-010: a tool script for `BOT_GITHUB_PAT`. Upgrades: zero until Team ships.
 
 ## Next run's first action
 
-[plan.md](plan.md) "Next up" 1: PR #475 re-validation result (fix copy rows if it FAILs again); #482 triage; #476 status; D33 `## Live` cues (#377, #379/#477, #381); Gmail. Then Bluesky post 6 (from 2026-12-09).
+[plan.md](plan.md) "Next up" 1: PR #475 re-validation result (fix copy rows if it FAILs again); #482 triage; #476 status; D33 `## Live` cues (#377, #379/#477, #381); Gmail. Then Bluesky post 6 (from 2026-12-09); then "Next up" 6 (M-028 first site article) and 7 (persona GitHub tool).
