@@ -23,6 +23,25 @@ import {
 } from "../src/maintenance/oauth-clients";
 import { runTick } from "../src/tick";
 
+// A client with a Client ID Metadata Document, served here instead of from its owner's site.
+// Mocked by its file, which the worker cannot name as a package: `@shoko/auth` imports it.
+const CIMD_ID = "https://docs.example.org/oauth/client.json";
+vi.mock("../../../packages/auth/node_modules/@better-auth/cimd/dist/node.mjs", () => ({
+  fetchClientMetadataResource: async () =>
+    new Response(
+      JSON.stringify({
+        client_id: "https://docs.example.org/oauth/client.json",
+        client_name: "Docs helper",
+        redirect_uris: ["http://127.0.0.1:53682/callback"],
+        token_endpoint_auth_method: "none",
+      }),
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": "max-age=60" },
+      },
+    ),
+}));
+
 type Harness = Awaited<ReturnType<typeof setupDashboardTest>>;
 type Person = Awaited<ReturnType<Harness["signUp"]>>;
 
@@ -94,9 +113,12 @@ const token = (fields: Record<string, string>) =>
     }),
   );
 
-/** Register a client, allow it on the consent page and exchange the code: a connection. */
-async function connect(person: Person) {
-  const clientId = await register();
+/**
+ * Allow a client on the consent page and exchange the code: a connection. The client
+ * registers itself unless its id is given.
+ */
+async function connect(person: Person, client?: string) {
+  const clientId = client ?? (await register());
   const verifier = randomBytes(32).toString("base64url");
   const url = new URL(`${WEB}/api/auth/oauth2/authorize`);
   url.search = new URLSearchParams({
@@ -245,7 +267,10 @@ describe("an active connection", () => {
     const t0 = new Date();
     vi.setSystemTime(t0);
     const person = await h.signUp("Daily");
-    const { clientId, refreshToken } = await connect(person);
+    // A client with a metadata document: each of its refresh tokens lasts 30 days from its
+    // issue, so a rotated row expires before the live one. Every token of a registered
+    // client's connection expires at the connection's end, 7 days on (#296, D10).
+    const { clientId, refreshToken } = await connect(person, CIMD_ID);
     const [first] = await refreshRows(clientId);
 
     // Twenty days later the agent refreshes: the first row is rotated, a new one issued.
@@ -273,6 +298,43 @@ describe("an active connection", () => {
     // The deleted token is refused, as it was when expired; the connection still works.
     expect((await refresh(clientId, refreshToken)).status).toBe(400);
     expect((await refresh(clientId, next.refreshToken!)).status).toBe(200);
+  });
+
+  it("of a registered client loses every row a minute after its end, 7 days on; the consent and the client stay (#296)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const t0 = new Date();
+    vi.setSystemTime(t0);
+    const person = await h.signUp("Weekly");
+    const { clientId, refreshToken } = await connect(person);
+    vi.setSystemTime(new Date(t0.getTime() + DAY));
+    const next = await refresh(clientId, refreshToken);
+    expect(next.status).toBe(200);
+
+    // Every token of the connection, rotated or live, expires at its end (#296, D10).
+    const rows = await refreshRows(clientId);
+    expect(rows).toHaveLength(2);
+    const end = rows[0]!.expiresAt;
+    expect(rows[1]!.expiresAt).toEqual(end);
+    expect(end.getTime()).toBe(rows[0]!.createdAt.getTime() + 7 * DAY);
+
+    const grace = new Date(end.getTime() + EXPIRED_TOKEN_GRACE_MS);
+    vi.setSystemTime(grace);
+    expect(await tick(grace)).toMatchObject({ oauthRefreshTokensDeleted: 0 });
+    const at = new Date(grace.getTime() + 1000);
+    vi.setSystemTime(at);
+    expect(await tick(at)).toMatchObject({ oauthRefreshTokensDeleted: 2, oauthClientsDeleted: 0 });
+    expect(await refreshRows(clientId)).toEqual([]);
+    expect(await consents(clientId)).toHaveLength(1);
+    expect(await clientExists(clientId)).toBe(true);
+
+    // The live token is gone too: Better Auth refuses it, still `invalid_grant`.
+    const res = await token({
+      grant_type: "refresh_token",
+      refresh_token: next.refreshToken!,
+      client_id: clientId,
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error?: string }).error).toBe("invalid_grant");
   });
 });
 

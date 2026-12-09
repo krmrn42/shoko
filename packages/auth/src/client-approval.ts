@@ -1,4 +1,5 @@
 import type { Database } from "@shoko/db";
+import { allowedWithinLimit } from "./connection-limit";
 import { mustChooseOrganization } from "./consent-choice";
 import { returnAddressAllowed } from "./consent-return-address";
 
@@ -14,7 +15,9 @@ import { returnAddressAllowed } from "./consent-return-address";
  * It holds when a consent exists for this client, person and organization (the session's),
  * the client is allowed in only that one of the person's organizations (#99), and the
  * request's single redirect URI is one the person allowed there while the client's
- * registered redirect URIs are unchanged (#145). Scopes and `prompt` are not compared: an
+ * registered redirect URIs are unchanged (#145), and, for a client without a Client ID
+ * Metadata Document, the person pressed Allow within the last 7 days (#296,
+ * `allowedWithinLimit` in connection-limit.ts). Scopes and `prompt` are not compared: an
  * error request may name scopes nobody can consent to, and Better Auth still checks the
  * scopes of a valid one before it gives a code. A person who is not signed in, a session
  * with no organization, and a request naming no single client or address have approved
@@ -32,5 +35,7 @@ export async function clientApproved(
   const { clientId, userId, organizationId, redirectUri } = request;
   if (!clientId || !organizationId || !redirectUri) return false;
   if (await mustChooseOrganization(db, clientId, userId)) return false;
+  // Issue #296: a client without a metadata document, only within 7 days of the last Allow.
+  if (!(await allowedWithinLimit(db, { clientId, userId, organizationId }))) return false;
   return returnAddressAllowed(db, { clientId, userId, organizationId }, redirectUri);
 }
