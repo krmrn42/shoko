@@ -80,7 +80,7 @@ A measure over fewer than three deliveries is written with its count ("2 deliver
 ## Pull requests
 
 - Memory (`kb/retro/STATE.md`, `kb/retro/ledger.md` only): title `Retro: memory, <date>`. Armed with `gh pr merge <n> --auto --squash` when opened; the Approvals workflow approves it (D28).
-- Changes to how we work: **one open PR at a time**, titled `Retro: how we work`, one commit a suggestion, each naming its ledger id. Armed with auto-merge too; `merge-gate` reviews it and the owner's approval merges it (`.github/CODEOWNERS`).
+- Changes to how we work: **one open PR at a time**, titled `Retro: how we work`, one commit a suggestion, each naming its ledger id. Opened as a draft; `merge-gate` reviews it, the lead marks it ready and arms auto-merge, and the owner's approval merges it (`.github/CODEOWNERS`).
 - Before opening one, look for it: `gh pr list --state open --search 'in:title "Retro: how we work"'`. If it is open, check out its branch, merge `origin/main` into it (`git merge`, never a rebase, which would need a force-push), add this run's commits, and rewrite its body so it lists every ledger id it carries. Each new push dismisses the approvals it had, so the owner reviews once, whenever they choose. Open a new one only when none is open.
 - The same holds for the memory PR: an open `Retro: memory` PR is updated, not joined by a second one.
 - Never amend, never force-push, never push to `main`.

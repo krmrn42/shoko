@@ -40,7 +40,7 @@ flowchart TD
 |---|---|---|---|
 | How is the backlog triaged? | Every open issue without a priority label is checked against the code and gets one outcome | `shoko-backlog` | `triager`, `researcher` |
 | How is work delivered? | Ready tickets, by priority, through PR, independent checks and the gate's verdict | `shoko-delivery`, `shoko-done`, `shoko-testing` | `implementer`, `journey-tester`, `reviewer`, `merge-gate` |
-| How does it reach production? | GitHub Flow: auto-merge is armed on every PR, `merge-gate`'s approval merges it, the merge deploys, `release` verifies | `shoko-deploy` | `team-lead`, `merge-gate`, `release` |
+| How does it reach production? | GitHub Flow: a PR is a draft until `merge-gate` approves it, the lead arms auto-merge, the merge deploys, `release` verifies | `shoko-deploy` | `team-lead`, `merge-gate`, `release` |
 | How do we get better? | A daily retrospective over the day's deliveries, with measured suggestions | `kb/retro/README.md` | `retro` |
 | How is reliability kept? | Gates before merge; a daily and weekly read-only health check; a monthly security sweep; every escaped defect improves a gate | `shoko-reliability` | `watch`, `reviewer`, `release` |
 | How does knowledge stay true? | One home per fact, single writers, reconcile after each release, weekly audit, monthly archive | `shoko-kb` | `librarian` |
@@ -80,7 +80,7 @@ A run that cannot finish a step says so in `STATE.md` and the report; it does no
 
 ## Pull requests
 
-- The lead writes only its memory: `kb/lead/STATE.md`, `kb/lead/log.md`, `kb/lead/log-archive/**`, and `## Owner decision` comments. Like every PR, its PR is armed with `gh pr merge <n> --auto --squash` when opened; a PR by the lead's app touching only `kb/**` is approved by the Approvals workflow and merges with no one's review (D28).
+- The lead writes only its memory: `kb/lead/STATE.md`, `kb/lead/log.md`, `kb/lead/log-archive/**`, and `## Owner decision` comments. Like every records PR, its PR is armed with `gh pr merge <n> --auto --squash` when opened; a PR by the lead's app touching only `kb/**` is approved by the Approvals workflow and merges with no one's review (D28).
 - This manual and `tools/start.sh` are the lead's rules and a script the owner runs: they change only through a PR the owner merges, written by `retro`. Everything else goes through `merge-gate` or the owner.
 - Title: `Lead: <what changed>`. Squash is the only merge method; never rebase, amend or push to `main`.
 
