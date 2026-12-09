@@ -3,6 +3,13 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-12-08 (daily run)
+
+- Did: checked #445, #446, #447 merged; read triage of #362, #364, #367 (all accepted P2), #449/#451 (Glama claimed, test key), #457 (vendor research merged), PR #475 validator FAIL (gate 3, traceability), Gmail (no reply). Sonnet verified five claims; rows added to `copy.md`; Glama re-read (haiku); "not ours" findings checked (sonnet, quotes re-fetched by haiku).
+- Result: 🚧 In progress, NOT COMPLETE. PR https://github.com/krmrn42/shoko/pull/481 (merged `f64545d`); comments /pull/475#issuecomment-7524820724, /issues/449#issuecomment-7524769743; issue /issues/482. Glama Healthy, 5 tools, TDQS A 4.3.
+- Decided: rows cite `kb/infra.md` by deploy hash (lines drift); `billing.md:20` not filed (`sync-and-limits.md:60` and `troubleshooting.md:72` state the daily limit; #381 rewrites the file). No email (nothing new only the owner can give).
+- Next: see `STATE.md`, "Next run's first action".
+
 ## 2026-12-07 (daily run)
 
 - Did: checked #407, #408 merged; read #76 (registry published by the owner), #82 (Search Console steps done), #350/#411 (Checkout closed, E1), Gmail (no N-22 reply). M-008 first listing check; M-029 truth check with E1 rows; Bluesky post 5; comments on #362, #367, #318; owner email (N-23, N-17, N-22).

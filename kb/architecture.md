@@ -23,7 +23,7 @@ C4Context
   Rel(shoko, sources, "Reads content", "REST / GraphQL")
   Rel(shoko, tpuf, "Writes and queries chunks", "HTTPS")
   Rel(shoko, embed, "Embeds chunks and queries", "HTTPS")
-  Rel(shoko, stripe, "Takes payment: Team, $20 a month in advance", "HTTPS")
+  Rel(shoko, stripe, "Takes payment: Team, $20 a month in advance (no Checkout since 5152ee2, #350)", "HTTPS")
   Rel(shoko, mail, "Sends email", "HTTPS")
 ```
 
@@ -52,7 +52,7 @@ C4Container
   Rel(agent, web, "Authorizes", "OAuth 2.1 + PKCE")
   Rel(agent, mcp, "Calls tools", "MCP Streamable HTTP")
   Rel(web, db, "Reads and writes")
-  Rel(mcp, db, "Reads access rules and signing keys")
+  Rel(mcp, db, "Reads access rules and signing keys; counts tool calls and query embeddings")
   Rel(worker, db, "Reads libraries, writes sync state and usage")
   Rel(web, tasks, "Enqueues 'sync now'")
   Rel(tasks, worker, "Pushes sync slices", "HTTPS + OIDC")
@@ -80,6 +80,7 @@ C4Component
     Component(tools, "@shoko/mcp-tools", "MCP SDK", "Tool definitions built on access + search")
     Component(billing, "@shoko/billing", "TypeScript", "Plans, limits, Stripe")
     Component(config, "@shoko/config", "zod", "Typed environment configuration")
+    Component(jobs, "@shoko/jobs", "Cloud Tasks client", "Enqueues syncs, library deletions and connection revocations (D14)")
   }
   Rel(auth, db, "uses")
   Rel(access, db, "uses")
@@ -87,6 +88,7 @@ C4Component
   Rel(tools, search, "queries")
   Rel(conn, config, "uses")
   Rel(billing, db, "uses")
+  Rel(jobs, config, "uses")
 ```
 
 ## Repository layout
@@ -95,7 +97,7 @@ C4Component
 apps/web        Next.js: (marketing), docs, dashboard, /api/auth, well-known metadata
 apps/mcp        Hono MCP server
 apps/worker     Hono ingestion worker
-packages/*      config, db, auth, access, search, connectors, mcp-tools, billing, ui
+packages/*      config, db, auth, access, search, connectors, mcp-tools, billing, jobs, ui
 infra/          Terraform
 kb/             this knowledge base
 ```
@@ -240,6 +242,8 @@ C4Container
 
 `MCP_TOOL_DAY` (`mcp_tool_days`, migration 0010) is the activation metric: the MCP server adds 1 to the row for (organization, UTC day, tool, principal type) after a tool call that did not return an error, in a fire-and-forget upsert whose failure is logged and otherwise ignored. It is one row per active combination per day, not one per call, and by construction holds no query text, pattern, path, result, principal id or client id (privacy and security pages promise this). `audit_log` is separate: it records dashboard management actions only, and nothing writes `mcp.search` to it. An account made through Google (D26) has an `ACCOUNT` row with provider `google`, the Google account id and no password or token; one with a password has a `credential` row; an account can have a password and several Google rows (issue #87: every Google identity that is authoritative for its address), never two users for one address and never one Google identity on two accounts. `google_identities` (per user, no `organization_id`) holds what Settings shows of each identity (the name Google reported, its last sign-in) and, with `removed_at`, the ones the owner removed, which are not linked again; `SESSION.google_account_id` is the `ACCOUNT` row of the Google identity whose sign-in started the session (null otherwise), never set by or returned to a client. `USER.signup_source` is set at sign-up (a sign-up that re-claims a never-verified account replaces it; nothing else changes it) from the landing URL's `ref` (fallback `utm_source`), carried in the sign-up URL or, after browsing the marketing pages, a per-tab `sessionStorage` entry (no cookie); the server validates it again and a database CHECK enforces the format. Queries for both are in `kb/dev-guide.md`.
 
+`plan_limits` (migration 0024, issue #376) holds each plan's agent throughput: N, the operations a team may make in a UTC day (null: no limit), and the paced rate past it. One row per plan, global, so it carries no `organization_id`. The count itself is a `counters` row per organization and UTC day (`dev-guide.md`, "Agent throughput per team").
+
 ## Flows
 
 Connecting a client:
@@ -271,7 +275,7 @@ Syncing a library:
 
 ```mermaid
 sequenceDiagram
-  participant S as Scheduler / "Sync now"
+  participant S as 5-minute tick on the worker / "Sync now" on web
   participant T as Cloud Tasks
   participant K as worker
   participant X as Source

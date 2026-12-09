@@ -75,8 +75,12 @@ describe("Voyage embedder", () => {
     expect(reported).toEqual([[0, 1]]);
   });
 
-  it("splits by estimated tokens", () => {
-    expect(batchByTokens(["x".repeat(300), "x".repeat(300), "x"], 100, 150)).toEqual([[0], [1, 2]]);
+  it("splits by estimated tokens: UTF-8 bytes of the NFC form (#400)", () => {
+    expect(batchByTokens(["x".repeat(100), "x".repeat(100), "x"], 100, 150)).toEqual([[0], [1, 2]]);
+    // U+0FB9 is 6 after NFC: 20 of them are 120, so 30 more bytes fit 150 and 31 do not.
+    const dense = "\u0FB9".repeat(20);
+    expect(batchByTokens([dense, "x".repeat(30)], 100, 150)).toEqual([[0, 1]]);
+    expect(batchByTokens([dense, "x".repeat(31)], 100, 150)).toEqual([[0], [1]]);
   });
 
   it("retries 429 and 5xx with backoff, honouring Retry-After", async () => {
@@ -269,9 +273,9 @@ describe("Voyage under an account rate limit", () => {
       retry: { sleep: c.sleep },
       rateLimit: { requestsPerMinute: 3, tokensPerMinute: 10_000, now: c.now, maxWaitMs: 300_000 },
     });
-    // 4 texts of ~4K estimated tokens: two fit one 10K-token request, so 2 requests, and
+    // 4 texts of 4K estimated tokens: two fit one 10K-token request, so 2 requests, and
     // the second must wait for the window (8K + 8K > 10K).
-    const text = "x".repeat(12_000);
+    const text = "x".repeat(4_000);
     await e.embed([text, text, text, text], "document");
     expect(calls).toHaveLength(2);
     expect((calls[0]!.body.input as string[]).length).toBe(2);

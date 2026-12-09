@@ -14,7 +14,11 @@ import {
 } from "@shoko/connectors";
 import type { Database } from "@shoko/db";
 import { createJobs, type SyncJob } from "@shoko/jobs";
-import type { LibraryIndex } from "@shoko/search";
+import {
+  DEFAULT_MAX_BATCH_TOKENS,
+  EMBEDDED_TOKENS_PER_COUNTED_BYTE,
+  type LibraryIndex,
+} from "@shoko/search";
 import { isAuthorizedWorkerCall } from "./auth";
 import { createConnections } from "./connections";
 import { createGithubAccess, githubAppFromConfig } from "./github-access";
@@ -75,21 +79,22 @@ const MAX_LOCAL_DELAY_MS = 15 * 60_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Upsert batch size for the sync engine. Under an embedding rate limit, one batch should
- * need about one minute of the account's token budget, so a batch finishes within the
- * embedder's wait budget and every batch that finishes is recorded (progress across
- * slices). Estimate: about 3 characters per token, plus ~60% for the title, path and
- * overlap that go into each chunk's embedded text. Null: the engine's default (4 MB).
+ * Upsert batch size for the sync engine. Under an embedding rate limit, one batch needs at
+ * most one minute of the account's token budget, so a batch finishes within the embedder's
+ * wait budget and every batch that finishes is recorded (progress across slices). The
+ * window counts `estimateTokens`, and a counted byte sends at most
+ * `EMBEDDED_TOKENS_PER_COUNTED_BYTE` of it, title, path and overlap included (#400).
+ * Null: the engine's default (4 MB).
  */
 export function syncBatchBytes(config: Config): number | null {
   const e = config.embedding;
   if (e.provider !== "voyage") return null;
   const perMinute = Math.min(
     e.tokensPerMinute ?? Infinity,
-    e.requestsPerMinute ? e.requestsPerMinute * 100_000 : Infinity,
+    e.requestsPerMinute ? e.requestsPerMinute * DEFAULT_MAX_BATCH_TOKENS : Infinity,
   );
   if (!Number.isFinite(perMinute)) return null;
-  return Math.max(4096, Math.floor((perMinute * 3) / 1.6));
+  return Math.max(4096, Math.floor(perMinute / EMBEDDED_TOKENS_PER_COUNTED_BYTE));
 }
 
 export function createWorkerApp(deps: WorkerAppDeps) {

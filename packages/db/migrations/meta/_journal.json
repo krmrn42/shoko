@@ -169,6 +169,13 @@
       "when": 1796575412798,
       "tag": "0023_counts_reader",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796712863313,
+      "tag": "0024_plan_limits",
+      "breakpoints": true
     }
   ]
 }

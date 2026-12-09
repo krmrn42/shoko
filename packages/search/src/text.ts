@@ -45,6 +45,19 @@ export function contentBytes(content: string): number {
 }
 
 /**
+ * A token count never below what Voyage bills for `text` (#400): the UTF-8 bytes of its NFC
+ * form. voyage-4-lite's tokenizer (huggingface.co/voyageai/voyage-4-lite, `tokenizer.json`)
+ * normalizes to NFC, then runs byte-level BPE, whose every token covers at least one byte,
+ * and adds no special tokens. NFC matters: U+0FB9 is 3 bytes as typed but 6 after
+ * normalization, U+1D160 4 and 12. Ordinary English is about 0.24 real tokens per byte, so
+ * this overcounts it about 4 times. A lone surrogate counts 3, as U+FFFD. The query limiter
+ * counts the same, plus room for its prompt (`queryTokenCount` in @shoko/mcp-tools).
+ */
+export function estimateTokens(text: string): number {
+  return Buffer.byteLength(text.normalize("NFC"), "utf8");
+}
+
+/**
  * Decode raw file bytes for indexing (helper for connectors). UTF-8 (with or without a
  * BOM) and UTF-16 with a BOM decode exactly. Anything else that is not valid UTF-8 is
  * decoded as Windows-1252, which never fails and keeps Latin-1 prose readable. Returns
