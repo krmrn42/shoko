@@ -234,7 +234,7 @@ describe("web needs email in production (gap C)", () => {
     expect(() => parseConfig(own("worker"), { service: "worker" })).not.toThrow();
   });
 
-  it("the worker sends the spending-limit email only with RESEND_API_KEY, and never prints it in production (issue #277)", () => {
+  it("the worker's email settings parse only with RESEND_API_KEY, and never fall back to the console in production (read by nothing since #379; unmounted by #516)", () => {
     const worker = parseConfig(own("worker"), { service: "worker" });
     expect(worker.email).toEqual({ resendApiKey: "re_test", from: "Shoko <hello@stillshoko.com>" });
     expect(worker.web.publicUrl).toBe("https://stillshoko.com");
@@ -311,8 +311,9 @@ describe("infra/services.tf", () => {
     expect(secrets("worker")).toContain("GITHUB_APP_PRIVATE_KEY");
     expect(secrets("web")).not.toContain("GITHUB_APP_PRIVATE_KEY");
     expect(secrets("mcp")).not.toContain("GITHUB_APP_PRIVATE_KEY");
-    // Issue #277: the worker links to Settings, Billing in the spending-limit email, and
-    // mounts the Resend key while the variable `worker_budget_email` is on (it is).
+    // Issue #277: the worker still gets WEB_PUBLIC_URL, EMAIL_FROM and, while the variable
+    // `worker_budget_email` is on (it is), the Resend key, though nothing reads them since
+    // #379 removed the spending-limit email; #516 unmounts them.
     expect(plain("worker")).toEqual(expect.arrayContaining(["WEB_PUBLIC_URL", "EMAIL_FROM"]));
     expect(plain("worker")).not.toContain("MCP_PUBLIC_URL");
     expect(secrets("worker")).toContain("RESEND_API_KEY");

@@ -63,7 +63,6 @@ C4Container
   Rel(mcp, embed, "Embeds queries")
   Rel(mcp, tpuf, "Queries")
   Rel(web, mail, "Sends account, invitation and non-payment email")
-  Rel(worker, mail, "Sends the spending-limit email (D32)")
 ```
 
 ## Components of the shared code (C4 level 3)
@@ -119,7 +118,7 @@ erDiagram
   LIBRARY ||--o{ DOCUMENT : indexes
   ORGANIZATION ||--o{ USAGE_DAY : accrues
   ORGANIZATION ||--o| SUBSCRIPTION : has
-  ORGANIZATION ||--o{ BUDGET_ALERT : "spending-limit email, one per owner and period (D32)"
+  ORGANIZATION ||--o{ BUDGET_ALERT : "not written since #379 removed the spending-limit email (D32); dropped later"
   USER ||--o{ BUDGET_ALERT : "is sent"
   ORGANIZATION ||--o| ORGANIZATION_STATE : "creator, deletion"
   ORGANIZATION ||--o{ MCP_TOOL_DAY : "activation counter"

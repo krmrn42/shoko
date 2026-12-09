@@ -52,7 +52,7 @@ The capability the build needs first: every limit has a number on the plan table
 | Members (Free) | A third member cannot join; the invitation screen offers the upgrade |
 | Free teams | Creating one more offers a paid team |
 
-- **Alerts** at 80%, 90%, 95% and 99% of each limit, and when it is reached: once per crossing, by email to owners and admins and as a dashboard notice, sent by the worker's tick as the spending-limit email is today (D32).
+- **Alerts** at 80%, 90%, 95% and 99% of each limit, and when it is reached: once per crossing, by email to owners and admins and as a dashboard notice, sent by the worker's tick (#378; the spending-limit email of D32 it was to follow is removed by #379, so nothing sends email from the tick today).
 - **Each alert names** the limit, what waits or slows, and the ways out: remove content, wait for the period, or upgrade.
 
 ## Why this unit

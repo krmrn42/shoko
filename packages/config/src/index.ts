@@ -423,12 +423,12 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "FAKE_OAUTH_CLIENT_SECRET",
     // Read by nothing since #379 removed the usage meter (D33), but infra/services.tf still
     // mounts the secret on the worker, and this list must equal what it mounts. Both go in
-    // one owner-approved change to infra/ (least privilege).
+    // one owner-approved change to infra/ (least privilege), #516.
     "STRIPE_SECRET_KEY",
     "STRIPE_ALLOW_TEST_KEYS_IN_PRODUCTION",
     // Read by nothing since #379 removed the spending-limit email (issue #277), but
     // infra/services.tf still mounts them on the worker, and this list must equal what it
-    // mounts. The limit alerts of #378 are sent from the tick and will read them again.
+    // mounts. Unmounted by #516, unless the limit alerts of #378 read them first.
     "RESEND_API_KEY",
     "EMAIL_FROM",
     "WEB_PUBLIC_URL",
@@ -470,8 +470,9 @@ function isLoopbackUrl(value: string | undefined): boolean {
  *   source tokens.
  * - worker: TOKEN_ENCRYPTION_KEY in production (decrypts source tokens); the embedding
  *   provider's key; Cloud Tasks or the shared secret (continuations, deletions, and
- *   authenticating direct calls locally). It never touches sessions or API keys. Email
- *   (RESEND_API_KEY) is optional: without it the spending-limit email is off (issue #277).
+ *   authenticating direct calls locally). It never touches sessions or API keys. It sends
+ *   no email since #379 removed the spending-limit email (D32); RESEND_API_KEY stays
+ *   declared, and optional, while infra/services.tf mounts it (#516).
  */
 type Requirement = "authSecret" | "pepper" | "encryptionKey" | "embeddingKey" | "jobs" | "email";
 const requirements: Record<Service | "all", Requirement[]> = {
