@@ -359,7 +359,15 @@ describe("sizing and scheduling under the rate limit", () => {
       VOYAGE_REQUESTS_PER_MINUTE: "3",
       VOYAGE_TOKENS_PER_MINUTE: "10000",
     });
-    expect(syncBatchBytes(capped)).toBe(18_750);
+    // 10,000 tokens a minute, at most 2 estimated tokens sent per counted byte (#400).
+    expect(syncBatchBytes(capped)).toBe(5_000);
+    const requestsOnly = parseConfig({
+      ...env,
+      EMBEDDING_PROVIDER: "voyage",
+      VOYAGE_API_KEY: "k",
+      VOYAGE_REQUESTS_PER_MINUTE: "3",
+    });
+    expect(syncBatchBytes(requestsOnly)).toBe(450_000);
     expect(
       syncBatchBytes(parseConfig({ ...env, EMBEDDING_PROVIDER: "voyage", VOYAGE_API_KEY: "k" })),
     ).toBeNull();

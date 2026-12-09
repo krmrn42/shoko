@@ -1,0 +1,1 @@
+Wrap tool results in delimiters and tell the model they are data. That lowers attack success, but a known delimiter can be forged. JSON-encode results: their text then cannot close the quote. Still, give the AI agent least privilege and a human check on privileged actions.
