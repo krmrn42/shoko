@@ -176,6 +176,13 @@
       "when": 1796712863313,
       "tag": "0024_plan_limits",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796798696066,
+      "tag": "0025_counts_plans_tool_calls_subscriptions",
+      "breakpoints": true
     }
   ]
 }
