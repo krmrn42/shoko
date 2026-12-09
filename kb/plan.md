@@ -1,5 +1,43 @@
 # Plan
 
+Overall status: **NOT COMPLETE.** Production runs `main` at `660de36` since 2026-12-09 17:53 UTC: the services run `320baff`'s code, the last migration is `0025`, and agents read production counts through the `counts` job. Paid plans cannot be bought since `5152ee2` (2026-12-06, [#350](https://github.com/krmrn42/shoko/issues/350)); analytics is switched off. What runs and what was verified: [infra.md](infra.md), "What is live". Earlier, fuller accounts: "History". Reconciled 2026-12-09 UTC with the `release` records up to PR #508.
+
+Open in production:
+
+- 🚧 The owner's paid test: the $5 refund, the test organization and the leftover customer not verified ([owner-actions.md](owner-actions.md), "Cancel and refund").
+- ❌ Payment methods that confirm later ([#43](https://github.com/krmrn42/shoko/issues/43); ACH is off).
+- ❌ The worker's tick loses its database connection mid-query, a case the #109 fix does not cover ([#246](https://github.com/krmrn42/shoko/issues/246)).
+
+Launch requirements still open (order and detail: [launch-checklist.md](launch-checklist.md)):
+
+- 🚧 Custom domain: HTTPS over IPv6 not tested end to end.
+- 🚧 GitHub App: only the owner's file step is left (step 5). Authorization for Jira, Confluence, Notion and Linear: 🚧, not a launch blocker (step 5a).
+- 🚧 Legal pages: no lawyer review (step 9).
+- 🚧 Stripe live mode: paid plans cannot be bought until [#379](https://github.com/krmrn42/shoko/issues/379) (D33); refund, leftovers and Dashboard settings unconfirmed (step 11).
+- 🚧 Launch listings: the official MCP registry ✅; the others are the marketer's (step 12).
+
+| # | Phase | Status | Still open |
+|---|---|---|---|
+| 0 to 3c, 3e | Research to password reset | ✅ Done | — |
+| 3d | Marketing site, docs, legal pages | 🚧 In progress | ❌ No lawyer review |
+| 4 | Billing | 🚧 In progress | Checkout closed (#350, #379). ❌ Never run in live mode: deleting a paying organization, renewals, failed payments, F5's fix. ❌ #43. ❌ The spending-limit email never sent to a real owner |
+| 5 | Deploy | 🚧 In progress | The GitHub App's owner step |
+| 6 | Verification | 🚧 In progress | ❌ Not verified on a deployment: the races (R4, review 5 B), send-failure paths (review 6 F2, F3), Stripe (N7, N8, N9, I-7, F5), HTTPS over IPv6, connectors other than public GitHub, an independent re-review |
+| 7 | Domain, email, launch listings | 🚧 In progress | The listings other than the registry |
+
+Labels: ✅ Done, 🚧 In progress, ❌ Not started.
+
+## Definition of ready to launch
+
+1. A new person can sign up, add a GitHub repository through the Shoko GitHub App, connect Claude with one URL, and get a correct search result. (Shown on the final domain on 2026-11-22 with a public repository added by URL, a path D25 removed; ✅ shown with the app-only path of `a981d23` on 2026-11-23: the owner signed up a second account, added a repository through the app, and an agent key searched it over MCP. Connecting Claude with the URL was last shown on 2026-11-22, not repeated.)
+2. A second person in the same organization without a grant cannot read that library; a person in another organization cannot either. Both are covered by automated tests. (Shown in production on 2026-11-22.)
+3. Idle monthly cost is under $20, measured. (Estimated at about $18 with turbopuffer's Launch plan at $16, confirmed by the owner; no billing data in the CLI yet, so not measured.)
+4. Docs, pricing, terms and privacy pages exist and match what the product does. (Legal identity on the pages since 2026-11-22; governing law confirmed by the owner 2026-11-22; no lawyer review: owner action 8.)
+
+## History
+
+Moved here from the current state by the `librarian` on 2026-12-09 for [#468](https://github.com/krmrn42/shoko/issues/468) (size rule), word for word. It was written on 2026-12-09 (last for `660de36`) and is superseded by the current state above.
+
 Overall status: **NOT COMPLETE.** Since 2026-12-09 17:53 UTC production runs `main` at `660de36` (PR #493, [#486](https://github.com/krmrn42/shoko/issues/486): the Deploy run created the Cloud Run job `counts`; no service code change), verified 18:00 to 18:10 UTC. The services run `320baff`'s code (2026-12-09, [#376](https://github.com/krmrn42/shoko/issues/376): mcp counts each team's tool calls a UTC day and paces a team past its plan's daily number N, which is unset, so nothing is paced); the last migration is `0025` (`48e63a1`, [#487](https://github.com/krmrn42/shoko/issues/487)). **Agents read production counts** through the `counts` job since its first run at 18:05 UTC ([infra.md](infra.md), "Read production counts"). Every merge that ships applies all of `infra/` from the Deploy workflow (since `f49b7bf`, part 2 of [#326](https://github.com/krmrn42/shoko/issues/326), which stays open for part 3). Paid plans cannot be bought since `5152ee2` (2026-12-06, [#350](https://github.com/krmrn42/shoko/issues/350)); analytics is switched off. What runs, each deploy, and what was and was not verified: [infra.md](infra.md), "What is live" and "Verified on 2026-12-09 UTC". This file's earlier account of the deploys, as it stood on 2026-12-08, is under "History".
 
 Open in production (reconciled 2026-12-09 UTC with the records of PRs #485, #497, #500 and #508 and the open issues):
@@ -42,15 +80,6 @@ Labels: ✅ Done, 🚧 In progress, ❌ Not started.
 | 5 | Deploy: images, Cloud Run services, tasks, scheduler, secrets | 🚧 In progress | ✅ Deployed 2026-11-22 (`81859e5e311f` at 18:25 UTC, migrations 0000 to 0012; the plan was new images and the migrate job only; then `2a38e83` and `872f2cd`, images only; drift check clean with `872f2cdb4d17` running. Before: `cb96f5d3ac0a`, worker ingress internal, WIF pinned to the repository id, Vertex role removed). ✅ Custom domain live 2026-11-22 23:25 UTC (`e108d22`: mappings, certificates, URL switch; drift check clean). ✅ the Deploy workflow ran green on 2026-11-27 (by hand on `d5b16e9`, on a push on `08c2e95`), ✅ smoke-tested by itself since run 46759605670 on `a1a90fd` (2026-12-01; [infra.md](infra.md), "Verified on 2026-12-01 UTC"), ✅ `main` at `f18d2b5` deployed 2026-11-23 02:52 UTC (migration `0013`, GitHub App secrets mounted; drift check clean). 🚧 GitHub App: live, ✅ the person's authorization and a library through the app worked with the earlier picker (owner, 2026-11-23). ✅ `36b76fc` (Voyage cap removed) and `ba6e67f` (Stripe live, own installation id) deployed 2026-11-23 03:42 and 03:56 UTC from PR #28 (since merged); drift check clean. ✅ `main` at `a981d23` deployed 2026-11-23 06:08 UTC (PRs #36 and #28; migration `0014`, which changed no row; plan: images only; drift check clean at 06:14). ✅ The new GitHub path and a sync on the new worker: done by the owner 2026-11-23 06:39 UTC, and ✅ first syncs on the new worker. ✅ Secret containers `smoke-test-password` and `smoke-test-agent-key` applied 2026-11-23 (targeted, nothing else). ✅ `main` at `51d5833` deployed 2026-11-23 08:20 UTC (`secret_generation` 4: every service on the new Stripe key; `GITHUB_APP_OWN_INSTALLATION_ID` gone from the worker; the empty container `smoke-test-github-pat`; drift check clean at 08:26) |
 | 6 | Verification: end-to-end test, security review, real MCP client connect | 🚧 In progress | ✅ Third review's fixes and all three re-checks (F1–F6, R1–R5, review 5 A/B, review 6 F1–F3) deployed (`81859e5`) and checked in production on 2026-11-22 18:25 to 19:30 UTC: sign-up cookie, same- and other-browser verification, squatter scenarios, identical answers, refused requests counting nothing, the 254-character cap, the per-network limit, activation counts, grep fairness, the shared free identity, removing a member with their keys, a real Claude Code connect ([infra.md](infra.md), "Verified on 2026-11-22 (third security review, deploy `81859e5e311f`)"; [security-review.md](security-review.md), "In production"). ✅ Production verification of the second review's fixes earlier the same day. ✅ The custom domain verified on 2026-11-22 23:00 to 23:36 UTC: sign-up and email link, a library, all five tools, a Claude Code OAuth connect and search, disconnect, 0 CSP violations, run.app redirects, worker reachable. ❌ Not verified on a deployment: the races (R4, review 5 B), send-failure paths (review 6 F2, F3), Stripe (N7, N8, N9, I-7, F5; exercised in Stripe test mode locally only), HTTPS over IPv6, connectors other than public GitHub, an independent re-review of the deployment |
 | 7 | Domain, email, launch listings | 🚧 In progress | ✅ Email (Resend) works in production, with links on stillshoko.com. ✅ Custom domain live (2026-11-22: DNS, verification, mappings, certificates, URL switch). 🚧 Launch kit written (`kb/launch/`: listings, copy, first-week plan; `server.json` for the official registry; PR #17, merged); ✅ listed in the official MCP registry since 2026-12-07 ([#76](https://github.com/krmrn42/shoko/issues/76)) and, from it, on Glama; the other listings: [kb/launch/listings.md](launch/listings.md) |
-
-Definition of ready to launch:
-
-1. A new person can sign up, add a GitHub repository through the Shoko GitHub App, connect Claude with one URL, and get a correct search result. (Shown on the final domain on 2026-11-22 with a public repository added by URL, a path D25 removed; ✅ shown with the app-only path of `a981d23` on 2026-11-23: the owner signed up a second account, added a repository through the app, and an agent key searched it over MCP. Connecting Claude with the URL was last shown on 2026-11-22, not repeated.)
-2. A second person in the same organization without a grant cannot read that library; a person in another organization cannot either. Both are covered by automated tests. (Shown in production on 2026-11-22.)
-3. Idle monthly cost is under $20, measured. (Estimated at about $18 with turbopuffer's Launch plan at $16, confirmed by the owner; no billing data in the CLI yet, so not measured.)
-4. Docs, pricing, terms and privacy pages exist and match what the product does. (Legal identity on the pages since 2026-11-22; governing law confirmed by the owner 2026-11-22; no lawyer review: owner action 8.)
-
-## History
 
 Moved here from the current state by the `librarian` on 2026-12-09, word for word. It was written on 2026-12-08 (last for `d1f5328`) and is superseded by the current state above.
 
