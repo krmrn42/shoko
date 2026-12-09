@@ -3,8 +3,34 @@
   "name": "com.stillshoko/shoko",
   "title": "Shoko",
   "description": "Read-only search over GitHub, Confluence, Jira, Notion and Linear for AI agents.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "websiteUrl": "https://stillshoko.com",
+  "icons": [
+    {
+      "src": "https://stillshoko.com/shoko-mark.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": ["any"],
+      "theme": "light"
+    },
+    {
+      "src": "https://stillshoko.com/shoko-mark-white.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": ["any"],
+      "theme": "dark"
+    },
+    {
+      "src": "https://stillshoko.com/mcp-icon-light-256.png",
+      "mimeType": "image/png",
+      "sizes": ["256x256"],
+      "theme": "light"
+    },
+    {
+      "src": "https://stillshoko.com/mcp-icon-dark-256.png",
+      "mimeType": "image/png",
+      "sizes": ["256x256"],
+      "theme": "dark"
+    }
+  ],
   "remotes": [
     {
       "type": "streamable-http",
