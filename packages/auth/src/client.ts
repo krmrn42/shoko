@@ -145,9 +145,18 @@ export function wordsFor(
 /**
  * Browser auth client for apps/web. Same-origin, so no baseURL: requests go to
  * /api/auth on whatever host served the page.
+ *
+ * It never moves the browser itself (issue #494). Better Auth's clients follow every answer
+ * that says `{ redirect: true, url }` with a fetch plugin of their own; that plugin is off
+ * here, and the code that made the call decides, through `followAuthRedirect` in apps/web.
+ * With both, Allow sent the browser to the application's address twice, and an organization
+ * switch on the consent page reloaded it, because a call from a page with a signed
+ * authorization query that renews the session is answered with where the authorization
+ * goes next.
  */
 export const authClient = createAuthClient({
   plugins: [organizationClient(), oauthProviderClient()],
+  disableDefaultFetchPlugins: true,
   fetchOptions: {
     // The page's `fetch` at the time of the call, not at the time this module loaded.
     customFetchImpl: (input, init) => fetchOrUnreachable(globalThis.fetch, input, init),

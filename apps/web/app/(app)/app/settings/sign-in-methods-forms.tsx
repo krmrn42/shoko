@@ -7,6 +7,7 @@ import { SIGN_IN_METHODS_PAGE, SIGN_IN_METHODS_PATH } from "@shoko/auth/constant
 import { Badge, Button, List, Notice } from "@shoko/ui";
 import type { SignInChangeResult } from "@/lib/dashboard/account";
 import type { ActionResult, FormAction } from "@/lib/dashboard/result";
+import { followAuthRedirect } from "@/lib/auth-redirect";
 import { googleConfirmationError } from "@/lib/google-sign-in";
 import { signInChangeDone } from "@/lib/sign-in-change-words";
 import { GOOGLE_TRIP_PATIENCE_MS, GOOGLE_UNREACHED } from "../../../(auth)/google-button";
@@ -252,9 +253,8 @@ function ConfirmWithGoogle({ consequence, open }: { consequence: string; open: s
     });
     // The server's own words when it answered; ours when it could not be reached.
     if (error) return wordsFor(error, GOOGLE_UNREACHED);
-    // The client sends the browser to `url` itself; an answer without one starts no trip.
-    const answer = data as { url?: string; redirect?: boolean } | null;
-    return answer?.url && answer.redirect ? null : GOOGLE_UNREACHED;
+    // To Google. An answer that does not say to go there starts no trip.
+    return followAuthRedirect(data) ? null : GOOGLE_UNREACHED;
   }
 
   async function onClick() {

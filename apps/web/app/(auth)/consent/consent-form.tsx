@@ -5,6 +5,7 @@ import { useState, useTransition } from "react";
 import { authClient, wordsFor } from "@shoko/auth/client";
 import { CONSENT_ORGANIZATION_CHANGED, CONSENT_ORGANIZATION_HEADER } from "@shoko/auth/constants";
 import { Button, Notice } from "@shoko/ui";
+import { followAuthRedirect } from "../../../lib/auth-redirect";
 import { useConsentBusy } from "./consent-busy";
 
 /**
@@ -48,10 +49,8 @@ export function ConsentForm({ organizationId }: { organizationId: string }) {
         { accept },
         { headers: { [CONSENT_ORGANIZATION_HEADER]: organizationId } },
       );
-      if (!error && data?.url) {
-        window.location.assign(data.url);
-        return;
-      }
+      // To the application's address, with the code or with "access_denied": once.
+      if (!error && followAuthRedirect(data)) return;
       if (error?.code === CONSENT_ORGANIZATION_CHANGED) {
         setRefusedFor(organizationId);
         // Show what the server holds; Allow waits until it is shown.

@@ -21,6 +21,7 @@ import { and, eq } from "drizzle-orm";
 import { schema } from "@shoko/db";
 import { invitationState, type InvitationState } from "../lib/invitation-state";
 import { setupDashboardTest, WEB } from "./helpers";
+import { recordNavigations, type Navigations } from "./page-navigation";
 
 // The server runs in this process too, and the DOM environment has put the page's own
 // `URL`, `TextEncoder` and typed arrays in place of Node's. Server code compares them with
@@ -59,6 +60,7 @@ const { OrganizationPicker, SWITCH_UNCONFIRMED } =
   await import("../app/(auth)/consent/organization-picker");
 const { ConsentForm, ORGANIZATION_CHANGED, ORGANIZATION_NOW_SHOWN } =
   await import("../app/(auth)/consent/consent-form");
+const { SignInForm } = await import("../app/(auth)/sign-in/sign-in-form");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -85,6 +87,8 @@ type Fate =
   | "thrown";
 let fates: Record<string, Fate>;
 let requests: string[];
+/** What the server answered with JSON, by path, in order. */
+let answers: Array<{ path: string; body: unknown }>;
 let inFlight = 0;
 let release: () => void = () => {};
 /** The browser's cookies. */
@@ -134,6 +138,9 @@ async function wire(input: RequestInfo | URL, init: RequestInit = {}): Promise<R
       if (value === "" || /max-age=0/i.test(line)) jar.delete(name);
       else jar.set(name, value);
     }
+    if (res.headers.get("content-type")?.includes("application/json")) {
+      answers.push({ path, body: await res.clone().json() });
+    }
     if (fate === "carried out, answer lost") throw new TypeError("Failed to fetch");
     if (fate === "carried out, answered 502") return new Response("Bad Gateway", { status: 502 });
     return res;
@@ -180,6 +187,9 @@ const said = () => {
   expect(alerts()).toHaveLength(1);
   return alerts()[0]!.replace(/^Error[.:] /, "");
 };
+/** Where the page sent the browser, in order (issue #494): see `page-navigation.ts`. */
+let navigation: Navigations;
+const wentTo = () => navigation.targets;
 const went = () => [...router.push.mock.calls, ...router.replace.mock.calls].map((c) => c[0]);
 
 async function sessionNow() {
@@ -193,6 +203,7 @@ beforeAll(async () => {
 beforeEach(() => {
   fates = {};
   requests = [];
+  answers = [];
   unhandled = [];
   release = () => {};
   router.refresh.mockReset();
@@ -200,6 +211,7 @@ beforeEach(() => {
   router.replace.mockClear();
   vi.stubGlobal("fetch", wire);
   process.on("unhandledRejection", onUnhandled);
+  navigation = recordNavigations();
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -209,6 +221,7 @@ afterEach(async () => {
   host.remove();
   await quiet();
   process.off("unhandledRejection", onUnhandled);
+  navigation.stop();
   vi.unstubAllGlobals();
   expect(unhandled).toEqual([]);
 });
@@ -219,6 +232,7 @@ const DECLINE = "/api/auth/organization/reject-invitation";
 const ACCEPT = "/api/auth/organization/accept-invitation";
 const SET_ACTIVE = "/api/auth/organization/set-active";
 const CONSENT = "/api/auth/oauth2/consent";
+const SIGN_IN = "/api/auth/sign-in/email";
 
 describe("Sign out", () => {
   let person: Person;
@@ -759,6 +773,8 @@ describe("The consent page: Allow grants the organization shown, or nothing", ()
     });
     await show(await page());
     requests = [];
+    answers = [];
+    wentTo().length = 0;
   });
 
   afterEach(() => {
@@ -771,6 +787,82 @@ describe("The consent page: Allow grants the organization shown, or nothing", ()
     await press("Allow");
     expect(requests).toEqual([CONSENT]);
     expect(await granted()).toEqual([first]);
+  });
+
+  /** The address the one consent answer sends the browser to. */
+  function consentAnswer() {
+    const sent = answers.filter((answer) => answer.path === CONSENT);
+    expect(sent).toHaveLength(1);
+    const body = sent[0]!.body as { redirect?: unknown; url?: unknown };
+    expect(body.redirect).toBe(true);
+    return new URL(String(body.url));
+  }
+
+  // Issue #494: Better Auth's client already follows `{ redirect: true, url }`; a second
+  // navigation of the page's own sent the browser to the application's address twice, and a
+  // local client that stops listening after the first showed "This site can't be reached".
+  it("Allow sends the browser to the application's address once, with the code", async () => {
+    await press("Allow");
+    const to = consentAnswer();
+    expect(`${to.origin}${to.pathname}`).toBe("http://127.0.0.1:8765/callback");
+    expect(to.searchParams.get("code")).toBeTruthy();
+    expect(to.searchParams.get("state")).toBe("s");
+    expect(wentTo()).toEqual([to.href]);
+  });
+
+  it("Deny sends the browser to the application's error address once", async () => {
+    await press("Deny");
+    const to = consentAnswer();
+    expect(`${to.origin}${to.pathname}`).toBe("http://127.0.0.1:8765/callback");
+    expect(Object.fromEntries(to.searchParams)).toEqual({
+      error: "access_denied",
+      error_description: "User denied access",
+      state: "s",
+      iss: expect.any(String),
+    });
+    expect(wentTo()).toEqual([to.href]);
+    expect(await granted()).toEqual([]);
+  });
+
+  // The switch is answered with the consent page's address (a call from a page with a signed
+  // authorization query that renews the session is answered with where the authorization
+  // goes next); followed, it reloaded the page the picker shows again itself.
+  it("an organization switch sends the browser nowhere", async () => {
+    await choose(second);
+    expect(answers).toEqual([
+      { path: SET_ACTIVE, body: { redirect: true, url: expect.stringMatching(/^\/consent\?/) } },
+    ]);
+    expect(wentTo()).toEqual([]);
+    expect(select().value).toBe(second);
+  });
+
+  // Review of PR #522: a switch to an organization the application was allowed in before is
+  // answered with the application's address and a new code (the authorization goes on for
+  // that organization). The page still sends the browser nowhere: a connection is made by
+  // Allow on the page that shows the organization, never by choosing one.
+  it("a switch to an organization the application was allowed in: still nowhere, Allow decides", async () => {
+    await choose(second);
+    await press("Allow");
+    expect(await granted()).toEqual([second]);
+    // Later, the application asks again, and the consent page shows the first organization.
+    await show(createElement("div"));
+    await post("/organization/set-active", { organizationId: first });
+    await show(await page());
+    expect(select().value).toBe(first);
+    answers = [];
+    wentTo().length = 0;
+    await choose(second);
+    const [switched] = answers;
+    expect(switched?.path).toBe(SET_ACTIVE);
+    const to = new URL(String((switched?.body as { url?: unknown }).url), WEB);
+    expect(`${to.origin}${to.pathname}`).toBe("http://127.0.0.1:8765/callback");
+    expect(to.searchParams.get("code")).toBeTruthy();
+    expect(wentTo()).toEqual([]);
+    expect(select().value).toBe(second);
+    await press("Allow");
+    const allowed = consentAnswer();
+    expect(wentTo()).toEqual([allowed.href]);
+    expect(await granted()).toEqual([second]);
   });
 
   it("a switch the server made and confirmed: the select follows, Allow grants it", async () => {
@@ -978,4 +1070,118 @@ describe("The consent page: Allow grants the organization shown, or nothing", ()
       expect(await granted()).toEqual([first]);
     },
   );
+});
+
+// Issue #494: the sign-in that continues an authorization is answered with where it goes
+// next. Followed by Better Auth's client and again by the form, it asked twice; when the
+// client was approved before, that next place is the application's address with a code.
+describe("Sign in during an authorization: the browser goes on once", () => {
+  const CALLBACK = "http://127.0.0.1:8766/callback";
+  let person: Person;
+  let clientId: string;
+
+  /** The sign-in page as the authorization endpoint sends a signed-out browser to it. */
+  async function signInPageOfAnAuthorization() {
+    const authorize = new URL(`${WEB}/api/auth/oauth2/authorize`);
+    authorize.search = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: CALLBACK,
+      scope: "openid libraries:read",
+      state: "t",
+      code_challenge: createHash("sha256").update(randomBytes(32)).digest("base64url"),
+      code_challenge_method: "S256",
+      resource: `${h.config.mcp.resource}`,
+    }).toString();
+    const res = await h.auth.handler(
+      new Request(authorize, {
+        headers: {
+          Accept: "text/html",
+          "Sec-Fetch-Mode": "navigate",
+          "Sec-Fetch-Dest": "document",
+        },
+        redirect: "manual",
+      }),
+    );
+    const page = new URL(res.headers.get("location")!, WEB);
+    expect(page.pathname).toBe("/sign-in");
+    window.history.replaceState(null, "", `/sign-in${page.search}`);
+  }
+
+  async function signInWithPassword() {
+    await show(createElement(SignInForm, { next: "/app" }));
+    const field = (id: string) => host.querySelector(`#${id}`) as HTMLInputElement;
+    field("email").value = person.email;
+    field("password").value = "a-long-test-password";
+    await press("Sign in");
+    const sent = answers.filter((answer) => answer.path === SIGN_IN);
+    expect(sent).toHaveLength(1);
+    return sent[0]!.body as { redirect?: unknown; url?: unknown };
+  }
+
+  beforeAll(async () => {
+    person = await h.signUp("Returner");
+    const reg = await h.auth.handler(
+      new Request(`${WEB}/api/auth/oauth2/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_name: "A returning agent",
+          redirect_uris: [CALLBACK],
+          token_endpoint_auth_method: "none",
+        }),
+      }),
+    );
+    clientId = ((await reg.json()) as { client_id: string }).client_id;
+  });
+
+  beforeEach(() => {
+    jar = new Map();
+  });
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("not yet approved: on to the consent page, once", async () => {
+    await signInPageOfAnAuthorization();
+    const answer = await signInWithPassword();
+    expect(answer.redirect).toBe(true);
+    expect(String(answer.url)).toMatch(/\/consent\?/);
+    expect(wentTo()).toEqual([new URL(String(answer.url), window.location.href).href]);
+  });
+
+  it("approved before: on to the application's address with a code, once", async () => {
+    // Allowed once, on the consent page the first sign-in led to.
+    await signInPageOfAnAuthorization();
+    const first = await signInWithPassword();
+    window.history.replaceState(
+      null,
+      "",
+      new URL(String(first.url), WEB).pathname + new URL(String(first.url), WEB).search,
+    );
+    await act(async () =>
+      root.render(createElement(ConsentForm, { organizationId: person.organizationId })),
+    );
+    await press("Allow");
+    // Signed out, and back through the same application's authorization.
+    jar = new Map();
+    answers = [];
+    wentTo().length = 0;
+    await act(async () => root.render(createElement("div")));
+    await signInPageOfAnAuthorization();
+    const answer = await signInWithPassword();
+    expect(answer.redirect).toBe(true);
+    const to = new URL(String(answer.url));
+    expect(`${to.origin}${to.pathname}`).toBe(CALLBACK);
+    expect(to.searchParams.get("code")).toBeTruthy();
+    expect(wentTo()).toEqual([to.href]);
+  });
+
+  it("no authorization under way: to the page it was asked for, once", async () => {
+    window.history.replaceState(null, "", "/sign-in?next=%2Fapp");
+    const answer = await signInWithPassword();
+    expect(answer.redirect).toBe(false);
+    expect(wentTo()).toEqual([`${window.location.origin}/app`]);
+  });
 });

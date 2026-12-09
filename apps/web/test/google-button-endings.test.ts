@@ -11,6 +11,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as AuthClient from "@shoko/auth/client";
+import { recordNavigations, type Navigations } from "./page-navigation";
 
 const client = vi.hoisted(() => ({ social: null as null | (() => unknown) }));
 vi.mock("@shoko/auth/client", async (original) => {
@@ -35,6 +36,8 @@ let root: Root;
 let host: HTMLElement;
 let requests: string[];
 let unhandled: unknown[];
+/** Where the page sent the browser (issue #494). */
+let navigation: Navigations;
 const onUnhandled = (reason: unknown) => unhandled.push(reason);
 
 /** What the server (or the network) does with the next start requests. */
@@ -82,6 +85,7 @@ beforeEach(async () => {
   requests = [];
   unhandled = [];
   client.social = null;
+  navigation = recordNavigations();
   process.on("unhandledRejection", onUnhandled);
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -94,13 +98,15 @@ afterEach(async () => {
   // A rejection nobody handled is reported a turn later.
   await new Promise((resolve) => setTimeout(resolve, 20));
   process.off("unhandledRejection", onUnhandled);
+  navigation.stop();
   vi.unstubAllGlobals();
   expect(unhandled).toEqual([]);
 });
 
-// The client sends the browser to `url` itself. In this DOM that is a move within the page,
-// the only kind of navigation it has.
-const started = () => Response.json({ url: `${window.location.href}#on-the-way`, redirect: true });
+// The server's answer that starts the trip: Google's address, to go to. This DOM does not
+// load it; the page stays, and the address it was sent to is recorded.
+const GOOGLE = "https://accounts.google.test/o/oauth2/v2/auth?client_id=c&state=s";
+const started = () => Response.json({ url: GOOGLE, redirect: true });
 const START = "/api/auth/sign-in/social";
 
 describe("Continue with Google: the trip starts", () => {
@@ -110,6 +116,7 @@ describe("Continue with Google: the trip starts", () => {
     await press();
     expectWaiting();
     expect(requests).toEqual([START]);
+    expect(navigation.targets).toEqual([GOOGLE]);
   });
 
   it("sends one request for two activations at once", async () => {
@@ -121,6 +128,7 @@ describe("Continue with Google: the trip starts", () => {
     });
     expectWaiting();
     expect(requests).toEqual([START]);
+    expect(navigation.targets).toEqual([GOOGLE]);
   });
 });
 
@@ -183,6 +191,7 @@ describe("Continue with Google: every ending that stays on the page frees the bu
     await press();
     expectUsableAgain(GOOGLE_UNREACHED);
     expect(requests).toEqual([START]);
+    expect(navigation.targets).toEqual([]);
   });
 
   it("the server answers 200 with an address the client will not go to (its scheme)", async () => {
@@ -191,6 +200,7 @@ describe("Continue with Google: every ending that stays on the page frees the bu
     await press();
     expectUsableAgain(GOOGLE_UNREACHED);
     expect(requests).toEqual([START]);
+    expect(navigation.targets).toEqual([]);
   });
 
   it("the browser never leaves (navigation stopped): usable again after a while, nothing said", async () => {
