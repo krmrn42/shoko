@@ -17,7 +17,7 @@ export const listLibraries = defineTool({
   name: "list_libraries",
   title: "List libraries",
   description:
-    "List the libraries (connected data sources) you can read. Use the returned ids with the other tools. An empty list means no one has granted you a library yet.",
+    "List the libraries (connected data sources) you can read. Pass a returned id or name as library to the other tools. An empty list means no one has granted you a library yet.",
   inputSchema: z.object({}),
   outputSchema: z.object({ libraries: z.array(library) }),
   handler: async (_args, ctx) => {

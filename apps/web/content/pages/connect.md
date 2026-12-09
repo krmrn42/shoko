@@ -103,12 +103,14 @@ Full human-readable instructions are at `{{web}}/docs/connect/other.md`.
 
 ## Use the tools
 
+Use Shoko for what is not on your disk: other repositories, wikis and issue trackers, or one ranked search across several of them. For files in your working copy your local tools are current; Shoko indexes each library as of its last sync (`last_synced_at`).
+
 1. Call `list_libraries` first. It returns the libraries you may read, each with an `id`, a `name`, a `source`, a `status`, a document count and `last_synced_at`.
-2. `library` takes an id or a name. `glob`, `grep` and `search` search every library you can read when you omit it. `read` requires it.
+2. `library` takes an id or a name, exactly as `list_libraries` prints it. `glob`, `grep` and `search` search every library you can read when you omit it. `read` requires it.
 3. To answer a question, call `search` with the question. The default mode, `hybrid`, is right unless you need exact words (`keyword`) or paraphrases only (`semantic`).
-4. To find an exact identifier or string, call `grep` with a regular expression (ripgrep syntax, one line at a time, no look-around or backreferences).
+4. To find an exact identifier or string, call `grep` with a regular expression: Rust regex syntax as in ripgrep, matched one line at a time with RE2. Not supported: look-around, backreferences, atomic groups `(?>...)` and comments `(?#...)`. A bare inline flag such as `(?i)` goes at the start of the pattern; a scoped one such as `(?i:...)` can go anywhere.
 5. To see what a library contains, call `glob` with a path pattern. `*` also matches `/`.
-6. Results look like `handbook:docs/setup.md:12` (library:path:line). Call `read` with that library and path, and a `start_line`/`end_line` range when you can, to confirm before you answer.
+6. Results look like `handbook:docs/setup.md:12` (library:path:line), where library is the library's name. A name may contain `:` or spaces, so pass the whole name, not the text before the first `:`. Call `read` with that library and path, and a `start_line`/`end_line` range when you can, to confirm before you answer.
 7. When output says it was truncated, follow its instruction (a cursor, a `start_line`, or a narrower glob) instead of repeating the same call.
 8. Cite the library, path and line range in your answer.
 
