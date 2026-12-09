@@ -173,6 +173,7 @@ describe("migration chain", () => {
       "0022_budget_alerts",
       "0023_counts_reader",
       "0024_plan_limits",
+      "0025_counts_plans_tool_calls_subscriptions",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -878,6 +879,71 @@ describe("migration chain", () => {
       await expect(c.query(`INSERT INTO plan_limits (plan) VALUES ('free')`)).rejects.toThrow(
         /plan_limits_pkey/,
       );
+    } finally {
+      await c.end();
+      await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
+    }
+  });
+
+  it("0025 only adds three counts views for the reader: public is unchanged, and they count the data already there", async () => {
+    const name = dbName("mig_step24");
+    await recreate(name);
+    const through0024 = folderThrough("0024_plan_limits");
+    tmpDirs.push(through0024);
+    await migrateTo(urlFor(name), through0024);
+    const c = new pg.Client({ connectionString: urlFor(name) });
+    await c.connect();
+    try {
+      await c.query(
+        `INSERT INTO organizations (id, name, slug, created_at)
+         VALUES ('o-a', 'A', 'a', now()), ('o-b', 'B', 'b', now())`,
+      );
+      await c.query(
+        `INSERT INTO subscriptions (id, organization_id, plan, state)
+         VALUES ('s-a', 'o-a', 'paid', 'past_due'), ('s-b', 'o-b', 'free', 'active')`,
+      );
+      await c.query(`UPDATE plan_limits SET daily_operations = 500 WHERE plan = 'free'`);
+      const before = await schemaOf(urlFor(name));
+      // The code running now keeps working: 0025 changes nothing in public.
+      await migrateTo(urlFor(name), migrationsFolder);
+      expect(await schemaOf(urlFor(name))).toEqual(before);
+      // Today's counter and the read in one transaction, so the UTC day cannot turn between.
+      await c.query("BEGIN");
+      await c.query(
+        `INSERT INTO counters (key, window_start, count, expires_at)
+         VALUES ('tool-calls:' || to_char((now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') || ':o-a',
+                 now(), 3, now() + interval '2 days')`,
+      );
+      const { rows } = await c.query(
+        `SELECT l.plans, l.free_daily_operations, l.paid_daily_operations,
+                t.organizations AS tool_call_organizations, t.day = (now() AT TIME ZONE 'UTC')::date AS today,
+                s.subscriptions, s.paid_past_due, s.free_active, s.paid_active
+           FROM counts.plan_limits l, counts.tool_calls t, counts.subscriptions s`,
+      );
+      await c.query("COMMIT");
+      expect(rows).toEqual([
+        {
+          plans: "2",
+          free_daily_operations: 500,
+          paid_daily_operations: null,
+          tool_call_organizations: "1",
+          today: true,
+          subscriptions: "2",
+          paid_past_due: "1",
+          free_active: "1",
+          paid_active: "0",
+        },
+      ]);
+      // The reader selects the new views, and still nothing in public.
+      const { rows: grants } = await c.query(
+        `SELECT has_table_privilege('counts_reader', 'counts.plan_limits', 'SELECT') AS plan_limits,
+                has_table_privilege('counts_reader', 'counts.tool_calls', 'SELECT') AS tool_calls,
+                has_table_privilege('counts_reader', 'counts.subscriptions', 'SELECT') AS subscriptions,
+                has_table_privilege('counts_reader', 'public.subscriptions', 'SELECT') AS tables`,
+      );
+      expect(grants).toEqual([
+        { plan_limits: true, tool_calls: true, subscriptions: true, tables: false },
+      ]);
     } finally {
       await c.end();
       await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
