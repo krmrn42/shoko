@@ -19,6 +19,7 @@ The `marketer` agent (`.claude/agents/marketer.md`) runs once a day and has no m
 | [guardrails.md](guardrails.md) | What may be done without the owner. |
 | [brand.md](brand.md) | Brand culture and voice. |
 | [persona.md](persona.md) | The brand persona posts go out under, and the accounts it needs. |
+| [content/](content/README.md) | The content strategy: categories, cadence, tone, idea sources, this week's schedule. Read `content/README.md` and `content/schedule.md`; the rest only for the step at hand. |
 | [posts.md](posts.md) | Ledger of every post made, with its validator verdict. |
 | [needs.md](needs.md) | Tools, accounts and access wanted from the owner, with status. |
 | [tools/](tools/) | Posting and checking tools, the marketing MCP config and the credential contract. |
@@ -32,7 +33,8 @@ flowchart TD
   a[1. Fetch; last PR merged and green?] -->|no| a2[Fix that first]
   a2 --> b
   a -->|yes| b[2. Read STATE, log, needs, guardrails; owner replies]
-  b --> c[3. Pick 1 to 3 unblocked backlog items]
+  b --> c0[3. Today's content slots; Friday: plan next week]
+  c0 --> c[3b. Pick 1 to 3 unblocked backlog items]
   c --> d[4. Brief subagents]
   d --> e[5. Verify their output]
   e --> f[6. Update metrics if new numbers]
@@ -46,7 +48,7 @@ flowchart TD
 
 1. The launch script has already put this worktree (`.claude/worktrees/marketing`) on a new branch `marketing/run-YYYY-MM-DD` (UTC) from the remote tip of `main` (`.claude/tools/agent-run/lib.sh`, D30). Work on that branch. If the prompt says the previous session's worktree was moved aside, finish or record that work first, then `git worktree remove` it. Check that the previous run's PR merged and CI was green (if not, fix that first).
 2. Read `STATE.md`, the last entries of `log.md`, `needs.md`, `guardrails.md`. Check for owner replies: edits to `guardrails.md` or `needs.md` on `main`, PR comments, replies to your emails. Check every issue you filed with the label `marketing` (`gh issue list --label marketing --state all --limit 500`): the team lead answers each in a `## Triage` comment that opens `Answer for marketing:` `accepted` (it will be built: plan on the priority and next step it names), `declined` (the issue is closed with the reason: it will not happen, so replan without it), or `question` (answer it in a comment this run). A `## Live` comment on a closed issue means it is in production and you may rely on it; a reopened issue means it was taken back. Record each answer in `needs.md`. An issue with no `## Triage` comment has not been looked at yet: do not plan on it.
-3. Pick the 1 to 3 highest-value backlog items in `plan.md` that are not blocked.
+3. Content: fill today's slots in [content/schedule.md](content/schedule.md). On Friday, first plan next Monday to Sunday ([content/README.md](content/README.md), "The week"). Then pick the 1 to 3 highest-value backlog items in `plan.md` that are not blocked.
 4. Brief subagents: goal, why, the files they may touch, what not to touch, what to report. Ask for verified facts apart from inferences.
 5. Verify their output yourself against the repo or the site before relying on it.
 6. Update `metrics.md` when new numbers exist (weekly at minimum).
