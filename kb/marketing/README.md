@@ -71,7 +71,7 @@ flowchart TD
 
 ## Email rules
 
-Send to the owner (from and to the owner's own Gmail through the Gmail connector; never write the address into the repo) only when:
+Send to the owner at `sh@stillshoko.com` (the owner's choice, 2026-12-08), from the owner's Gmail through the Gmail connector; the owner's replies land in that thread, so look for them with the connector as before. Never write the owner's personal address into the repo. Send only when:
 
 - (a) you are blocked on something only the owner can give, and it is already recorded in `needs.md`;
 - (b) you have a concrete idea to improve the process;
