@@ -3,6 +3,7 @@ import { SearchError } from "@shoko/search";
 import { documentBlock, numbered, ref } from "../format";
 import { isToolResult, requireSearch, resolveLibraries, syncNotes } from "../libraries";
 import { defineTool, textResult, toolError } from "../types";
+import { LIBRARY_DESCRIPTION } from "./shared";
 
 export const read = defineTool({
   name: "read",
@@ -13,7 +14,7 @@ export const read = defineTool({
     "Use the library and path from glob, grep or search.",
   ].join(" "),
   inputSchema: z.strictObject({
-    library: z.string().min(1).max(200).describe("Library id or name from list_libraries."),
+    library: z.string().min(1).max(200).describe(LIBRARY_DESCRIPTION),
     path: z
       .string()
       .min(1)

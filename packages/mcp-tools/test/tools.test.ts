@@ -234,6 +234,142 @@ describe("tools/list", () => {
   });
 });
 
+/**
+ * Issue #490: the text an agent reads to decide how to call Shoko says which value goes in
+ * `library`, what a grep pattern accepts, and when Shoko is the right tool, and each of those
+ * statements is true of the running tools.
+ */
+describe("tool text (issue #490)", () => {
+  interface ListedTool {
+    name: string;
+    description: string;
+    inputSchema: { properties: Record<string, { description?: string }> };
+  }
+  const listTools = async () =>
+    ((await rpc(p.owner, "tools/list", {})) as { tools: ListedTool[] }).tools;
+  const instructions = async () =>
+    (
+      (await rpc(p.owner, "initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "t", version: "0" },
+      })) as { instructions: string }
+    ).instructions;
+
+  it("says library takes the name results start with, which may contain ':'", async () => {
+    const tools = await listTools();
+    for (const name of ["search", "grep", "glob", "read"]) {
+      const text = tools.find((x) => x.name === name)!.inputSchema.properties.library!.description!;
+      expect(text, name).toMatch(/^Library id or name, exactly as list_libraries prints it\./);
+      expect(text, name).toContain("library:path:line");
+      expect(text, name).toContain("A name may contain ':' or spaces");
+      expect(text, name).toContain("not the text before the first ':'");
+    }
+    const list = tools.find((x) => x.name === "list_libraries")!;
+    expect(list.description).toContain("id or name");
+    expect(await instructions()).toMatch(/library is the name list_libraries prints/);
+  });
+
+  it("resolves a library whose name holds ':' and spaces from the reference a result prints", async () => {
+    const org = await f.organization("C");
+    const owner = await f.user("c-owner");
+    await f.member(org.id, owner.id, "owner");
+    const lib = await f.library(org.id, "Ops: on-call runbooks");
+    await index.upsertDocuments(lib.id, [
+      {
+        sourceId: "pager",
+        path: "docs/pager.md",
+        content: "Page the on-call engineer.\nThen open an incident.\n",
+      },
+    ]);
+    const who: Principal = { type: "user", id: owner.id, organizationId: org.id };
+
+    const hit = await call(who, "grep", { pattern: "^Page" });
+    const reference = hit.text.split("\n").find((l) => l.endsWith(":Page the on-call engineer."))!;
+    expect(reference).toBe("Ops: on-call runbooks:docs/pager.md:1:Page the on-call engineer.");
+
+    // What the text tells an agent to do: the library is the whole name, as list_libraries
+    // prints it, that the reference starts with.
+    const listed = JSON.parse((await call(who, "list_libraries")).text) as {
+      libraries: Array<{ name: string }>;
+    };
+    const library = listed.libraries
+      .map((l) => l.name)
+      .filter((n) => reference.startsWith(`${n}:`))
+      .sort((a, b) => b.length - a.length)[0]!;
+    expect(library).toBe("Ops: on-call runbooks");
+    const [, path, line] = /^(.+):(\d+):/.exec(reference.slice(library.length + 1))!;
+
+    const read = await call(who, "read", {
+      library,
+      path,
+      start_line: Number(line),
+      end_line: Number(line),
+    });
+    expect(read.isError).toBe(false);
+    expect(read.text).toContain("Ops: on-call runbooks:docs/pager.md (lines 1-1 of 2)");
+    expect(read.text).toContain("1\tPage the on-call engineer.");
+    // The same name narrows grep, glob and search.
+    for (const [tool, args] of [
+      ["grep", { pattern: "incident", library }],
+      ["glob", { pattern: "docs/**", library }],
+      ["search", { query: "incident", mode: "keyword", library }],
+    ] as const) {
+      const res = await call(who, tool, args);
+      expect(res.isError, tool).toBe(false);
+      expect(res.text, tool).toContain("Ops: on-call runbooks:docs/pager.md");
+    }
+
+    // Cutting the reference at its first ':' names no library.
+    const cut = await call(who, "read", { library: reference.split(":")[0]!, path });
+    expect(cut).toEqual({ isError: true, text: "Library not found or not accessible" });
+  });
+
+  /** Each limit grep's description names: how it is named, a pattern, and grep's refusal. */
+  const limits: Array<[RegExp, string, RegExp]> = [
+    [/look-around/, "foo(?=bar)", /^Look-around \(.*\) is not supported\.$/],
+    [/look-around/, "(?<!a)b", /^Look-around \(.*\) is not supported\.$/],
+    [/backreferences/, "(a)\\1", /^Backreferences \(.*\) are not supported\.$/],
+    [
+      /atomic groups \(\?>\.\.\.\)/,
+      "(?>ab)c",
+      /^Atomic groups \(\(\?>\.\.\.\)\) are not supported\.$/,
+    ],
+    [/comments \(\?#\.\.\.\)/, "a(?#note)b", /^Comments \(\(\?#\.\.\.\)\) are not supported\.$/],
+    [
+      /bare \(\?i\) only at the start of the pattern/,
+      "foo(?i)bar",
+      /^Inline flags are only supported at the start of the pattern, e\.g\. \(\?i\)foo\.$/,
+    ],
+  ];
+
+  it("grep's description names the engine and each limit grep refuses", async () => {
+    const description = (await listTools()).find((x) => x.name === "grep")!.description;
+    expect(description).toContain("RE2");
+    for (const [named, pattern, refusal] of limits) {
+      expect(description, pattern).toMatch(named);
+      const res = await call(p.member, "grep", { pattern });
+      expect(res.isError, pattern).toBe(true);
+      expect(res.text, pattern).toMatch(refusal);
+    }
+    // What it says is accepted is accepted: flags at the start, or scoped to a group anywhere.
+    expect(description).toMatch(/\(\?i:\.\.\.\) anywhere/);
+    for (const pattern of ["(?i)^run THE", "^Run (?i:THE) server"]) {
+      const res = await call(p.member, "grep", { pattern, library: "handbook" });
+      expect(res.isError, pattern).toBe(false);
+      expect(res.text, pattern).toContain("handbook:docs/setup.md:4:Run the server on port 3000.");
+    }
+  });
+
+  it("server instructions say when to use Shoko, in at most three more lines", async () => {
+    const text = await instructions();
+    // Eight lines before issue #490; the issue allows at most three more.
+    expect(text.split("\n").length).toBeLessThanOrEqual(11);
+    expect(text).toMatch(/^Use Shoko for what is not on your disk:/m);
+    expect(text).toMatch(/Shoko indexes each library as of its last sync/);
+  });
+});
+
 describe("output", () => {
   it("glob lists library:path references with line counts and pages with a cursor", async () => {
     const res = await call(p.member, "glob", { pattern: "**", library: "handbook" });

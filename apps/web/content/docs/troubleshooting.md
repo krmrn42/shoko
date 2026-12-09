@@ -57,7 +57,7 @@ You have not been granted a library. Owners and admins see every library in thei
 
 ## A tool says the library is not accessible
 
-The error is `Library not found or not accessible`. Shoko gives it for a library that does not exist, one you may not read, and one being deleted. Run `list_libraries` and use an id or name from it.
+The error is `Library not found or not accessible`. Shoko gives it for a library that does not exist, one you may not read, and one being deleted. Run `list_libraries` and use an id or name from it. A name may contain `:` or spaces: when you take it from a result such as `Ops: runbooks:docs/pager.md:12`, pass the whole name, `Ops: runbooks`, not the text before the first `:`.
 
 ## A library is stuck or failed to sync
 

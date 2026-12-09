@@ -15,9 +15,9 @@ Shoko exposes five tools. Every one is read-only and is annotated that way for c
 | `search`         | Ranks passages by relevance: keyword, semantic or hybrid.            |
 | `read`           | Returns one document with line numbers, optionally a range of lines. |
 
-`library` takes an id or a name from `list_libraries`. `glob`, `grep` and `search` cover every library you can read when you leave it out. `read` needs it.
+`library` takes an id or a name, exactly as `list_libraries` prints it. `glob`, `grep` and `search` cover every library you can read when you leave it out. `read` needs it.
 
-Results name documents as `library:path`, with `:line` or `:start-end` after them. Pass the library and path to `read`.
+Results name documents as `library:path`, with `:line` or `:start-end` after them, where library is the library's name. Pass the library and path to `read`. A name may contain `:` or spaces, as in `Ops: runbooks:docs/pager.md:12`: pass the whole name, `Ops: runbooks`, not the text before the first `:`.
 
 A library you may not read, or one that does not exist, returns the tool error `Library not found or not accessible`. Shoko does not reveal which.
 
@@ -112,7 +112,7 @@ Finds lines matching a regular expression, like `grep -n`. Use it for exact name
 | `context`     | integer | 0       | Lines before and after each match, 0 to 10. |
 | `limit`       | integer | 50      | Matching lines, 1 to 500.                   |
 
-The syntax is ripgrep's (Rust regex). `^` and `$` match at line starts and ends, and a match never spans lines. Look-around and backreferences are not supported; the tool error says what to change. Patterns that compile to a very large program are refused as too complex: one counted repetition such as `\w{1,1000}` fits, several of them do not (use `+` or `*`, or a smaller count).
+The syntax is Rust regex, as in ripgrep, and each line is matched with RE2. `^` and `$` match at line starts and ends, and a match never spans lines. Look-around, backreferences, atomic groups `(?>...)` and comments `(?#...)` are not supported. Inline flags are `i`, `m` and `s`: a bare one such as `(?i)` goes at the start of the pattern, a scoped one such as `(?i:...)` can go anywhere. An unsupported pattern returns a tool error that says what to change. Patterns that compile to a very large program are refused as too complex: one counted repetition such as `\w{1,1000}` fits, several of them do not (use `+` or `*`, or a smaller count).
 
 ```json
 { "pattern": "retry_budget", "library": "handbook", "glob": "src/**" }
@@ -251,6 +251,8 @@ https://linear.app/acme/issue/ENG-142
 ```
 
 ## Using them together
+
+Use Shoko for what is not on your disk: other repositories, wikis and issue trackers, or one ranked search across several of them. For files in your working copy your local tools are current; Shoko indexes each library as of its last sync (`last_synced_at`).
 
 1. `list_libraries` to learn what exists and how fresh it is.
 2. `search` with a question, or `grep` for an exact string.
