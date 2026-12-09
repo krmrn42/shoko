@@ -1,8 +1,11 @@
 -- Issue #487 (D34): three more views in `counts`, for the deploy checks of #376 and of
 -- billing. Only views and grants: nothing in public changes, and no data. Like 0023's, every
--- column is a number, a boolean or a date (packages/db/src/counts.ts, `ALLOWED_TYPES`), a
--- plan or a state is a column name, never a value, and a count of organizations in a class
--- is shown as it is (D34). None of them shows a value computed from organizations' own data.
+-- column is a number, a boolean or a date (packages/db/src/counts.ts, `ALLOWED_TYPES`), and a
+-- plan or a state is a column name, never a value. D34, as 0023 applies it: the size of a
+-- group of organizations is shown as it is (`tool_calls.organizations`,
+-- `subscriptions.subscriptions`); a count that splits a group by the organizations' own
+-- state (`subscriptions`' pairs) is null while the group has fewer than 5, so no row
+-- describes one customer.
 --
 -- #376: each plan's daily number N (null: no daily limit) and its paced rate per minute, as
 -- `plan_limits` holds them (0024), and how many rows it has. A plan without its row reads as
@@ -24,20 +27,35 @@ SELECT d.day,
          WHERE key LIKE 'tool-calls:' || to_char(d.day, 'YYYY-MM-DD') || ':%')::bigint AS organizations
   FROM (SELECT (now() AT TIME ZONE 'UTC')::date AS day) d;
 --> statement-breakpoint
--- #379: `subscriptions` rows (at most one per organization) for each pair of `plan` and
--- `subscription_state` in today's enums, and all of them. A plan or state added later is
--- counted in `subscriptions` and in no pair, until a new view gives it its column.
+-- #379: `subscriptions` rows, all of them (the group: organizations that ever touched
+-- billing, by Upgrade, a spend limit or Stripe's webhook; at most one row each), and the rows
+-- of each pair of `plan` and `subscription_state` in today's enums. A pair splits the group
+-- by each organization's own billing state (a failed card, a cancellation), so every pair is
+-- null while the group has fewer than 5 rows. A plan or state added later is counted in
+-- `subscriptions` and in no pair, until a new view gives it its column.
 CREATE VIEW "counts"."subscriptions" AS
-SELECT count(*)::bigint AS subscriptions,
-       count(*) FILTER (WHERE plan = 'free' AND state = 'active')::bigint AS free_active,
-       count(*) FILTER (WHERE plan = 'free' AND state = 'past_due')::bigint AS free_past_due,
-       count(*) FILTER (WHERE plan = 'free' AND state = 'canceled')::bigint AS free_canceled,
-       count(*) FILTER (WHERE plan = 'free' AND state = 'incomplete')::bigint AS free_incomplete,
-       count(*) FILTER (WHERE plan = 'paid' AND state = 'active')::bigint AS paid_active,
-       count(*) FILTER (WHERE plan = 'paid' AND state = 'past_due')::bigint AS paid_past_due,
-       count(*) FILTER (WHERE plan = 'paid' AND state = 'canceled')::bigint AS paid_canceled,
-       count(*) FILTER (WHERE plan = 'paid' AND state = 'incomplete')::bigint AS paid_incomplete
-  FROM public.subscriptions;
+WITH s AS (
+  SELECT count(*) AS n,
+         count(*) FILTER (WHERE plan = 'free' AND state = 'active') AS free_active,
+         count(*) FILTER (WHERE plan = 'free' AND state = 'past_due') AS free_past_due,
+         count(*) FILTER (WHERE plan = 'free' AND state = 'canceled') AS free_canceled,
+         count(*) FILTER (WHERE plan = 'free' AND state = 'incomplete') AS free_incomplete,
+         count(*) FILTER (WHERE plan = 'paid' AND state = 'active') AS paid_active,
+         count(*) FILTER (WHERE plan = 'paid' AND state = 'past_due') AS paid_past_due,
+         count(*) FILTER (WHERE plan = 'paid' AND state = 'canceled') AS paid_canceled,
+         count(*) FILTER (WHERE plan = 'paid' AND state = 'incomplete') AS paid_incomplete
+    FROM public.subscriptions
+)
+SELECT s.n::bigint AS subscriptions,
+       CASE WHEN s.n >= 5 THEN s.free_active END::bigint AS free_active,
+       CASE WHEN s.n >= 5 THEN s.free_past_due END::bigint AS free_past_due,
+       CASE WHEN s.n >= 5 THEN s.free_canceled END::bigint AS free_canceled,
+       CASE WHEN s.n >= 5 THEN s.free_incomplete END::bigint AS free_incomplete,
+       CASE WHEN s.n >= 5 THEN s.paid_active END::bigint AS paid_active,
+       CASE WHEN s.n >= 5 THEN s.paid_past_due END::bigint AS paid_past_due,
+       CASE WHEN s.n >= 5 THEN s.paid_canceled END::bigint AS paid_canceled,
+       CASE WHEN s.n >= 5 THEN s.paid_incomplete END::bigint AS paid_incomplete
+  FROM s;
 --> statement-breakpoint
 -- 0023's grant covered the views that existed then; these are granted by name.
 GRANT SELECT ON "counts"."plan_limits", "counts"."tool_calls", "counts"."subscriptions" TO counts_reader;

@@ -928,10 +928,11 @@ describe("migration chain", () => {
           paid_daily_operations: null,
           tool_call_organizations: "1",
           today: true,
+          // Two organizations with a row: the total, and no pair (null under 5).
           subscriptions: "2",
-          paid_past_due: "1",
-          free_active: "1",
-          paid_active: "0",
+          paid_past_due: null,
+          free_active: null,
+          paid_active: null,
         },
       ]);
       // The reader selects the new views, and still nothing in public.
