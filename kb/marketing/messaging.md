@@ -1,7 +1,7 @@
 # Messaging
 
 Purpose: what Shoko says, to whom, and which claims are allowed. Every public sentence must trace to a row in "Proof" or to `kb/launch/copy.md`'s claims table.
-Last reviewed: 2026-12-05 (vendor-server framing corrected after the M-024 review, #367); truth check of merged changes up to PR #314 on 2026-12-02
+Last reviewed: 2026-12-05 (vendor-server framing corrected after the M-024 review, #367); truth check of merged changes up to PR #443 on 2026-12-07 (M-029; before that PR #314 on 2026-12-02)
 
 Builds on `kb/research/go-to-market.md` 1 and `kb/research/market-and-pricing.md` 2. Brand rules: D21 (very few words, no hype) and `.claude/skills/shoko-docs/SKILL.md`.
 
@@ -23,7 +23,7 @@ D1 ("Let your agent search your docs.") stays the headline until the owner chang
 | 2. The tools agents already use | "`glob`, `grep` with line numbers, keyword, semantic or hybrid `search`, and `read` by line range, across every library." | D3; `packages/mcp-tools/src/server.ts`; home page transcript (illustrative). |
 | 3. Read-only, scoped, revocable | "Read-only by design. Grant libraries to people and to agents through groups. Give a bot its own key." | `readOnlyHint: true` on all five tools; GitHub App permissions Contents read + Metadata read only (D24); groups and grants (D17); `shk_` API keys per agent identity, revoke in one click; tokens AES-256-GCM (D15); deleting a library deletes its index (`security.md`). |
 
-Price line (use beside the pillars, not as one): "100 MB and 3 libraries free. Then per GB of text: $5 daily sync, $8 hourly, $12 every five minutes. $5 monthly minimum. No seats. Searches not metered."
+Price line (use beside the pillars, not as one): "100 MB and 3 libraries free. Then per GB of text: $5 daily sync, $8 hourly, $12 every five minutes. $5 monthly minimum. No seats. Searches not metered." Paid plans cannot be bought until the paid-plan bound is live (#350, #406): state prices only as the pricing page shows them, never invite an upgrade.
 
 ## Objections and honest answers
 
@@ -37,7 +37,7 @@ Price line (use beside the pillars, not as one): "100 MB and 3 libraries free. T
 | "Does it work with Cursor / ChatGPT / VS Code?" | Shoko is a standard remote MCP server with OAuth; Claude Code is tested in production. Others follow their docs and are not yet tested by us. |
 | "Linear/Notion/Jira/Confluence need an API token?" | Yes, for now: a pasted API token, encrypted; Shoko only reads with it. Jira and Confluence need a plain Atlassian token (scoped tokens do not work), with the same access as the account that created it: use a dedicated account that can read only what you index (`apps/web/content/docs/sources/jira.md`, `confluence.md`). Never call it a "read token". OAuth for them is planned (issues #32 to #35), no date. |
 | "Prompt injection from indexed pages?" | Results come back fenced in a block with a random id and the agent is told to treat it as data. That does not stop a determined injection; index content you trust. |
-| "Why pay if 100 MB is free?" | Do not, if it fits. You pay when you need a 4th library, more than 100 MB, or hourly sync. |
+| "Why pay if 100 MB is free?" | Paid plans cannot be bought yet (#350, #406), so everyone is on the free plan for now. Do not suggest an upgrade. |
 
 ## Alternatives framing
 

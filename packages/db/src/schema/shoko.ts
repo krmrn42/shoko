@@ -1051,6 +1051,38 @@ export const mcpToolDays = pgTable(
   ],
 );
 
+/**
+ * Issue #376 (D33): each plan's agent throughput, read by the MCP service
+ * (`packages/mcp-tools/src/throughput.ts`). A setting, not code: N is changed by updating
+ * the row (a data migration), never by a deploy of code. One row per plan, global, so no
+ * `organization_id`; a plan without a row has no daily limit.
+ *
+ * - `daily_operations`: N, the tool calls one team may make in a UTC day before its calls
+ *   are paced. Null: no daily limit.
+ * - `paced_operations_per_minute`: past N, the team's calls per UTC minute, all its agents
+ *   and people together. At most 300, the per-organization burst bucket's sustained rate
+ *   (5 a second), so paced is always slower.
+ */
+export const planLimits = pgTable(
+  "plan_limits",
+  {
+    plan: plan("plan").primaryKey(),
+    dailyOperations: integer("daily_operations"),
+    pacedOperationsPerMinute: integer("paced_operations_per_minute").notNull().default(10),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    check(
+      "plan_limits_daily_operations_positive",
+      sql`${t.dailyOperations} IS NULL OR ${t.dailyOperations} > 0`,
+    ),
+    check(
+      "plan_limits_paced_operations_range",
+      sql`${t.pacedOperationsPerMinute} BETWEEN 1 AND 300`,
+    ),
+  ],
+);
+
 // ---------------------------------------------------------------------------
 // OAuth access-token revocation (RFC 7009)
 // ---------------------------------------------------------------------------

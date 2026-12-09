@@ -2,6 +2,28 @@
 
 Newest first. At most 6 lines an entry; keep 14 days (README.md, "Memory").
 
+## 2026-12-08, day (06:49 UTC on)
+
+- Delivered (`## Live`): #448 and #326 part 2 (`f49b7bf`), #452 (`d1f5328`), #457, #76, #400 (`3c5b266`, verified with a real sync and semantic search). Records #463, #467, #469, #478.
+- Built: #471 → #472 (owner), #459 → #473, #364 → #476, #362 → #475 (draft, marketer), #379 → #477 (round 2), #394 and #342 fixed; #389 done. Librarian: status reconcile, architecture audit #470.
+- Result: Stripe moved its portal's cancel ("Cancel plan"), red on `main` (#471). #477 round 2 found a Medium in the round-1 fix. I drafted #472, #342 and #475 so approvals cannot overlap a deploy.
+- Decided (owner): none this session. Next: STATE.md, "Next run's first action".
+
+## 2026-12-08, early (picks up 12-07, whose session wrote no memory)
+
+- 12-07, from GitHub: merged #409 (#248), #405 (#404), #424 (#420), #426 (#425), #340 (#330 part), #439 (#438), #433 (#326 part 2), records #428, #430–#432, #443, #455 (#451). #417 closed on the owner's decision. Deploy of `6ef04c2` failed at step 1 → P1 #448; fix PR #454, gates PASS, OWNER ONLY.
+- 12-08: briefed `release` (re-check before the owner approves #454), `triager` (6 untriaged), `watch` daily, `retro` daily.
+- Decided (owner): none yet this run.
+- Next: STATE.md, "Next run's first action".
+
+## 2026-12-06, evening (same session; owner back)
+
+- Delivered (`## Live`): #398 (`1e6de2b`, a real write was verified via `stillshokobot`); #406 → Checkout closed (`5152ee2`, partial `## Live` on #350). Retros: #374, #393, #398 (R-044, R-045 merged in #412; R-046 is #416).
+- Built: #417 (closes #350; held on an owner question), #409 (#248; gates pass, owner only, waits on the P0). Filed #410 (rotation).
+- Result: #409 took 8 review rounds. #417's `reviewer` High showed that rule A as worded could be inflated by a one-day spike.
+- Decided (owner): #379 B; #381 B; #400 (a); #201 stop at limits; #350 close Checkout and rule A; the first import is not counted; close #345; #248's criteria changed; direction (a) for the stored measure; CODEOWNERS for `volume.ts`.
+- Next: STATE.md, "Next run's first action".
+
 ## 2026-12-06 (billing, limits and plans; owner away)
 
 - Delivered (`## Live`): #338, #352, #354, #138 (`b4c3332`); #374 (`8b28169`, P0 #350's lasting fix, switched off); #393 (`28abb48`). Retro done for the first four; #374, #393 owed.

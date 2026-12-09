@@ -1,8 +1,14 @@
 # Database migrations as a Cloud Run job: the worker image carries the migrations
 # (apps/worker/Dockerfile) and runs as worker-runtime, which already reads
-# database-url. infra/deploy.sh and the GitHub workflow update the image, then
-# `gcloud run jobs execute migrate --wait`, before rolling out the services. The
-# deployer never sees the connection string. Costs nothing while not running.
+# database-url. The Deploy workflow's apply job (infra/ci-apply.sh) first applies everything
+# with the services on the tags they run and this job on the new worker image
+# (var.migrate_image_tag), runs it with `gcloud run jobs execute migrate --wait`, and only then
+# applies the new tags to the services. No identity in CI sees the connection string. Costs
+# nothing while not running.
+locals {
+  migrate_image_tag = var.migrate_image_tag != "" ? var.migrate_image_tag : var.worker_image_tag
+}
+
 resource "google_cloud_run_v2_job" "migrate" {
   count               = var.deploy_services ? 1 : 0
   name                = "migrate"
@@ -18,7 +24,7 @@ resource "google_cloud_run_v2_job" "migrate" {
       timeout         = "300s"
 
       containers {
-        image   = "${local.registry}/worker:${var.worker_image_tag}"
+        image   = "${local.registry}/worker:${local.migrate_image_tag}"
         command = ["node"]
         args    = ["db/migrate.mjs"]
 
@@ -49,13 +55,15 @@ resource "google_cloud_run_v2_job" "migrate" {
 
   lifecycle {
     precondition {
-      condition     = var.worker_image_tag != ""
-      error_message = "No worker image tag. Deploy with infra/deploy.sh <git-ref>."
+      condition     = local.migrate_image_tag != ""
+      error_message = "No worker image tag. Apply with the image tags (infra/ci-apply.sh, or infra/deploy.sh <git-ref> by hand)."
     }
   }
 
   depends_on = [
     google_project_service.api,
     google_secret_manager_secret_iam_member.accessor,
+    # Cloud Run checks that the applier can read the image (infra/apply.tf).
+    google_artifact_registry_repository_iam_member.applier_image_read,
   ]
 }

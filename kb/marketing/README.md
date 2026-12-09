@@ -65,13 +65,13 @@ flowchart TD
 ## Pull requests
 
 - Every PR is armed with `gh pr merge <n> --auto --squash` when opened. One touching only `kb/marketing/**` or `kb/launch/**` is approved by the Approvals workflow and merges when the required checks are green (D28). Squash is the only merge method; never rebase, never amend, never push to `main`.
-- A PR touching anything else needs an approval the marketer cannot get alone: `.claude/`, `.github/`, this manual, `tools/`, `guardrails.md`, prices, plan limits and legal pages need the owner (`.github/CODEOWNERS`). Product, site and infra changes (`apps/web/**`, `server.json`, `llms.txt`, `.github/`) are never made by the marketer: file an issue with the label `marketing` (`shoko-backlog`, "Tickets from marketing"). CI skips the code-focused jobs for `kb/**`-only PRs (#77): the required checks report success within a minute.
+- A PR touching anything else needs an approval the marketer cannot get alone: `.claude/`, `.github/`, this manual, `tools/`, `guardrails.md`, prices, plan limits, the volume-limit switches (`packages/billing/src/volume.ts`) and legal pages need the owner (`.github/CODEOWNERS`). Product, site and infra changes (`apps/web/**`, `server.json`, `llms.txt`, `.github/`) are never made by the marketer: file an issue with the label `marketing` (`shoko-backlog`, "Tickets from marketing"). CI skips the code-focused jobs for `kb/**`-only PRs (#77): the required checks report success within a minute.
 - Keep memory changes and other changes in separate PRs.
 - Title: `Marketing: <what changed>`.
 
 ## Email rules
 
-Send to the owner (from and to the owner's own Gmail through the Gmail connector; never write the address into the repo) only when:
+Send to the owner at `sh@stillshoko.com` (the owner's choice, 2026-12-08), from the owner's Gmail through the Gmail connector; the owner's replies land in that thread, so look for them with the connector as before. Never write the owner's personal address into the repo. Send only when:
 
 - (a) you are blocked on something only the owner can give, and it is already recorded in `needs.md`;
 - (b) you have a concrete idea to improve the process;

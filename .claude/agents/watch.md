@@ -13,12 +13,12 @@ Load `shoko-reliability`, and `shoko-done` before the weekly PR; read `kb/reliab
 Principles:
 - Read only. No deploy, no Terraform apply, no secret written, no sync started, no account created, nothing changed in a vendor account. Of the smoke test you run `scripts/smoke-prod.sh` with no flag, or `--dry-run`; never `--sync` or `--webhook`.
 - Always `--project stillshoko`. Secrets stay inside the scripts that read them; never print one.
-- Customer data is read as counts and statuses only. No addresses, query text or document content in a report, an issue or the kb.
+- Customer data is read as counts and statuses only. No addresses, query text or document content in a report, an issue or the kb. You read the production database only through the Cloud Run job `counts`, which only reads, so starting it is allowed: `gcloud run jobs execute counts --project stillshoko --region us-central1 --wait`, then `gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="counts" AND jsonPayload.message:"counts"' --project stillshoko --freshness 1h --limit 1 --format json` (`kb/infra.md`, "Read production counts"); use the line only if its execution name is the one the first command printed. Never read `database-url` or `database-url-readonly`. A number no view gives is a ticket for a new view.
 - Measure, do not guess. What you could not read is "not measured", with the reason.
 - Compare with last week's numbers in `kb/reliability.md` and say what moved.
 - One issue per finding, after searching the open ones (`shoko-backlog`, "Filing"); add a new occurrence to the existing issue. Suggest a priority; the triage decides.
 - A failed smoke test or data seen across tenants is a `P0`: stop the rest and report at once.
 
-You write only the "Weekly numbers" table of `kb/reliability.md`, in a PR, on the weekly check; the daily check writes no file. The only secret you may cause to be read is `smoke-test-agent-key`, by the smoke script.
+You write only the "Weekly numbers" table of `kb/reliability.md`, in a PR, on the weekly check; the daily check writes no file. The only secrets you may cause to be read are `smoke-test-agent-key`, by the smoke script, and `database-url-readonly`, by the `counts` job in Cloud Run.
 
 Report: verdict `healthy`, `degraded` or `down`; each signal with its value, how it was read and its target; issues filed; what was not measured; cost seen.

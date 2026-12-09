@@ -20,8 +20,9 @@ import {
   type RateLimiter,
 } from "./rate-limit";
 import { createQueryEmbeddingLimiter, type QueryEmbeddingLimiter } from "./query-embeddings";
+import { createThroughputLimiter, type ThroughputLimiter } from "./throughput";
 import { tools } from "./tools/index";
-import { toolError, type ToolContext } from "./types";
+import { toolError, type ToolContext, type ToolResult } from "./types";
 
 export const SERVER_INFO = { name: "shoko", title: "Shoko", version: "0.1.0" } as const;
 
@@ -60,6 +61,34 @@ function countSuccess(ctx: ToolContext, tool: string, onError?: (error: unknown)
   }
 }
 
+/**
+ * Run one admitted call: the tool's handler, then what is recorded about the call. Errors
+ * become tool errors the agent can act on; unexpected ones are reported, never shown.
+ */
+async function runTool(
+  tool: (typeof tools)[number],
+  args: unknown,
+  ctx: ToolContext,
+  options: ShokoMcpServerLimits,
+): Promise<ToolResult> {
+  try {
+    const result = await tool.handler(args, ctx);
+    if (!result.isError) countSuccess(ctx, tool.name, options.onActivityError);
+    return result;
+  } catch (error) {
+    if (error instanceof LibraryNotAccessibleError) return toolError(error.message);
+    if (error instanceof SearchError) return toolError(error.message);
+    ctx.onError?.(error, { tool: tool.name });
+    return toolError(`Internal error while running ${tool.name}. Try again later.`);
+  }
+}
+
+/** A note from Shoko after the tool's own content, as an item of its own (issue #376). */
+function withNote(result: ToolResult, note: string | null): ToolResult {
+  if (!note) return result;
+  return { ...result, content: [...result.content, { type: "text", text: note }] };
+}
+
 export interface ShokoMcpServerLimits {
   /** Where a failed activity write is reported (logged, never shown to the agent). */
   onActivityError?: (error: unknown) => void;
@@ -69,6 +98,8 @@ export interface ShokoMcpServerLimits {
   orgRateLimiter?: RateLimiter;
   /** Concurrent greps per organization. */
   grepConcurrency?: ConcurrencyLimiter;
+  /** Operations per team and UTC day, paced past the plan's N (issue #376). */
+  throughput?: ThroughputLimiter;
 }
 
 /** Build one MCP server instance for one authenticated request. */
@@ -122,14 +153,12 @@ export function createShokoMcpServer(
           }
         }
         try {
-          const result = await tool.handler(args, ctx);
-          if (!result.isError) countSuccess(ctx, tool.name, options.onActivityError);
-          return result;
-        } catch (error) {
-          if (error instanceof LibraryNotAccessibleError) return toolError(error.message);
-          if (error instanceof SearchError) return toolError(error.message);
-          ctx.onError?.(error, { tool: tool.name });
-          return toolError(`Internal error while running ${tool.name}. Try again later.`);
+          // From here the call is an operation of the team's day, unless the pace says wait.
+          const admitted = options.throughput
+            ? await options.throughput.admit(ctx.db, ctx.principal.organizationId)
+            : null;
+          if (admitted && !admitted.run) return toolError(admitted.message);
+          return withNote(await runTool(tool, args, ctx, options), admitted?.note ?? null);
         } finally {
           release?.();
         }
@@ -157,6 +186,11 @@ export interface ShokoMcpHandlerOptions {
    * instance per minute in memory. Defaults to the production bounds; cannot be switched off.
    */
   queryEmbeddings?: QueryEmbeddingLimiter;
+  /**
+   * Operations per team and UTC day in Postgres, paced past the plan's N (issue #376).
+   * Defaults to one with no reporting; cannot be switched off (N unset changes nothing).
+   */
+  throughput?: ThroughputLimiter;
   onerror?: (e: Error) => void;
   /** Unexpected errors inside tools (logged; the agent sees a generic tool error). */
   onToolError?: (error: unknown, context: Record<string, unknown>) => void;
@@ -192,6 +226,7 @@ export function createShokoMcpHandler(opts: ShokoMcpHandlerOptions): McpHttpHand
       ? createConcurrencyLimiter(DEFAULT_GREP_CONCURRENCY_PER_ORG)
       : opts.grepConcurrency;
   const queryEmbeddings = opts.queryEmbeddings ?? createQueryEmbeddingLimiter();
+  const throughput = opts.throughput ?? createThroughputLimiter();
   const factory = ({ authInfo }: Pick<McpRequestContext, "authInfo">) => {
     const caller = authInfo?.extra?.[CALLER_KEY] as
       Pick<ToolContext, "principal" | "via" | "clientId"> | undefined;
@@ -209,6 +244,7 @@ export function createShokoMcpHandler(opts: ShokoMcpHandlerOptions): McpHttpHand
         ...(rateLimiter ? { rateLimiter } : {}),
         ...(orgRateLimiter ? { orgRateLimiter } : {}),
         ...(grepConcurrency ? { grepConcurrency } : {}),
+        throughput,
       },
     );
   };

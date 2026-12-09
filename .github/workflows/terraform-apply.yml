@@ -1,0 +1,93 @@
+name: Terraform apply
+
+# The only place infrastructure reaches production from (#326; the owner's decisions of
+# 2026-12-03 and 2026-12-07: a merge to main applies all of infra/, no targeted apply, no hand
+# apply but for bootstrap and incident recovery). deploy.yml calls it after the images are
+# built. Its one job runs infra/ci-apply.sh: a full apply of the commit with the services on
+# the tags they run, the migrations, a full apply with the new tags, then a check that each
+# service's latest revision takes all the traffic and runs the new image (that script's
+# header has the order and why). No -target anywhere.
+#
+# Who can get here. The job signs in as terraform-applier, which can change any IAM in the
+# project. Its provider (infra/apply.tf) admits only a job of this file
+# (job_workflow_ref terraform-apply.yml@refs/heads/main), called by deploy.yml
+# (workflow_ref deploy.yml@refs/heads/main), on refs/heads/main, in the `production`
+# environment, whose branch policy allows main only. Keep this file's name: the condition pins
+# it, and renaming it would need a hand apply.
+#
+# What it reads, and who can write it (PR #340, reviewer M1). Everything here must be writable
+# only by the owner or by code under .github/CODEOWNERS:
+# - the checked-out commit: it runs only .github/ and infra/ (CODEOWNERS), builds no image and
+#   runs no other file of the repository;
+# - the Terraform state and lock: written by terraform-applier and the owner only; the
+#   deployer, whose token the image builds can reach, and the planner only read them
+#   (infra/iam.tf, infra/plan.tf);
+# - no repository variable: the provider, account, project and region are written here;
+# - no cache, no artifact, no input and no output of another job: the image tags are derived
+#   from the commit, and the tags running now are read from Cloud Run and matched against a
+#   pattern before use.
+# The re-run guard (infra/ci-apply.sh guard) runs before any credential exists: a re-run of an
+# older Deploy run, or a run a newer merge overtook, applies nothing and ends green with a
+# warning that names both commits.
+on:
+  workflow_call:
+    outputs:
+      applied:
+        description: "true when this run applied its commit; false when the guard refused it."
+        value: ${{ jobs.apply.outputs.applied }}
+
+jobs:
+  apply:
+    name: Apply infra/ as terraform-applier
+    runs-on: ubuntu-latest
+    environment: production
+    # Past the worst case of infra/ci-apply.sh, with its 10 minutes of waiting for an image
+    # grant to act (#448): a timeout that cancels an apply leaves the state lock held.
+    # packages/config/test/terraform-apply.test.ts checks the sum.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      # The OIDC token Workload Identity Federation exchanges for terraform-applier.
+      id-token: write
+    outputs:
+      applied: ${{ steps.apply.outputs.applied || 'false' }}
+    env:
+      # Terraform outputs apply_wif_provider and applier_email (infra/apply.tf).
+      WIF_PROVIDER: projects/671821410117/locations/global/workloadIdentityPools/github-apply/providers/github-apply
+      APPLIER_SA: terraform-applier@stillshoko.iam.gserviceaccount.com
+      GCP_PROJECT: stillshoko
+      GCP_REGION: us-central1
+      TF_IN_AUTOMATION: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Is this commit what main ships now?
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: infra/ci-apply.sh guard
+
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+        if: steps.guard.outputs.go == 'true'
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.APPLIER_SA }}
+
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2.2.1
+        if: steps.guard.outputs.go == 'true'
+
+      # The version deploy.yml and terraform-plan.yml use. No cache.
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        if: steps.guard.outputs.go == 'true'
+        with:
+          terraform_version: 1.15.9
+          terraform_wrapper: false
+
+      - name: Apply infrastructure, run migrations, roll out the images
+        id: apply
+        if: steps.guard.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: infra/ci-apply.sh apply

@@ -29,8 +29,10 @@ A number that was not measured is written "not measured".
 
 ## Incidents
 
-None recorded. Format: date, what users saw and for how long, cause, which gate missed it, what changed.
+None recorded. Format: date, what users saw and for how long, cause, which gate missed it, what changed. An incident is a `P0` (`shoko-reliability`, "Incident"). The two red Deploy runs of 2026-12-07 were not filed as `P0` and users saw nothing in either: run [47866540032](https://github.com/krmrn42/shoko/actions/runs/47866540032) of `d17fd50` failed its health step on one slow first request to a healthy new web revision ([#444](https://github.com/krmrn42/shoko/issues/444), `P2`), and run [47912134947](https://github.com/krmrn42/shoko/actions/runs/47912134947) of `6ef04c2` failed in its first apply step, before any service changed ([#448](https://github.com/krmrn42/shoko/issues/448), `P1`, below). Records: [infra.md](infra.md), "Verified on 2026-12-07 UTC" and "Verified on 2026-12-08 UTC".
 
 ## Escaped defects
 
-None recorded. One line each: issue, what escaped, the gate that should have caught it, the change made to that gate.
+One line each: issue, what escaped, the gate that should have caught it, the change made to that gate. Recorded from 2026-12-08; earlier escaped defects were not collected here.
+
+- [#448](https://github.com/krmrn42/shoko/issues/448) (`P1`): PR #433 (`6ef04c2`) moved the Deploy's apply to `terraform-applier`, which could not read the images Cloud Run checks on every update, so its Deploy run got a 403 after applying four other changes, and nothing could reach production from 2026-12-07 20:34 to 2026-12-08 06:42 UTC; fixed by PR #454 (`f49b7bf`). Gate that should have caught it: not answered on #448; `retro` counts the failed attempt under R-004 ([retro/ledger.md](retro/ledger.md)). Change to that gate: none recorded.
