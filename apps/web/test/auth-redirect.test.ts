@@ -2,30 +2,20 @@
 /**
  * `followAuthRedirect` (issue #494): the one place that sends the browser where an auth
  * answer says to go. It goes exactly when Better Auth's own client plugin would have gone,
- * and once.
+ * once, and to that answer's address and no other.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { followAuthRedirect } from "../lib/auth-redirect";
+import { recordNavigations, type Navigations } from "./page-navigation";
 
-/** The test DOM's console, as vitest's jsdom environment exposes it (jsdom ships no types). */
-interface PageConsole {
-  on(event: "jsdomError", listener: (error: Error) => void): void;
-  off(event: "jsdomError", listener: (error: Error) => void): void;
-}
-let navigations: number;
-const pageConsole = (globalThis as unknown as { jsdom: { virtualConsole: PageConsole } }).jsdom
-  .virtualConsole;
-const onPageError = (error: Error) => {
-  if (error.message.startsWith("Not implemented: navigation")) navigations++;
-};
+let navigation: Navigations;
 
 beforeEach(() => {
-  navigations = 0;
-  pageConsole.on("jsdomError", onPageError);
+  navigation = recordNavigations();
 });
 
 afterEach(() => {
-  pageConsole.off("jsdomError", onPageError);
+  navigation.stop();
   window.history.replaceState(null, "", "/");
 });
 
@@ -34,15 +24,20 @@ describe("followAuthRedirect", () => {
     ["a loopback callback with a code", "http://127.0.0.1:8765/callback?code=c&state=s"],
     ["a vendor's https callback", "https://claude.ai/api/mcp/auth_callback?error=access_denied"],
     ["an application's own scheme", "cursor://anysphere.cursor-mcp/oauth/callback?code=c"],
-    ["this site's consent page", "/consent?client_id=x&sig=y"],
   ])("goes to %s, once", (_, url) => {
     expect(followAuthRedirect({ redirect: true, url })).toBe(true);
-    expect(navigations).toBe(1);
+    expect(navigation.targets).toEqual([url]);
+  });
+
+  it("goes to this site's consent page, once", () => {
+    expect(followAuthRedirect({ redirect: true, url: "/consent?client_id=x&sig=y" })).toBe(true);
+    expect(navigation.targets).toEqual([`${window.location.origin}/consent?client_id=x&sig=y`]);
   });
 
   it("goes to another fragment of this page too", () => {
     expect(followAuthRedirect({ redirect: true, url: "#on-the-way" })).toBe(true);
     expect(window.location.hash).toBe("#on-the-way");
+    expect(navigation.targets).toEqual([`${window.location.origin}/#on-the-way`]);
   });
 
   it.each([
@@ -59,7 +54,7 @@ describe("followAuthRedirect", () => {
     ["is not an object", "https://example.test"],
   ])("stays when the answer %s", (_, answer) => {
     expect(followAuthRedirect(answer)).toBe(false);
-    expect(navigations).toBe(0);
+    expect(navigation.targets).toEqual([]);
     expect(window.location.pathname).toBe("/");
   });
 });

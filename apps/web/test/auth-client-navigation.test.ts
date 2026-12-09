@@ -8,36 +8,20 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authClient } from "@shoko/auth/client";
+import { recordNavigations, type Navigations } from "./page-navigation";
 
-/** The test DOM's console, as vitest's jsdom environment exposes it (jsdom ships no types). */
-interface PageConsole {
-  on(event: "jsdomError", listener: (error: Error) => void): void;
-  off(event: "jsdomError", listener: (error: Error) => void): void;
-}
-/** How many times the page left for another document (this DOM reports each, and stays). */
-let navigations: number;
-let hashChanges: number;
-const pageConsole = (globalThis as unknown as { jsdom: { virtualConsole: PageConsole } }).jsdom
-  .virtualConsole;
-const onPageError = (error: Error) => {
-  if (error.message.startsWith("Not implemented: navigation")) navigations++;
-};
-const onHashChange = () => hashChanges++;
+let navigation: Navigations;
 
 function answerEverythingWith(body: unknown) {
   vi.stubGlobal("fetch", async () => Response.json(body));
 }
 
 beforeEach(() => {
-  navigations = 0;
-  hashChanges = 0;
-  pageConsole.on("jsdomError", onPageError);
-  window.addEventListener("hashchange", onHashChange);
+  navigation = recordNavigations();
 });
 
 afterEach(() => {
-  pageConsole.off("jsdomError", onPageError);
-  window.removeEventListener("hashchange", onHashChange);
+  navigation.stop();
   vi.unstubAllGlobals();
   window.history.replaceState(null, "", "/");
 });
@@ -55,15 +39,14 @@ describe("an answer that says where to go", () => {
     const { data, error } = await call();
     expect(error).toBeNull();
     expect(data).toEqual(answer);
-    expect(navigations).toBe(0);
+    expect(navigation.targets).toEqual([]);
   });
 
   it("not even within the page", async () => {
-    // A move to another fragment of this page is the one navigation this DOM carries out.
     answerEverythingWith({ redirect: true, url: `${window.location.href}#elsewhere` });
     await authClient.oauth2.consent({ accept: true });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(window.location.hash).toBe("");
-    expect(hashChanges).toBe(0);
+    expect(navigation.targets).toEqual([]);
   });
 });

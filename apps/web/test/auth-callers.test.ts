@@ -21,6 +21,7 @@ import { and, eq } from "drizzle-orm";
 import { schema } from "@shoko/db";
 import { invitationState, type InvitationState } from "../lib/invitation-state";
 import { setupDashboardTest, WEB } from "./helpers";
+import { recordNavigations, type Navigations } from "./page-navigation";
 
 // The server runs in this process too, and the DOM environment has put the page's own
 // `URL`, `TextEncoder` and typed arrays in place of Node's. Server code compares them with
@@ -186,22 +187,9 @@ const said = () => {
   expect(alerts()).toHaveLength(1);
   return alerts()[0]!.replace(/^Error[.:] /, "");
 };
-/** The test DOM's console, as vitest's jsdom environment exposes it (jsdom ships no types). */
-interface PageConsole {
-  on(event: "jsdomError", listener: (error: Error) => void): void;
-  off(event: "jsdomError", listener: (error: Error) => void): void;
-}
-/**
- * How many times the page sent the browser to another document. This DOM cannot load one: it
- * reports "Not implemented: navigation to another Document" on its own console once for each,
- * whatever started it (`location.assign`, `location.href = …`), and stays on the page.
- */
-let navigations: number;
-const pageConsole = (globalThis as unknown as { jsdom: { virtualConsole: PageConsole } }).jsdom
-  .virtualConsole;
-function onPageError(error: Error) {
-  if (error.message.startsWith("Not implemented: navigation")) navigations++;
-}
+/** Where the page sent the browser, in order (issue #494): see `page-navigation.ts`. */
+let navigation: Navigations;
+const wentTo = () => navigation.targets;
 const went = () => [...router.push.mock.calls, ...router.replace.mock.calls].map((c) => c[0]);
 
 async function sessionNow() {
@@ -216,7 +204,6 @@ beforeEach(() => {
   fates = {};
   requests = [];
   answers = [];
-  navigations = 0;
   unhandled = [];
   release = () => {};
   router.refresh.mockReset();
@@ -224,7 +211,7 @@ beforeEach(() => {
   router.replace.mockClear();
   vi.stubGlobal("fetch", wire);
   process.on("unhandledRejection", onUnhandled);
-  pageConsole.on("jsdomError", onPageError);
+  navigation = recordNavigations();
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -234,7 +221,7 @@ afterEach(async () => {
   host.remove();
   await quiet();
   process.off("unhandledRejection", onUnhandled);
-  pageConsole.off("jsdomError", onPageError);
+  navigation.stop();
   vi.unstubAllGlobals();
   expect(unhandled).toEqual([]);
 });
@@ -787,7 +774,7 @@ describe("The consent page: Allow grants the organization shown, or nothing", ()
     await show(await page());
     requests = [];
     answers = [];
-    navigations = 0;
+    wentTo().length = 0;
   });
 
   afterEach(() => {
@@ -820,7 +807,7 @@ describe("The consent page: Allow grants the organization shown, or nothing", ()
     expect(`${to.origin}${to.pathname}`).toBe("http://127.0.0.1:8765/callback");
     expect(to.searchParams.get("code")).toBeTruthy();
     expect(to.searchParams.get("state")).toBe("s");
-    expect(navigations).toBe(1);
+    expect(wentTo()).toEqual([to.href]);
   });
 
   it("Deny sends the browser to the application's error address once", async () => {
@@ -833,7 +820,7 @@ describe("The consent page: Allow grants the organization shown, or nothing", ()
       state: "s",
       iss: expect.any(String),
     });
-    expect(navigations).toBe(1);
+    expect(wentTo()).toEqual([to.href]);
     expect(await granted()).toEqual([]);
   });
 
@@ -845,8 +832,37 @@ describe("The consent page: Allow grants the organization shown, or nothing", ()
     expect(answers).toEqual([
       { path: SET_ACTIVE, body: { redirect: true, url: expect.stringMatching(/^\/consent\?/) } },
     ]);
-    expect(navigations).toBe(0);
+    expect(wentTo()).toEqual([]);
     expect(select().value).toBe(second);
+  });
+
+  // Review of PR #522: a switch to an organization the application was allowed in before is
+  // answered with the application's address and a new code (the authorization goes on for
+  // that organization). The page still sends the browser nowhere: a connection is made by
+  // Allow on the page that shows the organization, never by choosing one.
+  it("a switch to an organization the application was allowed in: still nowhere, Allow decides", async () => {
+    await choose(second);
+    await press("Allow");
+    expect(await granted()).toEqual([second]);
+    // Later, the application asks again, and the consent page shows the first organization.
+    await show(createElement("div"));
+    await post("/organization/set-active", { organizationId: first });
+    await show(await page());
+    expect(select().value).toBe(first);
+    answers = [];
+    wentTo().length = 0;
+    await choose(second);
+    const [switched] = answers;
+    expect(switched?.path).toBe(SET_ACTIVE);
+    const to = new URL(String((switched?.body as { url?: unknown }).url), WEB);
+    expect(`${to.origin}${to.pathname}`).toBe("http://127.0.0.1:8765/callback");
+    expect(to.searchParams.get("code")).toBeTruthy();
+    expect(wentTo()).toEqual([]);
+    expect(select().value).toBe(second);
+    await press("Allow");
+    const allowed = consentAnswer();
+    expect(wentTo()).toEqual([allowed.href]);
+    expect(await granted()).toEqual([second]);
   });
 
   it("a switch the server made and confirmed: the select follows, Allow grants it", async () => {
@@ -1132,7 +1148,7 @@ describe("Sign in during an authorization: the browser goes on once", () => {
     const answer = await signInWithPassword();
     expect(answer.redirect).toBe(true);
     expect(String(answer.url)).toMatch(/\/consent\?/);
-    expect(navigations).toBe(1);
+    expect(wentTo()).toEqual([new URL(String(answer.url), window.location.href).href]);
   });
 
   it("approved before: on to the application's address with a code, once", async () => {
@@ -1151,7 +1167,7 @@ describe("Sign in during an authorization: the browser goes on once", () => {
     // Signed out, and back through the same application's authorization.
     jar = new Map();
     answers = [];
-    navigations = 0;
+    wentTo().length = 0;
     await act(async () => root.render(createElement("div")));
     await signInPageOfAnAuthorization();
     const answer = await signInWithPassword();
@@ -1159,13 +1175,13 @@ describe("Sign in during an authorization: the browser goes on once", () => {
     const to = new URL(String(answer.url));
     expect(`${to.origin}${to.pathname}`).toBe(CALLBACK);
     expect(to.searchParams.get("code")).toBeTruthy();
-    expect(navigations).toBe(1);
+    expect(wentTo()).toEqual([to.href]);
   });
 
   it("no authorization under way: to the page it was asked for, once", async () => {
     window.history.replaceState(null, "", "/sign-in?next=%2Fapp");
     const answer = await signInWithPassword();
     expect(answer.redirect).toBe(false);
-    expect(navigations).toBe(1);
+    expect(wentTo()).toEqual([`${window.location.origin}/app`]);
   });
 });
