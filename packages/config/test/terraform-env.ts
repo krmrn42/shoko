@@ -70,7 +70,6 @@ export const everything: Record<string, string> = {
   STRIPE_SECRET_KEY: "rk_live_test",
   STRIPE_WEBHOOK_SECRET: "whsec_test",
   STRIPE_PRICE_ID: "price_test",
-  STRIPE_METER_EVENT_NAME: "shoko_gb_days",
   STRIPE_PORTAL_CONFIGURATION_ID: "bpc_test",
   STRIPE_AUTOMATIC_TAX: "false",
   EDGE_SECRET: "edge",

@@ -20,7 +20,8 @@ export default async function DashboardLayout({ children }: { children: ReactNod
     limit: 1,
   });
   const onboarding = await onboardingState(ctx);
-  // D18: payment failed, spending limit reached, over the free limits. Everyone sees it.
+  // D18, D33: payment failed, a plan ended, Team's limits reached, over the free limits.
+  // Everyone sees it.
   const urgent = (await billingSummary(ctx)).notices.filter((n) => n.tone === "error");
 
   return (

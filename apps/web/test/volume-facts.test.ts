@@ -70,7 +70,7 @@ describe("volumeFacts", () => {
     ]);
   });
 
-  it("metered, updates switched on: the billing period's", async () => {
+  it("team (#379): text stored and the billing period's updates, whatever the switch", async () => {
     const id = await org(null, 3 * MB);
     await t.db.insert(schema.subscriptions).values({
       organizationId: id,
@@ -79,10 +79,14 @@ describe("volumeFacts", () => {
       currentPeriodStart: new Date("2026-11-05T09:30:00Z"),
       currentPeriodEnd: new Date("2026-12-05T09:30:00Z"),
     });
-    const on = { ...VOLUME_SWITCHES, meteredUpdatesEnforced: true };
-    expect(await volumeFacts(t.db, id, NOW, on)).toEqual([
+    const team = [
+      { label: "Text stored", value: "3 MB of 1 GB" },
       { label: "Updates this billing period", value: "0 MB of 1 GB, resets on 5 December 2026" },
-    ]);
+    ];
+    expect(await volumeFacts(t.db, id, NOW)).toEqual(team);
+    expect(
+      await volumeFacts(t.db, id, NOW, { ...VOLUME_SWITCHES, freeUpdatesEnforced: true }),
+    ).toEqual(team);
   });
 
   it("free, shared by the same person's organizations: says so", async () => {
@@ -94,17 +98,5 @@ describe("volumeFacts", () => {
         value: "50 MB of 100 MB across the free organizations created by the same person",
       },
     ]);
-  });
-
-  it("metered: the spending limit decides text stored, and updates are switched off: nothing", async () => {
-    const id = await org(null, 3 * MB);
-    await t.db.insert(schema.subscriptions).values({
-      organizationId: id,
-      plan: "paid",
-      state: "active",
-      currentPeriodStart: new Date("2026-11-05T09:30:00Z"),
-      currentPeriodEnd: new Date("2026-12-05T09:30:00Z"),
-    });
-    expect(await volumeFacts(t.db, id, NOW)).toEqual([]);
   });
 });

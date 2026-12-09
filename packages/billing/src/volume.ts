@@ -16,39 +16,30 @@
  * |---|---|---|---|
  * | Free | 100 MB over D6's per-person pool | 100 MB over the same pool | UTC calendar month |
  * | Team (#379) | 1 GB per organization | 1 GB per organization | the subscription's |
- * | Metered paid (D5) | the spending limit, as today | `METERED_UPDATES_RULE` | the subscription's |
  *
  * Past the updates limit a changed document keeps its indexed version, searchable, and
  * waits: the next full sync (at most a day, D14a) offers it again, and it goes in once the
- * period resets or the limit rises. The Free and metered limits are counted always and
- * enforced only once their switch is on (below); Team's applies as soon as #379 creates it.
+ * period resets or the limit rises. Free's updates limit is counted always and enforced only
+ * once its switch is on (below); Team's applies always (#379): a paid organization is on Team.
  *
  * The count lives in `counters` (no migration), one row per scope and period: the scope is
  * the free pool (`free:` and `freePoolKey`) on Free, the organization on a paid plan. So does
  * the highest stored total of the period (`storedPeakCounter`).
  */
-import { and, eq, gte, isNull, lte, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { schema } from "@shoko/db";
 import { PAID_PLANS_ON_SALE } from "@shoko/config/paid-plans";
 import { peekCounter } from "@shoko/db/counters";
 import { BYTES_PER_GB, FREE_TIER, formatBytes } from "./units";
-import { billingWindow, usageDay, type BillingWindow } from "./pricing";
+import { billingWindow, type BillingWindow } from "./period";
 import { freePoolKey, freePoolLibraries, type PoolLibrary } from "./free-allowance";
 import type { BillingState, DbOrTx } from "./limits";
 
-/** The plans the volume limit knows: today's two, and Team once #379 creates it. */
-export type VolumePlan = "free" | "team" | "metered";
+/** The plans the volume limit knows (D33). Enterprise's limits are designed later. */
+export type VolumePlan = "free" | "team";
 
 /** D33: Team's volume, stored and updated a period: 1 GB. */
 export const TEAM_VOLUME_BYTES = 1 * BYTES_PER_GB;
-
-/**
- * Metered paid (D5) until #379 replaces it; the owner's answer on #350, part 2:
- * - `"larger-of-1gb-and-stored"` (A, recommended): the larger of 1 GB and the most text the
- *   organization stored in the period;
- * - `"1gb"` (B): 1 GB whatever it stores.
- */
-export type MeteredUpdatesRule = "larger-of-1gb-and-stored" | "1gb";
 
 export interface VolumeSwitches {
   /**
@@ -56,35 +47,25 @@ export interface VolumeSwitches {
    * PR that also states it in the terms, the pricing page and help (#381), and changes D6.
    */
   freeUpdatesEnforced: boolean;
-  /**
-   * Metered paid's updates limit is enforced. Off: counted, never refused. Switched on only
-   * by the PR that acts on the owner's answer on #350 and states it in the terms, the
-   * pricing page and help, and changes D5 and N7.
-   */
-  meteredUpdatesEnforced: boolean;
-  meteredUpdatesRule: MeteredUpdatesRule;
 }
 
 /** What production runs. Each switch is one line; see `VolumeSwitches`. */
 export const VOLUME_SWITCHES: VolumeSwitches = {
   freeUpdatesEnforced: false,
-  meteredUpdatesEnforced: false,
-  meteredUpdatesRule: "larger-of-1gb-and-stored",
 };
 
 export interface VolumeAmounts {
-  /** Most text stored, in bytes; null when the spending limit decides it (metered, D5). */
-  storedBytes: number | null;
+  /** Most text stored, in bytes. */
+  storedBytes: number;
   /** Most text updated in a period, in bytes. */
   updatesBytes: number;
   /** False: updates are counted, never refused. */
   updatesEnforced: boolean;
 }
 
-/** The two limits of a plan (D33). `largestStoredBytes`: the most stored in the period. */
+/** The two limits of a plan (D33). */
 export function volumeAmounts(
   plan: VolumePlan,
-  input: { largestStoredBytes: number },
   switches: VolumeSwitches = VOLUME_SWITCHES,
 ): VolumeAmounts {
   switch (plan) {
@@ -100,21 +81,17 @@ export function volumeAmounts(
         updatesBytes: TEAM_VOLUME_BYTES,
         updatesEnforced: true,
       };
-    case "metered":
-      return {
-        storedBytes: null,
-        updatesBytes:
-          switches.meteredUpdatesRule === "1gb"
-            ? TEAM_VOLUME_BYTES
-            : Math.max(TEAM_VOLUME_BYTES, input.largestStoredBytes),
-        updatesEnforced: switches.meteredUpdatesEnforced,
-      };
   }
 }
 
-/** The volume plan of an organization's billing state. Team arrives with #379. */
+/**
+ * The volume plan of an organization's billing state: a paid organization is on Team (#379),
+ * the one price Checkout sells. Only a Team subscription makes an organization paid
+ * (`isTeamSubscription`, webhook.ts). Stripe live held no subscription
+ * on D5's prices that was not cancelled when `release` counted on 2026-12-08 (#379).
+ */
 export function volumePlan(billing: Pick<BillingState, "plan">): VolumePlan {
-  return billing.plan === "paid" ? "metered" : "free";
+  return billing.plan === "paid" ? "team" : "free";
 }
 
 /** The updates period: the subscription's on a paid plan, the UTC calendar month on Free. */
@@ -155,8 +132,7 @@ export function storedPeakCounter(scope: string, period: BillingWindow): Updates
 export interface VolumeLimits {
   plan: VolumePlan;
   stored: {
-    /** Null: the spending limit decides (metered, D5). */
-    limitBytes: number | null;
+    limitBytes: number;
     usedBytes: number;
     /** Free: the pool holds more than one organization of the same person (D6). */
     shared: boolean;
@@ -166,8 +142,6 @@ export interface VolumeLimits {
     usedBytes: number;
     /** False: counted, never refused (`VOLUME_SWITCHES`). */
     enforced: boolean;
-    /** Metered under rule A: the limit rises with the most text stored in the period. */
-    risesWithStored: boolean;
     /** Free: shared by the free organizations of the same person (D6), like `stored`. */
     shared: boolean;
     period: BillingWindow;
@@ -190,27 +164,6 @@ async function organizationStoredBytes(db: DbOrTx, organizationId: string): Prom
   return Number(row?.bytes ?? 0);
 }
 
-/** The most the organization stored on any day of the period so far (`usage_days`). */
-async function peakStoredBytes(
-  db: DbOrTx,
-  organizationId: string,
-  period: BillingWindow,
-  now: Date,
-): Promise<number> {
-  const U = schema.usageDays;
-  const [row] = await db
-    .select({ bytes: sql<string>`coalesce(max(${U.storedBytes}), 0)::text` })
-    .from(U)
-    .where(
-      and(
-        eq(U.organizationId, organizationId),
-        gte(U.day, usageDay(period.start)),
-        lte(U.day, usageDay(now)),
-      ),
-    );
-  return Number(row?.bytes ?? 0);
-}
-
 /**
  * `loadVolumeLimits` (limits.ts) for a billing state already read, with the free pool's
  * libraries (the engine's limit check needs them too, and runs under a lock: read them once).
@@ -228,7 +181,6 @@ export async function resolveVolume(
   let scope: string;
   let storedUsed: number;
   let shared = false;
-  let largestStored: number;
   if (plan === "free") {
     // D6: the free allowance, and so its updates, belong to the person who created the
     // organization, shared by every free organization they created.
@@ -238,13 +190,11 @@ export async function resolveVolume(
     scope = `free:${await freePoolKey(db, organizationId)}`;
     storedUsed = pool.reduce((s, l) => s + l.storedBytes, 0);
     shared = new Set(pool.map((l) => l.organizationId)).size > 1;
-    largestStored = storedUsed;
   } else {
     scope = `org:${organizationId}`;
     storedUsed = await organizationStoredBytes(db, organizationId);
-    largestStored = Math.max(storedUsed, await peakStoredBytes(db, organizationId, period, now));
   }
-  const amounts = volumeAmounts(plan, { largestStoredBytes: largestStored }, switches);
+  const amounts = volumeAmounts(plan, switches);
   const counter = updatesCounter(scope, period);
   const { count } = await peekCounter(db, counter.key, counter.windowMs, now);
   const peakCounter = storedPeakCounter(scope, period);
@@ -257,8 +207,6 @@ export async function resolveVolume(
         limitBytes: amounts.updatesBytes,
         usedBytes: count,
         enforced: amounts.updatesEnforced,
-        risesWithStored:
-          plan === "metered" && switches.meteredUpdatesRule === "larger-of-1gb-and-stored",
         shared,
         period,
         counter,
@@ -286,14 +234,7 @@ export function formatResetDay(at: Date): string {
 const documents = (n: number) => `${n} document${n === 1 ? "" : "s"}`;
 
 function whoseUpdates(volume: VolumeLimits): string {
-  switch (volume.plan) {
-    case "free":
-      return "the free plan's";
-    case "team":
-      return "the Team plan's";
-    case "metered":
-      return "your paid plan's";
-  }
+  return volume.plan === "free" ? "the free plan's" : "the Team plan's";
 }
 
 /**
@@ -315,17 +256,10 @@ export function updatesHeldMessage(
   const reset = formatResetDay(u.period.end);
   const period = volume.plan === "free" ? "this month" : "this billing period";
   const shared = u.shared ? " across the free organizations created by the same person" : "";
-  const rises = u.risesWithStored
-    ? ` The limit is the larger of ${formatBytes(TEAM_VOLUME_BYTES)} and the most text your organization stored ${period}.`
-    : "";
   // #350: no upgrade is offered while paid plans are not on sale.
   const sooner =
-    volume.plan === "free"
-      ? onSale
-        ? ", or sooner once an owner upgrades in Settings, Billing"
-        : ""
-      : u.risesWithStored
-        ? ", or sooner once the limit rises with the text your organization stores"
-        : "";
-  return `The updates limit held back ${documents(held)}: ${whoseUpdates(volume)} updates are used up, ${formatBytes(u.usedBytes)} of ${formatBytes(u.limitBytes)} so far ${period}${shared}.${rises} Updates are changed documents, and new text that replaces text deleted ${period}, such as renamed or moved files or a library deleted and added back. Of the documents held back, changed ones stay searchable as they were; the others are not searchable yet. Deletions are applied. The documents held back go in by themselves within a day after the limit resets on ${reset}${sooner}.`;
+    volume.plan === "free" && onSale
+      ? ", or sooner once an owner upgrades in Settings, Billing"
+      : "";
+  return `The updates limit held back ${documents(held)}: ${whoseUpdates(volume)} updates are used up, ${formatBytes(u.usedBytes)} of ${formatBytes(u.limitBytes)} so far ${period}${shared}. Updates are changed documents, and new text that replaces text deleted ${period}, such as renamed or moved files or a library deleted and added back. Of the documents held back, changed ones stay searchable as they were; the others are not searchable yet. Deletions are applied. The documents held back go in by themselves within a day after the limit resets on ${reset}${sooner}.`;
 }

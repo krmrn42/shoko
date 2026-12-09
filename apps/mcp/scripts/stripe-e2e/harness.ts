@@ -8,7 +8,7 @@
  *   checked to be `livemode: false`.
  * - It creates customers, subscriptions (through Checkout or the API) and test clocks, all
  *   tagged (`TAG` in metadata, `NAME_PREFIX` in names and addresses), and deletes them on
- *   exit. Products, prices, the meter and the portal configuration are only read.
+ *   exit. Products, prices and the portal configuration are only read.
  * - No webhook endpoint is created. Stripe cannot reach a local stack and no Stripe CLI is
  *   needed: events are read from the API and posted to the web app signed with the stack's
  *   own secret, which also lets a step choose the order and repeat a delivery.
@@ -340,7 +340,7 @@ export class Harness {
   // The worker's tick (Cloud Scheduler in production)
   // -------------------------------------------------------------------------
 
-  async tick(): Promise<Record<string, unknown> & { usageReport: { failed: number } | null }> {
+  async tick(): Promise<Record<string, unknown>> {
     this.stopIfInterrupted();
     const response = await fetch(`${this.state.urls.worker}/internal/tick`, {
       method: "POST",
@@ -351,9 +351,7 @@ export class Harness {
       body: "{}",
     });
     check("the worker's tick answers 200", response.status === 200, response.status);
-    return (await response.json()) as Record<string, unknown> & {
-      usageReport: { failed: number } | null;
-    };
+    return (await response.json()) as Record<string, unknown>;
   }
 
   // -------------------------------------------------------------------------

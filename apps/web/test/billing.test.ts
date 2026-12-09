@@ -3,11 +3,10 @@ import { eq } from "drizzle-orm";
 import { ForbiddenError } from "@shoko/access";
 import { neutralizeUntrustedName } from "@shoko/auth/invitation-email";
 import {
-  budgetStatus,
-  ceilingMessage,
+  billingStateFromRow,
+  cancelledTeamSchedule,
   loadBillingState,
-  loadOrgLimits,
-  type MeterEventInput,
+  updatesCounter,
   type WebhookDeps,
 } from "@shoko/billing";
 import {
@@ -19,17 +18,21 @@ import {
 import { billingAvailable, checkoutOpen, parseConfig, type Config } from "@shoko/config";
 import { createLogger } from "@shoko/config/logger";
 import { schema } from "@shoko/db";
+import { consumeCounter } from "@shoko/db/counters";
 import {
   billingNotices,
   billingSummary,
   confirmCheckout,
   openPortal,
-  setSpendCeiling,
   startCheckout,
 } from "../lib/dashboard/billing";
-import { ActionError, ValidationError, type DashboardContext } from "../lib/dashboard/context";
+import { ActionError, type DashboardContext } from "../lib/dashboard/context";
 import { deleteAccount, deleteOrganization } from "../lib/dashboard/organization";
-import { NONPAYMENT_SUBJECT, sendNonPaymentNotices } from "../lib/nonpayment-email";
+import {
+  CANCELLED_SUBJECT,
+  NONPAYMENT_SUBJECT,
+  sendNonPaymentNotices,
+} from "../lib/nonpayment-email";
 import { handleWebhookRequest } from "../lib/stripe-webhook";
 import { setupDashboardTest } from "./helpers";
 
@@ -62,7 +65,6 @@ function fakeGateway() {
     { organizationId: string; customerId: string; subscriptionId: string; complete: boolean }
   >();
   const prefix = Math.random().toString(36).slice(2, 8);
-  const meterEvents: MeterEventInput[] = [];
   let customers = 0;
   const deps: WebhookDeps = {
     retrieveSubscription: async (id) => {
@@ -83,15 +85,10 @@ function fakeGateway() {
     }),
     verifyWebhook: vi.fn(),
     webhookDeps: () => deps,
-    meterSink: () => ({
-      send: async (e: MeterEventInput) => {
-        meterEvents.push(e);
-      },
-    }),
     cancelSubscriptionNow: vi.fn(async (_id: string) => {}),
     unpaidInvoices: vi.fn(async (_customerId: string): Promise<UnpaidInvoice[]> => []),
   } satisfies BillingGateway;
-  return { gateway, subscriptions, sessions, deps, meterEvents };
+  return { gateway, subscriptions, sessions, deps };
 }
 
 function subscription(
@@ -110,7 +107,21 @@ function subscription(
     cancel_at: null,
     cancel_at_period_end: false,
     metadata: {},
-    items: { data: [{ current_period_start: now - 3600, current_period_end: now + 30 * 86_400 }] },
+    items: {
+      data: [
+        {
+          price: {
+            id: "price_fixture",
+            product: "shoko_team",
+            lookup_key: "shoko_team_monthly_v1",
+            recurring: { interval: "month", usage_type: "licensed" },
+          },
+          quantity: 1,
+          current_period_start: now - 3600,
+          current_period_end: now + 30 * 86_400,
+        },
+      ],
+    },
     ...extra,
   } as unknown as Stripe.Subscription;
 }
@@ -181,12 +192,11 @@ describe("billing without Stripe configured", () => {
 });
 
 describe("authorization", () => {
-  it("lets only the owner upgrade, open the portal or change the limit", async () => {
+  it("lets only the owner upgrade or open the portal", async () => {
     const t = await team();
     for (const ctx of [t.asAdmin, t.asMember]) {
       await expect(startCheckout(ctx)).rejects.toBeInstanceOf(ForbiddenError);
       await expect(openPortal(ctx)).rejects.toBeInstanceOf(ForbiddenError);
-      await expect(setSpendCeiling(ctx, "80")).rejects.toBeInstanceOf(ForbiddenError);
     }
     expect(t.stripe.gateway.createCustomer).not.toHaveBeenCalled();
     // Members and admins can read Billing.
@@ -240,9 +250,11 @@ describe("authorization", () => {
     expect(await row(other.orgId)).toBeUndefined();
     expect(await confirmCheckout(t.asOwner, "not-a-session")).toBe(false);
     expect(await confirmCheckout(t.asOwner, "cs_test_a")).toBe(true);
-    expect(await row(t.orgId)).toMatchObject({ plan: "paid", spendCeilingCents: 5000 });
+    expect(await row(t.orgId)).toMatchObject({ plan: "paid", spendCeilingCents: null });
     // Already paid: no second Checkout.
-    await expect(startCheckout(t.asOwner)).rejects.toThrow(/already on the paid plan/);
+    await expect(startCheckout(t.asOwner)).rejects.toThrow(
+      "This organization is already on the Team plan.",
+    );
   });
 
   it("refuses a new Checkout while the last plan left invoices unpaid (F5)", async () => {
@@ -310,8 +322,7 @@ describe("paid plans not on sale (#350)", () => {
   it("over the free plan, offers deleting libraries, and the upgrade only when on sale", async () => {
     const t = await team();
     const state = await loadBillingState(db, t.orgId);
-    const over = (canBuy: boolean) =>
-      billingNotices({ state, storedBytes: 150_000_000, limit: null, canBuy });
+    const over = (canBuy: boolean) => billingNotices({ state, storedBytes: 150_000_000, canBuy });
     expect(over(false)).toEqual([
       {
         tone: "error",
@@ -350,239 +361,112 @@ describe("paid plans not on sale (#350)", () => {
   });
 });
 
-describe("spending limit", () => {
-  it("accepts whole dollars from $5, and nudges libraries stopped by the old limit", async () => {
+describe("Team on Billing (D33)", () => {
+  const GB = 1_000_000_000;
+
+  async function onTeam(storedBytes = 300_000_000) {
     const t = await team();
-    await expect(setSpendCeiling(t.asOwner, "4")).rejects.toBeInstanceOf(ValidationError);
-    await expect(setSpendCeiling(t.asOwner, "12.5")).rejects.toBeInstanceOf(ValidationError);
-    await expect(setSpendCeiling(t.asOwner, "abc")).rejects.toBeInstanceOf(ValidationError);
-    expect(await setSpendCeiling(t.asOwner, "$40")).toBe(4000);
-    expect((await row(t.orgId))!.spendCeilingCents).toBe(4000);
+    const now = new Date();
+    await db.insert(schema.subscriptions).values({
+      organizationId: t.orgId,
+      plan: "paid",
+      state: "active",
+      stripeStatus: "active",
+      stripeCustomerId: `cus_${t.orgId.slice(0, 6)}`,
+      stripeSubscriptionId: `sub_${t.orgId.slice(0, 6)}`,
+      paidSince: new Date(now.getTime() - 3 * DAY),
+      currentPeriodStart: new Date(now.getTime() - 3 * DAY),
+      currentPeriodEnd: new Date(now.getTime() + 27 * DAY),
+    });
+    await db.insert(schema.libraries).values({
+      organizationId: t.orgId,
+      name: "docs",
+      sourceType: "github",
+      sourceConfig: { repo: "a/b" },
+      embeddingProvider: "fake",
+      embeddingModel: "fake",
+      storedBytes,
+      syncFrequency: "hourly",
+    });
+    return { ...t, now };
+  }
+
+  it("shows the price, both limits and their use over the subscription's period", async () => {
+    const t = await onTeam();
+    const s = await billingSummary(t.asOwner, t.now);
+    expect(s).toMatchObject({
+      plan: "paid",
+      teamPriceCents: 2000,
+      freeAllowance: null,
+      cancelledSchedule: null,
+      volume: {
+        plan: "team",
+        stored: { limitBytes: GB, usedBytes: 300_000_000 },
+        updates: { limitBytes: GB, usedBytes: 0, enforced: true },
+      },
+    });
+    expect(s.volume.updates.period.start).toEqual(new Date(t.now.getTime() - 3 * DAY));
+    // Hourly sync is kept on Team; nothing is priced per library.
+    expect(s.libraries).toEqual([
+      { id: expect.any(String), name: "docs", storedBytes: 300_000_000, frequency: "hourly" },
+    ]);
+    expect(s.notices).toEqual([]);
+    // A plain member without a grant sees the totals but no library names (L4).
+    const m = await billingSummary(t.asMember, t.now);
+    expect(m.libraries).toEqual([]);
+    expect(m.usage).toEqual({ storedBytes: 300_000_000, libraries: 1 });
   });
 
-  it("refuses a limit above the tier the payment history allows (N7)", async () => {
-    const t = await team();
-    const refused = setSpendCeiling(t.asOwner, "80");
-    await expect(refused).rejects.toBeInstanceOf(ValidationError);
-    await expect(refused).rejects.toMatchObject({
-      fieldErrors: {
-        ceiling:
-          "The limit can be at most $50 until the first monthly invoice is paid. Then you can raise it.",
-      },
+  it("says when Team's text is full and when its updates are used up, with the reset day", async () => {
+    const t = await onTeam(GB);
+    const s = await billingSummary(t.asOwner, t.now);
+    expect(s.notices.map((n) => n.title)).toEqual([
+      "The Team plan's 1 GB of text is full. Nothing new is indexed.",
+    ]);
+    // A period's worth of updates, as the sync counts them.
+    await consumeCounter(db, {
+      ...updatesCounter(`org:${t.orgId}`, s.volume.updates.period),
+      max: GB,
+      amount: GB,
+      now: t.now,
     });
-    expect(await setSpendCeiling(t.asOwner, "50")).toBe(5000);
-    const paidInvoice = (n: number) => ({
-      stripeInvoiceId: `in_${t.orgId.slice(0, 8)}_${n}`,
-      organizationId: t.orgId,
-      amountPaidCents: 600,
-      paidAt: new Date(),
-    });
-    await db.insert(schema.billingPaidInvoices).values(paidInvoice(1));
-    expect(await setSpendCeiling(t.asOwner, "500")).toBe(50_000);
-    await expect(setSpendCeiling(t.asOwner, "501")).rejects.toMatchObject({
-      fieldErrors: {
-        ceiling: expect.stringMatching(/at most \$500 until 3 monthly invoices are paid/),
-      },
-    });
-    await db.insert(schema.billingPaidInvoices).values([paidInvoice(2), paidInvoice(3)]);
-    expect(await setSpendCeiling(t.asOwner, "100000")).toBe(10_000_000);
+    const used = (await billingSummary(t.asOwner, t.now)).notices.find((n) =>
+      n.title.startsWith("The Team plan's 1 GB of updates"),
+    )!;
+    expect(used.tone).toBe("error");
+    expect(used.body).toMatch(
+      /resets on \d{1,2} [A-Z][a-z]+ \d{4}\. Deletions are still applied\.$/,
+    );
+  });
 
-    // F5: while a payment is failing, the first tier applies whatever the history.
+  it("a cancelled plan: the date it ends, and that nothing is deleted while the switch is off", async () => {
+    const t = await onTeam();
+    const cancelAt = new Date(t.now.getTime() + 27 * DAY);
     await db
       .update(schema.subscriptions)
-      .set({ plan: "paid", state: "past_due", pastDueSince: new Date() })
+      .set({ cancelAtPeriodEnd: true, cancelAt })
       .where(eq(schema.subscriptions.organizationId, t.orgId));
-    await expect(setSpendCeiling(t.asOwner, "60")).rejects.toMatchObject({
-      fieldErrors: {
-        ceiling:
-          "The limit can be at most $50 while a payment is failing. Update the card in Manage billing first.",
-      },
-    });
-    const summary = await billingSummary(t.asOwner);
-    expect(summary.ceilingCents).toBe(5000);
-  });
-
-  it("at the $5 floor, usage the minimum includes is neither at nor close to the limit (review of #307)", async () => {
-    const t = await team();
-    const now = new Date();
-    await db.insert(schema.subscriptions).values({
-      organizationId: t.orgId,
-      plan: "paid",
-      stripeCustomerId: `cus_${t.orgId.slice(0, 6)}`,
-      stripeSubscriptionId: `sub_${t.orgId.slice(0, 6)}`,
-      spendCeilingCents: 500,
-      paidSince: new Date(now.getTime() - 3 * DAY),
-      currentPeriodStart: new Date(now.getTime() - 3 * DAY),
-      currentPeriodEnd: new Date(now.getTime() + 27 * DAY),
-    });
-    const library = (name: string, storedBytes: number) =>
-      db.insert(schema.libraries).values({
-        organizationId: t.orgId,
-        name,
-        sourceType: "github",
-        sourceConfig: { repo: "a/b" },
-        embeddingProvider: "fake",
-        embeddingModel: "fake",
-        storedBytes,
-        syncFrequency: "daily",
-      });
-    const titles = async () => (await billingSummary(t.asOwner, now)).notices.map((n) => n.title);
-    // 0.5 GB daily for about 28 days: 14 GB-days of the 30 the minimum includes. The bill
-    // is the $5 minimum, which is the limit.
-    await library("docs", 500_000_000);
-    const under = await billingSummary(t.asOwner, now);
-    expect(under.projection.cents).toBe(500);
-    expect(under.notices.map((n) => n.title)).not.toContain(
-      "The monthly spending limit is reached.",
+    const s = await billingSummary(t.asOwner, t.now);
+    const ends = s.notices.find((n) => n.title.startsWith("The Team plan ends on"))!;
+    expect(ends.tone).toBe("info");
+    expect(ends.body).toContain("Nothing is deleted and everything stays searchable.");
+    // Switched on: the same notice gives the dates the plan's end will start.
+    const on = billingNotices({
+      state: s.state,
+      canBuy: false,
+      storedBytes: 0,
+      // The switch is before this paid month began: it follows the schedule.
+      cancelledScheduleFrom: new Date(t.now.getTime() - 4 * DAY),
+    }).find((n) => n.title.startsWith("The Team plan ends on"))!;
+    const after = cancelledTeamSchedule(
+      { ...s.state.row!, plan: "free", stripeStatus: "canceled", endedAt: cancelAt },
+      new Date(t.now.getTime() - 4 * DAY),
+    )!;
+    const day = (d: Date) =>
+      d.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+    expect(on.body).toContain(
+      `Libraries over the free plan stay searchable until ${day(after.hideAt)}, then stop being searchable and are deleted on ${day(after.deleteAt)}; the owners get an email when the plan ends.`,
     );
-    expect(under.notices.map((n) => n.title)).not.toContain("Close to the monthly spending limit.");
-    // Another 1.5 GB: about 56 GB-days, past what the minimum includes.
-    await library("wiki", 1_500_000_000);
-    expect(await titles()).toContain("The monthly spending limit is reached.");
-  });
-
-  it("an organization the sync stopped just under a $50 limit is told the limit held content back, as its email says (review of #307)", async () => {
-    const t = await team();
-    const now = new Date();
-    await db.insert(schema.subscriptions).values({
-      organizationId: t.orgId,
-      plan: "paid",
-      stripeCustomerId: `cus_${t.orgId.slice(0, 6)}`,
-      stripeSubscriptionId: `sub_${t.orgId.slice(0, 6)}`,
-      spendCeilingCents: 5_000,
-      paidSince: new Date(now.getTime() - 3 * DAY),
-      currentPeriodStart: new Date(now.getTime() - 3 * DAY),
-      currentPeriodEnd: new Date(now.getTime() + 27 * DAY),
-    });
-    const [lib] = await db
-      .insert(schema.libraries)
-      .values({
-        organizationId: t.orgId,
-        name: "docs",
-        sourceType: "github",
-        sourceConfig: { repo: "a/b" },
-        embeddingProvider: "fake",
-        embeddingModel: "fake",
-        storedBytes: 0,
-        syncFrequency: "daily",
-      })
-      .returning({ id: schema.libraries.id });
-    // Filled to the sync's own allowance but for one 10 KB document that did not fit: the
-    // projection is a hair under the limit in units, and $50.00 in cents.
-    const allowed = (await loadOrgLimits(db, t.orgId, lib!.id, now)).maxOrgBytes;
-    expect(allowed).toBeGreaterThan(10_000);
-    await db
-      .update(schema.libraries)
-      .set({ storedBytes: allowed! - 10_000 })
-      .where(eq(schema.libraries.id, lib!.id));
-    const titles = async () => (await billingSummary(t.asOwner, now)).notices.map((n) => n.title);
-    // Nothing held back yet: neither the page nor the email calls it reached.
-    expect(await titles()).toEqual(["Close to the monthly spending limit."]);
-    // The projection reads $50.00 against $50.00, so the notice says what stops it: content
-    // that would take the bill over the limit (journey check of #307).
-    expect((await billingSummary(t.asOwner, now)).notices[0]!.body).toBe(
-      "New content stops being indexed when adding it would take the projected bill over the limit.",
-    );
-    expect(await budgetStatus(db, t.orgId, now)).toMatchObject({ reached: false });
-    // The sync left the document out and said so: the email is due, and Billing says the
-    // limit held content back, as the email's headline does.
-    await db
-      .update(schema.libraries)
-      .set({ status: "limit_reached", lastError: ceilingMessage(5_000, 1), lastSyncedAt: now })
-      .where(eq(schema.libraries.id, lib!.id));
-    const summary = await billingSummary(t.asOwner, now);
-    expect(summary.projection.cents).toBe(5_000);
-    expect(summary.notices.map((n) => n.title)).toEqual([
-      "The monthly spending limit held back new content.",
-    ]);
-    // It says what the sync does, as the email linking here does (review of #307).
-    expect(summary.notices[0]!.body).toContain("The next sync adds what fits");
-    expect(summary.notices[0]!.body).toContain("deletions and changes that fit are still applied");
-    // Over the limit, the notice says it is reached and that growth waits.
-    await db
-      .update(schema.libraries)
-      .set({ storedBytes: allowed! + 10_000 })
-      .where(eq(schema.libraries.id, lib!.id));
-    const over = await billingSummary(t.asOwner, now);
-    expect(over.notices.map((n) => n.title)).toEqual(["The monthly spending limit is reached."]);
-    expect(over.notices[0]!.body).toContain("New and grown documents are not indexed");
-    expect(over.notices[0]!.body).toContain("Deletions and changes that fit are still applied");
-    await db
-      .update(schema.libraries)
-      .set({ storedBytes: allowed! - 10_000 })
-      .where(eq(schema.libraries.id, lib!.id));
-    expect(await budgetStatus(db, t.orgId, now)).toMatchObject({
-      reached: true,
-      projectionReached: false,
-      cappedLibraries: 1,
-    });
-  });
-
-  it("shows the projection, costs by library and the limit notice", async () => {
-    const t = await team();
-    const now = new Date();
-    await db.insert(schema.subscriptions).values({
-      organizationId: t.orgId,
-      plan: "paid",
-      stripeCustomerId: `cus_${t.orgId.slice(0, 6)}`,
-      stripeSubscriptionId: `sub_${t.orgId.slice(0, 6)}`,
-      spendCeilingCents: 500,
-      paidSince: new Date(now.getTime() - 3 * DAY),
-      currentPeriodStart: new Date(now.getTime() - 3 * DAY),
-      currentPeriodEnd: new Date(now.getTime() + 27 * DAY),
-    });
-    const [lib] = await db
-      .insert(schema.libraries)
-      .values({
-        organizationId: t.orgId,
-        name: "docs",
-        sourceType: "github",
-        sourceConfig: { repo: "a/b" },
-        embeddingProvider: "fake",
-        embeddingModel: "fake",
-        storedBytes: 3_000_000_000,
-        syncFrequency: "hourly",
-      })
-      .returning();
-    const yesterday = new Date(now.getTime() - DAY).toISOString().slice(0, 10);
-    await db.insert(schema.libraryUsageDays).values([
-      {
-        organizationId: t.orgId,
-        libraryId: lib!.id,
-        day: yesterday,
-        libraryName: "docs",
-        syncFrequency: "hourly",
-        storedBytes: 3_000_000_000,
-        weightedGbDays: "4.8",
-      },
-      {
-        organizationId: t.orgId,
-        libraryId: "gone-library",
-        day: yesterday,
-        libraryName: "old wiki",
-        syncFrequency: "daily",
-        storedBytes: 600_000_000,
-        weightedGbDays: "0.6",
-      },
-    ]);
-    await db
-      .insert(schema.usageDays)
-      .values({ organizationId: t.orgId, day: yesterday, weightedGbDays: "5.4" });
-
-    const s = await billingSummary(t.asOwner, now);
-    expect(s.plan).toBe("paid");
-    // A plain member without a grant sees the totals but no library names (L4).
-    const m = await billingSummary(t.asMember, now);
-    expect(m.libraries).toEqual([]);
-    expect(m.accruedCents).toBeCloseTo(90, 4);
-    const docs = s.libraries.find((l) => l.name === "docs")!;
-    expect(docs).toMatchObject({ frequency: "hourly", deleted: false, billedBytes: 3_000_000_000 });
-    expect(docs.costSoFarCents).toBeCloseTo(80, 4); // 4.8 GB-days x $5/30
-    expect(docs.monthlyCents).toBeCloseTo(2400, 6); // 3 GB x $8
-    expect(s.libraries.find((l) => l.name === "old wiki")).toMatchObject({ deleted: true });
-    expect(s.accruedCents).toBeCloseTo(90, 4);
-    expect(s.projection.cents).toBeGreaterThan(500);
-    expect(s.notices.map((n) => n.title)).toContain("The monthly spending limit is reached.");
   });
 });
 
@@ -596,7 +480,6 @@ describe("webhook endpoint", () => {
       secretKey: mode === "live" ? "rk_live_fixture" : "sk_test_fixture",
       priceId: "price_fixture",
       webhookSecret: WEBHOOK_SECRET,
-      meterEventName: "shoko_gb_days",
       portalConfigurationId: null,
       automaticTax: false,
       mode,
@@ -810,7 +693,6 @@ describe("a paid plan that ends for non-payment (N7)", () => {
       secretKey: "sk_test_fixture",
       priceId: "price_fixture",
       webhookSecret: WEBHOOK_SECRET,
-      meterEventName: "shoko_gb_days",
       portalConfigurationId: null,
       automaticTax: false,
       mode: "test",
@@ -877,6 +759,99 @@ describe("a paid plan that ends for non-payment (N7)", () => {
     );
   });
 
+  it("a cancelled team, once switched on: one email, then the dates on Billing (D33)", async () => {
+    const t = await team();
+    const ended = new Date("2027-01-05T09:30:00Z");
+    for (const [name, bytes, days] of [
+      ["handbook", 60_000_000, 40],
+      ["wiki", 90_000_000, 39],
+    ] as const) {
+      await db.insert(schema.libraries).values({
+        organizationId: t.orgId,
+        name,
+        sourceType: "github",
+        sourceConfig: { repo: "a/b" },
+        embeddingProvider: "fake",
+        embeddingModel: "fake",
+        storedBytes: bytes,
+        createdAt: new Date(ended.getTime() - days * DAY),
+      });
+    }
+    await db.insert(schema.subscriptions).values({
+      organizationId: t.orgId,
+      plan: "free",
+      state: "canceled",
+      stripeStatus: "canceled",
+      stripeCustomerId: `cus_cx_${t.orgId.slice(0, 8)}`,
+      stripeSubscriptionId: `sub_cx_${t.orgId.slice(0, 8)}`,
+      currentPeriodStart: new Date("2026-12-05T09:30:00Z"),
+      endedAt: ended,
+    });
+    const sent: Array<{ to: string; subject: string; text: string }> = [];
+    const send = async (m: { to: string; subject: string; text: string }) => {
+      sent.push(m);
+    };
+    // Off (as merged): nothing to tell, nothing claimed.
+    await sendNonPaymentNotices(db, {
+      send,
+      webUrl: "http://web.test",
+      cancelledScheduleFrom: null,
+    });
+    expect(sent.filter((m) => m.to === t.owner.email)).toEqual([]);
+    expect((await row(t.orgId))!.nonpaymentNoticeSentAt).toBeNull();
+    // A plan that ended before the switch keeps everything, as its terms promised.
+    await sendNonPaymentNotices(db, {
+      send,
+      webUrl: "http://web.test",
+      cancelledScheduleFrom: new Date(ended.getTime() + 1000),
+    });
+    expect(sent.filter((m) => m.to === t.owner.email)).toEqual([]);
+    // On, before the last paid month began: one email, 30 days searchable, then hidden, then
+    // deleted 16 days later.
+    const from = new Date("2026-12-01T00:00:00Z");
+    await sendNonPaymentNotices(db, {
+      send,
+      webUrl: "http://web.test",
+      cancelledScheduleFrom: from,
+    });
+    const mine = sent.filter((m) => m.to === t.owner.email);
+    expect(mine).toHaveLength(1);
+    expect(mine[0]!.subject).toBe(CANCELLED_SUBJECT);
+    expect(mine[0]!.text).toContain(
+      "The Team plan of this organization was cancelled and has ended.",
+    );
+    expect(mine[0]!.text).toContain('- "wiki"');
+    expect(mine[0]!.text).not.toContain("handbook");
+    expect(mine[0]!.text).toContain(
+      "They stay searchable until 4 February 2027, then stop being searchable, and are deleted on 20 February 2027.",
+    );
+    expect(mine[0]!.text).toContain(
+      "subscribe again in Settings, Billing before then: http://web.test/app/settings/billing",
+    );
+    sent.length = 0;
+    await sendNonPaymentNotices(db, {
+      send,
+      webUrl: "http://web.test",
+      cancelledScheduleFrom: from,
+    });
+    expect(sent).toEqual([]);
+    // Billing, with the state the same switch gives.
+    const r = (await row(t.orgId))!;
+    const state = { ...billingStateFromRow(r, ended), ending: cancelledTeamSchedule(r, from) };
+    const [notice] = billingNotices({
+      state,
+      canBuy: false,
+      storedBytes: 150_000_000,
+      now: new Date(ended.getTime() + DAY),
+      overFreePlan: { count: 1, names: ["wiki"] },
+    });
+    expect(notice).toEqual({
+      tone: "error",
+      title: "The Team plan ended on 5 January.",
+      body: "1 library over the free plan (wiki) stops being searchable on 4 February and is deleted on 20 February. Subscribe again before then to keep it, or delete libraries until the rest fits in the free plan.",
+    });
+  });
+
   it("warns about the steps while a payment is only failing", async () => {
     const t = await team();
     await db.insert(schema.subscriptions).values({
@@ -937,17 +912,12 @@ describe("deleting a paid organization or account cancels the subscription (N8)"
         .where(eq(schema.libraries.organizationId, orgId))
     ).map((l) => l.status);
 
-  it("cancels now, after reporting the usage so far, then deletes", async () => {
+  it("cancels now, then deletes; nothing is metered or reported first (D33)", async () => {
     const t = await paidTeam();
     await deleteOrganization(t.asOwner, "Owner");
     expect(t.stripe.gateway.cancelSubscriptionNow).toHaveBeenCalledWith(t.subId);
-    // Today's usage up to the deletion went to the meter first (I-7): 2 GB, part of a day.
-    const today = t.stripe.meterEvents.find((e) =>
-      e.identifier.endsWith(new Date().toISOString().slice(0, 10)),
-    );
-    expect(today?.customerId).toBe(`cus_del_${t.orgId.slice(0, 8)}`);
-    expect(Number(today!.value)).toBeGreaterThan(0);
-    expect(Number(today!.value)).toBeLessThanOrEqual(2);
+    expect(t.stripe.gateway.cancelSubscriptionNow).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(schema.usageDays)).toEqual([]);
     expect(await deletionRequested(t.orgId)).not.toBeNull();
     expect(await libraryStatuses(t.orgId)).toEqual(["deleting"]);
   });

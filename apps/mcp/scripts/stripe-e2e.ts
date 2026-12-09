@@ -18,14 +18,17 @@
  *    debits: one subscription whose first debit succeeds a few seconds later and one whose
  *    first debit fails.
  * 2. A new organization upgrades with no Stripe customer yet (the product creates it), pays
- *    in Stripe Checkout, and is deleted from Settings minutes later: the plan is cancelled
- *    with a final invoice.
- * 3. Two new organizations on one Stripe test clock, the apps' clock moved with it: Checkout
- *    with the state arriving by webhook only; a month of usage to the meter and onto the
- *    renewal invoice; the renewal; a failed renewal through the grace period, the ending,
- *    hidden libraries and their deletion; webhook replay, out-of-order and forged
- *    deliveries; cancel at period end and undo; an immediate cancellation; subscribing
- *    again; deleting the organization with a month of usage on its final invoice.
+ *    Team's $20 in Stripe Checkout, and is deleted from Settings minutes later: the plan is
+ *    cancelled at once, with no final invoice.
+ * 3. Two new organizations on one Stripe test clock, the apps' clock moved with it: Team's
+ *    plan with the state arriving by webhook only; the renewal, $20 in advance and no usage
+ *    line; a failed renewal through the grace period, the ending, hidden libraries and their
+ *    deletion; webhook replay, out-of-order and forged deliveries; cancel at period end and
+ *    undo; cancelling for good, so Team runs to the end of the month paid for and then Free;
+ *    subscribing again; deleting the paying organization with no final invoice.
+ *
+ * Team (D33, issue #379) is one licensed Stripe price, $20 a team a month in advance: nothing
+ * is metered, so no step reports usage or waits for a meter.
  *
  * Every step checks Shoko's own state (its database, its pages, what `@shoko/billing` and
  * `@shoko/access` answer at the clock's time), not only Stripe's.
@@ -39,13 +42,18 @@
  *
  * It creates customers, subscriptions and one test clock, tagged, and deletes them at the
  * end, also when a step fails or the run is interrupted. Stripe keeps what it does not let
- * anyone delete: events, meter events, and the cancelled subscriptions and invoices of the
+ * anyone delete: events, and the cancelled subscriptions and invoices of the
  * three deleted customers that were on no test clock (scenarios 1 and 2). Exit code 0 only
  * when every required step passed and nothing else of the run is left.
  */
 import { eq, sql } from "drizzle-orm";
 import { readableLibraryIds } from "@shoko/access";
-import { loadBillingState, loadOrgLimits, usageLineCents } from "@shoko/billing";
+import {
+  TEAM_PRICE_CENTS,
+  loadBillingState,
+  loadOrgLimits,
+  loadVolumeLimits,
+} from "@shoko/billing";
 import { STRIPE_IDS, type Stripe } from "@shoko/billing/stripe";
 import { PAID_PLANS_ON_SALE } from "@shoko/config";
 import { schema } from "@shoko/db";
@@ -259,9 +267,9 @@ async function checkCheckoutClosed(h: Harness, org: Org, note: (line: string) =>
 }
 
 /**
- * #350: a paid plan started through the API the way Checkout makes it (both prices, the
- * organization in the metadata) and paid by a test card at once, for an organization whose
- * Stripe customer exists. Shoko learns of it from the webhooks only.
+ * #350: a paid plan started through the API the way Checkout makes it (Team's price, one
+ * seat, the organization in the metadata) and paid by a test card at once, for an
+ * organization whose Stripe customer exists. Shoko learns of it from the webhooks only.
  */
 async function subscribeThroughApi(h: Harness, org: Org): Promise<string> {
   const card = await h.stripe.paymentMethods.attach("pm_card_visa", {
@@ -270,12 +278,34 @@ async function subscribeThroughApi(h: Harness, org: Org): Promise<string> {
   const subscription = await h.stripe.subscriptions.create({
     customer: org.customerId!,
     default_payment_method: card.id,
-    items: [{ price: h.objects.minimumPriceId, quantity: 1 }, { price: h.objects.usagePriceId }],
+    items: [{ price: h.objects.teamPriceId, quantity: 1 }],
     metadata: { organization_id: org.organizationId, [TAG]: h.runId },
   });
   check("the subscription is a test-mode object", subscription.livemode === false);
   equal("the card paid the first invoice at once", subscription.status, "active");
   return subscription.id;
+}
+
+/**
+ * D33: Team's invoice is one line, Team's $20 for the month it starts, paid in advance:
+ * no minimum, no usage, nothing metered.
+ */
+function checkTeamInvoice(invoice: Stripe.Invoice, what: string, periodStart?: number) {
+  equal(`${what}: charged`, invoice.amount_paid, TEAM_PRICE_CENTS);
+  equal(`${what}: total`, invoice.total, TEAM_PRICE_CENTS);
+  equal(`${what}: one line`, invoice.lines.data.length, 1);
+  const [line] = invoice.lines.data;
+  equal(`${what}: the line is Team's`, lineProduct(line!), STRIPE_IDS.productId);
+  equal(`${what}: the line is $20`, line!.amount, TEAM_PRICE_CENTS);
+  if (periodStart !== undefined) {
+    equal(`${what}: the line is for the month ahead`, line!.period.start, periodStart);
+  }
+}
+
+/** D33: Stripe holds no spending limit for Team: no billing threshold on the subscription. */
+async function checkNoThreshold(h: Harness, subscriptionId: string, what: string) {
+  const subscription = await h.stripe.subscriptions.retrieve(subscriptionId);
+  equal(`${what}: no billing threshold`, subscription.billing_thresholds ?? null, null);
 }
 
 function checkPaidActive(row: Awaited<ReturnType<Harness["subscription"]>>, what: string) {
@@ -324,14 +354,11 @@ async function bankDebit(h: Harness) {
           { apiVersion: SETUP_INTENT_API_VERSION },
         );
         equal(`${org.label}: the bank account is set up`, setup.status, "succeeded");
-        // What Checkout creates: both prices, the organization in the metadata.
+        // What Checkout creates: Team's price, the organization in the metadata.
         const subscription = await h.stripe.subscriptions.create({
           customer,
           default_payment_method: idOf(setup.payment_method)!,
-          items: [
-            { price: h.objects.minimumPriceId, quantity: 1 },
-            { price: h.objects.usagePriceId },
-          ],
+          items: [{ price: h.objects.teamPriceId, quantity: 1 }],
           metadata: { organization_id: org.organizationId, [TAG]: h.runId },
         });
         check("the subscription is a test-mode object", subscription.livemode === false);
@@ -362,7 +389,7 @@ async function bankDebit(h: Harness) {
     );
     await h.pump();
     const invoice = await firstInvoice(succeeds);
-    equal("the first invoice", invoice.amount_paid, 500);
+    checkTeamInvoice(invoice, "the first invoice");
     checkPaidActive(await h.subscription(succeeds), "after the debit");
     note(`invoice ${describeInvoice(invoice)}`);
   });
@@ -455,16 +482,11 @@ async function upgradeAndDelete(h: Harness) {
         await h.pump();
         const row = await h.subscription(org);
         checkPaidActive(row, "after the webhooks");
-        equal("the spending limit starts at $50", row!.spendCeilingCents, 5000);
+        equal("no spending limit", row!.spendCeilingCents, null);
         subscriptionId = row!.stripeSubscriptionId!;
-        const subscription = await h.stripe.subscriptions.retrieve(subscriptionId);
-        equal(
-          "Stripe's billing threshold is the first tier",
-          subscription.billing_thresholds?.amount_gte,
-          5000,
-        );
+        await checkNoThreshold(h, subscriptionId, "Team");
         const [invoice] = await invoicesOf(h, org.customerId!);
-        equal("the first invoice charged the $5 minimum", invoice!.amount_paid, 500);
+        checkTeamInvoice(invoice!, "the first invoice");
         note(`invoice ${describeInvoice(invoice!)}`);
         return;
       }
@@ -484,8 +506,8 @@ async function upgradeAndDelete(h: Harness) {
         await page.waitForURL(/checkout=success/, { timeout: 120_000 });
         const text = await mainText(page);
         check(
-          "Billing says: You are on the paid plan.",
-          text.includes("You are on the paid plan."),
+          "Billing says: You are on the Team plan.",
+          text.includes("You are on the Team plan."),
           text.slice(0, 200),
         );
       } catch (error) {
@@ -508,16 +530,11 @@ async function upgradeAndDelete(h: Harness) {
       );
       const row = await h.subscription(org);
       checkPaidActive(row, "after the webhooks");
-      equal("the spending limit starts at $50", row!.spendCeilingCents, 5000);
+      equal("no spending limit", row!.spendCeilingCents, null);
       subscriptionId = row!.stripeSubscriptionId!;
-      const subscription = await h.stripe.subscriptions.retrieve(subscriptionId);
-      equal(
-        "Stripe's billing threshold is the first tier",
-        subscription.billing_thresholds?.amount_gte,
-        5000,
-      );
+      await checkNoThreshold(h, subscriptionId, "Team");
       const [invoice] = await invoicesOf(h, org.customerId);
-      equal("Checkout charged the $5 minimum", invoice!.amount_paid, 500);
+      checkTeamInvoice(invoice!, "Checkout's invoice");
       equal(
         "the first invoice is the subscription's",
         invoice!.billing_reason,
@@ -527,69 +544,60 @@ async function upgradeAndDelete(h: Harness) {
     },
   );
 
-  await step("Deleting the organization cancels the plan with a final invoice", async (note) => {
-    const { context, page } = await h.signedIn(org);
-    try {
-      await page.goto(`${h.web}/app/settings`);
-      const form = page.locator("form").filter({ hasText: "Delete organization" });
-      await form.locator("input").first().fill(org.organizationName);
-      await form.getByRole("button", { name: "Delete organization" }).click();
-      await page.waitForURL(/no-organization|sign-in/, { timeout: 60_000 });
-    } catch (error) {
-      await evidence(h, page, "delete-organization", note);
-      throw error;
-    } finally {
-      await context.close();
-    }
-    const subscription = await h.stripe.subscriptions.retrieve(subscriptionId);
-    equal("the Stripe subscription", subscription.status, "canceled");
-    equal(
-      "Stripe knows why",
-      subscription.cancellation_details?.comment,
-      "Organization deleted in Shoko",
-    );
-    const invoices = await invoicesOf(h, org.customerId!);
-    equal("invoices: the first and a final one", invoices.length, 2);
-    const final = invoices[1]!;
-    check(
-      "the final invoice does not charge another minimum",
-      final.lines.data.every((l) => lineProduct(l) !== STRIPE_IDS.minimumProductId),
-      describeInvoice(final),
-    );
-    check(
-      "the final invoice is for usage",
-      final.lines.data.some((l) => lineProduct(l) === STRIPE_IDS.productId),
-      describeInvoice(final),
-    );
-    note(`final invoice ${describeInvoice(final)}`);
-    const [state] = await h.db
-      .select({ at: schema.organizationStates.deletionRequestedAt })
-      .from(schema.organizationStates)
-      .where(eq(schema.organizationStates.organizationId, org.organizationId));
-    const [left] = await h.db
-      .select({ id: schema.organizations.id })
-      .from(schema.organizations)
-      .where(eq(schema.organizations.id, org.organizationId));
-    check("the organization is gone or being deleted", !left || Boolean(state?.at));
-    const deliveries = await h.pumpUntil("customer.subscription.deleted is delivered", async () =>
-      h.deliveries.some(
-        (d) => d.type === "customer.subscription.deleted" && d.customer === org.customerId,
-      ),
-    );
-    check(
-      "webhooks about the deleted organization are accepted",
-      deliveries.every((d) => d.status === 200),
-      deliveries,
-    );
-  });
+  await step(
+    "Deleting the organization cancels the plan at once, with no final invoice",
+    async (note) => {
+      const { context, page } = await h.signedIn(org);
+      try {
+        await page.goto(`${h.web}/app/settings`);
+        const form = page.locator("form").filter({ hasText: "Delete organization" });
+        await form.locator("input").first().fill(org.organizationName);
+        await form.getByRole("button", { name: "Delete organization" }).click();
+        await page.waitForURL(/no-organization|sign-in/, { timeout: 60_000 });
+      } catch (error) {
+        await evidence(h, page, "delete-organization", note);
+        throw error;
+      } finally {
+        await context.close();
+      }
+      const subscription = await h.stripe.subscriptions.retrieve(subscriptionId);
+      equal("the Stripe subscription", subscription.status, "canceled");
+      equal(
+        "Stripe knows why",
+        subscription.cancellation_details?.comment,
+        "Organization deleted in Shoko",
+      );
+      // The month was paid in advance: nothing to bill after it, nothing prorated (D33).
+      const invoices = await invoicesOf(h, org.customerId!);
+      equal("invoices: only the first", invoices.length, 1);
+      note(`invoices: ${invoices.map(describeInvoice).join(" | ")}`);
+      const [state] = await h.db
+        .select({ at: schema.organizationStates.deletionRequestedAt })
+        .from(schema.organizationStates)
+        .where(eq(schema.organizationStates.organizationId, org.organizationId));
+      const [left] = await h.db
+        .select({ id: schema.organizations.id })
+        .from(schema.organizations)
+        .where(eq(schema.organizations.id, org.organizationId));
+      check("the organization is gone or being deleted", !left || Boolean(state?.at));
+      const deliveries = await h.pumpUntil("customer.subscription.deleted is delivered", async () =>
+        h.deliveries.some(
+          (d) => d.type === "customer.subscription.deleted" && d.customer === org.customerId,
+        ),
+      );
+      check(
+        "webhooks about the deleted organization are accepted",
+        deliveries.every((d) => d.status === 200),
+        deliveries,
+      );
+    },
+  );
 }
 
 // ---------------------------------------------------------------------------
 // Scenario 3: a year of billing in minutes, on one test clock
 // ---------------------------------------------------------------------------
 
-/** One day of A's three libraries in weighted GB-days: 1.5 GB daily, 5 MB hourly, 10 MB live. */
-const A_UNITS_PER_DAY = 1.5 * 1 + 0.01 * 1.6 + 0.02 * 2.4;
 /** B's libraries, oldest first: the free plan keeps 3 libraries and 100 MB, so two are over. */
 const B_LIBRARIES: Array<[string, number]> = [
   ["b-60mb", 60 * MB],
@@ -598,27 +606,6 @@ const B_LIBRARIES: Array<[string, number]> = [
   ["b-50mb-fourth", 50 * MB],
 ];
 
-/**
- * Let the worker see every day from `from` to `until` (Unix seconds): one tick a minute
- * after each midnight, as the 5-minute schedule gives it in production. The tick records
- * what is stored on the day it runs and reports the days that have closed. Stripe's clock
- * must already be at `until`: it refuses a meter event ahead of its own time. Returns the
- * midnights passed.
- */
-async function tickEveryDay(h: Harness, from: number, until: number): Promise<number[]> {
-  const closes: number[] = [];
-  for (let close = (Math.floor(from / DAY) + 1) * DAY; close <= until; close += DAY) {
-    closes.push(close);
-    h.setAppTime(Math.min(close + 60, until) * 1000);
-    await h.appTimeSettled();
-    const tick = await h.tick();
-    equal(`tick after ${iso(close)}: failed usage reports`, tick.usageReport?.failed, 0);
-  }
-  h.setAppTime(until * 1000);
-  await h.appTimeSettled();
-  return closes;
-}
-
 async function lifecycle(h: Harness) {
   const a = await h.signUp("renews");
   const b = await h.signUp("stops-paying");
@@ -626,7 +613,6 @@ async function lifecycle(h: Harness) {
   const born = new Date();
   let aSubscription = "";
   let period = { start: 0, end: 0 };
-  let reported = 0;
 
   await step(
     PAID_PLANS_ON_SALE
@@ -634,7 +620,8 @@ async function lifecycle(h: Harness) {
       : "On a test clock, Checkout closed (#350): a plan made in Stripe starts when the webhooks arrive",
     async (note) => {
       for (const org of [a, b]) await h.createCustomer(org, { onClock: true });
-      await h.addLibrary(a, "docs-daily", "daily", 1.5 * GB, born);
+      // 515 MB: within Team's 1 GB, over the free plan's 100 MB.
+      await h.addLibrary(a, "docs-daily", "daily", 500 * MB, born);
       await h.addLibrary(a, "tiny-hourly", "hourly", 5 * MB, born);
       await h.addLibrary(a, "tiny-live", "live", 10 * MB, born);
       for (const [i, [name, bytes]] of B_LIBRARIES.entries()) {
@@ -678,8 +665,8 @@ async function lifecycle(h: Harness) {
           await page.goto(successUrl!);
           const text = await mainText(page);
           check(
-            "Billing says: You are on the paid plan.",
-            text.includes("You are on the paid plan."),
+            "Billing says: You are on the Team plan.",
+            text.includes("You are on the Team plan."),
             text.slice(0, 200),
           );
         } catch (error) {
@@ -706,13 +693,46 @@ async function lifecycle(h: Harness) {
         row!.paidSince?.getTime(),
         subscription.start_date * 1000,
       );
-      equal("the spending limit starts at $50", row!.spendCeilingCents, 5000);
+      equal("no spending limit", row!.spendCeilingCents, null);
+      await checkNoThreshold(h, aSubscription, "Team");
       const [library] = await h.libraries(a);
       const limits = await loadOrgLimits(h.db, a.organizationId, library!.id, new Date(h.appNow()));
       equal("the sync engine's limits: the plan in force", limits.plan, "paid");
       equal("the sync engine's limits: syncing allowed", limits.blocked, null);
+      equal("the sync engine's limits: Team's 1 GB stored", limits.maxOrgBytes, GB);
+      const volume = await loadVolumeLimits(h.db, a.organizationId, new Date(h.appNow()));
+      equal("Team's limits", volume.plan, "team");
+      equal("Team's updates: 1 GB", volume.updates.limitBytes, GB);
+      equal("Team's updates: enforced", volume.updates.enforced, true);
+      equal(
+        "Team's updates are counted over the subscription's period",
+        volume.updates.period.start.getTime(),
+        period.start * 1000,
+      );
       const [invoice] = await invoicesOf(h, a.customerId!);
-      equal("the first invoice charged the $5 minimum", invoice!.amount_paid, 500);
+      checkTeamInvoice(invoice!, "the first invoice", period.start);
+      // What the owner reads on Billing.
+      const { context, page } = await h.signedIn(a);
+      try {
+        await page.goto(`${h.web}/app/billing`);
+        const text = await mainText(page);
+        for (const words of [
+          "Team is $20.00 a month for one team, paid in advance.",
+          "$20.00 a month, paid in advance",
+          "515 MB of 1 GB",
+          "0 MB of 1 GB, resets on",
+        ]) {
+          check(`Billing says: ${words}`, text.includes(words), text.slice(0, 600));
+        }
+        for (const gone of ["Spending limit", "Projected", "Per GB a month"]) {
+          check(`Billing no longer says: ${gone}`, !text.includes(gone), text.slice(0, 600));
+        }
+      } catch (error) {
+        await evidence(h, page, "billing-team", note);
+        throw error;
+      } finally {
+        await context.close();
+      }
       note(
         `period ${iso(period.start)} to ${iso(period.end)}; invoice ${describeInvoice(invoice!)}`,
       );
@@ -758,66 +778,17 @@ async function lifecycle(h: Harness) {
     },
   );
 
-  await step("A month of usage reaches the meter, a day at a time", async (note) => {
-    // The tick records what is stored on the day it runs (every 5 minutes in production), so
-    // the day the plan started needs one before time moves on.
-    await h.tick();
-    // Stripe accepts a meter event only up to its own clock, so Stripe goes first.
-    const until = period.end - 10 * 60;
-    await h.advanceTo(until);
-    const closes = await tickEveryDay(h, period.start, until);
-    let expected = 0;
-    for (const close of closes) {
-      const fraction = Math.min(1, (close - period.start) / DAY);
-      expected += Math.round(A_UNITS_PER_DAY * fraction * 1e6) / 1e6;
-    }
-    const U = schema.usageDays;
-    const days = await h.db
-      .select({ day: U.day, units: U.reportedUnits, sent: U.reportedToStripeAt })
-      .from(U)
-      .where(eq(U.organizationId, a.organizationId))
-      .orderBy(U.day);
-    const sent = days.filter((d) => d.sent);
-    equal("days reported", sent.length, closes.length);
-    reported = sent.reduce((sum, d) => sum + Number(d.units), 0);
-    near("weighted GB-days reported", reported, expected, 1e-5);
-    note(
-      `${sent.length} days, ${reported.toFixed(6)} weighted GB-days (first day ${sent[0]!.units}, a full day ${sent[1]!.units})`,
-    );
-    // Stripe adds meter events up a little after it accepts them.
-    const deadline = Date.now() + 5 * 60_000;
-    let metered = -1;
-    while (Math.abs(metered - reported) > 1e-5) {
-      check(
-        `Stripe's meter shows the usage (${reported.toFixed(6)})`,
-        Date.now() < deadline,
-        metered,
-      );
-      const summaries = await h.stripe.billing.meters.listEventSummaries(h.objects.meterId, {
-        customer: a.customerId!,
-        start_time: Math.floor(period.start / HOUR) * HOUR,
-        end_time: Math.ceil(period.end / HOUR) * HOUR,
-        limit: 100,
-      });
-      metered = summaries.data.reduce((sum, s) => sum + s.aggregated_value, 0);
-      if (Math.abs(metered - reported) > 1e-5) await new Promise((r) => setTimeout(r, 3000));
-    }
-    note(`Stripe's meter for the customer and period: ${metered}`);
-  });
-
   let bFailedAt = 0;
   await step(
-    "Renewal: usage on the invoice, the next $5, and a failed payment, events newest first",
+    "Renewal: the next month's $20 in advance, no usage line, and a failed payment, events newest first",
     async (note) => {
       // The renewal invoice is a draft for an hour, then charged.
       await h.advanceTo(period.end + 2 * HOUR);
-      const P = schema.billingPaidInvoices;
-      const paidInvoices = () =>
-        h.db.select().from(P).where(eq(P.organizationId, a.organizationId));
       await h.pumpUntil(
         "A's renewal is paid and B's has failed",
         async () =>
-          (await paidInvoices()).length === 1 && (await h.subscription(b))!.state === "past_due",
+          (await h.subscription(a))!.currentPeriodStart?.getTime() === period.end * 1000 &&
+          (await h.subscription(b))!.state === "past_due",
         { order: "newest-first" },
       );
       await h.pump("newest-first");
@@ -827,33 +798,28 @@ async function lifecycle(h: Harness) {
       const renewal = invoices[1]!;
       equal("the renewal invoice", renewal.billing_reason, "subscription_cycle");
       equal("the renewal invoice is paid", renewal.status, "paid");
-      const minimum = renewal.lines.data.filter(
-        (l) => lineProduct(l) === STRIPE_IDS.minimumProductId,
-      );
-      const usage = renewal.lines.data.filter((l) => lineProduct(l) === STRIPE_IDS.productId);
-      equal("one line for the next period's minimum", minimum.length, 1);
-      equal("the next period's minimum", minimum[0]!.amount, 500);
-      equal("the minimum line is for the new period", minimum[0]!.period.start, period.end);
-      const usageCents = usage.reduce((sum, l) => sum + l.amount, 0);
-      equal("usage charged, as Shoko's own arithmetic says", usageCents, usageLineCents(reported));
-      check("usage above the included 30 GB-days costs something", usageCents > 0, usageCents);
-      equal("the invoice total", renewal.total, 500 + usageCents);
+      checkTeamInvoice(renewal, "the renewal", period.end);
       note(`invoice ${describeInvoice(renewal)}`);
 
       const row = await h.subscription(a);
       checkPaidActive(row, "A after the renewal");
       equal("A's period moved on", row!.currentPeriodStart?.getTime(), period.end * 1000);
-      const [counted] = await paidInvoices();
       equal(
-        "the invoice that proves usage is paid for is counted",
-        counted!.stripeInvoiceId,
-        renewal.id,
+        "nothing counts paid invoices any more",
+        (
+          await h.db
+            .select()
+            .from(schema.billingPaidInvoices)
+            .where(eq(schema.billingPaidInvoices.organizationId, a.organizationId))
+        ).length,
+        0,
       );
-      const subscription = await h.stripe.subscriptions.retrieve(aSubscription);
+      await checkNoThreshold(h, aSubscription, "A after the renewal");
+      const volume = await loadVolumeLimits(h.db, a.organizationId, new Date(h.appNow()));
       equal(
-        "Stripe's billing threshold rose with the tier",
-        subscription.billing_thresholds?.amount_gte,
-        50_000,
+        "Team's updates start again with the new period",
+        volume.updates.period.start.getTime(),
+        period.end * 1000,
       );
 
       const failing = await h.subscription(b);
@@ -977,8 +943,8 @@ async function lifecycle(h: Harness) {
         equal(`${way}: the plan ends with the period`, ending!.cancelAt?.getTime(), end.getTime());
         await page.goto(`${h.web}/app/billing`);
         const text = await mainText(page);
-        const notice = text.match(/The paid plan ends on \d+ \w+\./)?.[0];
-        check(`${way}: Billing says when the paid plan ends`, Boolean(notice), text.slice(0, 300));
+        const notice = text.match(/The Team plan ends on \d+ \w+\./)?.[0];
+        check(`${way}: Billing says when the Team plan ends`, Boolean(notice), text.slice(0, 300));
         note(`${way}: "${notice}"`);
 
         await h.stripe.subscriptions.update(aSubscription, undo);
@@ -992,7 +958,7 @@ async function lifecycle(h: Harness) {
         await page.goto(`${h.web}/app/billing`);
         check(
           `${way}: Billing no longer says the plan ends`,
-          !(await mainText(page)).includes("The paid plan ends on"),
+          !(await mainText(page)).includes("The Team plan ends on"),
         );
       }
     } catch (error) {
@@ -1003,71 +969,20 @@ async function lifecycle(h: Harness) {
     }
   });
 
-  await step("An immediate cancellation: free at once, nothing deleted", async () => {
-    await h.stripe.subscriptions.cancel(aSubscription);
+  // Cancelled for good (the portal's Cancel plan sets this): Team runs to the end of the
+  // month paid for. B's steps run meanwhile; A's end is checked after them.
+  let aEnds = 0;
+  await step("Cancelling for good: Team until the end of the month paid for", async (note) => {
+    await h.stripe.subscriptions.update(aSubscription, { cancel_at_period_end: true });
     await h.pumpUntil(
-      "the free plan is on",
-      async () => (await h.subscription(a))!.plan === "free",
+      "Shoko knows the plan ends",
+      async () => (await h.subscription(a))!.cancelAtPeriodEnd,
     );
     const row = await h.subscription(a);
-    equal("state", row!.state, "canceled");
-    equal("Stripe status", row!.stripeStatus, "canceled");
-    check("the end is dated", Boolean(row!.endedAt));
-    equal("not an ending for non-payment", row!.endedForNonpaymentAt, null);
-    const libraries = await h.libraries(a);
-    equal("libraries kept", libraries.length, 3);
-    check(
-      "none hidden or being deleted",
-      libraries.every((l) => !l.withheld && !l.deleting),
-      libraries,
-    );
-    equal(
-      "still readable by the owner",
-      (
-        await readableLibraryIds(h.db, {
-          type: "user",
-          id: a.userId,
-          organizationId: a.organizationId,
-        })
-      ).length,
-      3,
-    );
-  });
-
-  await step("Subscribing again: a new subscription, the same customer", async (note) => {
-    if (!PAID_PLANS_ON_SALE) {
-      // #350: a former customer is offered no Upgrade either; the plan is made in Stripe.
-      await checkCheckoutClosed(h, a, note);
-      await subscribeThroughApi(h, a);
-    } else {
-      const { context, page } = await openCheckout(h, a);
-      try {
-        await payCheckout(page);
-        await page.waitForURL(/checkout=success/, { timeout: 120_000 });
-      } catch (error) {
-        await evidence(h, page, "subscribe-again", note);
-        throw error;
-      } finally {
-        await context.close();
-      }
-    }
-    await h.pumpUntil(
-      "the paid plan is on",
-      async () => (await h.subscription(a))!.plan === "paid",
-    );
-    await h.pump();
-    const row = await h.subscription(a);
-    checkPaidActive(row, "after subscribing again");
-    check(
-      "it is a new subscription",
-      row!.stripeSubscriptionId !== aSubscription,
-      row!.stripeSubscriptionId,
-    );
-    equal("the same Stripe customer", row!.stripeCustomerId, a.customerId);
-    const subscription = await h.stripe.subscriptions.retrieve(row!.stripeSubscriptionId!);
-    equal("paid since the new start", row!.paidSince?.getTime(), subscription.start_date * 1000);
-    equal("no end date carried over", row!.endedAt, null);
-    note(`subscription ${row!.stripeSubscriptionId} from ${row!.paidSince!.toISOString()}`);
+    checkPaidActive(row, "until the month paid for ends");
+    aEnds = Math.floor(row!.currentPeriodEnd!.getTime() / 1000);
+    equal("it ends with the month paid for", row!.cancelAt?.getTime(), aEnds * 1000);
+    note(`Team until ${iso(aEnds)}`);
   });
 
   const bState = () => loadBillingState(h.db, b.organizationId, new Date(h.appNow()));
@@ -1202,64 +1117,100 @@ async function lifecycle(h: Harness) {
     note(`deleted after ${iso(deleteAt)}`);
   });
 
-  await step("Meanwhile the organization that subscribed again is untouched", async () => {
+  await step(
+    "The month paid for ends: Free, nothing billed after it, nothing hidden or deleted",
+    async (note) => {
+      const invoicesBefore = (await invoicesOf(h, a.customerId!)).length;
+      if ((await h.clockTime()) < aEnds + 2 * HOUR) await h.advanceTo(aEnds + 2 * HOUR);
+      await h.pumpUntil(
+        "the free plan is on",
+        async () => (await h.subscription(a))!.plan === "free",
+      );
+      const row = await h.subscription(a);
+      equal("state", row!.state, "canceled");
+      equal("Stripe status", row!.stripeStatus, "canceled");
+      near("ended at the end of the month paid for", row!.endedAt!.getTime() / 1000, aEnds, 60);
+      equal("not an ending for non-payment", row!.endedForNonpaymentAt, null);
+      equal(
+        "no invoice after the month paid for",
+        (await invoicesOf(h, a.customerId!)).length,
+        invoicesBefore,
+      );
+      // As merged the cancel schedule is off (CANCELLED_TEAM_SCHEDULE_FROM, #381): a month later
+      // nothing is hidden or deleted, and no email went out.
+      await h.advanceTo(aEnds + 31 * DAY);
+      await h.pump();
+      const tick = await h.tick();
+      equal("the tick hides nothing of A's", tick.librariesWithheld, 0);
+      const libraries = await h.libraries(a);
+      equal("libraries kept", libraries.length, 3);
+      check(
+        "none hidden or being deleted",
+        libraries.every((l) => !l.withheld && !l.deleting),
+        libraries,
+      );
+      equal(
+        "still readable by the owner",
+        (
+          await readableLibraryIds(h.db, {
+            type: "user",
+            id: a.userId,
+            organizationId: a.organizationId,
+          })
+        ).length,
+        3,
+      );
+      equal(
+        "no email about the ending",
+        h.emails(a.email).filter((m) => /ended/.test(m.subject)).length,
+        0,
+      );
+      note(`free from ${row!.endedAt!.toISOString()}; ${invoicesBefore} invoices`);
+    },
+  );
+
+  await step("Subscribing again: a new subscription, the same customer", async (note) => {
+    if (!PAID_PLANS_ON_SALE) {
+      // #350: a former customer is offered no Upgrade either; the plan is made in Stripe.
+      await checkCheckoutClosed(h, a, note);
+      await subscribeThroughApi(h, a);
+    } else {
+      const { context, page } = await openCheckout(h, a);
+      try {
+        await payCheckout(page);
+        await page.waitForURL(/checkout=success/, { timeout: 120_000 });
+      } catch (error) {
+        await evidence(h, page, "subscribe-again", note);
+        throw error;
+      } finally {
+        await context.close();
+      }
+    }
+    await h.pumpUntil(
+      "the paid plan is on",
+      async () => (await h.subscription(a))!.plan === "paid",
+    );
     await h.pump();
     const row = await h.subscription(a);
-    checkPaidActive(row, "A at the end");
-    equal("A's libraries", (await h.libraries(a)).length, 3);
+    checkPaidActive(row, "after subscribing again");
+    check(
+      "it is a new subscription",
+      row!.stripeSubscriptionId !== aSubscription,
+      row!.stripeSubscriptionId,
+    );
+    equal("the same Stripe customer", row!.stripeCustomerId, a.customerId);
+    const subscription = await h.stripe.subscriptions.retrieve(row!.stripeSubscriptionId!);
+    equal("paid since the new start", row!.paidSince?.getTime(), subscription.start_date * 1000);
+    equal("no end date carried over", row!.endedAt, null);
+    note(`subscription ${row!.stripeSubscriptionId} from ${row!.paidSince!.toISOString()}`);
   });
 
   await step(
-    "Deleting a paying organization: the final invoice charges its usage, not another $5",
+    "Deleting a paying organization: cancelled at once, no final invoice",
     async (note) => {
       const row = await h.subscription(a);
       const subscription = await h.stripe.subscriptions.retrieve(row!.stripeSubscriptionId!);
-      const item = subscription.items.data[0]!;
-      // The steps above jumped over most days of this period: let the worker see each of
-      // them, as it would have in production. Stripe then adds the meter events up a little
-      // later: read its total until three readings in a row agree.
-      const now = await h.clockTime();
-      await tickEveryDay(h, item.current_period_start, now);
-      const metered = async () => {
-        const summaries = await h.stripe.billing.meters.listEventSummaries(h.objects.meterId, {
-          customer: a.customerId!,
-          start_time: Math.ceil(item.current_period_start / HOUR) * HOUR,
-          end_time: Math.ceil(h.appNow() / 1000 / HOUR) * HOUR,
-          limit: 100,
-        });
-        return summaries.data.reduce((sum, s) => sum + s.aggregated_value, 0);
-      };
-      // At least the whole days of the period must be there (its first day is shared with
-      // the subscription that was cancelled that morning).
-      const U = schema.usageDays;
-      const [whole] = await h.db
-        .select({ units: sql<string>`coalesce(sum(${U.reportedUnits}), 0)::text` })
-        .from(U)
-        .where(
-          sql`${U.organizationId} = ${a.organizationId} and ${U.reportedToStripeAt} is not null and ${U.day} > ${iso(item.current_period_start).slice(0, 10)}`,
-        );
-      const atLeast = Number(whole!.units) - 1e-5;
-      const readings: number[] = [await metered()];
-      while (
-        readings.at(-1)! < atLeast ||
-        readings.length < 3 ||
-        new Set(readings.slice(-3)).size > 1
-      ) {
-        check(
-          `Stripe's meter shows the period's usage (at least ${whole!.units})`,
-          readings.length < 100,
-          readings.slice(-3),
-        );
-        await new Promise((r) => setTimeout(r, 3000));
-        readings.push(await metered());
-      }
-      const before = readings.at(-1)!;
-      check(
-        "the period has usage above the included 30 GB-days",
-        usageLineCents(before) > 0,
-        before,
-      );
-
+      const invoicesBefore = (await invoicesOf(h, a.customerId!)).length;
       const { context, page } = await h.signedIn(a);
       try {
         await page.goto(`${h.web}/app/settings`);
@@ -1280,29 +1231,12 @@ async function lifecycle(h: Harness) {
         ended.cancellation_details?.comment,
         "Organization deleted in Shoko",
       );
-      // The final invoice is a draft for an hour, then charged like any other.
+      // The month was paid in advance: nothing is billed after it, nothing prorated (D33).
       await h.advanceTo((await h.clockTime()) + 2 * HOUR);
       await h.pump();
-      const final = (await invoicesOf(h, a.customerId!)).at(-1)!;
-      check(
-        "the final invoice does not charge another minimum",
-        final.lines.data.every((l) => lineProduct(l) !== STRIPE_IDS.minimumProductId),
-        describeInvoice(final),
-      );
-      const usageCents = final.lines.data
-        .filter((l) => lineProduct(l) === STRIPE_IDS.productId)
-        .reduce((sum, l) => sum + l.amount, 0);
-      // The last, partial day is sent just before the cancellation and may miss the invoice
-      // (kb/decisions.md, D18): the invoice has at least what was metered before.
-      check(
-        `the final invoice charges the usage metered before the deletion (${before} GB-days, ${usageLineCents(before)} cents) and at most one day more`,
-        usageCents >= usageLineCents(before) &&
-          usageCents <= usageLineCents(before + A_UNITS_PER_DAY),
-        describeInvoice(final),
-      );
-      equal("the final invoice is only usage", final.total, usageCents);
-      equal("the final invoice is paid", final.status, "paid");
-      note(`final invoice ${describeInvoice(final)}`);
+      const invoices = await invoicesOf(h, a.customerId!);
+      equal("no final invoice", invoices.length, invoicesBefore);
+      note(`invoices: ${invoices.map(describeInvoice).join(" | ")}`);
       const gone = async () => {
         const [left] = await h.db
           .select({ id: schema.organizations.id })
@@ -1348,7 +1282,7 @@ function summary(seconds: number, left: string[]): boolean {
   out(
     left.length
       ? `LEFT IN STRIPE: ${left.join(", ")}. They are this run's own: scripts/e2e-stripe-test.sh --cleanup removes them once they are two hours old; --cleanup --all removes them now, together with the objects of any run going on elsewhere.`
-      : "Left in Stripe test mode: no customer, live subscription, test clock or endpoint. Stripe keeps what cannot be deleted: events, meter events, and the cancelled subscriptions and invoices of the three deleted customers that were on no test clock.",
+      : "Left in Stripe test mode: no customer, live subscription, test clock or endpoint. Stripe keeps what cannot be deleted: events, and the cancelled subscriptions and invoices of the three deleted customers that were on no test clock.",
   );
   const ok = failed.length === 0 && fixed.length === 0 && left.length === 0;
   out(
@@ -1372,9 +1306,7 @@ async function main(): Promise<number> {
   const h = (harness = new Harness(out));
   out(`Stripe test mode, key from ${h.keySource}.`);
   await h.preflight();
-  out(
-    `Account ${h.objects.account}; standing objects found (prices, meter, portal configuration).`,
-  );
+  out(`Account ${h.objects.account}; standing objects found (Team's price, portal configuration).`);
 
   if (command.kind === "cleanup") {
     const swept = await sweep(h.stripe, cleanupAgeLimit(command, STALE_AFTER_SECONDS));

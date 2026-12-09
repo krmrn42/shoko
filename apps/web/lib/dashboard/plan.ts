@@ -66,9 +66,8 @@ export async function libraryRoom(db: Executor, organizationId: string): Promise
 
 /**
  * D33, #374: the organization's volume limits as the page of a library a limit holds shows
- * them, each with its number and its use: text stored (unless the spending limit decides it,
- * D5), and updates in the period with the day it resets. An updates limit that is only
- * counted, not enforced, is not shown.
+ * them, each with its number and its use: text stored, and updates in the period with the
+ * day it resets. An updates limit that is only counted, not enforced, is not shown.
  */
 export async function volumeFacts(
   db: Executor,
@@ -79,13 +78,11 @@ export async function volumeFacts(
   const v = await loadVolumeLimits(db, organizationId, now, switches);
   const facts: Array<{ label: string; value: string }> = [];
   const across = " across the free organizations created by the same person";
-  if (v.stored.limitBytes !== null) {
-    const full = v.stored.usedBytes >= v.stored.limitBytes;
-    facts.push({
-      label: "Text stored",
-      value: `${formatBytes(v.stored.usedBytes)} of ${formatBytes(v.stored.limitBytes)}${v.stored.shared ? across : ""}${full ? ", full" : ""}`,
-    });
-  }
+  const full = v.stored.usedBytes >= v.stored.limitBytes;
+  facts.push({
+    label: "Text stored",
+    value: `${formatBytes(v.stored.usedBytes)} of ${formatBytes(v.stored.limitBytes)}${v.stored.shared ? across : ""}${full ? ", full" : ""}`,
+  });
   if (v.updates.enforced) {
     facts.push({
       label: v.plan === "free" ? "Updates this month" : "Updates this billing period",

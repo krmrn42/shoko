@@ -22,6 +22,7 @@ import {
   updatesPeriod,
   VOLUME_SWITCHES,
   volumeAmounts,
+  volumePlan,
   type VolumeLimits,
   type VolumePlan,
   type VolumeSwitches,
@@ -39,45 +40,34 @@ afterEach(() => {
 
 const MB = 1_000_000;
 const GB = 1_000_000_000;
-const OFF: VolumeSwitches = {
-  freeUpdatesEnforced: false,
-  meteredUpdatesEnforced: false,
-  meteredUpdatesRule: "larger-of-1gb-and-stored",
-};
-const ON: VolumeSwitches = { ...OFF, freeUpdatesEnforced: true, meteredUpdatesEnforced: true };
+const OFF: VolumeSwitches = { freeUpdatesEnforced: false };
+const ON: VolumeSwitches = { freeUpdatesEnforced: true };
 
 describe("the two limits of each plan (D33)", () => {
-  it("ships with the Free and metered updates limits switched off, under rule A", () => {
+  it("ships with Free's updates limit switched off", () => {
     expect(VOLUME_SWITCHES).toEqual(OFF);
   });
 
-  it.each<[VolumePlan, VolumeSwitches, number, ReturnType<typeof volumeAmounts>]>([
-    ["free", OFF, 0, { storedBytes: 100 * MB, updatesBytes: 100 * MB, updatesEnforced: false }],
-    ["free", ON, 0, { storedBytes: 100 * MB, updatesBytes: 100 * MB, updatesEnforced: true }],
-    // Team applies as soon as #379 creates it, whatever the switches say.
-    ["team", OFF, 0, { storedBytes: GB, updatesBytes: GB, updatesEnforced: true }],
-    ["team", ON, 5 * GB, { storedBytes: GB, updatesBytes: GB, updatesEnforced: true }],
-    // Metered: text stored is the spending limit's (null here); updates by the rule.
-    ["metered", OFF, 0, { storedBytes: null, updatesBytes: GB, updatesEnforced: false }],
-    ["metered", ON, 0, { storedBytes: null, updatesBytes: GB, updatesEnforced: true }],
-    ["metered", ON, GB - 1, { storedBytes: null, updatesBytes: GB, updatesEnforced: true }],
-    ["metered", ON, GB + 1, { storedBytes: null, updatesBytes: GB + 1, updatesEnforced: true }],
-    ["metered", ON, 7 * GB, { storedBytes: null, updatesBytes: 7 * GB, updatesEnforced: true }],
-    [
-      "metered",
-      { ...ON, meteredUpdatesRule: "1gb" },
-      7 * GB,
-      { storedBytes: null, updatesBytes: GB, updatesEnforced: true },
-    ],
-  ])("%s, switches %j, largest stored %d", (plan, switches, largest, expected) => {
-    expect(volumeAmounts(plan, { largestStoredBytes: largest }, switches)).toEqual(expected);
+  it.each<[VolumePlan, VolumeSwitches, ReturnType<typeof volumeAmounts>]>([
+    ["free", OFF, { storedBytes: 100 * MB, updatesBytes: 100 * MB, updatesEnforced: false }],
+    ["free", ON, { storedBytes: 100 * MB, updatesBytes: 100 * MB, updatesEnforced: true }],
+    // Team's applies always (#379), whatever the switch says.
+    ["team", OFF, { storedBytes: GB, updatesBytes: GB, updatesEnforced: true }],
+    ["team", ON, { storedBytes: GB, updatesBytes: GB, updatesEnforced: true }],
+  ])("%s, switches %j", (plan, switches, expected) => {
+    expect(volumeAmounts(plan, switches)).toEqual(expected);
   });
 
   it("Free's updates are the same volume as its text stored, Team's 1 GB", () => {
-    expect(volumeAmounts("free", { largestStoredBytes: 0 }).updatesBytes).toBe(
-      FREE_TIER.maxStoredBytes,
-    );
+    expect(volumeAmounts("free").updatesBytes).toBe(FREE_TIER.maxStoredBytes);
     expect(TEAM_VOLUME_BYTES).toBe(GB);
+  });
+
+  it.each([
+    ["free", "free"],
+    ["paid", "team"],
+  ] as const)("a %s organization is on %s (#379)", (plan, expected) => {
+    expect(volumePlan({ plan })).toBe(expected);
   });
 });
 
@@ -221,7 +211,7 @@ describe("loadVolumeLimits: an organization's limits and their use", () => {
     expect((await loadVolumeLimits(t.db, a.id, december)).updates.storedPeak.recordedBytes).toBe(0);
   });
 
-  it("metered: per organization over its period; rule A takes the most stored in it", async () => {
+  it("team: per organization over its subscription's period, 1 GB each, enforced", async () => {
     const now = new Date("2026-11-20T12:00:00Z");
     const org = await f().organization();
     await t.db.insert(schema.subscriptions).values({
@@ -232,25 +222,20 @@ describe("loadVolumeLimits: an organization's limits and their use", () => {
       currentPeriodEnd: new Date("2026-12-05T09:30:00Z"),
     });
     await library(org.id, 1.2 * GB);
-    // A peak before the period does not count; one inside it does.
-    await t.db.insert(schema.usageDays).values([
-      { organizationId: org.id, day: "2026-11-04", storedBytes: 9 * GB },
-      { organizationId: org.id, day: "2026-11-12", storedBytes: 3 * GB },
-    ]);
-    const v = await loadVolumeLimits(t.db, org.id, now, ON);
+    // What it stored before is no longer read: Team's limits are 1 GB whatever it stores.
+    await t.db
+      .insert(schema.usageDays)
+      .values({ organizationId: org.id, day: "2026-11-12", storedBytes: 3 * GB });
+    const v = await loadVolumeLimits(t.db, org.id, now, OFF);
     expect(v).toMatchObject({
-      plan: "metered",
-      stored: { limitBytes: null, usedBytes: 1.2 * GB, shared: false },
-      updates: { limitBytes: 3 * GB, usedBytes: 0, enforced: true, risesWithStored: true },
+      plan: "team",
+      stored: { limitBytes: GB, usedBytes: 1.2 * GB, shared: false },
+      updates: { limitBytes: GB, usedBytes: 0, enforced: true, shared: false },
     });
-    expect(v.updates.period.start).toEqual(new Date("2026-11-05T09:30:00Z"));
-    // Today's stored size counts too, before the tick records it.
-    await library(org.id, 4 * GB);
-    expect((await loadVolumeLimits(t.db, org.id, now, ON)).updates.limitBytes).toBe(5.2 * GB);
-    // Rule B: 1 GB whatever it stores.
-    expect(
-      (await loadVolumeLimits(t.db, org.id, now, { ...ON, meteredUpdatesRule: "1gb" })).updates,
-    ).toMatchObject({ limitBytes: GB, risesWithStored: false });
+    expect(v.updates.period).toEqual({
+      start: new Date("2026-11-05T09:30:00Z"),
+      end: new Date("2026-12-05T09:30:00Z"),
+    });
   });
 });
 
@@ -260,12 +245,11 @@ describe("what a held sync says (wording: shoko-docs)", () => {
     extra: Partial<VolumeLimits["updates"]> = {},
   ): VolumeLimits => ({
     plan,
-    stored: { limitBytes: null, usedBytes: 0, shared: false },
+    stored: { limitBytes: plan === "free" ? 100 * MB : GB, usedBytes: 0, shared: false },
     updates: {
       limitBytes: plan === "free" ? 100 * MB : GB,
       usedBytes: plan === "free" ? 99.5 * MB : GB,
       enforced: true,
-      risesWithStored: false,
       shared: false,
       period: {
         start: new Date("2026-11-01T00:00:00Z"),
@@ -293,18 +277,10 @@ describe("what a held sync says (wording: shoko-docs)", () => {
     expect(closed).not.toMatch(/upgrade/i);
   });
 
-  it("team: the period's reset only", () => {
+  it("team: the period's reset only, never an upgrade", () => {
+    expect(updatesHeldMessage(volume("team"), 3, true)).not.toMatch(/upgrade/i);
     expect(updatesHeldMessage(volume("team"), 3)).toMatch(
       /^The updates limit held back 3 documents: the Team plan's updates are used up, 1 GB of 1 GB so far this billing period\. .* deleted this billing period, .* resets on 1 December 2026\.$/,
-    );
-  });
-
-  it("metered: rule A says how the limit rises, rule B does not", () => {
-    expect(updatesHeldMessage(volume("metered", { risesWithStored: true }), 1)).toMatch(
-      /^The updates limit held back 1 document: your paid plan's updates are used up, .* The limit is the larger of 1 GB and the most text your organization stored this billing period\. .* or sooner once the limit rises with the text your organization stores\.$/,
-    );
-    expect(updatesHeldMessage(volume("metered"), 1)).toMatch(
-      /^The updates limit held back 1 document: your paid plan's updates are used up, .* resets on 1 December 2026\.$/,
     );
   });
 

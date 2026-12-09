@@ -13,8 +13,7 @@
  * is held. Honest use is not charged: a first import up to the stored limit, growth above
  * the period's highest, and content added back in a later period count nothing.
  *
- * Team (#379) does not exist yet: its fixture is the real paid organization's limits with
- * Team's amounts (`volumeAmounts("team")`), through `SyncDeps.loadLimits`.
+ * A paid organization is on Team (#379): the real limits, 1 GB stored and 1 GB of updates.
  *
  * `Date` is faked, so the engine, @shoko/billing and the counters see the same instant.
  */
@@ -24,10 +23,7 @@ import {
   loadOrgLimits,
   loadVolumeLimits,
   TEAM_VOLUME_BYTES,
-  updatesHeldMessage,
   VOLUME_SWITCHES,
-  volumeAmounts,
-  type VolumeLimits,
   type VolumeSwitches,
 } from "@shoko/billing";
 import { schema, type Database } from "@shoko/db";
@@ -56,11 +52,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
 const OFF: VolumeSwitches = VOLUME_SWITCHES;
-const ON: VolumeSwitches = {
-  ...VOLUME_SWITCHES,
-  freeUpdatesEnforced: true,
-  meteredUpdatesEnforced: true,
-};
+const ON: VolumeSwitches = { ...VOLUME_SWITCHES, freeUpdatesEnforced: true };
 
 /** The paid organizations' period; past its end the period is December's calendar month. */
 const START = Date.parse("2026-11-05T09:30:00Z");
@@ -82,33 +74,12 @@ async function freeOrg() {
   return makeOrg(db);
 }
 
-/** Team (#379): the real paid limits, with Team's amounts. */
-const teamLimits: NonNullable<SyncDeps["loadLimits"]> = async (tx, org, lib, now, switches) => {
-  const limits = await loadOrgLimits(tx, org, lib, now, switches);
-  const team = volumeAmounts("team", { largestStoredBytes: 0 });
-  const volume: VolumeLimits = {
-    ...limits.volume,
-    plan: "team",
-    stored: { ...limits.volume.stored, limitBytes: team.storedBytes },
-    updates: {
-      ...limits.volume.updates,
-      limitBytes: team.updatesBytes,
-      enforced: team.updatesEnforced,
-      risesWithStored: false,
-    },
-  };
-  return {
-    ...limits,
-    maxOrgBytes: team.storedBytes,
-    volume,
-    updatesMessage: (n) => updatesHeldMessage(volume, n),
-  };
-};
+/** Team (#379): the real limits of a paid organization, as the engine loads them. */
+const teamLimits: NonNullable<SyncDeps["loadLimits"]> = loadOrgLimits;
 
-/** The two plans whose updates limit is enforced: Team, and metered with its switch on. */
+/** The plan whose updates limit is enforced as merged: Team. */
 const PLANS = {
-  team: { org: paidOrg, deps: { volumeSwitches: OFF, loadLimits: teamLimits } },
-  "metered, switch on": { org: paidOrg, deps: { volumeSwitches: ON } },
+  team: { org: paidOrg, deps: { volumeSwitches: OFF } },
 } satisfies Record<string, { org: () => Promise<string>; deps: Partial<SyncDeps> }>;
 
 const used = async (org: string, at = new Date()) =>
@@ -214,7 +185,7 @@ const WHOLE_PERIOD = process.env.SHOKO_VOLUME_WHOLE_PERIOD === "1";
 /**
  * The rename loops: [cadence, span, every, from, to]. A sync through the engine costs tens of
  * milliseconds, so CI runs Team hourly for the whole period and two days into the next, and
- * metered every 5 minutes for 12 hours either side of the period's end;
+ * every 5 minutes for 12 hours either side of the period's end;
  * `SHOKO_VOLUME_WHOLE_PERIOD=1` runs both hourly, and every 5 minutes for the whole period
  * and a day into the next (8,928 syncs each).
  */
@@ -241,7 +212,7 @@ function renameRuns(plan: string): Array<[string, string, number, number, number
     END + 12 * HOUR,
   ];
   if (WHOLE_PERIOD) return [hourly, fiveMinutes];
-  return plan === "team" ? [hourly] : [acrossTheEnd];
+  return plan === "team" ? [hourly, acrossTheEnd] : [];
 }
 
 describe.each(Object.entries(PLANS))(
@@ -371,25 +342,6 @@ describe.each(Object.entries(PLANS))(
     }, 600_000);
   },
 );
-
-describe("switch off (metered paid today): renamed text is counted, nothing is held", () => {
-  it("a day of hourly renames: everything embedded, every rename counted, ready", async () => {
-    vi.useFakeTimers({ toFake: ["Date"], now: START + HOUR });
-    const org = await paidOrg();
-    const meter = meteredIndex(org);
-    const g = githubShaped(FILES, FILE);
-    const { lib, deps, run } = await indexed(org, g.source, { index: meter.index });
-    for (let h = 1; h <= 23; h++) {
-      vi.setSystemTime(START + HOUR + h * HOUR);
-      g.rename();
-      await run();
-    }
-    expect(meter.embedded.get("first")).toBe(24 * STORED);
-    expect(await used(org)).toBe(23 * STORED); // all but the first import
-    expect(await library(lib.id)).toMatchObject({ status: "ready", lastError: null });
-    expect(deps.index.documents(lib.id)).toHaveLength(FILES);
-  }, 120_000);
-});
 
 describe("a new document past an enforced updates limit waits (criterion 2)", () => {
   /** Team, three files of 40 bytes indexed, the period's updates used up. */

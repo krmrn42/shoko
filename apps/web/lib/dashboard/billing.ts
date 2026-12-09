@@ -1,74 +1,49 @@
-import { and, eq, gte, inArray, isNull, like, lte, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import {
-  DEFAULT_SPEND_CEILING_CENTS,
+  CANCELLED_SEARCHABLE_DAYS,
+  CANCELLED_TEAM_SCHEDULE_FROM,
   FREE_TIER,
-  MAX_SPEND_CEILING_CENTS,
-  MIN_SPEND_CEILING_CENTS,
-  PAID_MINIMUM_CENTS,
-  PRICE_CENTS_PER_GB_MONTH,
   SUSPENDED_MESSAGE,
-  accruedUnits,
+  cancelledTeamSchedule,
+  TEAM_PRICE_CENTS,
   applyCheckout,
-  billableBytes,
-  calendarMonthWindow,
-  closedDays,
-  creditTier,
-  dailyUnits,
-  effectiveCeilingCents,
   effectiveFrequency,
   formatBytes,
+  formatResetDay,
   freePoolUsage,
   librariesOverFreeAllowance,
-  limitStanding,
   loadBillingState,
-  projectWindow,
-  remainingDays,
-  tierCondition,
-  usageCents,
-  windowFor,
+  loadVolumeLimits,
   type BillingState,
-  type LimitStanding,
   type SyncFrequency,
+  type VolumeLimits,
 } from "@shoko/billing";
 import { billingAvailable, checkoutOpen } from "@shoko/config";
 import { schema } from "@shoko/db";
-import { ActionError, ValidationError, type DashboardContext } from "./context";
+import { ActionError, type DashboardContext } from "./context";
 import { viewerLibraryScope } from "./groups";
 import { requireManage, requireMember } from "./roles";
 
 /**
- * The Billing page and its actions (D5, D6, D18). Reading is open to every member;
- * changing anything (upgrade, portal, spending limit) is owner-only (`billing.manage`).
- * Without Stripe configured, every organization is free and the actions say so. While paid
- * plans are not on sale (#350, `PAID_PLANS_ON_SALE`), Upgrade is refused and not shown;
- * everything an existing subscription needs works as before.
+ * The Billing page and its actions (D18, D33). Reading is open to every member; changing
+ * anything (upgrade, portal) is owner-only (`billing.manage`). Without Stripe configured,
+ * every organization is free and the actions say so. While paid plans are not on sale
+ * (#350, `PAID_PLANS_ON_SALE`), Upgrade is refused and not shown; everything an existing
+ * subscription needs works as before.
  */
 
-export interface LibraryBill {
+export interface LibraryRow {
   id: string;
   name: string;
-  deleted: boolean;
   storedBytes: number;
-  /** The size it is billed at: hourly and 5-minute libraries have a floor (MIN_BILLABLE_BYTES). */
-  billedBytes: number;
-  /** The frequency it is billed at (free plans: daily). */
+  /** The frequency it syncs at (free plans: daily). */
   frequency: SyncFrequency;
-  /** Closed days this period, in cents, before the minimum. */
-  costSoFarCents: number;
-  /** A 30-day month at today's size and frequency, in cents. */
-  monthlyCents: number;
 }
 
 export interface Notice {
   tone: "info" | "error";
   title: string;
   body?: string;
-}
-
-const PERCENT_WARN = 0.8;
-
-function gb(bytes: number) {
-  return bytes / 1e9;
 }
 
 export async function billingSummary(ctx: DashboardContext, now = new Date()) {
@@ -81,7 +56,6 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
   const canBuy = available && checkoutOpen(ctx.config);
   const state = await loadBillingState(ctx.db, orgId, now);
   const paid = state.plan === "paid";
-  const row = state.row;
 
   const L = schema.libraries;
   const libs = await ctx.db
@@ -89,86 +63,24 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     .from(L)
     .where(and(eq(L.organizationId, orgId), isNull(L.deletionRequestedAt)))
     .orderBy(sql`${L.storedBytes} desc`, L.name);
-
-  const window = paid ? windowFor(row, now) : calendarMonthWindow(now);
-  const { firstDay, lastDay } = closedDays(window, now);
-  const LU = schema.libraryUsageDays;
-  const history =
-    lastDay < firstDay
-      ? []
-      : await ctx.db
-          .select({
-            libraryId: LU.libraryId,
-            name: sql<string>`max(${LU.libraryName})`,
-            units: sql<string>`sum(${LU.weightedGbDays})::text`,
-          })
-          .from(LU)
-          .where(and(eq(LU.organizationId, orgId), gte(LU.day, firstDay), lte(LU.day, lastDay)))
-          .groupBy(LU.libraryId);
-  const accruedByLibrary = new Map(history.map((h) => [h.libraryId, Number(h.units)]));
-
-  const libraries: LibraryBill[] = libs.map((l) => {
-    const frequency = effectiveFrequency(paid, l.syncFrequency);
-    return {
-      id: l.id,
-      name: l.name,
-      deleted: false,
-      storedBytes: l.storedBytes,
-      billedBytes: billableBytes(l.storedBytes, frequency),
-      frequency,
-      costSoFarCents: usageCents(accruedByLibrary.get(l.id) ?? 0),
-      monthlyCents:
-        gb(billableBytes(l.storedBytes, frequency)) * PRICE_CENTS_PER_GB_MONTH[frequency],
-    };
-  });
-  const live = new Set(libs.map((l) => l.id));
-  for (const h of history) {
-    if (live.has(h.libraryId) || Number(h.units) <= 0) continue;
-    libraries.push({
-      id: h.libraryId,
-      name: h.name,
-      deleted: true,
-      storedBytes: 0,
-      billedBytes: 0,
-      frequency: "daily",
-      costSoFarCents: usageCents(Number(h.units)),
-      monthlyCents: 0,
-    });
-  }
+  const libraries: LibraryRow[] = libs.map((l) => ({
+    id: l.id,
+    name: l.name,
+    storedBytes: l.storedBytes,
+    frequency: effectiveFrequency(paid, l.syncFrequency),
+  }));
 
   const storedBytes = libs.reduce((s, l) => s + l.storedBytes, 0);
   // Free: the allowance is the person's, shared by every free organization they created
   // (security review H2), so the meters show that pool, not this organization alone.
   const pool = paid ? null : await freePoolUsage(ctx.db, orgId);
-  const todayUnits = libs.reduce(
-    (s, l) => s + dailyUnits(l.storedBytes, effectiveFrequency(paid, l.syncFrequency)),
-    0,
-  );
-  const accrued = await accruedUnits(ctx.db, orgId, window, now);
-  const projection = projectWindow({
-    accruedUnits: accrued,
-    dailyUnits: todayUnits,
-    remainingDays: remainingDays(window, now),
-  });
-  // N7: the limit in force is the owner's, capped by the tier the payment history allows.
-  const tier = await creditTier(ctx.db, orgId, row);
-  const ownerCeilingCents = row?.spendCeilingCents ?? null;
-  const ceilingCents = paid ? effectiveCeilingCents(ownerCeilingCents, tier) : null;
-  // Issue #277: the same rule as the spending-limit email, so the page it links to agrees.
-  const limit =
-    ceilingCents === null
-      ? null
-      : await limitStanding(ctx.db, orgId, {
-          ceilingCents,
-          periodStart: window.start,
-          projectedUnits: projection.units,
-        });
-  // N7: after an ending for non-payment, which libraries are over the free plan (names
-  // only of those this viewer may see, L4).
-  const nonPaymentOver =
-    state.nonPayment?.ended && row?.endedForNonpaymentAt
-      ? await librariesOverFreeAllowance(ctx.db, orgId, row.endedForNonpaymentAt)
-      : null;
+  // D33: Team's 1 GB of text and 1 GB of updates a billing period, and their use.
+  const volume = await loadVolumeLimits(ctx.db, orgId, now);
+  // After a paid plan ended (for non-payment; a cancellation once switched on), which
+  // libraries are over the free plan (names only of those this viewer may see, L4).
+  const overFree = state.ending
+    ? await librariesOverFreeAllowance(ctx.db, orgId, state.ending.endedAt)
+    : null;
 
   return {
     canManage: me.can("billing.manage"),
@@ -178,32 +90,28 @@ export async function billingSummary(ctx: DashboardContext, now = new Date()) {
     canBuy,
     plan: state.plan,
     state,
-    window,
     libraries: libraries.filter((l) => visible(l.id)),
     usage: { storedBytes, libraries: libs.length },
     /** Free plan only: the allowance's usage across the creator's free organizations. */
     freeAllowance: pool,
-    accruedCents: usageCents(accrued),
-    projection,
-    ceilingCents,
-    /** The owner's own limit (may be above `ceilingCents` while the tier caps it). */
-    ownerCeilingCents,
-    /** N7: the highest limit allowed now, and when it rises. */
-    ceilingTier: { ...tier, condition: tierCondition(tier) },
-    minimumCents: PAID_MINIMUM_CENTS,
+    volume,
+    teamPriceCents: TEAM_PRICE_CENTS,
+    /** D33: a cancelled team's schedule, once switched on (`CANCELLED_TEAM_SCHEDULE_FROM`). */
+    cancelledSchedule: CANCELLED_TEAM_SCHEDULE_FROM
+      ? { searchableDays: CANCELLED_SEARCHABLE_DAYS }
+      : null,
     limits: FREE_TIER,
-    prices: PRICE_CENTS_PER_GB_MONTH,
     notices: billingNotices({
       state,
       canBuy,
       storedBytes: pool?.storedBytes ?? storedBytes,
-      limit,
+      volume,
       now,
-      ...(nonPaymentOver
+      ...(overFree
         ? {
             overFreePlan: {
-              count: nonPaymentOver.length,
-              names: nonPaymentOver.filter((l) => visible(l.id)).map((l) => l.name),
+              count: overFree.length,
+              names: overFree.filter((l) => visible(l.id)).map((l) => l.name),
             },
           }
         : {}),
@@ -217,11 +125,13 @@ export function billingNotices(input: {
   /** A paid plan can be bought now (#350): only then is Upgrade offered. */
   canBuy: boolean;
   storedBytes: number;
-  /** Where the projection stands against the limit in force (`limitStanding`); null on the free plan. */
-  limit: Pick<LimitStanding, "projectionReached" | "cappedLibraries" | "share"> | null;
+  /** D33: the volume limits and their use; Team's are shown when reached. */
+  volume?: Pick<VolumeLimits, "plan" | "stored" | "updates">;
   now?: Date;
-  /** N7: after an ending for non-payment, the libraries over the free plan. */
+  /** After a paid plan ended (`BillingState.ending`), the libraries over the free plan. */
   overFreePlan?: { count: number; names: string[] };
+  /** D33: from when a cancelled team's schedule applies (`CANCELLED_TEAM_SCHEDULE_FROM`). */
+  cancelledScheduleFrom?: Date | null;
 }): Notice[] {
   const { state } = input;
   const now = input.now ?? new Date();
@@ -236,15 +146,20 @@ export function billingNotices(input: {
       : "";
 
   if (state.plan === "free") {
-    if (schedule?.ended) {
+    const ending = state.ending;
+    if (ending) {
       const over = input.overFreePlan ?? { count: 0, names: [] };
       const which = over.names.length ? ` (${over.names.join(", ")})` : "";
       const n = over.count === 1 ? "1 library" : `${over.count} libraries`;
+      const again = ending.reason === "nonpayment" ? "Upgrade again" : "Subscribe again";
       notices.push({
         tone: "error",
-        title: "The paid plan ended because payment failed.",
+        title:
+          ending.reason === "nonpayment"
+            ? "The paid plan ended because payment failed."
+            : `The Team plan ended on ${date(ending.endedAt)}.`,
         body: over.count
-          ? `${n} over the free plan${which} ${now >= schedule.hideAt ? (over.count === 1 ? "is no longer searchable" : "are no longer searchable") : `${over.count === 1 ? "stops" : "stop"} being searchable on ${date(schedule.hideAt)}`} and ${over.count === 1 ? "is" : "are"} deleted on ${date(schedule.deleteAt)}. Upgrade again before then to keep ${over.count === 1 ? "it" : "them"}, or delete libraries until the rest fits in the free plan.`
+          ? `${n} over the free plan${which} ${now >= ending.hideAt ? (over.count === 1 ? "is no longer searchable" : "are no longer searchable") : `${over.count === 1 ? "stops" : "stop"} being searchable on ${date(ending.hideAt)}`} and ${over.count === 1 ? "is" : "are"} deleted on ${date(ending.deleteAt)}. ${again} before then to keep ${over.count === 1 ? "it" : "them"}, or delete libraries until the rest fits in the free plan.`
           : "Everything fits in the free plan, so nothing is withheld or deleted.",
       });
     }
@@ -270,34 +185,39 @@ export function billingNotices(input: {
       body: `Update the card in Manage billing by ${date(state.graceEndsAt)}, or syncing stops. Search keeps working.${unpaidSteps()}`,
     });
   }
-  if (input.limit) {
-    // `limitStanding`'s invariant: say which holds, and of a hold-back only what is known.
-    if (input.limit.projectionReached) {
+  const volume = input.volume;
+  if (volume?.plan === "team") {
+    if (volume.stored.usedBytes >= volume.stored.limitBytes) {
       notices.push({
         tone: "error",
-        title: "The monthly spending limit is reached.",
-        body: "New and grown documents are not indexed this period. Deletions and changes that fit are still applied, and search keeps working. Raise the limit to index the rest.",
+        title: `The Team plan's ${formatBytes(volume.stored.limitBytes)} of text is full. Nothing new is indexed.`,
+        body: "Everything indexed stays searchable, and deletions and changes that fit are still applied. Delete a library, or narrow one to fewer repositories, projects, spaces or teams, to make room.",
       });
-    } else if (input.limit.cappedLibraries > 0) {
+    }
+    if (volume.updates.enforced && volume.updates.usedBytes >= volume.updates.limitBytes) {
       notices.push({
         tone: "error",
-        title: "The monthly spending limit held back new content.",
-        body: "The last sync left out new or grown documents that would have taken the projected bill over the limit. The next sync adds what fits; deletions and changes that fit are still applied, and search keeps working. Raise the limit if the rest still does not fit.",
-      });
-    } else if (input.limit.share >= PERCENT_WARN) {
-      notices.push({
-        tone: "info",
-        title: "Close to the monthly spending limit.",
-        body: "New content stops being indexed when adding it would take the projected bill over the limit.",
+        title: `The Team plan's ${formatBytes(volume.updates.limitBytes)} of updates this billing period is used up.`,
+        body: `Changed documents keep their indexed version, searchable, and are updated within a day after the limit resets on ${formatResetDay(volume.updates.period.end)}. Deletions are still applied.`,
       });
     }
   }
   const cancelAt = state.row?.cancelAtPeriodEnd ? state.row.cancelAt : null;
   if (cancelAt) {
+    // What the plan's end will start, by the same rule the tick applies once it has ended.
+    const after = cancelledTeamSchedule(
+      { ...state.row!, plan: "free", stripeStatus: "canceled", endedAt: cancelAt },
+      input.cancelledScheduleFrom !== undefined
+        ? input.cancelledScheduleFrom
+        : CANCELLED_TEAM_SCHEDULE_FROM,
+    );
+    const kept = after
+      ? `Libraries over the free plan stay searchable until ${date(after.hideAt)}, then stop being searchable and are deleted on ${date(after.deleteAt)}; the owners get an email when the plan ends.`
+      : "Nothing is deleted and everything stays searchable.";
     notices.push({
       tone: "info",
-      title: `The paid plan ends on ${date(cancelAt)}.`,
-      body: `Then the free plan applies: ${free}, ${FREE_TIER.maxLibraries} libraries, daily sync. Nothing is deleted and everything stays searchable. Only the ${FREE_TIER.maxLibraries} oldest libraries keep syncing, and nothing new is added while they hold more than ${free}.`,
+      title: `The Team plan ends on ${date(cancelAt)}.`,
+      body: `Then the free plan applies: ${free}, ${FREE_TIER.maxLibraries} libraries, daily sync. ${kept} Only the ${FREE_TIER.maxLibraries} oldest libraries keep syncing, and nothing new is added while they hold more than ${free}.`,
     });
   }
   return notices;
@@ -335,7 +255,7 @@ export async function startCheckout(ctx: DashboardContext): Promise<string> {
   const orgId = ctx.actor.organizationId;
   const state = await loadBillingState(ctx.db, orgId);
   if (state.plan === "paid")
-    throw new ActionError("This organization is already on the paid plan.");
+    throw new ActionError("This organization is already on the Team plan.");
 
   let customerId = (await subscriptionRow(ctx))?.stripeCustomerId ?? null;
   if (!customerId) {
@@ -365,7 +285,7 @@ export async function startCheckout(ctx: DashboardContext): Promise<string> {
     customerId = (await subscriptionRow(ctx))!.stripeCustomerId!;
   } else {
     // Security review F5: a plan that ended unpaid is paid off before a new one starts, or a
-    // new card and $5 would bring back libraries and limits while the old invoices stay open.
+    // new card and $20 would bring back libraries and limits while the old invoices stay open.
     const unpaid = await stripe.unpaidInvoices(customerId);
     if (unpaid.length) {
       const due = unpaid.reduce((s, i) => s + i.amountDueCents, 0);
@@ -396,47 +316,6 @@ export async function openPortal(ctx: DashboardContext): Promise<string> {
   });
 }
 
-/** The monthly spending limit, in whole dollars from the form. */
-export async function setSpendCeiling(ctx: DashboardContext, dollarsText: string): Promise<number> {
-  await requireManage(ctx, "billing.manage");
-  const text = dollarsText.trim().replace(/^\$/, "");
-  const dollars = Number(text);
-  const min = MIN_SPEND_CEILING_CENTS / 100;
-  const max = MAX_SPEND_CEILING_CENTS / 100;
-  if (!/^\d+$/.test(text) || dollars < min || dollars > max) {
-    throw new ValidationError({
-      ceiling: `Enter whole dollars from ${min} to ${max.toLocaleString("en")}.`,
-    });
-  }
-  const cents = dollars * 100;
-  // N7: a new paid organization's limit is capped until it has paid for usage (F5: and at
-  // the first tier while a payment is failing).
-  const orgId = ctx.actor.organizationId;
-  const tier = await creditTier(ctx.db, orgId, (await loadBillingState(ctx.db, orgId)).row);
-  if (cents > tier.maxCents) {
-    throw new ValidationError({
-      ceiling: `The limit can be at most $${(tier.maxCents / 100).toLocaleString("en")} ${tierCondition(tier)}. ${tier.pastDue ? "Update the card in Manage billing first." : "Then you can raise it."}`,
-    });
-  }
-  const S = schema.subscriptions;
-  await ctx.db
-    .insert(S)
-    .values({ organizationId: ctx.actor.organizationId, spendCeilingCents: cents })
-    .onConflictDoUpdate({ target: S.organizationId, set: { spendCeilingCents: cents } });
-  // Libraries held back by the old limit try again on the next tick.
-  await ctx.db
-    .update(schema.libraries)
-    .set({ nextSyncAt: new Date() })
-    .where(
-      and(
-        eq(schema.libraries.organizationId, ctx.actor.organizationId),
-        inArray(schema.libraries.status, ["limit_reached", "error"]),
-        like(schema.libraries.lastError, "%monthly spending limit%"),
-      ),
-    );
-  return cents;
-}
-
 /**
  * The success page: confirm the Checkout session with Stripe and apply it at once, so the
  * plan shows as paid even if the webhook is slow. The session must belong to this
@@ -463,5 +342,3 @@ export async function confirmCheckout(ctx: DashboardContext, sessionId: string):
   );
   return result.outcome === "applied";
 }
-
-export { DEFAULT_SPEND_CEILING_CENTS };

@@ -1,17 +1,7 @@
 import { Hono, type Context } from "hono";
 import type { JWTVerifyGetKey } from "jose";
 import { z } from "zod";
-import { canSendEmail, sendEmail, type EmailMessage } from "@shoko/auth/email";
-import {
-  freeIdentityKey,
-  freeOwnerOf,
-  MAX_FILE_BYTES,
-  reportFinalDays,
-  reportUsage,
-  type MeterSink,
-  type ReportResult,
-} from "@shoko/billing";
-import { createStripeClient, stripeMeterSink } from "@shoko/billing/stripe";
+import { freeIdentityKey, freeOwnerOf, MAX_FILE_BYTES } from "@shoko/billing";
 import type { Config } from "@shoko/config";
 import type { Logger } from "@shoko/config/logger";
 import {
@@ -80,13 +70,6 @@ export interface WorkerAppDeps {
   enqueueRevocation?: (job: { organizationId: string; connectionId: string }) => Promise<void>;
   /** OIDC signing keys (tests). */
   oidcKeys?: JWTVerifyGetKey;
-  /** Where daily usage goes (D18). Defaults to the Stripe meter when Stripe is configured. */
-  meterSink?: MeterSink | null;
-  /**
-   * Issue #277: how the spending-limit email is sent. Defaults to Resend when RESEND_API_KEY
-   * is set (locally, the console); null: the tick sends none.
-   */
-  sendEmail?: ((message: EmailMessage) => Promise<void>) | null;
   now?: () => number;
 }
 
@@ -175,20 +158,6 @@ export function createWorkerApp(deps: WorkerAppDeps) {
   const enqueueRevocation = deps.enqueueRevocation ?? jobs.enqueueConnectionRevocation;
   const embedding = deps.embedding ?? embeddingPolicy(config);
   const batchBytes = syncBatchBytes(config);
-  const meterSink =
-    deps.meterSink !== undefined
-      ? deps.meterSink
-      : config.stripe
-        ? stripeMeterSink(createStripeClient(config.stripe.secretKey), config.stripe.meterEventName)
-        : null;
-
-  const send =
-    deps.sendEmail !== undefined
-      ? deps.sendEmail
-      : canSendEmail(config)
-        ? (message: EmailMessage) => sendEmail(config, message)
-        : null;
-  if (!send) logger.info("spending-limit emails are off: RESEND_API_KEY is not set");
 
   app.use("*", async (c, next) => {
     const started = performance.now();
@@ -286,31 +255,10 @@ export function createWorkerApp(deps: WorkerAppDeps) {
       enqueueRevocation,
       connections,
       sliceBudgetMs: config.worker.sliceBudgetMs,
-      ...(send ? { budgetAlerts: { send, webUrl: config.web.publicUrl } } : {}),
       ...(deps.now ? { now: deps.now } : {}),
     });
-    // D18: report closed days to the Stripe meter. Only with Stripe configured; a failure
-    // never fails the tick, the next tick retries.
-    let usageReport: ReportResult | null = null;
-    if (meterSink) {
-      try {
-        const at = { logger, ...(deps.now ? { now: new Date(deps.now()) } : {}) };
-        usageReport = await reportUsage(db, meterSink, at);
-        // I-7: the days up to a subscription's end, its final partial day included.
-        const final = await reportFinalDays(db, meterSink, at);
-        usageReport = {
-          reported: usageReport.reported + final.reported,
-          empty: usageReport.empty + final.empty,
-          failed: usageReport.failed + final.failed,
-        };
-      } catch (error) {
-        logger.error("usage report failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-    logger.info("tick", { ...result, usageReport });
-    return c.json({ ...result, usageReport });
+    logger.info("tick", { ...result });
+    return c.json(result);
   });
 
   app.post("/internal/delete-library", async (c) => {

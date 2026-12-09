@@ -1,12 +1,12 @@
 /**
- * Second security review N10: the storage cap and the spending limit held only per slice,
+ * Second security review N10: the storage cap (and, before #379, the spending limit) held only per slice,
  * because other libraries' bytes were read once per slice; the reviewer's proof of concept
  * stored 179.8 MB against the 100 MB free cap with three free libraries syncing at once.
  * Now each batch takes the pool's storage lock, re-reads, and reserves what it adds.
  */
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
-import { FREE_TIER, loadOrgLimits } from "@shoko/billing";
+import { FREE_TIER, TEAM_VOLUME_BYTES, loadOrgLimits } from "@shoko/billing";
 import { schema, type Database } from "@shoko/db";
 import { setupTestDatabase } from "@shoko/db/testing";
 import { runSyncSlice } from "../src/sync/engine";
@@ -77,33 +77,31 @@ it("three free libraries syncing at once stay within the 100 MB free cap togethe
   expect(rows.map((r) => r.st)).toContain("limit_reached");
 }, 120_000);
 
-it("libraries of a paid organization syncing at once stay within its spending limit", async () => {
+it("libraries of a Team organization syncing at once stay within Team's 1 GB together (D33)", async () => {
   const org = await makeOrg(db);
   const now = new Date();
   const DAY = 24 * 60 * 60_000;
-  // $5.00 limit (30 weighted GB-days), of which 29.5 are already used by closed days: about
-  // 0.5 GB-days of room for the rest of the period, a few tens of MB a day.
   await db.insert(schema.subscriptions).values({
     organizationId: org,
     plan: "paid",
     state: "active",
-    spendCeilingCents: 500,
     currentPeriodStart: new Date(now.getTime() - 2 * DAY),
     currentPeriodEnd: new Date(now.getTime() + 15 * DAY),
   });
-  await db.insert(schema.usageDays).values({
-    organizationId: org,
-    day: new Date(now.getTime() - DAY).toISOString().slice(0, 10),
-    weightedGbDays: "29.5",
+  // Another library already holds all of the 1 GB but 30 MB.
+  await makeLibrary(db, org, {
+    status: "ready",
+    storedBytes: TEAM_VOLUME_BYTES - 30_000_000,
+    createdAt: new Date(now.getTime() - 20 * DAY),
   });
   const body = "y".repeat(999_000) + "\n";
   const index = new MemoryLibraryIndex();
   const libs = [] as Array<{ id: string }>;
   for (let k = 0; k < 3; k++) libs.push(await makeLibrary(db, org));
-  // What one library alone may store under this limit (no other library holds bytes).
-  const single = (await loadOrgLimits(db, org, libs[0]!.id, now)).maxOrgBytes!;
-  expect(single).toBeGreaterThan(5 * 999_001);
-  expect(single).toBeLessThan(100_000_000);
+  // What one of the three may store alone: the 30 MB left.
+  const limits = await loadOrgLimits(db, org, libs[0]!.id, now);
+  expect(limits.maxOrgBytes).toBe(TEAM_VOLUME_BYTES);
+  const single = limits.maxOrgBytes! - limits.otherLibrariesBytes;
   const perLibrary = Math.ceil((single * 0.6) / 999_001); // each source alone fits
   const runs = libs.map((l) => {
     const s = new FakeSource();
@@ -113,7 +111,9 @@ it("libraries of a paid organization syncing at once stay within its spending li
     return runSyncSlice(deps, { organizationId: org, libraryId: l.id, trigger: "initial" });
   });
   await Promise.all(runs);
+  // Only the three syncing libraries have documents; the filler is a size alone.
   const { documents } = await storedIn(org);
+  expect(single).toBe(30_000_000);
   expect(documents).toBeLessThanOrEqual(single);
   expect(documents).toBeGreaterThan(single - 999_001);
 }, 240_000);

@@ -2,16 +2,11 @@ import { and, eq, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import type { Logger } from "@shoko/config/logger";
 import { schema, type Database } from "@shoko/db";
-import { DEFAULT_SPEND_CEILING_CENTS } from "./units";
-import {
-  billingThresholdCents,
-  countPaidUsageInvoices,
-  isPaidRow,
-  type SubscriptionRow,
-} from "./limits";
+import { isPaidRow, type SubscriptionRow } from "./limits";
+import { STRIPE_IDS } from "./stripe-ids";
 
 /**
- * Stripe webhook handling (D18). The caller verifies the signature (stripe.ts); this
+ * Stripe webhook handling (D18, D33: a paid subscription is the Team plan). The caller verifies the signature (stripe.ts); this
  * module only sees verified events.
  *
  * - Idempotent by event id: the event row is inserted in the same transaction as its
@@ -25,13 +20,6 @@ export type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 export interface WebhookDeps {
   retrieveSubscription(id: string): Promise<Stripe.Subscription>;
-  /** Re-reads an invoice named by `invoice.paid` (N7: paid invoices set the limit's tier). */
-  retrieveInvoice?(id: string): Promise<Stripe.Invoice>;
-  /**
-   * Sets the subscription's billing threshold: Stripe invoices mid-period once usage
-   * reaches `amountCents` (N7).
-   */
-  setBillingThreshold?(subscriptionId: string, amountCents: number): Promise<void>;
   /** Cancels a second subscription for an organization that already pays. */
   cancelSubscription?(id: string): Promise<void>;
   logger?: Logger;
@@ -45,7 +33,8 @@ export type WebhookOutcome =
   | "unknown_organization"
   | "customer_mismatch"
   | "duplicate_subscription"
-  | "other_subscription";
+  | "other_subscription"
+  | "other_price";
 
 export interface WebhookResult {
   outcome: WebhookOutcome;
@@ -121,7 +110,7 @@ async function dispatch(tx: Tx, event: Stripe.Event, deps: WebhookDeps): Promise
     case "invoice.paid": {
       const subscriptionId = idOf(event.data.object.parent?.subscription_details?.subscription);
       if (!subscriptionId) return { outcome: "ignored" };
-      return syncSubscription(tx, subscriptionId, deps, undefined, event.data.object.id);
+      return syncSubscription(tx, subscriptionId, deps);
     }
     case "invoice.payment_failed": {
       const subscriptionId = idOf(event.data.object.parent?.subscription_details?.subscription);
@@ -165,15 +154,12 @@ export async function applyCheckout(
 /**
  * Fetch the subscription's current state from Stripe and write it to its organization.
  * Must run inside a transaction: the per-subscription lock is held until it commits.
- * `paidInvoiceId` (from `invoice.paid`) is re-read from Stripe and counted toward the
- * spending limit's tier when it collected usage (N7).
  */
 export async function syncSubscription(
   tx: Tx,
   subscriptionId: string,
   deps: WebhookDeps,
   organizationHint?: string,
-  paidInvoiceId?: string,
 ): Promise<WebhookResult> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${subscriptionId}, 0))`);
   const sub = await deps.retrieveSubscription(subscriptionId);
@@ -204,16 +190,23 @@ export async function syncSubscription(
   if (row?.stripeCustomerId && customerId && row.stripeCustomerId !== customerId) {
     return { outcome: "customer_mismatch", organizationId };
   }
-  if (paidInvoiceId && deps.retrieveInvoice && customerId) {
-    await recordPaidInvoice(
-      tx,
+  // D33: Team is the only plan Shoko sells, and only a Team subscription makes an
+  // organization paid (#379 review, L1). A subscription that is not Team's (D5's, or one
+  // edited or made by hand in the Dashboard) is logged; Shoko never cancels it.
+  // - Another subscription than the organization's own: nothing is written.
+  // - The organization's own (it was Team, then edited): its status, period and ending are
+  //   still applied, so a cancellation or an ending for non-payment always takes effect, but
+  //   its plan is Free (#379 review, M1). Never an earlier state of it left in force.
+  const team = isTeamSubscription(sub);
+  if (!team) {
+    deps.logger?.warn("stripe subscription not on Team's product; never applied as paid", {
       organizationId,
-      customerId,
-      await deps.retrieveInvoice(paidInvoiceId),
-    );
+      subscriptionId: sub.id,
+    });
+    if (row?.stripeSubscriptionId !== sub.id) return { outcome: "other_price", organizationId };
   }
-
-  const mapped = mapStatus(sub.status);
+  const status = mapStatus(sub.status);
+  const mapped = team ? status : { ...status, plan: "free" as const };
   if (row?.stripeSubscriptionId && row.stripeSubscriptionId !== sub.id) {
     if (isPaidRow(row)) {
       if (mapped.plan === "paid") {
@@ -272,19 +265,10 @@ export async function syncSubscription(
           ? (row?.paymentFailedAt ?? row?.pastDueSince ?? null)
           : null,
     endedForNonpaymentAt,
-    nonpaymentNoticeSentAt: nonPayment && same ? (row?.nonpaymentNoticeSentAt ?? null) : null,
-    // F5: the payment history that sets the tier restarts at an ending for non-payment, and
-    // a later subscription does not bring the old history back.
-    creditHistorySince:
-      endedForNonpaymentAt &&
-      (!row?.creditHistorySince || endedForNonpaymentAt > row.creditHistorySince)
-        ? endedForNonpaymentAt
-        : (row?.creditHistorySince ?? null),
-    spendCeilingCents: row
-      ? (row.spendCeilingCents ?? (paid ? DEFAULT_SPEND_CEILING_CENTS : null))
-      : paid
-        ? DEFAULT_SPEND_CEILING_CENTS
-        : null,
+    // The owners' email about an ending (non-payment, or a cancelled team's schedule) is
+    // sent once per subscription that ended; a new subscription starts without one.
+    nonpaymentNoticeSentAt:
+      same && !paid && (nonPayment || sub.ended_at) ? (row?.nonpaymentNoticeSentAt ?? null) : null,
   } satisfies Partial<SubscriptionRow>;
 
   if (row) {
@@ -293,29 +277,10 @@ export async function syncSubscription(
     await tx.insert(S).values({ organizationId, ...values });
   }
 
-  // N7: Stripe invoices mid-period once usage reaches the tier's amount. Set when it differs
-  // (the update's own `customer.subscription.updated` then finds it equal: no loop). A
-  // failure is logged, not thrown: the spending limit already enforces the tier, and the
-  // plan must not stay unapplied because of it. The next event for the subscription retries.
-  // F5: not while past due. The tier is frozen at the first one then (limits.ts,
-  // creditTier), and lowering the threshold mid-period would only add failing invoices.
-  if (paid && mapped.state === "active" && deps.setBillingThreshold) {
-    const desired = billingThresholdCents(await countPaidUsageInvoices(tx, organizationId));
-    if ((sub.billing_thresholds?.amount_gte ?? null) !== desired) {
-      try {
-        await deps.setBillingThreshold(sub.id, desired);
-      } catch (error) {
-        deps.logger?.warn("could not set the Stripe billing threshold", {
-          organizationId,
-          subscriptionId: sub.id,
-          error,
-        });
-      }
-    }
-  }
-
-  // Paying again ends the non-payment steps: withheld libraries are searchable at once.
-  if (!nonPayment) {
+  // Paying again ends the steps that follow an ending (non-payment, or a cancelled team's):
+  // withheld libraries are searchable at once. Nothing else gives them back: an event about
+  // the subscription that ended must not, or the tick would hide them again minutes later.
+  if (paid) {
     await tx
       .update(schema.libraries)
       .set({ withheldForNonpaymentAt: null })
@@ -340,57 +305,26 @@ export async function syncSubscription(
         ),
       );
   }
-  return { outcome: "applied", organizationId };
-}
-
-/** The usage product's fixed id (setup.ts creates it; `STRIPE_IDS.productId`). */
-export const USAGE_PRODUCT_ID = "shoko_index";
-
-/**
- * What an invoice charged for usage (the metered price on the usage product), in cents. The
- * $5 minimum is on its own product and is not usage.
- */
-export function usageChargedCents(invoice: Stripe.Invoice): number {
-  let cents = 0;
-  for (const line of invoice.lines?.data ?? []) {
-    const product = line.pricing?.price_details?.product;
-    const id = typeof product === "string" ? product : (product as { id?: string } | undefined)?.id;
-    if (id === USAGE_PRODUCT_ID) cents += line.amount;
-  }
-  return cents;
+  return { outcome: team ? "applied" : "other_price", organizationId };
 }
 
 /**
- * Count a paid invoice toward the spending limit's tier (N7), once per invoice id. The tier
- * exists to show that the card pays for usage after the fact, so only an invoice that
- * proves it counts (security review F5): paid in full (`paid`, nothing remaining, money
- * collected), for this customer, not the Checkout invoice, and with a usage line above $0.
- * A renewal that only carries the next $5 in advance proves nothing about usage billed in
- * arrears, so it does not count; neither does one paid from credit alone.
+ * D33 (#379 review, L1, M1): a subscription is Team's when its one item is one Team: a
+ * licensed monthly price of Team's product (`shoko_team`), quantity 1. By the product, not
+ * the price's lookup key, which setup moves to a new price when Team's definition changes
+ * while existing subscriptions keep theirs.
  */
-async function recordPaidInvoice(
-  tx: Tx,
-  organizationId: string,
-  customerId: string,
-  invoice: Stripe.Invoice,
-): Promise<void> {
-  if (invoice.status !== "paid") return;
-  if (invoice.billing_reason === "subscription_create") return;
-  if (!(invoice.amount_paid > 0) || invoice.amount_remaining !== 0) return;
-  if (idOf(invoice.customer) !== customerId) return;
-  if (!(usageChargedCents(invoice) > 0)) return;
-  const paidAt = invoice.status_transitions?.paid_at;
-  await tx
-    .insert(schema.billingPaidInvoices)
-    .values({
-      stripeInvoiceId: invoice.id,
-      organizationId,
-      stripeSubscriptionId: idOf(invoice.parent?.subscription_details?.subscription),
-      billingReason: invoice.billing_reason ?? null,
-      amountPaidCents: invoice.amount_paid,
-      paidAt: paidAt ? new Date(paidAt * 1000) : new Date(),
-    })
-    .onConflictDoNothing();
+export function isTeamSubscription(sub: Pick<Stripe.Subscription, "items">): boolean {
+  const items = sub.items?.data ?? [];
+  if (items.length !== 1) return false;
+  const { price, quantity } = items[0]!;
+  const product = typeof price?.product === "string" ? price.product : price?.product?.id;
+  return (
+    product === STRIPE_IDS.productId &&
+    price.recurring?.usage_type === "licensed" &&
+    price.recurring.interval === "month" &&
+    (quantity ?? 1) === 1
+  );
 }
 
 /**

@@ -25,6 +25,8 @@ export function fakeStripeClient(options: { livemode?: boolean } = {}) {
   const portals = new Map<string, Obj>();
   const endpoints = new Map<string, Obj>();
   const subscriptions = new Map<string, Obj>();
+  const invoices: Obj[] = [];
+  const checkoutSessions = new Map<string, Obj>();
   const calls: Array<{ method: string; args: unknown[] }> = [];
   const record = (method: string, ...args: unknown[]) => calls.push({ method, args });
 
@@ -131,6 +133,12 @@ export function fakeStripeClient(options: { livemode?: boolean } = {}) {
       },
     },
     billingPortal: {
+      sessions: {
+        async create(params: Record<string, unknown>) {
+          record("portal.session", params);
+          return { id: nextId("bps"), url: "https://billing.stripe.test/p/session/x" };
+        },
+      },
       configurations: {
         list: () => listOf([...portals.values()]),
         async create(params: Record<string, unknown>) {
@@ -167,12 +175,40 @@ export function fakeStripeClient(options: { livemode?: boolean } = {}) {
         return { id, deleted: true };
       },
     },
+    customers: {
+      async create(params: Record<string, unknown>, options?: Record<string, unknown>) {
+        record("customers.create", params, options);
+        return { ...params, id: nextId("cus") };
+      },
+    },
     checkout: {
       sessions: {
         async create(params: Record<string, unknown>) {
           record("checkout.create", params);
           return { id: nextId("cs_test"), url: "https://checkout.stripe.test/c/pay/x" };
         },
+        async retrieve(id: string) {
+          const c = checkoutSessions.get(id);
+          if (!c) throw notFound("checkout session");
+          return { ...c };
+        },
+      },
+    },
+    invoices: {
+      async list(params: { customer: string; status: string }) {
+        record("invoices.list", params);
+        const data = invoices.filter(
+          (i) => i.customer === params.customer && i.status === params.status,
+        );
+        return { object: "list", data, has_more: false };
+      },
+    },
+    webhooks: {
+      /** Stands in for the signature check: "bad" fails it, anything else passes. */
+      async constructEventAsync(body: string, signature: string) {
+        if (signature === "bad")
+          throw new Error("No signatures found matching the expected signature");
+        return JSON.parse(body);
       },
     },
     subscriptions: {
@@ -202,6 +238,8 @@ export function fakeStripeClient(options: { livemode?: boolean } = {}) {
     prices,
     meters,
     subscriptions,
+    invoices,
+    checkoutSessions,
     calls,
     created: () => calls.filter((c) => /\.create$/.test(c.method)).map((c) => c.method),
   };

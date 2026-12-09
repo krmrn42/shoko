@@ -1,5 +1,5 @@
 /**
- * pnpm stripe:setup -- --base-url https://stillshoko.com [--secret-file path] [--recreate-webhook] [--live]
+ * pnpm stripe:setup --base-url https://stillshoko.com [--secret-file path] [--recreate-webhook] [--live]
  *
  * Creates or finds the Stripe objects for billing (setup.ts) with the key in
  * STRIPE_SECRET_KEY (or STRIPE_SK). Prints only object ids, never a key or secret. Refuses a
@@ -15,7 +15,6 @@ import { ensureStripeObjects } from "./setup";
 const { values } = parseArgs({
   options: {
     "base-url": { type: "string" },
-    "meter-event-name": { type: "string" },
     "secret-file": { type: "string" },
     "recreate-webhook": { type: "boolean", default: false },
     live: { type: "boolean", default: false },
@@ -31,13 +30,8 @@ const live = /^(sk|rk)_live_/.test(key);
 if (!/^(sk|rk)_(test|live)_/.test(key)) fail("That does not look like a Stripe secret key.");
 if (live && !values.live) fail("This is a live key. Run with --live to set up live mode.");
 
-const meterEventName =
-  values["meter-event-name"] ??
-  (process.env.STRIPE_METER_EVENT_NAME?.trim() || STRIPE_IDS.defaultMeterEventName);
-
 const result = await ensureStripeObjects(createStripeClient(key), {
   baseUrl,
-  meterEventName,
   recreateWebhook: values["recreate-webhook"],
   log: (line) => console.log(`  ${line}`),
 });
@@ -47,10 +41,9 @@ console.log(
 );
 console.log("\nSet these (none of them is secret):");
 console.log(`  STRIPE_PRICE_ID=${result.priceId}`);
-console.log(`  STRIPE_METER_EVENT_NAME=${meterEventName}`);
 console.log(`  STRIPE_PORTAL_CONFIGURATION_ID=${result.portalConfigurationId}`);
 console.log(
-  `\nFor reference: products ${result.productId} and ${result.minimumProductId}, meter ${result.meterId}, minimum price ${result.minimumPriceId} (Checkout finds it by lookup key ${STRIPE_IDS.minimumPriceLookupKey})` +
+  `\nFor reference: product ${result.productId}, Team's price ${result.priceId} (lookup key ${STRIPE_IDS.priceLookupKey})` +
     (result.webhookEndpointId ? `, webhook endpoint ${result.webhookEndpointId}` : "") +
     ".",
 );

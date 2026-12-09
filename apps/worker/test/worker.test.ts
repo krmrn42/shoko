@@ -161,33 +161,17 @@ describe("tick", () => {
     expect((await library(b.id))!.status).toBe("error");
   });
 
-  it("writes one usage_days row per organization per day, keeping the day's peak", async () => {
+  it("writes no storage snapshot: nothing is metered since #379 (D33)", async () => {
     const org = await makeOrg(db);
     await db.insert(schema.subscriptions).values({ organizationId: org, plan: "paid" });
-    const GB = 1_000_000_000;
-    const lib = await makeLibrary(db, org, {
-      storedBytes: GB,
+    await makeLibrary(db, org, {
+      storedBytes: 1_000_000_000,
       syncFrequency: "hourly",
       nextSyncAt: new Date(Date.now() + 3600_000),
     });
-    const deps = { db, logger: silentLogger, enqueue: async () => {}, sliceBudgetMs: 900_000 };
-    await runTick(deps);
-    await runTick(deps);
-    let rows = await db
-      .select()
-      .from(schema.usageDays)
-      .where(eq(schema.usageDays.organizationId, org));
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ storedBytes: GB, day: new Date().toISOString().slice(0, 10) });
-    expect(Number(rows[0]!.weightedGbDays)).toBeCloseTo(1.6);
-
-    await db
-      .update(schema.libraries)
-      .set({ storedBytes: 0 })
-      .where(eq(schema.libraries.id, lib.id));
-    await runTick(deps);
-    rows = await db.select().from(schema.usageDays).where(eq(schema.usageDays.organizationId, org));
-    expect(rows[0]!.storedBytes).toBe(GB);
+    await runTick({ db, logger: silentLogger, enqueue: async () => {}, sliceBudgetMs: 900_000 });
+    expect(await db.select().from(schema.usageDays)).toEqual([]);
+    expect(await db.select().from(schema.libraryUsageDays)).toEqual([]);
   });
 });
 
@@ -258,7 +242,19 @@ describe("worker HTTP", () => {
 
     const tick = await post({ authorization: `Bearer ${SECRET}` }, "/internal/tick", "{}");
     expect(tick.status).toBe(200);
-    expect(await tick.json()).toMatchObject({ usageOrganizations: 1 });
+    // Nothing is metered since #379 (D33): the tick reports no usage.
+    const ticked = (await tick.json()) as Record<string, unknown>;
+    expect(ticked).toMatchObject({ librariesWithheld: 0, nonPaymentDeletions: 0 });
+    expect(ticked).not.toHaveProperty("usageOrganizations");
+    expect(ticked).not.toHaveProperty("usageReport");
+    // The sync recorded what it indexed (#350's counts), and nothing for a meter.
+    expect(
+      (await db.select().from(schema.usageDays)).map((r) => ({
+        stored: r.storedBytes,
+        units: Number(r.weightedGbDays),
+        reported: r.reportedToStripeAt,
+      })),
+    ).toEqual([{ stored: 0, units: 0, reported: null }]);
 
     const del = await post({ authorization: `Bearer ${SECRET}` }, "/internal/delete-library", body);
     expect(del.status).toBe(409);
@@ -293,67 +289,6 @@ describe("worker HTTP", () => {
     expect(Object.keys(results[0]).sort()).toEqual(
       ["libraryId", "message", "organizationId", "outcome", "service", "severity", "time"].sort(),
     );
-  });
-
-  it("reports closed days of paid organizations to the meter from the tick, once", async () => {
-    const org = await makeOrg(db);
-    await db.insert(schema.subscriptions).values({
-      organizationId: org,
-      plan: "paid",
-      stripeCustomerId: "cus_tick",
-      stripeSubscriptionId: "sub_tick",
-      paidSince: new Date(Date.now() - 5 * 86_400_000),
-    });
-    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
-    await db
-      .insert(schema.usageDays)
-      .values({ organizationId: org, day: yesterday, weightedGbDays: "1.25" });
-    const sent: Array<{ identifier: string; value: string }> = [];
-    let failNext = true;
-    const app = createWorkerApp({
-      config: parseConfig(baseEnv),
-      db,
-      logger: silentLogger,
-      index: new MemoryLibraryIndex(),
-      enqueue: async () => {},
-      meterSink: {
-        send: async (e) => {
-          if (failNext) {
-            failNext = false;
-            throw new Error("stripe is down");
-          }
-          sent.push(e);
-        },
-      },
-    });
-    const tick = async () =>
-      (await (
-        await app.request("/internal/tick", {
-          method: "POST",
-          headers: { authorization: `Bearer ${SECRET}` },
-        })
-      ).json()) as { usageReport: { reported: number; failed: number } };
-    expect((await tick()).usageReport).toMatchObject({ reported: 0, failed: 1 });
-    expect((await tick()).usageReport).toMatchObject({ reported: 1, failed: 0 });
-    expect((await tick()).usageReport).toMatchObject({ reported: 0, failed: 0 });
-    expect(sent).toEqual([
-      expect.objectContaining({ identifier: `shoko_${org}_${yesterday}`, value: "1.25" }),
-    ]);
-  });
-
-  it("does not report usage without Stripe configured", async () => {
-    const app = createWorkerApp({
-      config: parseConfig(baseEnv),
-      db,
-      logger: silentLogger,
-      index: new MemoryLibraryIndex(),
-      enqueue: async () => {},
-    });
-    const res = await app.request("/internal/tick", {
-      method: "POST",
-      headers: { authorization: `Bearer ${SECRET}` },
-    });
-    expect(await res.json()).toMatchObject({ usageReport: null });
   });
 
   it("accepts a Google OIDC token for TASKS_INVOKER_SA with the worker audience, and nothing else", async () => {
