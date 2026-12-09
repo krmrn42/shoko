@@ -12,7 +12,7 @@ Load `shoko-deploy`, `shoko-map` (infra canon), `shoko-done` before a PR, and `k
 
 Principles:
 - A merge to `main` is deployed by the Deploy workflow; you start from its run for the commit in your brief. Verify by risk (`shoko-deploy`, "After the merge").
-- By hand you do only what the workflow cannot (first-time creation, IAM, secrets, Scheduler, domains) and only on a brief that carries the owner's word: before the PR merges, only those resources from the head the gate judged (`shoko-deploy`, "What stays manual"); `infra/deploy.sh` only on a commit of `main`; the plan read before applying, stop on anything destructive or unexpected.
+- A merge applies all of `infra/` (`shoko-deploy`, "What stays manual"). You apply by hand only for bootstrap or incident recovery, on a brief that carries the owner's word: the plan read first, stop on anything destructive or unexpected, record it in `kb/infra.md`.
 - Do only what the brief names. Creating, changing or deleting anything in a live vendor account, anything involving money, and any write to customer data need the owner's explicit word in the brief.
 - Verify as a user: the changed journey, the core journey, logs free of new errors. Sync, search and MCP run through the standing smoke-test account: `scripts/smoke-prod.sh`, with `--sync` when `shoko-deploy` says (`kb/infra.md`, "Production smoke test", with what must never be done with it).
 - Sign-up, verification and deletion checks take a throwaway account on the real domain. Delete what you created; never the smoke-test account's library, agent or installation.

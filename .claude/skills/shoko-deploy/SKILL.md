@@ -43,7 +43,7 @@ flowchart LR
 | Applies migrations before any service changes, and stops if one fails | None: no PR with a migration merges |
 | Ends with the smoke test (`scripts/smoke-prod.sh`) when the repository variable `DEPLOY_SMOKE` is `on`; otherwise the run carries the warning "Not smoke-tested" | `release` runs the smoke test itself after every deploy; a green run with that warning is not smoke-tested |
 
-The workflow never rolls back; `release` does. It applies only the migrate job and the services: anything else in `infra/` is in "What stays manual".
+The workflow never rolls back; `release` does. It applies all of `infra/` (`.github/workflows/terraform-apply.yml`, as `terraform-applier`).
 
 ## When a pull request merges
 
@@ -84,4 +84,4 @@ Items 4 to 6 are evidence, and `merge-gate` checks them (gate 9, with gate 12 fo
 
 ## What stays manual
 
-The workflow's identity cannot change IAM. First-time creation of a resource, IAM, new secrets, Scheduler and domain changes are applied by `release` on a brief that carries the owner's word, with the plan read first, **before the PR merges**: only those resources (`terraform apply -target`, with the image tags running now), from the head the gate judged, after any secret version the owner must add; the owner merges right after, and the Deploy run finds them in place. Applied after the merge, they failed four Deploy attempts on 2026-11-27 (#93, #103). A full `infra/deploy.sh` runs only on a commit of `main`. Those PRs are "Owner only" already.
+A merge that ships applies all of `infra/`, IAM and first-time resources included, with no targeted apply (the owner, #326). A hand apply is for bootstrap and incident recovery only: by `release` on a brief that carries the owner's word, the plan read first, recorded in `kb/infra.md`. A secret's version the owner adds is a step before the merge (item 4).
