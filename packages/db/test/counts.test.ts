@@ -78,6 +78,8 @@ const ALLOWED_COLUMNS: Record<string, string[]> = {
   ],
   subscriptions: [
     "subscriptions",
+    "free_total",
+    "paid_total",
     "free_active",
     "free_past_due",
     "free_canceled",
@@ -91,31 +93,40 @@ const ALLOWED_COLUMNS: Record<string, string[]> = {
 };
 
 /**
- * D34, column by column, for every column about organizations: `group`, the size of a group
- * of organizations, shown as it is; `split`, a value that splits a group by the
- * organizations' own data or state, null while the group has fewer than 5. Every other
- * column of `ALLOWED_COLUMNS` counts rows or statuses that are not organizations, or our own
+ * D34, column by column, for every column about organizations: `"group"`, the size of a group
+ * of organizations, shown as it is; or `{ splits }`, a value that splits the groups named (as
+ * `view.column`) by the organizations' own data or state, null while any of them has fewer
+ * than 5. A split names the smallest group whose size the reader can read. Every other column
+ * of `ALLOWED_COLUMNS` counts rows or statuses that are not organizations, or our own
  * configuration. A new column about organizations is added here, by review.
  */
-const ORGANIZATION_COLUMNS: Record<string, Record<string, "group" | "split">> = {
+type OrganizationColumn = "group" | { splits: string[] };
+const PAID = { splits: ["indexing.paid_organizations"] };
+const FREE_ROWS = { splits: ["subscriptions.free_total"] };
+const PAID_ROWS = { splits: ["subscriptions.paid_total"] };
+const ORGANIZATION_COLUMNS: Record<string, Record<string, OrganizationColumn>> = {
   indexing: {
     paid_organizations: "group",
-    paid_indexed_over_stored: "split",
-    paid_indexed_over_twice_stored: "split",
+    paid_indexed_over_stored: PAID,
+    paid_indexed_over_twice_stored: PAID,
     organizations_indexing_7d: "group",
     organizations_storing: "group",
-    indexed_7d_percent_of_stored: "split",
+    indexed_7d_percent_of_stored: {
+      splits: ["indexing.organizations_indexing_7d", "indexing.organizations_storing"],
+    },
   },
   subscriptions: {
     subscriptions: "group",
-    free_active: "split",
-    free_past_due: "split",
-    free_canceled: "split",
-    free_incomplete: "split",
-    paid_active: "split",
-    paid_past_due: "split",
-    paid_canceled: "split",
-    paid_incomplete: "split",
+    free_total: "group",
+    paid_total: "group",
+    free_active: FREE_ROWS,
+    free_past_due: FREE_ROWS,
+    free_canceled: FREE_ROWS,
+    free_incomplete: FREE_ROWS,
+    paid_active: PAID_ROWS,
+    paid_past_due: PAID_ROWS,
+    paid_canceled: PAID_ROWS,
+    paid_incomplete: PAID_ROWS,
   },
   tool_calls: { organizations: "group" },
 };
@@ -497,87 +508,119 @@ describe("counts: what agents may read in production", () => {
     expect(rows.map((r) => r.view)).toEqual(Object.keys(ALLOWED_COLUMNS).sort());
   });
 
-  it("(d) every view: a split of organizations is null while its group has fewer than 5, and shown from 5; a group's size is shown as it is", async () => {
-    // Every column about organizations is classified, and only real columns are.
+  it("(d) every view: each split of organizations is null while a group it splits has fewer than 5, and shown once all have 5; a group's size is shown as it is", async () => {
+    // Every column about organizations is classified, every group a split names is a group,
+    // and only real columns are named.
+    const kinds = new Map<string, OrganizationColumn>();
     for (const [view, columns] of Object.entries(ORGANIZATION_COLUMNS)) {
-      for (const column of Object.keys(columns)) {
+      for (const [column, kind] of Object.entries(columns)) {
         expect(ALLOWED_COLUMNS[view], `${view}.${column}`).toContain(column);
+        kinds.set(`${view}.${column}`, kind);
       }
     }
-    const splits = Object.entries(ORGANIZATION_COLUMNS).flatMap(([view, columns]) =>
-      Object.entries(columns)
-        .filter(([, kind]) => kind === "split")
-        .map(([column]) => `${view}.${column}`),
-    );
-    const groups = Object.entries(ORGANIZATION_COLUMNS).flatMap(([view, columns]) =>
-      Object.entries(columns)
-        .filter(([, kind]) => kind === "group")
-        .map(([column]) => `${view}.${column}`),
-    );
-    // Every view, every column, as `view.column`.
+    const groups = [...kinds].filter(([, k]) => k === "group").map(([c]) => c);
+    const splits = [...kinds].flatMap(([c, k]) => (k === "group" ? [] : [[c, k.splits] as const]));
+    for (const [column, of] of splits) {
+      for (const g of of) expect(kinds.get(g), `${column} splits ${g}`).toBe("group");
+    }
+
+    // Every view, every column, as `view.column`, read in the transaction that made the rows.
     const readAll = async (c: pg.Client) => {
-      const out: Record<string, unknown> = {};
+      const out: Record<string, string | null> = {};
       for (const view of Object.keys(ALLOWED_COLUMNS)) {
         const { rows } = await c.query(`SELECT * FROM counts.${c.escapeIdentifier(view)}`);
         expect(rows, view).toHaveLength(1);
-        for (const [column, value] of Object.entries(rows[0])) out[`${view}.${column}`] = value;
+        for (const [column, value] of Object.entries(rows[0])) {
+          out[`${view}.${column}`] = value === null ? null : String(value);
+        }
       }
       return out;
     };
-    const pick = (all: Record<string, unknown>, keys: string[]) =>
-      Object.fromEntries(keys.map((k) => [k, all[k]]));
 
-    // One organization that is in every group: paid, with a subscription, a library that
-    // stores, bytes indexed today and a tool call today.
-    const join = async (c: pg.Client, org: string) => {
-      await c.query(
-        `INSERT INTO organizations (id, name, slug, created_at) VALUES ($1, $1, $1, now())`,
-        [org],
-      );
-      await c.query(
-        `INSERT INTO subscriptions (id, organization_id, plan, state, current_period_start)
-         VALUES ($1, $1, 'paid', 'past_due', now() - interval '3 days')`,
-        [org],
-      );
-      await c.query(
-        `INSERT INTO libraries (id, organization_id, name, source_type, source_config, status,
-                                stored_bytes, embedding_provider, embedding_model)
-         VALUES ($1 || '-lib', $1, $1, 'github', '{}', 'ready', 1000, 'fake', 'fake')`,
-        [org],
-      );
-      await c.query(
-        `INSERT INTO usage_days (organization_id, day, ingested_bytes)
-         VALUES ($1, (now() AT TIME ZONE 'UTC')::date, 2500)`,
-        [org],
-      );
-      await c.query(
-        `INSERT INTO counters (key, window_start, count, expires_at)
-         VALUES ('tool-calls:' || to_char((now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') || ':' || $1,
-                 now(), 1, now() + interval '2 days')`,
-        [org],
-      );
-    };
+    // Each group sized on its own: `paid` and `free` organizations with a subscription,
+    // the first `indexing` organizations indexing (and calling tools) today, the first
+    // `storing` ones storing.
+    type Sizes = { paid: number; free: number; indexing: number; storing: number };
+    const build = (n: Sizes) =>
+      rolledBack(async (c) => {
+        await c.query(`SET LOCAL session_replication_role = replica`); // no users needed
+        for (const t of ["subscriptions", "libraries", "usage_days", "counters"]) {
+          await c.query(`DELETE FROM ${t}`);
+        }
+        const orgs = Array.from({ length: 20 }, (_, i) => `q${i + 1}`);
+        for (const [i, org] of orgs.entries()) {
+          await c.query(
+            `INSERT INTO organizations (id, name, slug, created_at) VALUES ($1, $1, $1, now())
+             ON CONFLICT DO NOTHING`,
+            [org],
+          );
+          const plan = i < n.paid ? "paid" : i < n.paid + n.free ? "free" : null;
+          if (plan) {
+            const state = i % 2 ? (plan === "paid" ? "past_due" : "canceled") : "active";
+            await c.query(
+              `INSERT INTO subscriptions (id, organization_id, plan, state, current_period_start)
+               VALUES ($1, $1, $2, $3, now() - interval '3 days')`,
+              [org, plan, state],
+            );
+          }
+          if (i < n.indexing) {
+            await c.query(
+              `INSERT INTO usage_days (organization_id, day, ingested_bytes)
+               VALUES ($1, (now() AT TIME ZONE 'UTC')::date, 2500)`,
+              [org],
+            );
+            await c.query(
+              `INSERT INTO counters (key, window_start, count, expires_at)
+               VALUES ('tool-calls:' || to_char((now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') || ':' || $1,
+                       now(), 1, now() + interval '2 days')`,
+              [org],
+            );
+          }
+          if (i < n.storing) {
+            await c.query(
+              `INSERT INTO libraries (id, organization_id, name, source_type, source_config, status,
+                                      stored_bytes, embedding_provider, embedding_model)
+               VALUES ($1 || '-lib', $1, $1, 'github', '{}', 'ready', 1000, 'fake', 'fake')`,
+              [org],
+            );
+          }
+        }
+        return readAll(c);
+      });
 
-    const [four, five] = await rolledBack(async (c) => {
-      await c.query(`SET LOCAL session_replication_role = replica`); // no users needed
-      for (const t of ["subscriptions", "libraries", "usage_days", "counters"]) {
-        await c.query(`DELETE FROM ${t}`);
+    const five = { paid: 5, free: 5, indexing: 5, storing: 5 };
+    for (const sizes of [
+      five,
+      // One group at 4, the others at 5: only the splits of that group are null.
+      { ...five, paid: 4 },
+      { ...five, free: 4 },
+      { ...five, indexing: 4 },
+      { ...five, storing: 4 },
+      // Five organizations touched billing and one pays (review of 3630a4a): the paid pairs
+      // split one organization, and are null.
+      { ...five, paid: 1, free: 4 },
+      { ...five, paid: 5, free: 0 },
+      { paid: 6, free: 7, indexing: 8, storing: 9 },
+      { paid: 0, free: 0, indexing: 0, storing: 0 },
+    ]) {
+      const all = await build(sizes);
+      const label = JSON.stringify(sizes);
+      // The groups are what the fixture made.
+      expect(Object.fromEntries(groups.map((g) => [g, all[g]])), label).toEqual({
+        "indexing.paid_organizations": String(sizes.paid),
+        "indexing.organizations_indexing_7d": String(sizes.indexing),
+        "indexing.organizations_storing": String(sizes.storing),
+        "subscriptions.subscriptions": String(sizes.paid + sizes.free),
+        "subscriptions.free_total": String(sizes.free),
+        "subscriptions.paid_total": String(sizes.paid),
+        "tool_calls.organizations": String(sizes.indexing),
+      });
+      // Each split: null while a group it splits is under 5, shown once all are 5 or more.
+      for (const [column, of] of splits) {
+        const small = of.some((g) => Number(all[g]) < 5);
+        expect(all[column] === null, `${column} at ${label}`).toBe(small);
       }
-      for (const org of ["p1", "p2", "p3", "p4"]) await join(c, org);
-      const at4 = await readAll(c);
-      await join(c, "p5");
-      return [at4, await readAll(c)];
-    });
-    // Four in every group: each group's size, and every split null.
-    expect(pick(four, groups)).toEqual(Object.fromEntries(groups.map((g) => [g, "4"])));
-    expect(pick(four, splits)).toEqual(Object.fromEntries(splits.map((s) => [s, null])));
-    // The fifth: every split is shown.
-    expect(pick(five, groups)).toEqual(Object.fromEntries(groups.map((g) => [g, "5"])));
-    for (const s of splits) expect(five[s], s).not.toBeNull();
-    expect(pick(five, ["subscriptions.paid_past_due", "subscriptions.paid_active"])).toEqual({
-      "subscriptions.paid_past_due": "5",
-      "subscriptions.paid_active": "0",
-    });
+    }
   });
 
   it("(a) #487: plan limits, today's tool-call counters, and subscriptions by plan and state", async () => {
@@ -650,9 +693,10 @@ describe("counts: what agents may read in production", () => {
       }),
     ).toEqual([{ organizations: "0" }]);
 
-    // Subscriptions: the total, and one column per plan and state, null while fewer than 5
-    // organizations have a row (with fewer, a pair could be one customer's failed card).
-    const [atFour, atFive] = await rolledBack(async (c) => {
+    // Subscriptions: the total and each plan's, and one column per plan and state, null while
+    // fewer than 5 organizations are on that plan (with fewer, a pair could be one customer's
+    // failed card). Five on free; four, then five, on paid.
+    const [paidFour, paidFive] = await rolledBack(async (c) => {
       await c.query(`SET LOCAL session_replication_role = replica`); // no users needed
       await c.query(`DELETE FROM subscriptions`);
       const read = async () => (await c.query(`SELECT * FROM counts.subscriptions`)).rows;
@@ -660,11 +704,16 @@ describe("counts: what agents may read in production", () => {
       for (const [org, plan, state] of [
         ["s1", "free", "active"],
         ["s2", "free", "active"],
-        ["s3", "paid", "past_due"],
-        ["s4", "paid", "active"],
-        ["s5", "paid", "canceled"],
+        ["s3", "free", "active"],
+        ["s4", "free", "canceled"],
+        ["s5", "free", "incomplete"],
+        ["s6", "paid", "past_due"],
+        ["s7", "paid", "active"],
+        ["s8", "paid", "active"],
+        ["s9", "paid", "active"],
+        ["s10", "paid", "active"],
       ]) {
-        if (org === "s5") four = await read();
+        if (org === "s10") four = await read();
         await c.query(
           `INSERT INTO organizations (id, name, slug, created_at) VALUES ($1, $1, $1, now())`,
           [org],
@@ -676,29 +725,33 @@ describe("counts: what agents may read in production", () => {
       }
       return [four, await read()];
     });
-    expect(atFour).toEqual([
+    expect(paidFour).toEqual([
       {
-        subscriptions: "4",
-        free_active: null,
-        free_past_due: null,
-        free_canceled: null,
-        free_incomplete: null,
+        subscriptions: "9",
+        free_total: "5",
+        paid_total: "4",
+        free_active: "3",
+        free_past_due: "0",
+        free_canceled: "1",
+        free_incomplete: "1",
         paid_active: null,
         paid_past_due: null,
         paid_canceled: null,
         paid_incomplete: null,
       },
     ]);
-    expect(atFive).toEqual([
+    expect(paidFive).toEqual([
       {
-        subscriptions: "5",
-        free_active: "2",
+        subscriptions: "10",
+        free_total: "5",
+        paid_total: "5",
+        free_active: "3",
         free_past_due: "0",
-        free_canceled: "0",
-        free_incomplete: "0",
-        paid_active: "1",
+        free_canceled: "1",
+        free_incomplete: "1",
+        paid_active: "4",
         paid_past_due: "1",
-        paid_canceled: "1",
+        paid_canceled: "0",
         paid_incomplete: "0",
       },
     ]);
@@ -712,7 +765,7 @@ describe("counts: what agents may read in production", () => {
                    array_position(enum_range(NULL::subscription_state), s)`,
       ),
     );
-    expect(pairs.map((r) => r.pair)).toEqual(ALLOWED_COLUMNS.subscriptions!.slice(1));
+    expect(pairs.map((r) => r.pair)).toEqual(ALLOWED_COLUMNS.subscriptions!.slice(3));
     // The reader reads it too.
     expect((await readCounts(readerUrl)).subscriptions).toEqual([
       expect.objectContaining({ subscriptions: expect.any(Number) }),
