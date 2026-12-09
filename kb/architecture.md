@@ -16,6 +16,7 @@ C4Context
   System_Ext(embed, "Embedding API", "Voyage or Vertex AI")
   System_Ext(stripe, "Stripe", "Billing")
   System_Ext(mail, "Resend", "Transactional email")
+  System_Ext(posthog, "PostHog Cloud EU", "Product analytics, Frankfurt; off while web has no project key (D31)")
 
   Rel(admin, shoko, "Manages libraries and access", "HTTPS")
   Rel(member, shoko, "Approves their AI client", "OAuth 2.1")
@@ -25,6 +26,7 @@ C4Context
   Rel(shoko, embed, "Embeds chunks and queries", "HTTPS")
   Rel(shoko, stripe, "Reports usage, takes payment (no Checkout since 5152ee2, #350)", "HTTPS")
   Rel(shoko, mail, "Sends email", "HTTPS")
+  Rel(shoko, posthog, "Sends page views and browser errors, and milestone events from #78 (not built), no identifiers", "HTTPS")
 ```
 
 ## Containers (C4 level 2)
@@ -38,6 +40,7 @@ C4Container
   System_Ext(tpuf, "turbopuffer")
   System_Ext(embed, "Embedding API")
   System_Ext(mail, "Resend", "Transactional email")
+  System_Ext(posthog, "PostHog Cloud EU", "Product analytics (D31)")
 
   System_Boundary(shoko, "Shoko on Google Cloud") {
     Container(web, "web", "Next.js on Cloud Run", "Marketing, docs, dashboard, OAuth authorization server")
@@ -64,6 +67,10 @@ C4Container
   Rel(mcp, tpuf, "Queries")
   Rel(web, mail, "Sends account, invitation and non-payment email")
   Rel(worker, mail, "Sends the spending-limit email (D32)")
+  Rel(admin, web, "Sends scrubbed page views and errors to /ingest", "HTTPS, same origin")
+  Rel(web, posthog, "Forwards /ingest events; will send its milestones (#78, not built)", "HTTPS")
+  Rel(worker, posthog, "Will send first_sync_succeeded (#78, not built)", "HTTPS")
+  Rel(mcp, posthog, "Will send first_search (#78, not built)", "HTTPS")
 ```
 
 ## Components of the shared code (C4 level 3)
