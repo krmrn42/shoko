@@ -7,7 +7,7 @@ import { usageDay } from "./period";
  * and changed documents the worker extracted and indexed. Nothing is billed by it (D33: Team
  * is a flat price paid in advance); it is what the operators' `counts.indexing` view reads to
  * see re-indexing against what is stored (#350). The meter's columns of `usage_days` and
- * `library_usage_days` are no longer written since #379 and are dropped by a later migration.
+ * `library_usage_days` are no longer written since #379; kept, read by nothing (#517, closed P3).
  */
 export async function recordIngestedBytes(
   db: Database,

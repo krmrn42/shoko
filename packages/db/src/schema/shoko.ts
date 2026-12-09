@@ -699,8 +699,8 @@ export const syncRuns = pgTable(
 /**
  * One row per organization per UTC day (D18). Since #379 (D33) only `ingested_bytes` is
  * written (by the sync, for the operators' counts, #350); the meter's columns
- * (`weighted_gb_days`, `stored_bytes`, the reported ones) are history, dropped by a later
- * migration. 1 GB = 10^9 bytes.
+ * (`weighted_gb_days`, `stored_bytes`, the reported ones) are history: kept, read by nothing
+ * (#517, closed P3). 1 GB = 10^9 bytes.
  */
 export const usageDays = pgTable(
   "usage_days",
@@ -721,8 +721,8 @@ export const usageDays = pgTable(
 );
 
 /**
- * Each library's peak for the day, for D5's meter. Not written since #379 (D33); dropped by
- * a later migration. No foreign key to `libraries`.
+ * Each library's peak for the day, for D5's meter. Not written since #379 (D33); kept, read
+ * by nothing (#517, closed P3). No foreign key to `libraries`.
  */
 export const libraryUsageDays = pgTable(
   "library_usage_days",
@@ -801,7 +801,7 @@ export const subscriptions = pgTable(
 );
 
 /**
- * Not written or read since #379 (D33) removed the credit tiers; dropped by a later migration.
+ * Not written or read since #379 (D33) removed the credit tiers; kept (#517, closed P3).
  * Paid Stripe invoices that collected usage (security review N7): renewal, threshold and
  * final invoices with an amount, not the Checkout invoice (`subscription_create`, which
  * only carries the $5 paid in advance). Their count per organization sets the spending
@@ -825,7 +825,7 @@ export const billingPaidInvoices = pgTable(
 
 /**
  * Not written or read since #379 (D33) removed the spending limit and its email (D32);
- * dropped by a later migration.
+ * kept (#517, closed P3).
  * Issue #277: the spending-limit email, at most one per owner of a paid organization per
  * billing period; `period_start` is the Stripe period's start. One row per owner who was
  * due it (D32; the state machine is `apps/worker/src/budget-alert-send.ts`):

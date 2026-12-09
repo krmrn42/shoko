@@ -139,7 +139,7 @@ Once the build ships, flat prices paid in advance make these unnecessary:
 - Stripe billing thresholds;
 - the sync-frequency multiplier, the billable floors for frequent syncs, and daily-only sync on Free.
 
-Removed by #379 (2026-12-08), with their settings, emails, notices and screens, except daily-only sync on Free, which is #377's. Their tables and columns stay until a later migration drops them (`kb/quality.md`, item 6).
+Removed by #379 (2026-12-08), with their settings, emails, notices and screens, except daily-only sync on Free, which is #377's. Their tables and columns are kept as history and read by nothing (#517, closed `P3`).
 
 The $5 minimum becomes the $20 Team price. A price paid in advance has no arrears to secure, and that is what N7's credit control existed for.
 
