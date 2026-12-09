@@ -5,14 +5,15 @@ import { authClient, wordsFor } from "@shoko/auth/client";
 import { Button, Field, Input, Notice } from "@shoko/ui";
 import { CheckEmail } from "../check-email";
 import type { GoogleSignInError } from "@/lib/google-sign-in";
+import { followAuthRedirect } from "../../../lib/auth-redirect";
 import { GoogleButton } from "../google-button";
 
-/** Navigate after auth: OAuth flows return a redirect URL to continue authorization. */
+/**
+ * Where a sign-in goes: on with an authorization it continues (the consent page, or the
+ * application's address when the client was approved before), else to `fallback`. Once.
+ */
 export function continueAfterAuth(data: unknown, fallback: string) {
-  const url = (data as { url?: string; redirect?: boolean } | null)?.url;
-  window.location.assign(
-    url && (data as { redirect?: boolean }).redirect !== false ? url : fallback,
-  );
+  if (!followAuthRedirect(data)) window.location.assign(fallback);
 }
 
 export function SignInForm({
