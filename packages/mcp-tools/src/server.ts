@@ -24,7 +24,7 @@ import { createThroughputLimiter, type ThroughputLimiter } from "./throughput";
 import { tools } from "./tools/index";
 import { toolError, type ToolContext, type ToolResult } from "./types";
 
-export const SERVER_INFO = { name: "shoko", title: "Shoko", version: "0.1.0" } as const;
+export const SERVER_INFO = { name: "shoko", title: "Shoko", version: "0.1.1" } as const;
 
 export const SERVER_INSTRUCTIONS = [
   "Shoko gives you read-only search over your team's libraries (connected data sources such as repositories and wikis).",
