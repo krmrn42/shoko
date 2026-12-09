@@ -8,12 +8,12 @@ Overall: **NOT COMPLETE.** GitHub Actions refuses every job since 18:50 UTC ("re
 
 - ✅ Production serves `beb4c65` (#518, logo): `web-00069-c6d`, `mcp-00070-xqr`, `worker-00069-l9t`. Its Deploy health job was refused by billing; `release` smoke-tested by hand (11/11 with `--sync`), 0 ERROR/5xx (records PR #524, blocked by billing). Rollback target `13390f4`: `web-00068-qxq`, `mcp-00069-pxz`, `worker-00068-vd6`.
 - ✅ `counts` job exists and ran (`counts-jmlwm`, 26 migrations): agents read production counts (#486 Live).
-- 🚧 `13390f4` (#342, #296): deployed green; `release` verifying (OAuth 7-day lifetime), report not in at the time of writing.
+- ✅ `13390f4` (#342): `## Live` on #296; records PR #526 (billing-blocked). Expiry +7 days inferred: check the tick near 2026-12-16 18:45 UTC (`oauth_clients.clients` 5 → 4).
 - ✅ `watch` daily 12-09: healthy; one known tick error (#246). Idle cost about $18.80 a month.
 
 ## Waiting on owner (in the order asked)
 
-1. GitHub Billing & plans for `krmrn42/shoko`: fix the failed payment or raise the Actions limit. Blocks every merge. Then re-run refused checks on #522, #523, #524 and the #342 records PR.
+1. GitHub Billing & plans for `krmrn42/shoko`: fix the failed payment or raise the Actions limit. Blocks every merge. Then re-run refused checks on #522, #523, #524, #525, #526.
 2. Confirm in the lead session (their words were given in the inbox session only): `release` deletes #519's test organization and Stripe customer; `release` runs the live Team price setup for #477 after the gate approves.
 3. #477 (#379, P1): after the gate approves `2940b2e`: the live price (per item 2), then code-owner approval with no deploy in flight.
 4. Atlassian (#32, #33): a development app with localhost callback and the three granular Confluence scopes; the granular scopes on the production app; distribution (triage #32 issuecomment-7561136784). Notion (#34): a development connection; confirm capabilities and redirect (issuecomment-7561942898).
@@ -22,7 +22,7 @@ Overall: **NOT COMPLETE.** GitHub Actions refuses every job since 18:50 UTC ("re
 
 ## In flight
 
-- PR #522 (#494, P1): `journey-tester` PASS, `reviewer` one Low (tests check how often, not where, the browser goes); author fixing. Then gate.
+- PR #522 (#494, P1), head `36a3719`: `journey-tester` PASS at `f7d2ca9`; `reviewer` Lows settled (test-only pushes, last Low ends its review). Gate when CI runs.
 - PR #477 (#379, P1): fix push `2940b2e`, CI and Stripe green; gate re-review due (gates 2, 6, 7, 8, 9, 12; tell it the session stays to watch the deploy).
 - PR #523 (#490): built, CI refused; no reviewer needed; gate when CI runs.
 
