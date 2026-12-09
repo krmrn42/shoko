@@ -3,6 +3,13 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-12-09 (daily run)
+
+- Did: checked #483, #495 merged; #475, #476, #482 unchanged; D33 issues (owner decisions on #379, #381, no `## Live`); PR #498 (owner's content strategy, open); Gmail (no reply, none needed). Bluesky post 6 (sonnet, opus, `post-validator` PASS); M-028 topic (opus), draft (sonnet), review (opus, 18 defects), filed; `gh-bot.sh` (sonnet wrote it; the session denied its shell, so I committed it from its worktree).
+- Result: 🚧 NOT COMPLETE. Post https://bsky.app/profile/stillshoko.com/post/3n4aunipwxj2f (273 graphemes, indexed 17:18:48Z); issue https://github.com/krmrn42/shoko/issues/502; PR https://github.com/krmrn42/shoko/pull/501 (owner's approval; never run).
+- Decided: article 1 is grep vs semantic search (its ranking rivals skip code not on disk); CTA "Start free"; the validator runs on #502's PR once the research record exists (as #367/#457). No email (nothing new only the owner can give; #501 asks in its body).
+- Next: see `STATE.md`, "Next run's first action".
+
 ## 2026-12-09 (owner session, not the daily run)
 
 - Did: explained N-22 to the owner (Gmail had turned "dev.to" and "stillshoko.com" into redirect links). Owner chose (c) and said the other asks were done; checked Gmail Sent (N-23 to partnerships@github.com) and the new `BOT_GITHUB_PAT` by a read-only `GET /user` (classic, `stillshokobot`, `public_repo`, expires 2027-01-08).
