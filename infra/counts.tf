@@ -11,11 +11,13 @@
 #
 # The Deploy workflow applies all of this as terraform-applier (infra/ci-apply.sh, #326), like
 # everything in infra/. The secret's container, the account and its binding come with the
-# first full apply. The job comes once var.counts_secret_ready is true, after the owner has
-# added the secret's version (kb/infra.md, "Read production counts"): Cloud Run checks a job's
-# secrets when it creates it, so a job naming a secret with no version could fail that apply
-# and the Deploy run with it. Each deploy then moves the job to the new worker image, like the
-# migrate job; it reads whatever views the database has. Costs nothing while not running.
+# first full apply. The job exists while var.counts_secret_ready is true, which it is since the
+# owner added the secret's version 1 on 2026-12-09 (#486; kb/infra.md, "Read production
+# counts"). The flag stays because Cloud Run checks a job's secrets when it creates it: a job
+# naming a secret with no enabled version could fail the apply and the Deploy run with it, so
+# setting it to false takes the job away until the secret has one again. Each deploy moves the
+# job to the new worker image, like the migrate job; it reads whatever views the database has.
+# Costs nothing while not running.
 
 resource "google_service_account" "counts" {
   account_id   = "counts-reader"

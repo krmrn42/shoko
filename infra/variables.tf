@@ -73,9 +73,9 @@ variable "migrate_image_tag" {
 }
 
 variable "counts_secret_ready" {
-  description = "database-url-readonly has an enabled version (the owner's step in kb/infra.md, \"Read production counts\"). The Cloud Run job counts, which reads it, is created only then: Cloud Run checks a job's secrets when it creates the job (https://docs.cloud.google.com/run/docs/configuring/jobs/secrets). The secret's container, the job's account and its binding exist either way (#326)."
+  description = "database-url-readonly has an enabled version, so the Cloud Run job counts, which reads it, may exist: Cloud Run checks a job's secrets when it creates the job (https://docs.cloud.google.com/run/docs/configuring/jobs/secrets). True since the owner added version 1 on 2026-12-09 (#486). Set it to false only to take the job away, say while the secret has no enabled version; the secret's container, the job's account and its binding exist either way (#326)."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "web_public_url" {

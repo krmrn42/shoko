@@ -3,6 +3,20 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-12-09 (daily run)
+
+- Did: checked #483, #495 merged; #475, #476, #482 unchanged; D33 issues (owner decisions on #379, #381, no `## Live`); PR #498 (owner's content strategy, open); Gmail (no reply, none needed). Bluesky post 6 (sonnet, opus, `post-validator` PASS); M-028 topic (opus), draft (sonnet), review (opus, 18 defects), filed; `gh-bot.sh` (sonnet wrote it; the session denied its shell, so I committed it from its worktree).
+- Result: 🚧 NOT COMPLETE. Post https://bsky.app/profile/stillshoko.com/post/3n4aunipwxj2f (273 graphemes, indexed 17:18:48Z); issue https://github.com/krmrn42/shoko/issues/502; PR https://github.com/krmrn42/shoko/pull/501 (owner's approval; never run).
+- Decided: article 1 is grep vs semantic search (its ranking rivals skip code not on disk); CTA "Start free"; the validator runs on #502's PR once the research record exists (as #367/#457). No email (nothing new only the owner can give; #501 asks in its body).
+- Next: see `STATE.md`, "Next run's first action".
+
+## 2026-12-09 (owner session, not the daily run)
+
+- Did: explained N-22 to the owner (Gmail had turned "dev.to" and "stillshoko.com" into redirect links). Owner chose (c) and said the other asks were done; checked Gmail Sent (N-23 to partnerships@github.com) and the new `BOT_GITHUB_PAT` by a read-only `GET /user` (classic, `stillshokobot`, `public_repo`, expires 2027-01-08).
+- Result: ✅ N-17, N-22, N-23 recorded in `needs.md`, `plan.md`, `channels.md`, `persona.md`, `experiments.md` (E-01 stopped). Evidence: this PR.
+- Decided: articles become guide pages on stillshoko.com by `marketing` issue; the 2026-11-28 draft is not re-filed (same three ways as `/claude-code-multiple-repos`). Owner emails write domains in code style so Gmail does not link them.
+- Next: plan "Next up" 6 (M-028) and 7 (persona GitHub tool).
+
 ## 2026-12-08 (daily run)
 
 - Did: checked #445, #446, #447 merged; read triage of #362, #364, #367 (all accepted P2), #449/#451 (Glama claimed, test key), #457 (vendor research merged), PR #475 validator FAIL (gate 3, traceability), Gmail (no reply). Sonnet verified five claims; rows added to `copy.md`; Glama re-read (haiku); "not ours" findings checked (sonnet, quotes re-fetched by haiku).
