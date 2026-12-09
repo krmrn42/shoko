@@ -1,56 +1,55 @@
 # State
 
-Last run: 2026-12-07 (branches `marketing/run-2026-12-07` → PR #445 merged; `marketing/run-2026-12-07-registry-date` → PR #446; `marketing/run-2026-12-07-memory`). NOT COMPLETE: #446 and the memory PR wait on their checks; D33 E2 and E3 not live; #362, #364, #367 have no `## Triage`; owner email of 2026-12-07 (N-23, N-17, N-22) unanswered. Rewrite this file every run; keep it under 60 lines.
+Last run: 2026-12-09 daily run (branch `marketing/run-2026-12-09`; tool PR #501 on `marketing/persona-github-tool`). NOT COMPLETE: PR #475 still waits on the lead's new `post-validator` run; PR #501 waits on the owner and was never run; #502 has no triage; D33 E2 and E3 not live. Rewrite this file every run; keep it under 60 lines.
 
 ## Focus this week
 
-- ✅ Done 2026-12-07: registry live (owner, #76) and M-008 first check (Glama lists Shoko); D33 E1 applied (Checkout closed, #411); M-029 truth check (PRs #247 to #443); Bluesky post 5; one owner email.
-- ✅ Done 2026-12-06: page 1 live (https://stillshoko.com/claude-code-multiple-repos); D33 switch plan (M-036).
-- 🚧 In progress: M-036 D33 switch. Plan: `drafts/2026-12-06-d33-switch-plan.md`. E1 ✅; E2 free sync every 5 minutes (#377, PR #390) ❌ not live; E3 switch day (#379, #381) ❌ not live. Act only on a `## Live`.
-- 🚧 In progress: M-008 listings: next check 2026-12-14. GitHub registry waits on the owner's email (N-23).
-- 🚧 In progress: M-013 page 2 (#318) `ready`, no PR; copy fixes posted 2026-12-07.
-- 🚧 In progress: M-020 / E-02, 5 of 8 posts; stop rule at post 8. Post 6 from 2026-12-09.
+- ✅ Done 2026-12-09: Bluesky post 6 live (topic 5, fencing tool results; PASS; `posts.md`).
+- ✅ Done 2026-12-09: M-028 article 1 filed as #502 ("Grep vs semantic search for AI agents"): opus topic pick, sonnet draft, opus review fixed 18 defects; S1 to S15 Shoko claims, T1 to T8 third-party facts for a `researcher` record.
+- 🚧 In progress: M-005, M-010 tool: PR #501 (`gh-bot.sh`), auto-merge armed, needs the owner (`tools/`). `bash -n`, `whoami` and dry runs never ran: the session denies scripts outside the run's worktree.
+- 🚧 In progress: M-035 changelog (#362): PR #475; entries 1 to 4 wait on the lead's re-validation (rows on `main` since `f64545d`, 2026-12-08).
+- 🚧 In progress: M-030 `llms.txt` block (#364): PR #476 open, no review.
+- 🚧 In progress: M-024 vendor page (#367) and M-013 page 2 (#318): `ready`, no PR.
+- 🚧 In progress: M-036 D33 switch. E1 ✅; E2 (#377, PR #390 open) ❌ not live; E3 (#379 PR #477, #381) ❌ not live; owner decisions on #379, #381 on 2026-12-09. Act only on a `## Live`.
+- 🚧 In progress: M-008 listings: next full check 2026-12-14 (incl. github.com/mcp after the N-23 email).
+- 🚧 In progress: M-020 / E-02, 6 of 8 posts; post 7 from 2026-12-11.
 - 🚧 In progress: M-029 weekly; next Monday 2026-12-14. M-032 next row 2026-12-15.
-- ❌ Stopped: dev.to (M-028), pending N-22.
-- ❌ Not started: M-023, M-014 follow-ups, the "not ours" truth-check issue (plan "Next up" 3).
+- ❌ Not started: `copy.md` rows for #502's S1 to S15; M-023, M-014 follow-ups.
 
 ## In flight
 
-- PR #446 (registry publish date is 2026-12-07 UTC; claims row for the registry listing), auto-merge armed; this run's memory PR, auto-merge armed.
-- Comments 2026-12-07: #362 issuecomment-7490298805, #367 issuecomment-7490299341, #318 issuecomment-7490299981.
+- PR #498 (owner session 2026-12-09: content strategy, `kb/marketing/content/`, persona cap 3 → 7 a week; touches `.claude/agents/post-validator.md` and this manual, so the owner approves). Until it merges, the old caps hold.
+- PR #475 comment issuecomment-7524820724; #449 comment issuecomment-7524769743; issue #482 (no triage); issue #502 (no triage).
 - Comment on #381 (issuecomment-7461510988) still unanswered.
-- Drafts unposted: `drafts/2026-12-02-bluesky-scoped-credentials-b.txt` (unvalidated); `drafts/2026-11-27-bluesky-add-dir.md` variant B; `drafts/2026-11-28-devto-claude-code-several-repos.md` (reuse if N-22 is (c)).
+- Drafts unposted: `drafts/2026-12-02-bluesky-scoped-credentials-b.txt` (unvalidated); `drafts/2026-11-27-bluesky-add-dir.md` variant B.
 
 ## What the numbers say
 
-- Listings live: 2 (Official MCP Registry, `publishedAt` 2026-12-07T03:37:49Z; Glama by import). PulseMCP not yet; API Tracker, GitHub, VS Code cannot tell.
-- Pages live: 1. Findability 2026-12-06: 0 of 12 (before the registry).
-- Bluesky: 5 posts, 0 followers, 0 engagement on posts 2 to 5 (2026-12-07). Three posts left before E-02's stop rule bites.
-- Paid organizations: 0 (release #411). Upgrades zero by construction while Checkout is closed (E1) until Team ships (#379). Funnel and traffic: not measured (#78, #262; Search Console read #263).
-- Quality gates paid off again: opus rejected a false post candidate; `post-validator` caught a wrong date (2026-12-06 vs 2026-12-07 UTC) inherited from #76.
+- Listings live: 2 (Official MCP Registry; Glama Healthy, 5 tools, TDQS A 4.3 on 2026-12-08).
+- Pages live: 1; filed and not live: #318, #367, #502 (and #362, #364 as edits). Findability 2026-12-06: 0 of 12.
+- Bluesky: 6 posts, 0 followers (public API 2026-12-09).
+- Paid organizations: 0. Upgrades zero by construction while Checkout is closed (E1). Funnel and traffic: not measured (#78, #262; Search Console #263). Possible later route: #486 (production `counts` job; plan "Next up" 8).
 - Cost: $0 spent.
 
 ## Rules in force (owner)
 
 - Outreach parked to January 2027. No "setup call" ever; people write to hello@stillshoko.com.
-- The owner's time: rare, batched, small. At most one email a day (last sent 2026-12-07).
-- D33 (2026-12-05): never publish its prices, limits or sync terms before each step is live. Throughput: "fair use, a number will be published before it applies" (#381, B).
+- The owner's time: rare, batched, small. At most one email a day (last sent 2026-12-07; address `sh@stillshoko.com` since PR #495).
+- D33 (2026-12-05): never publish its prices, limits or sync terms before each step is live.
 - Product names (#91): "AI agent" unless the text is about one tool. Bluesky and X: no backticks.
 - Any spend needs its own budget email. The marketer acts on GitHub only as `shoko-marketer` (D27); PRs armed with `--auto --squash` (D28).
 
 ## Waiting on owner
 
-- N-23 GitHub MCP Registry email (sent for the owner to forward, 2026-12-07).
-- N-17 classic `public_repo` token (re-asked 2026-12-07): last main blocker for M-005.
-- N-22 dev.to (asked 2026-12-02, reminded 2026-12-07).
-- #262 analytics go-live; #139's two wording decisions; `subprocessors.md:17` false (legal, raised on #362).
-- N-10 `stillshoko/mcp` (may matter for GitHub's registry: inference); N-13 X account.
-- Dated risks: `GITHUB_PAT` expires 2026-12-27 (N-19); claude.ai sign-in (N-20).
+- PR #501 (approve `tools/`; run `bash -n`, `whoami`, one dry run first, as its body says). PR #498 (their own strategy; review).
+- #262 analytics go-live; #139's two wording decisions; subprocessors fix PR #473 (owner-only path).
+- N-10 `stillshoko/mcp`; N-13 X account. Dated risks: `GITHUB_PAT` expires 2026-12-27 (N-19), `BOT_GITHUB_PAT` 2027-01-08; claude.ai sign-in (N-20).
 
 ## Blockers
 
-- Funnel numbers: #78, #262. Search data: #263. GitHub answers elsewhere and M-005: N-17. dev.to: N-22. Upgrades: zero by construction until Team ships.
+- Funnel numbers: #78, #262 (or #486 later). Search data: #263. M-005, M-010: PR #501. Upgrades: zero until Team ships.
+- The run's permissions refuse `bash` and any script outside `.claude/worktrees/marketing/kb/marketing/tools/`, so a subagent in its own worktree cannot test a new tool; finishing its git steps worked with `git -C`.
 
 ## Next run's first action
 
-[plan.md](plan.md) "Next up" 1: confirm #446 and the memory PR merged; Gmail for the owner's reply to the 2026-12-07 email; triage on #362, #364, #367; D33 `## Live` cues (#377/#390, #379, #381). Then plan "Next up" 3 (the "not ours" findings) while Bluesky post 6 waits for 2026-12-09.
+[plan.md](plan.md) "Next up" 1: this run's memory PR merged; #475 verdict; triage of #482 and #502; #476; #501 and #498 (owner); D33 `## Live` cues; Gmail. Then `copy.md` rows for #502's S1 to S15 (sonnet verifies, like PR #481). Then Bluesky post 7 from 2026-12-11 (Friday). Monday 2026-12-14: M-029, M-008.

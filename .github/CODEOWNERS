@@ -6,9 +6,12 @@
 # Only users and teams can be code owners, not apps, so no agent can approve these.
 # Later lines win over earlier ones for the same file.
 
-# How the agents work: settings, agents, skills, tools, the project instructions.
+# How the agents work: settings, agents, skills, tools, the project instructions, and
+# /.mcp.json, which decides which MCP server every Claude Code session in this repository
+# sends its queries and repository text to (#484).
 /CLAUDE.md                          @krmrn42
 /.claude/                           @krmrn42
+/.mcp.json                          @krmrn42
 
 # CI and CD: workflows, this file, and everything that changes production infrastructure.
 /.github/                           @krmrn42

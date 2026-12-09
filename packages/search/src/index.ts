@@ -24,6 +24,7 @@ export {
   createVoyageEmbedder,
   embedderResolver,
   batchByTokens,
+  DEFAULT_MAX_BATCH_TOKENS,
   estimateTokens,
   EmbeddingError,
   EmbeddingRateLimitedError,
@@ -46,6 +47,7 @@ export {
   embeddingText,
   DEFAULT_CHUNK_OPTIONS,
   EMBEDDED_BYTES_PER_COUNTED_BYTE,
+  EMBEDDED_TOKENS_PER_COUNTED_BYTE,
   type Chunk,
   type ChunkOptions,
 } from "./chunking";
