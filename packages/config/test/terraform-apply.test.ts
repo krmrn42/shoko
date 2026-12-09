@@ -1012,9 +1012,9 @@ describe("infra/: who may write the state", () => {
     ]);
   });
 
-  it("creates the counts job only once its secret has a version, and moves the migrate job first", () => {
+  it("creates the counts job while its secret has a version (since #486), and moves the migrate job first", () => {
     expect(tf).toMatch(/count\s+= var\.deploy_services && var\.counts_secret_ready \? 1 : 0/);
-    expect(tf).toMatch(/variable "counts_secret_ready" \{[^}]*default\s*= false/);
+    expect(tf).toMatch(/variable "counts_secret_ready" \{[^}]*default\s*= true/);
     expect(tf).toMatch(
       /migrate_image_tag = var\.migrate_image_tag != "" \? var\.migrate_image_tag : var\.worker_image_tag/,
     );
