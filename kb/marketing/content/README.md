@@ -5,10 +5,10 @@ Last reviewed: 2026-12-08 (written; first week planned in [schedule.md](schedule
 
 ## Now
 
-- Live surface: Bluesky only (`stillshoko.com`, 5 posts, 0 followers on 2026-12-07). X ❌ not created (N-13). dev.to ❌ stopped (N-22). GitHub answers ❌ blocked (N-17). No blog, no newsletter: not planned until one exists.
+- Live surface: Bluesky only (`stillshoko.com`, 5 posts, 0 followers on 2026-12-07). X ❌ not created (N-13). dev.to dropped (N-22 (c), 2026-12-09): long form goes to site guide pages. GitHub answers ❌: the classic token arrived 2026-12-09 (N-17), no tool uses it yet. No blog, no newsletter: not planned until one exists.
 - Planning: every Friday run writes next week's [schedule.md](schedule.md); every other run fills that day's slots.
 - 🚧 Tooling: `bsky.sh` can post and reply, so threads work. It cannot follow, read the timeline or read notifications (M-037).
-- 🚧 Owner asks: N-24 (newsletter label in Gmail).
+- 🚧 Owner asks: N-24 (archive the `daily` newsletters instead of trashing them: the connector cannot read Trash).
 
 ## Read only what the step needs
 
@@ -27,9 +27,8 @@ Detail per surface: [surfaces.md](surfaces.md).
 |---|---|---|---|
 | Bluesky, own timeline | Short: one post ≤ 280 graphemes, or a thread of 2 to 3 | ✅ Live | Every category |
 | X, own timeline | Short | ❌ Account not created (N-13) | Same plan as Bluesky, adapted text, from the week after the account exists |
-| Site guide pages (`stillshoko.com/<slug>`) | Long: a problem page | ✅ Live through `marketing` issues (M-013, M-024) | Thought leadership and field notes that need more than a thread |
+| Site guide pages (`stillshoko.com/<slug>`) | Long: a problem page or a teaching article | ✅ Live through `marketing` issues (M-013, M-024, M-028) | Thought leadership and field notes that need more than a thread; replaces dev.to |
 | Site changelog | Long: release notes | 🚧 PR #475 (#362) | Home of Shoko news; a Bluesky post links to the entry |
-| dev.to | Long: article | ❌ Stopped (N-22) | Only if the owner decides N-22 for it |
 | Blog, newsletter, LinkedIn, HN, Reddit, Discord, Mastodon | | Not planned | No blog or newsletter exists; the others are closed to the persona (`persona.md`, "Platforms") |
 
 ## Categories
@@ -105,4 +104,4 @@ Review on 2027-01-08, after 4 planned weeks. Double the category with the most e
 - "Science and industry news" covers technology and science only. No funding, valuations, hires, lawsuits, outages or people.
 - Own-timeline caps raised as above. The product-mention share on our own timeline rises from 1 in 10 to 2 in 10.
 - On our own timeline a post that names Shoko needs no "Disclosure:" line: the handle `stillshoko.com` and the bio already say whose account it is. Replies in others' threads keep the line.
-- No blog, newsletter or long-form persona channel is planned until one exists. Long form goes to site pages by `marketing` issue.
+- No blog, newsletter or long-form persona channel is planned until one exists. Long form goes to site guide pages by `marketing` issue (the owner's N-22 choice (c), 2026-12-09).

@@ -29,12 +29,11 @@ Last reviewed: 2026-12-08
 
 ## Gmail: the owner's newsletters
 
-The owner asked on 2026-12-08 for ideas from the daily AI newsletters, with the query `in:trash is:daily newer_than:1d`. That query returns nothing through the connector (verified 2026-12-08):
+The owner's setup (2026-12-08): a Gmail filter labels the AI newsletters `daily` and sends them to Trash, so Gmail deletes them after 30 days. In the Gmail UI, `in:trash is:daily newer_than:1d` finds them.
 
-- `is:daily` is not a Gmail operator. There is a user label `daily`, but its newest thread is from about 2026-06-09: no filter has applied it since.
-- `in:trash` searches return no threads through the connector, with or without `includeTrash`, although Trash holds about 800 threads.
+The connector cannot see Trash (verified 2026-12-08, twice, after the owner explained the setup): `in:trash`, `in:trash label:daily`, `in:trash is:daily newer_than:1d` and `label:trash` all return no threads, with `includeTrash` on, while Trash holds about 800 threads. Mail outside Trash is found normally.
 
-**Asked (N-24):** a Gmail filter that applies the label `shoko-feed` to the newsletters the marketer should read. The marketer then reads only that label, and the owner decides the list. Query then: `label:shoko-feed newer_than:1d` (Friday: `newer_than:7d`).
+**Asked (N-24):** change the filter's action from "Delete it" to "Skip the Inbox (Archive it)", keeping the label `daily`. The marketer then reads `label:daily newer_than:1d` (Friday: `newer_than:7d`). The 30-day cleanup then needs another way (the marketer has no tool to delete mail).
 
 **Until then, this query and no other** (newsletters seen in the mailbox on 2026-12-08 whose topic fits; Friday uses `newer_than:7d`):
 

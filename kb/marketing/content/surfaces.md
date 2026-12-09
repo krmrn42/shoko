@@ -21,12 +21,12 @@ Waits on N-13. When the account exists: the same schedule as Bluesky, from the f
 
 ## Site guide pages (live, through issues)
 
-For a thought-leadership or field-notes topic that needs more than a thread: a problem page on stillshoko.com. The marketer writes the full copy and files a `marketing` issue (`README.md`, "Pull requests"); it goes live when built and merged. Shape: `channels.md`, "SEO and GEO". A Bluesky post may point to it once it is live. At most one new page every 2 weeks, so the issues stay reviewable.
+For a thought-leadership or field-notes topic that needs more than a thread: a problem page or a teaching article on stillshoko.com (M-013, M-028). The marketer writes the full copy and files a `marketing` issue (`README.md`, "Pull requests"); it goes live when built and merged. Shape: `channels.md`, "SEO and GEO". A Bluesky post may point to it once it is live. At most one new page every 2 weeks, so the issues stay reviewable.
 
 ## Changelog (not live)
 
 PR #475 (#362). Once live, every Shoko news post links to its changelog entry; the entry is the long form, the post the short form.
 
-## dev.to (stopped)
+## dev.to (dropped)
 
-Stopped pending N-22. If the owner reopens it: one article every 2 weeks, from the thought-leadership topics, with the rules in `persona.md`.
+Dropped 2026-12-09 (N-22 (c)): dev.to's AI guidelines want a human author. Teaching articles go on the site as guide pages (above, M-028).
