@@ -11,18 +11,18 @@ Goal: work that is finished reaches users the day it is ready, and production is
 
 - `main` is production. Every merge to `main` that ships something is deployed by the Deploy workflow. There is no release branch, no batch, no deploy of a branch.
 - **The merge decision is the deploy decision.** Whatever must be true before production must be true before the merge; afterwards nobody is asked.
-- **Every pull request is opened with auto-merge armed** (`gh pr merge <n> --auto --squash`) and merges when GitHub has what the `main` ruleset requires: the required checks, one approval, and the owner's approval on owner-only paths (`.github/CODEOWNERS`). So **an approval is the merge decision** (D28).
+- **A pull request with auto-merge armed** (`gh pr merge <n> --auto --squash`) merges when GitHub has what the `main` ruleset requires: the required checks, one approval, and the owner's approval on owner-only paths (`.github/CODEOWNERS`). So **an approval is the merge decision** (D28), and only an agent's records PR is armed when opened; any other is a draft until `merge-gate` approves its head (`CLAUDE.md`).
 - Who approves: the Approvals workflow for an agent's records (`kb/**`, by path rule); `merge-gate`, as the reviewer's app, for everything else; the owner as well for owner-only paths. Any other approval is dismissed. The author of a change never approves it.
 - The `team-lead` decides when to bring `merge-gate`, and `merge-gate` approves only when the timing below holds. What needs the owner stays open for the owner; it blocks nothing else.
 
 ```mermaid
 flowchart LR
-  pr[PR opened, auto-merge armed] --> rec{Agent records only?}
+  pr[PR opened] --> rec{Agent records only?}
   rec -->|yes| aw[Approvals workflow approves] --> wf
-  rec -->|no| gate[merge-gate review]
+  rec -->|no: a draft| gate[merge-gate review]
   gate -->|REQUEST_CHANGES| impl[implementer]
   gate -->|COMMENT: not now| gate
-  gate -->|APPROVE| own{Owner-only paths?}
+  gate -->|APPROVE| rdy[Lead marks it ready, arms auto-merge] --> own{Owner-only paths?}
   own -->|yes| oa[Owner approves] --> wf
   own -->|no| wf[GitHub merges, Deploy workflow]
   wf -->|green| ver[release verifies in production]
@@ -43,7 +43,7 @@ flowchart LR
 | Applies migrations before any service changes, and stops if one fails | None: no PR with a migration merges |
 | Ends with the smoke test (`scripts/smoke-prod.sh`) when the repository variable `DEPLOY_SMOKE` is `on`; otherwise the run carries the warning "Not smoke-tested" | `release` runs the smoke test itself after every deploy; a green run with that warning is not smoke-tested |
 
-The workflow never rolls back; `release` does. It applies only the migrate job and the services: anything else in `infra/` is in "What stays manual".
+The workflow never rolls back; `release` does. It applies all of `infra/` (`.github/workflows/terraform-apply.yml`, as `terraform-applier`).
 
 ## When a pull request merges
 
@@ -52,7 +52,7 @@ The workflow never rolls back; `release` does. It applies only the migrate job a
 1. `merge-gate` said `MERGE` for the current head commit, and the PR is not "Owner only".
 2. `main` is green and the previous deploy has finished and been verified. One at a time, so a failure has one cause. The exception is the PR that fixes or reverts a failed deploy: it is the one thing that merges while this does not hold.
 3. No `P0` is open whose next step is an agent's, unless this PR is its fix.
-4. **It is safe as it stands.** It needs nothing in production that is not there yet: no secret, vendor setting or owner step. A change that needs one ships switched off, and says how it is switched on; otherwise it waits for the step. Until the step is reported done it is a draft (`gh pr ready <n> --undo`: by its author when its body names the step, by the lead when only `merge-gate`'s review does), so no approval can merge it early; after the report the lead runs `gh pr ready <n>` and arms auto-merge again. #307 was not a draft and merged before its IAM step (#327).
+4. **It is safe as it stands.** It needs nothing in production that is not there yet: no secret, vendor setting or owner step. A change that needs one ships switched off, and says how it is switched on; otherwise it waits for the step. The lead marks it ready only once the step is reported done.
 5. **Its migration is safe.** Append-only and last in the journal; the code running now works on the new schema, because it serves during the rollout and a rollback returns to it. A migration that needs a look at production first has that check written in the PR and done by `release` before the merge. One that drops or rewrites customer data is the owner's.
 6. A change to billing or the Stripe webhook has its `scripts/e2e-stripe-test.sh` `PASSED` on the head (`shoko-testing`).
 7. The session can see it through: do not merge what you cannot stay to verify.
@@ -84,4 +84,4 @@ Items 4 to 6 are evidence, and `merge-gate` checks them (gate 9, with gate 12 fo
 
 ## What stays manual
 
-The workflow's identity cannot change IAM. First-time creation of a resource, IAM, new secrets, Scheduler and domain changes are applied by `release` on a brief that carries the owner's word, with the plan read first, **before the PR merges**: only those resources (`terraform apply -target`, with the image tags running now), from the head the gate judged, after any secret version the owner must add; the owner merges right after, and the Deploy run finds them in place. Applied after the merge, they failed four Deploy attempts on 2026-11-27 (#93, #103). A full `infra/deploy.sh` runs only on a commit of `main`. Those PRs are "Owner only" already.
+A merge that ships applies all of `infra/`, IAM and first-time resources included, with no targeted apply (the owner, #326). A hand apply is for bootstrap and incident recovery only: by `release` on a brief that carries the owner's word, the plan read first, recorded in `kb/infra.md`. A secret's version the owner adds is a step before the merge (item 4).

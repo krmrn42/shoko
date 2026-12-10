@@ -29,6 +29,9 @@
       during it, with whether the lead read `team-lead.md` again before its next brief, and the
       subagents started with `isolation` until the next event (R-034); briefs to a `journey-tester`
       that forbid pushing, and `git push` calls the auto mode classifier refused (R-033)
+  python3 -I kb/retro/tools/subagent-stats.py handbacks <session id> [--dir <project dir>]
+      per subagent, reports it sent with no new message from its caller since its previous
+      report: a Monitor or background task woke it after it had reported (R-052)
 
 Reads ~/.claude/projects/<project dir>/<session id>.jsonl and <session id>/subagents/agent-*.jsonl. Prints counts,
 agent ids, timestamps, brief descriptions and refusal reasons, never file contents.
@@ -442,6 +445,32 @@ def briefs(sid, pdir):
     print("\n".join(refused) or "  none")
 
 
+def handbacks(sid, pdir):
+    """Reports a subagent sent with no new message from its caller since its previous one (R-052)."""
+    base = session_dir(sid, pdir)
+    total = 0
+    for f in sorted(glob.glob(os.path.join(base, "subagents", "agent-*.jsonl"))):
+        sent = dup = 0
+        asked = True
+        for rec in records(f):
+            c = rec.get("message", {}).get("content")
+            if rec.get("type") == "user":
+                text = c if isinstance(c, str) else ""
+                if isinstance(c, list):
+                    text = " ".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text")
+                if text.startswith("The coordinator sent a message"):
+                    asked = True
+            for t in tool_uses(rec):
+                if t.get("name") == "SubagentHandback":
+                    sent += 1
+                    dup += not asked
+                    asked = False
+        if dup:
+            print(f"{os.path.basename(f)[:-6]} reports={sent} unasked={dup} :: {description(f)}")
+        total += dup
+    print(f"== unasked repeat reports: {total}")
+
+
 def main(argv):
     if len(argv) < 2:
         usage()
@@ -463,6 +492,8 @@ def main(argv):
         skills(args[0], pdir)
     elif cmd == "briefs" and len(args) == 1:
         briefs(args[0], pdir)
+    elif cmd == "handbacks" and len(args) == 1:
+        handbacks(args[0], pdir)
     else:
         usage()
 

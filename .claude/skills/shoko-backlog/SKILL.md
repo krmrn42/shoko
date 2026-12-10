@@ -53,7 +53,7 @@ Nobody foresees every product, policy or canon question; some appear only while 
 1. **Split it.** A topic with one irreversible part is not irreversible as a whole. Each part is judged on its own; most are two-way doors.
 2. **Look for the rule.** A one-way door that a written rule already settles is followed and cited, not asked: `CLAUDE.md`, the decisions, the quality attributes, the canon, the privacy and subprocessors pages, the agent's own rules. (Example, #152: personal data must not reach the model's API. That is settled by `CLAUDE.md`, "No personal data in requests to outside services", and by `release`, "counts and statuses only"; so the agent picks the means that enforces it and asks nothing.)
 3. **Cost inside the cap is a two-way door.** A recurring cost that keeps the idle run rate under the cap in D23 is decided by the agent and flagged in its report: the item, the amount, the new run rate. Only a cost past the cap, or a new vendor or contract, is asked.
-4. **"Who does it" is not a question.** A step that needs the owner's own login, console or money goes to the lead's `What you need to do` as exact steps, after the agent has decided what the step is. A step an agent can run on the owner's word (IAM, a secret or variable it can set: `shoko-deploy`, "What stays manual") is asked as one yes for that agent, never handed to the owner to run.
+4. **"Who does it" is not a question.** A step that needs the owner's own login, console or money goes to the lead's `What you need to do` as exact steps, after the agent has decided what the step is. A step an agent can run on the owner's word (a secret or variable it can set) is asked as one yes for that agent, never handed to the owner to run.
 5. **A refusal is not a policy question.** When a permission check, IAM or a vendor API refuses an agent, it says what was refused and proposes the narrowest access that would do the job; if that is reversible it decides it, and granting it is an owner step (4).
 6. **Order and timing are the lead's**: whether something is done now or after other work is planning, not a question.
 
@@ -153,7 +153,7 @@ Each run derives the plan again; the plan is never a stored list.
 3. Fill the free slots from `ready`, by priority, then `marketing` tickets, then what unblocks other tickets, then oldest. At most 3 implementers at once, and one per single-writer area.
 4. When the top of the queue is not `ready`, making it ready (a question to the owner, a `researcher`, a split) outranks starting lower-priority work.
 5. Each week at least one `security`, `reliability` or `kb` ticket moves, so features do not starve what keeps the service trustworthy.
-6. Owner asks are batched into one list, each with the exact step and what it unblocks.
+6. Owner asks are batched into one list (`kb/lead/README.md`, step 9).
 
 Hygiene: the Backlog hygiene workflow (`.github/workflows/backlog-hygiene.yml`, `scripts/backlog-hygiene.py`) lists every weekday what breaks these rules, as a comment on its own issue that mentions the owner, so the owner gets it by email. The lead briefs the `triager` with that list: `in-progress` with no open PR and no running agent loses the label; `blocked` whose blocker closed becomes `ready` or is re-triaged; `needs-info` unanswered for 14 days is closed with a note; `P3` older than 90 days is judged again or closed.
 
