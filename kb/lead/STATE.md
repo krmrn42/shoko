@@ -19,7 +19,7 @@ Overall: **NOT COMPLETE.** GitHub Actions has refused every job since 2026-12-09
 
 ## In flight
 
-- `reviewer` and `journey-tester` on PR #540 at `ffded92` (started 22:53 UTC). Send the implementer one combined list.
+- PR #540 (#35) round 1 at `ffded92`: reviewer 2 Medium, 3 Low (issuecomment-7603434540); journey-tester FAIL (issuecomment-7603490868). Combined list sent to its implementer 23:10 UTC; `release` counting production's pasted-key Linear libraries (decides R2's rating). Then re-check both on the new head.
 
 ## Ready, not merged (one shipping merge at a time, once Actions runs; re-run refused checks first)
 
