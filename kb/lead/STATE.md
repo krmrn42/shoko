@@ -19,13 +19,14 @@ Overall: **NOT COMPLETE.** GitHub Actions has refused every job since 2026-12-09
 
 ## In flight
 
-- PR #540 (#35) round 2 at `54f2bf6`: every round-1 finding answered (issuecomment-7604065300); `0026` now changes no row. `reviewer` and `journey-tester` re-checking. No production count of pasted-key Linear libraries is readable (no `counts` view).
+- None. Every agent of this session reported.
+- PR #540 (#35) at `b9071a8`: round 2 reviewer no Medium (issuecomment-7604161433), journey-tester PASS (issuecomment-7604227055); its Lows settled in `b9071a8` (issuecomment-7604498962). When CI runs: `reviewer` and `journey-tester` check that push's diff only, then gate, then owner.
 
 ## Ready, not merged (one shipping merge at a time, once Actions runs; re-run refused checks first)
 
 1. #522 (#494, P1), `36a3719`: checks settled; gate.
 2. #477 (#379, P1), `2940b2e`: owner approved 12-10; update from `main` (dismisses it), Stripe run, gate re-review (2, 6, 7, 8, 9, 12), owner again.
-3. Then by age: #476 (#364) gate; #475 (#362) re-validate with `post-validator`, gate; #394 (#375) gate; #390 (#377) gate, owner; #419 (#262) gate, owner; #523 (#490) gate; #538 (#489) gate; #539 (Part of #79) gate: its `lastmod.json` test makes every later content PR run `pnpm web:lastmod`; #540 (#35) after review, `release` counts pasted-key Linear libraries before merge (migration `0026` deletes their keys), owner.
+3. Then by age: #476 (#364) gate; #475 (#362) re-validate with `post-validator`, gate; #394 (#375) gate; #390 (#377) gate, owner; #419 (#262) gate, owner; #523 (#490) gate; #538 (#489) gate; #539 (Part of #79) gate: its `lastmod.json` test makes every later content PR run `pnpm web:lastmod`; #540 (#35, `0026` adds a check only) as above.
 - Retro changes #509 (draft, R-050–R-053, closes #326): gate, `gh pr ready 509`, re-arm, owner.
 - Records (merge on Approvals once CI runs): #524, #526, #533 (closes #152), #535, #537, this PR; marketer #498, #530, #531.
 
@@ -53,7 +54,7 @@ Overall: **NOT COMPLETE.** GitHub Actions has refused every job since 2026-12-09
 
 - `watch` and `triager` added worktrees by a relative path from the lead's checkout, so they landed inside it (triager moved its own; the lead removed `watch`'s, which was empty).
 - #539's first full local check failed `counts.test.ts` (e) and `migrations.test.ts` 0015 (30 s) on the shared local Postgres; a rerun passed (#510, #208).
-- #540's migration `0026` deletes stored pasted Linear keys; its report lists this under "Choices made" and "Deploy", with no question on #35.
+- #540's first `0026` deleted stored pasted Linear keys, listed under "Choices made" with no question on #35; after round 1 it changes no row and the question is on #35. #540: 2 review rounds plus a settling push.
 
 ## Next run's first action
 

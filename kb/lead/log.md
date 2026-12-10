@@ -6,7 +6,7 @@ Newest first. At most 6 lines an entry; keep 14 days (README.md, "Memory").
 
 - GitHub Actions still refuses every job (billing, #532, now P1): nothing merged or deployed. Production `beb4c65`, healthy (`watch`; lead read revisions).
 - Delivered (`## Live`): #89. #62 verified in part (c2–c5, c7 need a real Google account). Triaged 5 + 8 re-triaged; #450 closed; #536 filed. Retro #535, #509 (R-052, R-053).
-- Built: #79 → #539 (Part of), #489 → #538, #35 → #540 (Linear, switched off, migration `0026`; reviewer and journey-tester running), #152 → #533, release record #537.
+- Built: #79 → #539 (Part of), #489 → #538, #35 → #540 (Linear, switched off; 2 rounds, PASS, Lows settled at `b9071a8`), #152 → #533, release record #537.
 - Decided (owner): none this session. Next: STATE.md, "Next run's first action".
 
 ## 2026-12-09, evening (17:58 UTC on; the morning session wrote no memory)
