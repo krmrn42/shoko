@@ -174,6 +174,7 @@ describe("migration chain", () => {
       "0023_counts_reader",
       "0024_plan_limits",
       "0025_counts_plans_tool_calls_subscriptions",
+      "0026_linear_connections",
     ]);
     for (const [tag, hash] of Object.entries(APPLIED_IN_PRODUCTION)) {
       expect(fileHash(tag), tag).toBe(hash);
@@ -364,7 +365,8 @@ describe("migration chain", () => {
           source_type: "linear",
           connection_id: null,
           github_installation_id: null,
-          credential_key_id: "k1",
+          // 0026 (issue #35) deletes a pasted Linear key; its own test is below.
+          credential_key_id: null,
         },
       ]);
 
@@ -465,7 +467,8 @@ describe("migration chain", () => {
           connection_provider: "fake",
           credential_key_id: null,
         },
-        { id: "l-key", connection_id: null, connection_provider: null, credential_key_id: "k1" },
+        // 0026 (issue #35): a pasted Linear key is deleted (its own test is below).
+        { id: "l-key", connection_id: null, connection_provider: null, credential_key_id: null },
         {
           id: "l-lin",
           connection_id: "c-lin",
@@ -905,7 +908,9 @@ describe("migration chain", () => {
       await c.query(`UPDATE plan_limits SET daily_operations = 500 WHERE plan = 'free'`);
       const before = await schemaOf(urlFor(name));
       // The code running now keeps working: 0025 changes nothing in public.
-      await migrateTo(urlFor(name), migrationsFolder);
+      const through0025 = folderThrough("0025_counts_plans_tool_calls_subscriptions");
+      tmpDirs.push(through0025);
+      await migrateTo(urlFor(name), through0025);
       expect(await schemaOf(urlFor(name))).toEqual(before);
       // Today's counter and the read in one transaction, so the UTC day cannot turn between.
       await c.query("BEGIN");
@@ -945,6 +950,113 @@ describe("migration chain", () => {
       expect(grants).toEqual([
         { plan_limits: true, tool_calls: true, subscriptions: true, tables: false },
       ]);
+    } finally {
+      await c.end();
+      await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
+    }
+  });
+
+  it("0026 fails the libraries added with a pasted Linear key, deletes the key, and ties linear to Linear's connections", async () => {
+    const name = dbName("mig_step25");
+    await recreate(name);
+    await migrateTo(urlFor(fresh), migrationsFolder);
+    const through0025 = folderThrough("0025_counts_plans_tool_calls_subscriptions");
+    tmpDirs.push(through0025);
+    await migrateTo(urlFor(name), through0025);
+    const c = new pg.Client({ connectionString: urlFor(name) });
+    await c.connect();
+    try {
+      // What production can hold: Linear libraries with a pasted key (one synced, one being
+      // deleted), a Notion one with its key, and a fake connection's library.
+      await c.query(
+        `INSERT INTO organizations (id, name, slug, created_at) VALUES ('o-a', 'A', 'a', now())`,
+      );
+      await c.query(
+        `INSERT INTO connections (id, organization_id, provider, external_account_id, display_name, status, client_id)
+         VALUES ('c-fake', 'o-a', 'fake', 'acct', 'Acct', 'active', 'shoko-dev'),
+                ('c-lin', 'o-a', 'linear', 'ws', 'Workspace', 'active', 'lin-client')`,
+      );
+      await c.query(
+        `INSERT INTO libraries (id, organization_id, name, source_type, status, last_error, embedding_provider, embedding_model, credential_ciphertext, credential_key_id, deletion_requested_at, last_synced_at, document_count, connection_id, connection_provider)
+         VALUES ('l-key', 'o-a', 'Linear', 'linear', 'ready', NULL, 'fake', 'fake', '\\x0102', 'k1', NULL, now(), 7, NULL, NULL),
+                ('l-gone', 'o-a', 'Linear old', 'linear', 'deleting', NULL, 'fake', 'fake', '\\x0103', 'k1', now(), NULL, 0, NULL, NULL),
+                ('l-notion', 'o-a', 'Notion', 'notion', 'ready', NULL, 'fake', 'fake', '\\x0104', 'k1', NULL, now(), 3, NULL, NULL),
+                ('l-fake', 'o-a', 'Acct/Eng', 'fake', 'ready', NULL, 'fake', 'fake', NULL, NULL, NULL, now(), 2, 'c-fake', 'fake')`,
+      );
+      await migrateTo(urlFor(name), migrationsFolder);
+      expect(await schemaOf(urlFor(name))).toEqual(await schemaOf(urlFor(fresh)));
+      const { rows } = await c.query(
+        `SELECT id, status, last_error, credential_ciphertext IS NULL AS no_key, credential_key_id, document_count
+           FROM libraries ORDER BY id`,
+      );
+      expect(rows).toEqual([
+        {
+          id: "l-fake",
+          status: "ready",
+          last_error: null,
+          no_key: true,
+          credential_key_id: null,
+          document_count: 2,
+        },
+        // Being deleted: keeps its state; its key is gone all the same.
+        {
+          id: "l-gone",
+          status: "deleting",
+          last_error: null,
+          no_key: true,
+          credential_key_id: null,
+          document_count: 0,
+        },
+        // Its index stays (still searchable); it says what to do.
+        {
+          id: "l-key",
+          status: "error",
+          // The text of `pastedKeyLibraryMessage("Linear")` (pinned in the worker's tests).
+          last_error: expect.stringMatching(/^This library was added with a pasted Linear API key/),
+          no_key: true,
+          credential_key_id: null,
+          document_count: 7,
+        },
+        // Sources that still take a pasted key are untouched.
+        {
+          id: "l-notion",
+          status: "ready",
+          last_error: null,
+          no_key: false,
+          credential_key_id: "k1",
+          document_count: 3,
+        },
+      ]);
+
+      // The new rule: linear reads only through Linear, and Linear reads only linear.
+      const library = (
+        id: string,
+        source: string,
+        connection: string | null,
+        provider: string | null,
+        key: string | null,
+      ) =>
+        c.query(
+          `INSERT INTO libraries (id, organization_id, name, source_type, embedding_provider, embedding_model, connection_id, connection_provider, credential_ciphertext, credential_key_id)
+           VALUES ($1, 'o-a', $1, $2, 'fake', 'fake', $3, $4, $5::bytea, $6)`,
+          [id, source, connection, provider, key, key ? "k1" : null],
+        );
+      await expect(library("x1", "linear", null, null, "\\x01")).rejects.toThrow(
+        /libraries_linear_connection_ck/,
+      );
+      await expect(library("x2", "notion", "c-lin", "linear", null)).rejects.toThrow(
+        /libraries_linear_connection_ck/,
+      );
+      await expect(library("x3", "linear", "c-fake", "fake", null)).rejects.toThrow(
+        /libraries_(fake|linear)_connection_ck/,
+      );
+      await expect(
+        c.query(
+          `UPDATE libraries SET credential_ciphertext = '\\x09', credential_key_id = 'k1' WHERE id = 'l-key'`,
+        ),
+      ).rejects.toThrow(/libraries_linear_connection_ck/);
+      await library("ok", "linear", "c-lin", "linear", null);
+      await library("ok-notion", "notion", null, null, "\\x01");
     } finally {
       await c.end();
       await admin((a) => a.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));

@@ -183,6 +183,13 @@
       "when": 1796798696066,
       "tag": "0025_counts_plans_tool_calls_subscriptions",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796940231302,
+      "tag": "0026_linear_connections",
+      "breakpoints": true
     }
   ]
 }

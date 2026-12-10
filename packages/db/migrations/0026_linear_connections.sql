@@ -1,0 +1,8 @@
+-- Issue #35 (D25): Linear is connected by authorization only. A library added with a pasted
+-- Linear API key keeps its index (still searchable), loses the key (Shoko no longer reads with
+-- it, and holds no secret it does not use), and is marked failed with the text of
+-- `pastedKeyLibraryMessage("Linear")` (@shoko/connectors; a test pins the two together).
+-- Every later sync fails with the same text without a request to Linear
+-- (apps/worker/src/connections.ts). A library being deleted keeps its status.
+UPDATE "libraries" SET "credential_ciphertext" = NULL, "credential_key_id" = NULL, "status" = CASE WHEN "deletion_requested_at" IS NULL THEN 'error'::library_status ELSE "status" END, "last_error" = CASE WHEN "deletion_requested_at" IS NULL THEN 'This library was added with a pasted Linear API key, which Shoko no longer uses: Linear is now connected by authorization, so Shoko stopped syncing this library and deleted the key. What was indexed stays searchable. To sync it again, connect Linear from Add library, tick the team, then delete this library. The key itself still works at Linear until you revoke it there.' ELSE "last_error" END WHERE "source_type" = 'linear' AND "connection_id" IS NULL;--> statement-breakpoint
+ALTER TABLE "libraries" ADD CONSTRAINT "libraries_linear_connection_ck" CHECK ((COALESCE("libraries"."connection_provider", '') = 'linear') = ("libraries"."source_type"::text = 'linear' AND "libraries"."connection_id" IS NOT NULL) AND ("libraries"."source_type"::text <> 'linear' OR "libraries"."connection_id" IS NOT NULL OR "libraries"."credential_ciphertext" IS NULL));

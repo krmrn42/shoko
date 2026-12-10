@@ -565,6 +565,14 @@ export const libraries = pgTable(
       "libraries_fake_connection_ck",
       sql`(${t.sourceType}::text = 'fake') = (COALESCE(${t.connectionProvider}, '') = 'fake')`,
     ),
+    // Issue #35: a `linear` library is read through a connection of the Linear provider,
+    // and that provider's connections read nothing else. One kind of `linear` row has no
+    // connection: one added with a pasted key before, which migration 0026 failed and
+    // emptied of its key; no such row may hold a key again.
+    check(
+      "libraries_linear_connection_ck",
+      sql`(COALESCE(${t.connectionProvider}, '') = 'linear') = (${t.sourceType}::text = 'linear' AND ${t.connectionId} IS NOT NULL) AND (${t.sourceType}::text <> 'linear' OR ${t.connectionId} IS NOT NULL OR ${t.credentialCiphertext} IS NULL)`,
+    ),
     unique("libraries_org_name_uq").on(t.organizationId, t.name),
     index("libraries_next_sync_idx").on(t.nextSyncAt),
     index("libraries_deletion_requested_idx")
