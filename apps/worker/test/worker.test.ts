@@ -223,7 +223,7 @@ describe("delete-library", () => {
 describe("worker HTTP", () => {
   it("requires the shared secret, then runs a sync and reports the outcome", async () => {
     const org = await makeOrg(db);
-    const lib = await makeLibrary(db, org);
+    const lib = await makeLibrary(db, org, { sourceType: "notion" });
     const source = new FakeSource();
     source.put("a", "hello");
     const index = new MemoryLibraryIndex();
