@@ -1,0 +1,110 @@
+{
+  "/": {
+    "updated": "2026-12-10",
+    "sha256": "ec4b95bcf5ea6b8b"
+  },
+  "/pricing": {
+    "updated": "2026-12-06",
+    "sha256": "5a426e7b398587fd"
+  },
+  "/changelog": {
+    "updated": "2026-11-27",
+    "sha256": "bf12fc9a7bb2d9d1"
+  },
+  "/connect": {
+    "updated": "2026-12-06",
+    "sha256": "70ece5d8b7f2913a"
+  },
+  "/claude-code-multiple-repos": {
+    "updated": "2026-12-06",
+    "sha256": "715b386bf66d6a1c"
+  },
+  "/docs/quickstart": {
+    "updated": "2026-12-09",
+    "sha256": "e2d3caa833ee81f3"
+  },
+  "/docs/connect/claude": {
+    "updated": "2026-11-22",
+    "sha256": "2cf6d7509fd067f9"
+  },
+  "/docs/connect/claude-code": {
+    "updated": "2026-11-22",
+    "sha256": "d03d67d09e5de429"
+  },
+  "/docs/connect/chatgpt": {
+    "updated": "2026-11-22",
+    "sha256": "bffd8b00726c0669"
+  },
+  "/docs/connect/cursor": {
+    "updated": "2026-12-09",
+    "sha256": "91e8454d6a116e41"
+  },
+  "/docs/connect/vscode": {
+    "updated": "2026-11-22",
+    "sha256": "bb0d9f58d0fa12d0"
+  },
+  "/docs/connect/other": {
+    "updated": "2026-12-09",
+    "sha256": "738d5ebeec09dee4"
+  },
+  "/docs/sources/github": {
+    "updated": "2026-11-23",
+    "sha256": "5b287e8aad60f6d8"
+  },
+  "/docs/sources/linear": {
+    "updated": "2026-11-23",
+    "sha256": "31e935b75d9061a0"
+  },
+  "/docs/sources/notion": {
+    "updated": "2026-11-23",
+    "sha256": "fa6271e66faa056b"
+  },
+  "/docs/sources/jira": {
+    "updated": "2026-11-23",
+    "sha256": "3efd6b77ea6a5399"
+  },
+  "/docs/sources/confluence": {
+    "updated": "2026-11-23",
+    "sha256": "70f247c3b4a14f94"
+  },
+  "/docs/tools": {
+    "updated": "2026-12-06",
+    "sha256": "b9a122f209f96876"
+  },
+  "/docs/teams-and-access": {
+    "updated": "2026-11-26",
+    "sha256": "b10b634d896062b9"
+  },
+  "/docs/sync-and-limits": {
+    "updated": "2026-12-06",
+    "sha256": "8303061445c2e667"
+  },
+  "/docs/billing": {
+    "updated": "2026-12-06",
+    "sha256": "48f6dccdf0706b55"
+  },
+  "/docs/troubleshooting": {
+    "updated": "2026-12-06",
+    "sha256": "03bc673b828e10b0"
+  },
+  "/terms": {
+    "updated": "2026-11-27",
+    "sha256": "23f2ec2d0b395301"
+  },
+  "/privacy": {
+    "updated": "2026-11-27",
+    "sha256": "dd6747eb853e02da"
+  },
+  "/subprocessors": {
+    "updated": "2026-12-09",
+    "sha256": "0df55e7fa5802f83"
+  },
+  "/security": {
+    "updated": "2026-11-27",
+    "sha256": "e5c468ead6dee73c"
+  },
+  "/data-processing": {
+    "updated": "2026-11-23",
+    "sha256": "a876637bf92a4c35"
+  }
+}

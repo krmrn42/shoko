@@ -17,6 +17,7 @@
     "test:coverage": "vitest run --coverage",
     "coverage:changed": "node scripts/changed-coverage.mjs",
     "stack": "tsx apps/mcp/scripts/stack.ts",
+    "web:lastmod": "tsx apps/web/scripts/lastmod.ts",
     "e2e:stripe": "scripts/e2e-stripe-test.sh",
     "db:generate": "pnpm --filter @shoko/db db:generate",
     "db:migrate": "pnpm --filter @shoko/db db:migrate",

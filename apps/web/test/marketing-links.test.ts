@@ -47,7 +47,7 @@ function knownRoutes(): { exact: Set<string>; patterns: RegExp[] } {
   }
   // Rewritten raw-markdown twins (next.config.ts).
   for (const s of content.allDocSlugs) exact.add(`/docs/${s}.md`);
-  for (const s of [...content.pageSlugs, ...content.guideSlugs, "pricing", "connect"]) {
+  for (const s of [...content.pageSlugs, ...content.guideSlugs, "index", "pricing", "connect"]) {
     exact.add(`/${s}.md`);
   }
   return { exact, patterns };
