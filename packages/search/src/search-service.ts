@@ -195,10 +195,94 @@ function chunkLines(content: string): string[] {
   return lines;
 }
 
-const queryTerms = (q: string) =>
-  [...new Set(q.toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) ?? [])].slice(0, 32);
+/**
+ * Words that never choose an excerpt: Snowball's English stop list
+ * (https://snowballstem.org/algorithms/english/stop.txt, the list turbopuffer's
+ * `remove_stopwords` names), less its contractions, which the word pattern splits anyway.
+ */
+const STOP_WORDS = new Set(
+  (
+    "i me my myself we our ours ourselves you your yours yourself yourselves he him his " +
+    "himself she her hers herself it its itself they them their theirs themselves what which " +
+    "who whom this that these those am is are was were be been being have has had having do " +
+    "does did doing would should could ought cannot a an the and but if or because as until " +
+    "while of at by for with about against between into through during before after above " +
+    "below to from up down in out on off over under again further then once here there when " +
+    "where why how all any both each few more most other some such no nor not only own same " +
+    "so than too very"
+  ).split(" "),
+);
 
-/** A few lines of a chunk around the line that mentions most query terms. */
+/** A word, as keyword search splits text: letters, digits and `_`. */
+const WORD = /[\p{L}\p{N}_]+/gu;
+
+/**
+ * The query's words that choose an excerpt: lowercased, two characters or more, at most 32,
+ * stop words dropped unless the query has no other word.
+ */
+function queryTerms(q: string): Map<string, number> {
+  const words = [...new Set(q.toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) ?? [])];
+  const content = words.filter((w) => !STOP_WORDS.has(w));
+  return new Map((content.length > 0 ? content : words).slice(0, 32).map((t, i) => [t, i]));
+}
+
+interface TermAt {
+  start: number;
+  end: number;
+  term: number;
+}
+
+/** Where the terms occur in a line, as whole words, case ignored, in order. */
+function termsIn(line: string, terms: Map<string, number>): TermAt[] {
+  const out: TermAt[] = [];
+  if (terms.size === 0) return out;
+  for (const m of line.matchAll(WORD)) {
+    const term = terms.get(m[0].toLowerCase());
+    if (term !== undefined) out.push({ start: m.index, end: m.index + m[0].length, term });
+  }
+  return out;
+}
+
+const distinctTerms = (found: TermAt[]) => new Set(found.map((f) => f.term)).size;
+
+/**
+ * The column to clip a long line at (`clipLine`) so that its excerpt shows the most distinct
+ * terms: of the places the excerpt can start at (one per term found), the first that shows
+ * the most. 0 when the line fits or holds no term.
+ */
+function excerptColumn(line: string, found: TermAt[], max: number): number {
+  if (line.length <= max || found.length === 0) return 0;
+  // clipLine's own window for a column; it only moves right as the column does.
+  const windowStart = (column: number) =>
+    Math.max(0, Math.min(column - Math.floor(max / 4), line.length - max));
+  const seen = new Map<number, number>();
+  const add = (f: TermAt, d: number) => {
+    const n = (seen.get(f.term) ?? 0) + d;
+    if (n === 0) seen.delete(f.term);
+    else seen.set(f.term, n);
+  };
+  let best = found[0]!.start;
+  let bestCount = 0;
+  let next = 0; // first term not yet in the window
+  let first = 0; // first term still in the window
+  for (const anchor of found) {
+    const from = windowStart(anchor.start);
+    for (; next < found.length && found[next]!.end <= from + max; next++) add(found[next]!, 1);
+    for (; first < next && found[first]!.start < from; first++) add(found[first]!, -1);
+    if (seen.size > bestCount) {
+      bestCount = seen.size;
+      best = anchor.start;
+    }
+  }
+  return best;
+}
+
+/**
+ * A few lines of a chunk around the line that best shows why it matched: the line holding
+ * the most distinct query terms, then the most mentions of them, then the first. Each long
+ * line is clipped around the terms it holds. With no term in the chunk (a semantic hit), the
+ * excerpt starts at its first non-empty line.
+ */
 export function pickSnippet(
   content: string,
   startLine: number,
@@ -209,14 +293,17 @@ export function pickSnippet(
   const lines = chunkLines(content);
   if (lines.length === 0) return [];
   const terms = queryTerms(query);
+  const found = lines.map((line) => termsIn(line, terms));
   let best = -1;
-  let bestHits = 0;
-  lines.forEach((line, i) => {
-    const lower = line.toLowerCase();
-    const hits = terms.reduce((n, t) => n + (lower.includes(t) ? 1 : 0), 0);
-    if (hits > bestHits) {
-      bestHits = hits;
+  let bestDistinct = 0;
+  let bestMentions = 0;
+  found.forEach((f, i) => {
+    const distinct = distinctTerms(f);
+    if (distinct === 0) return;
+    if (distinct > bestDistinct || (distinct === bestDistinct && f.length > bestMentions)) {
       best = i;
+      bestDistinct = distinct;
+      bestMentions = f.length;
     }
   });
   let from = best === -1 ? lines.findIndex((l) => l.trim() !== "") : Math.max(0, best - 1);
@@ -224,7 +311,7 @@ export function pickSnippet(
   while (from < best && lines[from]!.trim() === "") from++;
   return lines.slice(from, from + size).map((text, i) => ({
     line: startLine + from + i,
-    text: clipLine(text, lineChars),
+    text: clipLine(text, lineChars, excerptColumn(text, found[from + i]!, lineChars)),
   }));
 }
 
