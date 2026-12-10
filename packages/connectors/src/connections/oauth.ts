@@ -39,9 +39,10 @@ export function authorizationUrl(
  * refresh token is stored before anyone can use the old one), which keeps one pooled
  * database connection, and makes web's callback for that connection wait, for as long as
  * the call lasts. Two attempts of at most 5 s, with at most 2 s between them (a backoff, or
- * a shorter Retry-After), hold it at most `TOKEN_CALL_MAX_MS`. A call that runs out is
- * "try again" and changes no state; a lost refresh answer is retried by the tick within
- * the provider's reuse window.
+ * a shorter Retry-After), hold it at most `TOKEN_CALL_MAX_MS` (12 s) per call. A refresh
+ * is one call; a removal's revocation is two (refresh token, then access token), 24 s. A
+ * call that runs out is "try again" and changes no state; a lost refresh answer is retried
+ * by the tick within the provider's reuse window.
  */
 export const TOKEN_CALL = Object.freeze({ attempts: 2, timeoutMs: 5_000, maxWaitMs: 2_000 });
 export const TOKEN_CALL_MAX_MS =

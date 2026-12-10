@@ -908,6 +908,15 @@ export async function replaceCredential(ctx: DashboardContext, libraryId: string
     // D25: read through a connection, whose tokens are the connection's (Reconnect).
     throw new ActionError("This library reads through a connection: reconnect it instead.");
   }
+  if (!takesPastedKey(ctx, library.sourceType)) {
+    // Issue #35: once Linear connects by authorization here, no new key is taken, for a
+    // new library or an existing one. The one added with a key keeps syncing with it until
+    // it is moved (the owner's question on #35).
+    const label = sourceDefinition(library.sourceType)?.label ?? library.sourceType;
+    throw new ActionError(
+      `${label} is now connected by authorization, so Shoko takes no new key for it. Connect ${label} from Add library and add the team there.`,
+    );
+  }
   const token = String(raw ?? "").trim();
   if (!token) throw new ValidationError({ credential: "Paste the new token." });
   if (token.length > 4096 || /\s/.test(token)) {

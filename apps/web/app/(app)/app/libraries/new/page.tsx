@@ -96,6 +96,7 @@ export default async function NewLibraryPage({
         provider: c.provider,
         providerLabel: c.providerLabel,
         displayName: c.displayName,
+        title: c.title,
         status: c.status,
         connectedBy: `${c.connectedByName ?? "a former member"}${
           c.connectedByExternalLogin ? ` as ${c.connectedByExternalLogin}` : ""

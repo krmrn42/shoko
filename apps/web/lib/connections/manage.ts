@@ -83,10 +83,21 @@ export async function listSourceConnections(ctx: DashboardContext) {
       and(eq(L.organizationId, orgId), isNotNull(L.connectionId), isNull(L.deletionRequestedAt)),
     )
     .orderBy(sql`lower(${L.name})`);
-  return rows.map((row) => ({
-    ...withProvider(ctx, row),
-    libraryNames: libraries.filter((l) => l.connectionId === row.id).map((l) => l.name),
-  }));
+  const sameName = (a: (typeof rows)[number], b: (typeof rows)[number]) =>
+    a.provider === b.provider && a.displayName.toLowerCase() === b.displayName.toLowerCase();
+  return rows.map((row) => {
+    const withLabel = withProvider(ctx, row);
+    // Two people's connections to one account (Linear, issue #35): each title also names
+    // the person at the provider, so Remove and Reconnect are not pressed on the wrong one.
+    const who = row.connectedByExternalLogin ?? row.connectedByName;
+    const shared =
+      who !== null && rows.some((other) => other.id !== row.id && sameName(row, other));
+    return {
+      ...withLabel,
+      title: `${withLabel.providerLabel}: ${row.displayName}${shared ? ` (${who})` : ""}`,
+      libraryNames: libraries.filter((l) => l.connectionId === row.id).map((l) => l.name),
+    };
+  });
 }
 
 /**

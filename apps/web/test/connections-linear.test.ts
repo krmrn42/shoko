@@ -20,6 +20,7 @@ import { schema } from "@shoko/db";
 import {
   completeConnection,
   connectionCallbackUrl,
+  connectionErrorMessage,
   connectionChoices,
   createConnectionLibraries,
   finishConnection,
@@ -255,9 +256,9 @@ describe("connecting Linear", () => {
       "Beta Labs/Engineering",
     ]);
     const listed = await listSourceConnections(ctx);
-    expect(listed.map((c) => [c.providerLabel, c.displayName, c.libraries]).sort()).toEqual([
-      ["Linear", "Acme", 1],
-      ["Linear", "Beta Labs", 1],
+    expect(listed.map((c) => [c.title, c.displayName, c.libraries]).sort()).toEqual([
+      ["Linear: Acme", "Acme", 1],
+      ["Linear: Beta Labs", "Beta Labs", 1],
     ]);
     // Authorizing Acme again replaces that row's tokens; it adds no third connection.
     await connected(ctx, fake, "org-acme");
@@ -286,6 +287,10 @@ describe("connecting Linear", () => {
         state: back.searchParams.get("state")!,
       }),
     ).rejects.toMatchObject({ code: "different_account" });
+    // What she reads says who can, and what she can do instead (journey of #540, F1).
+    expect(connectionErrorMessage("different_account")).toMatch(
+      /Only the account it was connected with .* connect it from its tile as a new connection/,
+    );
     expect(await connectionsOf(alice.organizationId)).toEqual([mine]);
     expect(fake.activeGrants()).toHaveLength(grants);
 
@@ -297,6 +302,11 @@ describe("connecting Linear", () => {
       ["org-acme/user-carol", "Carol Example"],
     ]);
     expect(rows.find((r) => r.id === mine!.id)).toEqual(mine);
+    // Two rows of one workspace: each title names the person (journey of #540, F2).
+    expect((await listSourceConnections(ctx)).map((c) => c.title).sort()).toEqual([
+      "Linear: Acme (Alice Example)",
+      "Linear: Acme (Carol Example)",
+    ]);
   });
 
   // What the fake does: each authorization is its own grant. Whether Linear itself keeps a
@@ -379,6 +389,29 @@ describe("connecting Linear", () => {
     expect(describeSourceConfig("linear", stored!.sourceConfig)).toEqual([
       { label: "Team", value: "Engineering (ENG)" },
     ]);
+
+    // A library added with a key before takes no new one either (review of #540, round 2);
+    // it keeps its key and syncs with it until it is moved.
+    const [keyed] = await h.db
+      .insert(schema.libraries)
+      .values({
+        organizationId: alice.organizationId,
+        name: "Linear",
+        sourceType: "linear",
+        sourceConfig: { teamKeys: ["ENG"] },
+        embeddingProvider: "fake",
+        embeddingModel: "fake",
+        credentialCiphertext: Buffer.from([1, 2, 3]),
+        credentialKeyId: config.tokenEncryption!.keyId,
+      })
+      .returning();
+    await expect(replaceCredential(ctx, keyed!.id, "lin_api_0123456789abcdefghij")).rejects.toThrow(
+      /takes no new key/,
+    );
+    expect(
+      (await h.db.select().from(schema.libraries).where(eq(schema.libraries.id, keyed!.id)))[0],
+    ).toMatchObject({ credentialCiphertext: Buffer.from([1, 2, 3]) });
+    expect(fake.calls.filter((c) => c.authorization?.startsWith("lin_api"))).toEqual([]);
   });
 
   it("without a Linear client (production until it is switched on), the pasted-key form as before", async () => {
