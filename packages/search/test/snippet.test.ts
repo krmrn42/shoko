@@ -188,4 +188,17 @@ describe("which line the excerpt is built around", () => {
       { line: 10, text: "beta" },
     ]);
   });
+
+  it("finds terms inside words when no line holds one as a word (text without spaces)", () => {
+    // Japanese is written without spaces: a "word" is the whole run of letters.
+    const content = ["概要", "", "東京の事務所は月曜日に閉まります。"].join("\n");
+    const snippet = pickSnippet(content, 1, "東京 事務所", MAX, 1);
+    expect(snippet).toEqual([{ line: 3, text: "東京の事務所は月曜日に閉まります。" }]);
+    const long = `${"あ".repeat(400)}東京の事務所${"い".repeat(400)}`;
+    expect(texts(long, "事務所")[0]).toContain("東京の事務所");
+    // Whole words still win: "api" inside "rapid" does not count while a line has "api".
+    expect(pickSnippet(["rapid", "", "an api"].join("\n"), 1, "api", MAX, 1)[0]!.line).toBe(3);
+    // The fallback still drops stop words: "it" inside "limits" never chooses a line.
+    expect(pickSnippet(["more", "", "limits"].join("\n"), 1, "it zebra", MAX, 1)[0]!.line).toBe(1);
+  });
 });

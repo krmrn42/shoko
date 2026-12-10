@@ -243,6 +243,23 @@ function termsIn(line: string, terms: Map<string, number>): TermAt[] {
   return out;
 }
 
+/**
+ * Where the terms occur in a line inside other words, case ignored, in order: for text
+ * written without spaces (Japanese, Chinese, Thai), where a whole word is a whole sentence.
+ * Positions are the lowercased line's, which differ from the line's only after the rare
+ * letters whose lowercase is longer (İ); the excerpt then shifts by a character or so.
+ */
+function termsInside(line: string, terms: Map<string, number>): TermAt[] {
+  const lower = line.toLowerCase();
+  const out: TermAt[] = [];
+  for (const [t, term] of terms) {
+    for (let at = lower.indexOf(t); at !== -1; at = lower.indexOf(t, at + t.length)) {
+      out.push({ start: at, end: at + t.length, term });
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
 const distinctTerms = (found: TermAt[]) => new Set(found.map((f) => f.term)).size;
 
 /**
@@ -279,9 +296,10 @@ function excerptColumn(line: string, found: TermAt[], max: number): number {
 
 /**
  * A few lines of a chunk around the line that best shows why it matched: the line holding
- * the most distinct query terms, then the most mentions of them, then the first. Each long
- * line is clipped around the terms it holds. With no term in the chunk (a semantic hit), the
- * excerpt starts at its first non-empty line.
+ * the most distinct query terms, then the most mentions of them, then the first. Terms count
+ * as whole words; inside other words only when no line holds one as a word. Each long line is
+ * clipped around the terms it holds. With no term in the chunk (a semantic hit), the excerpt
+ * starts at its first non-empty line.
  */
 export function pickSnippet(
   content: string,
@@ -293,7 +311,8 @@ export function pickSnippet(
   const lines = chunkLines(content);
   if (lines.length === 0) return [];
   const terms = queryTerms(query);
-  const found = lines.map((line) => termsIn(line, terms));
+  let found = lines.map((line) => termsIn(line, terms));
+  if (found.every((f) => f.length === 0)) found = lines.map((line) => termsInside(line, terms));
   let best = -1;
   let bestDistinct = 0;
   let bestMentions = 0;
