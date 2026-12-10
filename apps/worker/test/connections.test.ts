@@ -218,8 +218,11 @@ describe("access at the start of a slice", () => {
       config: { spaceId: "sp-eng", space: "Engineering", resourceId: "sp-eng", baseUrl: ISSUER },
     });
     expect(w.fake.calls.length).toBe(calls);
-    // A library that is not read through a connection is not this module's.
-    expect(await w.connections.resolveAccess(await makeLibrary(db, org))).toBeNull();
+    // A library that is not read through a connection is not this module's (a source that
+    // still takes a pasted key; Linear's without a connection is refused: linear-connection.test.ts).
+    expect(
+      await w.connections.resolveAccess(await makeLibrary(db, org, { sourceType: "notion" })),
+    ).toBeNull();
   });
 
   it("refreshes a token that expires within 5 minutes and persists the rotated refresh token", async () => {
@@ -902,9 +905,9 @@ describe("removing a connection", () => {
       if (providerId === "fake") await connectedLibrary(org, id, `lib-${id}`);
       else {
         // A library of a provider this worker has no client for (the schema keeps `fake`
-        // for the fake provider's connections).
+        // for the fake provider's connections, and `linear` for Linear's).
         await makeLibrary(db, org, {
-          sourceType: "linear",
+          sourceType: "notion",
           connectionId: id,
           connectionProvider: providerId,
         });

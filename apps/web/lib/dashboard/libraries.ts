@@ -432,6 +432,14 @@ export async function createLibrary(ctx: DashboardContext, input: CreateLibraryI
       sourceType: "GitHub repositories are added through the Shoko GitHub App.",
     });
   }
+  const definition = sourceDefinition(input.sourceType);
+  if (definition?.connect === "authorization") {
+    // D25, issue #35: only through its provider's connection and picker
+    // (createConnectionLibraries); no key is pasted.
+    throw new ValidationError({
+      sourceType: `${definition.label} is added by connecting it from Add library, ${definition.label}.`,
+    });
+  }
   const parsed = parseSourceForm(input.sourceType, input.values, input.credential);
   const name = validateLibraryName(input.name?.trim() || parsed.suggestedName);
   const settings = await librarySettings(ctx, input);

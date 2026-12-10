@@ -18,9 +18,11 @@ import { ConnectorGallery, GALLERY_ORDER, type GalleryTile } from "./connector-g
 export const metadata = { title: "Add library" };
 
 /**
- * D25: the connector gallery. GitHub goes straight to the Shoko GitHub App on GitHub. The
- * other four still take a pasted token until their authorization flows exist (issues #32
- * to #35), so their tiles open that form (`?source=`) rather than doing nothing.
+ * D25: the connector gallery. GitHub goes straight to the Shoko GitHub App on GitHub;
+ * Linear (issue #35) to its authorization, when this server has a client for it, and is
+ * not offered otherwise. Notion, Jira and Confluence still take a pasted token until their
+ * authorization flows exist (issues #32 to #34), so their tiles open that form
+ * (`?source=`) rather than doing nothing.
  */
 export default async function NewLibraryPage({
   searchParams,
@@ -30,7 +32,8 @@ export default async function NewLibraryPage({
   const params = await searchParams;
   const ctx = await getDashboardContext("/app/libraries/new");
   const me = await requireMember(ctx);
-  const chosen = SOURCES.find((s) => s.type === first(params.source) && s.connect !== "github_app");
+  // Only a source that takes a pasted token has a form (never GitHub, never Linear).
+  const chosen = SOURCES.find((s) => s.type === first(params.source) && !s.connect);
   const header = (
     <>
       {chosen ? (
@@ -138,34 +141,44 @@ export default async function NewLibraryPage({
 
   const githubAvailable = Boolean(ctx.config.githubApp.user);
   const accounts = githubAvailable ? await linkedAccounts(ctx) : [];
-  // The providers connected by authorization that this server has a client for (none in
-  // production until a connector's issue ships; the fake one in the stack).
-  const providerTiles = [...providersOf(ctx).values()].flatMap((provider) =>
-    provider.sourceTypes.map((type): GalleryTile => {
-      // Removed connections are not "connected": they are listed below to connect again.
-      const connected = connections.filter(
-        (c) => c.provider === provider.id && c.status !== "removed",
-      );
-      return {
-        source: {
+  // The providers connected by authorization that this server has a client for (Linear
+  // once switched on; the fake one in the stack), one tile per source they read.
+  const providerTiles = new Map(
+    [...providersOf(ctx).values()].flatMap((provider) =>
+      provider.sourceTypes.map((type): [string, GalleryTile] => {
+        // Removed connections are not "connected": they are listed below to connect again.
+        const connected = connections.filter(
+          (c) => c.provider === provider.id && c.status !== "removed",
+        );
+        const known = SOURCES.find((s) => s.type === type);
+        return [
           type,
-          label: provider.label,
-          summary: "Connected by authorization.",
-          fields: [],
-          credential: null,
-        },
-        href: `/api/connections/${provider.id}/start`,
-        external: true,
-        note:
-          connected.length === 0
-            ? "Connect by authorization"
-            : `Connected: ${connected.map((c) => c.displayName).join(", ")}`,
-      };
-    }),
+          {
+            source: known ?? {
+              type,
+              label: provider.label,
+              summary: "Connected by authorization.",
+              fields: [],
+              credential: null,
+            },
+            href: `/api/connections/${provider.id}/start`,
+            external: true,
+            note:
+              connected.length === 0
+                ? "Connect by authorization"
+                : `Connected: ${connected.map((c) => c.displayName).join(", ")}`,
+          },
+        ];
+      }),
+    ),
   );
   const tiles = GALLERY_ORDER.flatMap((type): GalleryTile[] => {
     const source = SOURCES.find((s) => s.type === type);
     if (!source) return [];
+    const provider = providerTiles.get(type);
+    if (provider) return [provider];
+    // Connected only by authorization, and this server has no client for it: no dead tile.
+    if (source.connect === "authorization") return [];
     if (source.connect === "github_app") {
       // No dead tile: without the app this server cannot add GitHub at all.
       if (!githubAvailable) return [];
@@ -196,7 +209,12 @@ export default async function NewLibraryPage({
       {header}
       <div className="space-y-6">
         {notice}
-        <ConnectorGallery tiles={[...tiles, ...providerTiles]} />
+        <ConnectorGallery
+          tiles={[
+            ...tiles,
+            ...[...providerTiles.values()].filter((t) => !GALLERY_ORDER.includes(t.source.type)),
+          ]}
+        />
         {connectionsList(true)}
         {githubAvailable ? (
           <p className="max-w-prose text-sm text-muted">
