@@ -19,8 +19,7 @@ Overall: **NOT COMPLETE.** GitHub Actions has refused every job since 2026-12-09
 
 ## In flight
 
-- None. Every agent of this session reported.
-- PR #540 (#35) at `b9071a8`: round 2 reviewer no Medium (issuecomment-7604161433), journey-tester PASS (issuecomment-7604227055); its Lows settled in `b9071a8` (issuecomment-7604498962). When CI runs: `reviewer` and `journey-tester` check that push's diff only, then gate, then owner.
+- No agent running. PR #540 (#35) at `b9071a8`: round 2 reviewer no Medium (issuecomment-7604161433), journey-tester PASS (issuecomment-7604227055); its Lows settled in `b9071a8` (issuecomment-7604498962). When CI runs: `reviewer` and `journey-tester` check that push's diff only, then gate, then owner.
 
 ## Ready, not merged (one shipping merge at a time, once Actions runs; re-run refused checks first)
 
