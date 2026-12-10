@@ -16,7 +16,7 @@ Overall: **NOT COMPLETE.** GitHub Actions refuses every job since 18:50 UTC ("re
 1. GitHub Billing & plans for `krmrn42/shoko`: fix the failed payment or raise the Actions limit. Blocks every merge. Then re-run refused checks on #522, #523, #524, #525, #526.
 2. Confirm in the lead session (their words were given in the inbox session only): `release` deletes #519's test organization and Stripe customer; `release` runs the live Team price setup for #477 after the gate approves.
 3. #477 (#379, P1): after the gate approves `2940b2e`: the live price (per item 2), then code-owner approval with no deploy in flight.
-4. Atlassian (#32, #33): a development app with localhost callback and the three granular Confluence scopes; the granular scopes on the production app; distribution (triage #32 issuecomment-7561136784). Notion (#34): a development connection; confirm capabilities and redirect (issuecomment-7561942898).
+4. Atlassian (#32, #33): dev app done 12-10, scopes match production (owner); Distribution and the secret's yes before switch-on. Notion (#34): dev connection done 12-10; confirm production capabilities and redirect; workspace name.
 5. #509 (retro R-050, R-051; closes #326): after the gate. #390, #419: code-owner approval after their gates. #498: marketer adds the guardrails clause, then the owner.
 6. #515: publish `server.json` 0.1.1 to the MCP Registry.
 
