@@ -82,10 +82,10 @@ What the Claude Code docs (https://code.claude.com/docs, read 2026-11-26) say, a
 | Environment variables | Docs name no env-file flag. The session inherits the launching shell's environment (`start.sh` exports `SHOKO_MARKETING_ENV`); settings files also have an `env` key (not used). `--settings <file-or-json>` exists. NOT VERIFIED: any dotenv-style loading by Claude Code itself. | cli-reference |
 | Non-interactive | `claude -p "query"` / `--print`; `--output-format` `text`, `json`, `stream-json`; `--permission-mode` `default`, `acceptEdits`, `plan`, `auto`, `dontAsk`, `bypassPermissions`; `--permission-prompts none` (v2.1.259+); `--allowedTools`; `--max-budget-usd` (print mode only); `--max-turns`. "In a Manual mode `claude -p` run, a call that needs approval is denied unless something approves it". | headless, cli-reference |
 | Without an open window | Session `/loop` tasks need an open session (Requires open session: Yes). Desktop tasks: "only fires while the app is open and your computer is awake". Cloud tasks: "Requires machine on: No" but "Access to local files: No (fresh clone)"; local env file and key unavailable. So: a systemd user timer running `daily-run.sh` (installed, below). NOT VERIFIED: the docs do not describe systemd; the units are ordinary systemd. | scheduled-tasks, desktop-scheduled-tasks |
-| Gmail connector when non-interactive | "Connectors from claude.ai are fetched only when your active authentication method is a claude.ai subscription login." They are not loaded when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `apiKeyHelper` is active, or "`CLAUDE_CODE_OAUTH_TOKEN` holds a token from `claude setup-token`, which can only make model requests". `--bare` "does not read OAuth credentials" and skips MCP discovery. Terminal and Agent SDK sessions fetch connectors, so a plain `claude -p` run under the stored `/login` should have them. NOT VERIFIED by a real run: do one `daily-run.sh` by hand and check `mcp_servers` in the JSON log. | mcp, authentication, headless |
+| Messaging the owner when non-interactive | The owner is messaged on Zulip through `zulipmcp`, a local stdio MCP server (D35). The launcher passes it with `--mcp-config` as a JSON string (`agent_run_zulip` in `.claude/tools/agent-run/lib.sh`): the marketer's own bot, channel `marketer` only. Checked 2026-12-10 with `claude -p --permission-mode dontAsk` and the same kind of `--mcp-config`, as the lead's bot: it listed its channel, and a post to another channel was refused (#527). NOT VERIFIED: a full `daily-run.sh` run with the Zulip tools. `--bare` skips MCP servers, so never use it. | mcp, cli-reference |
 | Login lifetime | `claude auth status --text` shows "Sign-in ends"; when under 10 days away `claude -p` warns on stderr. The owner must `/login` again before then. | authentication |
 
-Consequence: do not use `claude setup-token` or an API key for the daily run if the Gmail connector matters; the stored claude.ai login is what carries the connector. `daily-run.sh` refuses those variables.
+Consequence: the run needs no claude.ai connector, so it may use `claude setup-token` (Claude Code's own sign-in warning suggests it for unattended jobs); `daily-run.sh` no longer refuses it.
 
 ### Recommended MCP servers for the marketer
 
@@ -93,7 +93,7 @@ Keep it minimal; the config file is optional.
 
 | Server | Recommendation | Why |
 |---|---|---|
-| Gmail (claude.ai connector) | Keep (account-level, no config) | The owner email rule. Gmail cannot be added locally: the docs say Anthropic-hosted Gmail "doesn't support local OAuth from Claude Code". |
+| Zulip (`zulipmcp`, local stdio) | Keep; the launcher adds it, no config file | The owner message rule (`README.md`, "Messages to the owner"; D35). Installed per user with `uv tool install`, pinned to a reviewed commit (D35). |
 | Chrome extension, Playwright | Already in the session; none in the file by default | Reading community rules and verifying posts. `mcp.example.json` holds Playwright only, for a session that lacks it. |
 | GitHub MCP server | No | Posting uses `gh` with the app token; an MCP server would need a PAT in a header, a second secret outside this folder. |
 | Anything that posts (Bluesky, dev.to, X MCP servers) | No | The scripts enforce `--validated`, limits and the ledger discipline; a generic poster skips them. |
@@ -104,10 +104,10 @@ Keep it minimal; the config file is optional.
 |---|---|
 | Units | `~/.config/systemd/user/shoko-marketer.service` and `.timer`; installed and enabled 2026-11-26; linger is on |
 | Schedule | Every day 09:07 local time, up to 10 minutes random delay, `Persistent=true` (catches up after downtime), 3 hour timeout |
-| Smoke test | Passed 2026-11-26 with the same flags: agent `marketer` loaded, subagents available, the Gmail send tool present as a deferred tool (load with ToolSearch before use) |
+| Smoke test | Passed 2026-11-26 with that day's flags: agent `marketer` loaded, subagents available. The flags changed on 2026-12-10 (Zulip tools instead of Gmail, D35): ❌ not re-run with them |
 | Full unattended run | ❌ Not started: the first is 2026-11-27. Read its log, then extend the allowlist by a PR if something needed was denied |
 
 - Check: `systemctl --user list-timers shoko-marketer.timer`; `journalctl --user -u shoko-marketer.service`; logs in `~/.local/state/shoko-marketing/`.
 - Pause: `systemctl --user disable --now shoko-marketer.timer`. Resume: `systemctl --user enable --now shoko-marketer.timer`.
 - Run once by hand: `systemctl --user start shoko-marketer.service`, or `kb/marketing/tools/daily-run.sh` from any checkout: it replaces the worktree and runs `main`'s copy (smoke test: set `MARKETER_PROMPT`; `AGENT_RUN_DRY_RUN=1` only says what would happen).
-- The Gmail connector needs the stored claude.ai login, which expires: the owner signs in again before it lapses (`claude auth status --text`).
+- The run needs a Claude Code login, which expires: the owner signs in again before it lapses (`claude auth status --text`), or uses `claude setup-token` (N-20).

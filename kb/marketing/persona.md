@@ -34,7 +34,7 @@ Bio (paste per platform; the disclosure is never removed):
 | LinkedIn | **No** | 8.2: do not "create a Member profile for anyone other than yourself (a real person)"; do not "Use bots or other unauthorized automated methods to … create, comment on, like, share, or re-share posts" | https://www.linkedin.com/legal/user-agreement |
 | Discord | **No** (a browser-driven user account is a self-bot) | "Automating normal user accounts (generally called "self-bots") outside of the OAuth2/bot API is forbidden" | https://support.discord.com/hc/en-us/articles/115002192352 (read through a reader proxy; direct fetch 403) |
 | Mastodon | **No** until the owner picks an instance whose rules allow a brand bot | mastodon.social: "use of generative AI must be disclosed"; fosstodon.org: "DO NOT post commercial promotions, or advertise."; hachyderm.io: "Bots _cannot_ respond to hashtags, keywords, etc. without being tagged." | https://mastodon.social/api/v1/instance/rules, https://fosstodon.org/api/v1/instance/rules, https://community.hachyderm.io/docs/account-types/bot-accounts/ |
-| Reddit | **No** (owner decision 2026-11-26: the persona never posts there; the owner posts, one subreddit at a time, by email) | Official policy pages unreadable (403): **not verified**. Press: permitted automated accounts get an [App] label after registering; "If you see that label, you know you're interacting with a machine, not a person" (Reddit's CEO, quoted 2026-03-25). | https://www.socialmediatoday.com/news/reddit-implements-new-app-label-to-identify-bot-profiles/815758/ |
+| Reddit | **No** (owner decision 2026-11-26: the persona never posts there; the owner posts, one subreddit at a time, on the marketer's ask) | Official policy pages unreadable (403): **not verified**. Press: permitted automated accounts get an [App] label after registering; "If you see that label, you know you're interacting with a machine, not a person" (Reddit's CEO, quoted 2026-03-25). | https://www.socialmediatoday.com/news/reddit-implements-new-app-label-to-identify-bot-profiles/815758/ |
 | X | **Allowed** (owner decision 2026-11-26), only with the Automated label, a linked human-managed account, own-timeline posts, replies only after the user engaged first | "Enable the 'Automated' profile label"; "your bot must be associated with a human-managed account"; replies "Only if user engaged first. Max 1 reply per interaction."; "No unsolicited @mentions." help.x.com automation rules: 403, not verified. | https://docs.x.com/developer-guidelines |
 | Bluesky | **Only with** the `bot` self-label; original posts; replies only where tagged | "bot accounts should identify themselves by adding a self-label to their profile"; "It should be an opt-in interaction, or your bot may be flagged for spam." "Do not send spam or repeatedly post content in ways that disrupt normal conversations" | https://atproto.com/guides/bot-tutorial, https://bsky.social/about/support/community-guidelines |
 | GitHub | **Yes**, as a machine account; answers in discussions and issues where the repo's own rules allow | B.3: "A machine account is used exclusively for performing automated tasks"; "Accounts registered by "bots" or other automated methods are not permitted." AUP 4 bans "inauthentic interactions, such as fake accounts and automated inauthentic activity" | https://docs.github.com/en/site-policy/github-terms/github-terms-of-service, https://docs.github.com/en/site-policy/acceptable-use-policies/github-acceptable-use-policies |
@@ -78,13 +78,13 @@ Sentences of 20 words or fewer; plain international English (brand.md). Markdown
 | Directory submissions | 1 a day |
 | Community with an open incident | 0 until the owner replies |
 
-## Escalation: email the owner instead of posting
+## Escalation: message the owner instead of posting
 
 Anything for an engineering or professional community under the owner's name (draft in the owner's plain first person, never the persona's voice, after PASS); press or journalists; legal (takedown, trademark, privacy, data request); a security report (reply only "Please send it to the address on stillshoko.com/security. Thank you."); an angry or affected customer; partnership or pricing requests; anyone asking about the owner.
 
 ## Incident rule
 
-A negative reaction: removal or warning by a moderator, a reply calling it spam, a bot or an ad, a net-negative score, a report or a ban. Then: do not delete or edit the post silently (delete only when a moderator or the owner asks, and record the text first); stop posting in that community; record it in `posts.md` (outcome) and `log.md`; email the owner the same day (README email rule c). No reply to the reaction except a moderator's request.
+A negative reaction: removal or warning by a moderator, a reply calling it spam, a bot or an ad, a net-negative score, a report or a ban. Then: do not delete or edit the post silently (delete only when a moderator or the owner asks, and record the text first); stop posting in that community; record it in `posts.md` (outcome) and `log.md`; message the owner on Zulip the same day (README, "Messages to the owner", c). No reply to the reaction except a moderator's request.
 
 ## Ledger: `kb/marketing/posts.md`
 
@@ -101,6 +101,6 @@ The agent creates no account. Credentials and tools: [tools/README.md](tools/REA
 | Bluesky | `stillshoko.com` | Display name `StillShoko Bot`; bio; avatar | Domain handle; the `bot` self-label | ✅ Done 2026-11-27: bio and `bot` self-label set with `tools/bsky.sh profile`; 2 posts, 0 followers on 2026-11-28 (`bsky.sh whoami`) |
 | dev.to | `stillshokobot` | Name `StillShoko Bot`; summary; website | None found beyond the AI-article rules | 🚧 In progress: the key belongs to `stillshokobot`; name and avatar present; summary and website still empty on 2026-11-28 (public API; the API may not allow setting them: then an owner action, N-14). Publishing stopped pending N-22 |
 | X | `stillshokobot` | Name `StillShoko Bot`; bio; website | Sign up as a regular account with a Shoko-domain email, then in settings apply the Automated label and name the managing human account (the owner accepts that this link is public) | ❌ Not started: the owner creates it (N-13) |
-| Reddit | none | none | Not a persona platform: the owner posts, per subreddit, by email | Not applicable |
+| Reddit | none | none | Not a persona platform: the owner posts, per subreddit, on the marketer's ask | Not applicable |
 
 Not to create: LinkedIn, Discord, Hacker News or Lobsters persona accounts, or Mastodon until an instance is chosen.

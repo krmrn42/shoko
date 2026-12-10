@@ -15,16 +15,14 @@ mkdir -p "$LOGDIR"; chmod 700 "$LOGDIR"
 
 [ -f "$SHOKO_MARKETING_ENV" ] || { echo "error: env file not found: $SHOKO_MARKETING_ENV" >&2; exit 1; }
 
-# The Gmail connector needs the claude.ai subscription login. Per the MCP docs, connectors are NOT
-# loaded when ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, apiKeyHelper, or CLAUDE_CODE_OAUTH_TOKEN
-# (from `claude setup-token`) is active, and --bare skips MCP discovery and OAuth login. So refuse them.
-for v in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN; do
-  [ -z "${!v:-}" ] || { echo "error: $v is set; it would disable the claude.ai Gmail connector. Unset it." >&2; exit 1; }
-done
+# The run uses no claude.ai connector since the owner is messaged on Zulip, a local MCP server
+# (D35), so it may run under `claude setup-token` (CLAUDE_CODE_OAUTH_TOKEN). Never --bare: it skips
+# MCP servers.
 
 # shellcheck source=../../../.claude/tools/agent-run/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../.claude/tools/agent-run/lib.sh"
 agent_run_start marketer kb/marketing/tools/daily-run.sh "$@"
+agent_run_zulip
 LOG="$LOGDIR/run-$(date +%F-%H%M).json"
 
 # MARKETER_PROMPT overrides the prompt (used for a smoke test of the flags).
@@ -34,14 +32,17 @@ PROMPT="${MARKETER_PROMPT:-}"
 # --permission-mode dontAsk: "denies every call that would otherwise prompt" except what --allowedTools or
 # permissions.allow rules allow. --permission-prompts none: nobody can answer prompts (v2.1.259+).
 # NOT VERIFIED: that this allowlist is enough for the full daily loop; read the first logs and extend it.
-# NOT VERIFIED: that the Gmail connector tools run unattended under dontAsk; the first run needs
-#   --allowedTools entries for the exact tool names (mcp__claude_ai_Gmail__send_message, ...).
+# The Zulip tools are the marketer's own bot's, limited to channel `marketer` (D35): it posts and
+# reads replies, and never waits for one (no listen), since nobody is there to answer in time.
 opts=(-p "$PROMPT" --agent marketer --name "marketer-daily-$(date +%F)"
       --permission-mode dontAsk --permission-prompts none
-      --allowedTools "ToolSearch,Read,Write,Edit,Glob,Grep,Agent,WebFetch,WebSearch,Bash(git *),Bash(gh pr *),Bash(gh issue *),Bash(gh label list*),Bash(gh run *),Bash(./kb/marketing/tools/*),Bash(kb/marketing/tools/*),mcp__claude_ai_Gmail__send_message,mcp__claude_ai_Gmail__search_threads,mcp__claude_ai_Gmail__get_thread,mcp__claude_ai_Gmail__create_draft"
+      --allowedTools "ToolSearch,Read,Write,Edit,Glob,Grep,Agent,WebFetch,WebSearch,Bash(git *),Bash(gh pr *),Bash(gh issue *),Bash(gh label list*),Bash(gh run *),Bash(./kb/marketing/tools/*),Bash(kb/marketing/tools/*),mcp__zulip__send_message,mcp__zulip__get_messages,mcp__zulip__get_stream_topics,mcp__zulip__get_message_link"
       --disallowedTools mcp__github
       --output-format json)
-[ -z "${MARKETER_MCP_CONFIG:-}" ] || opts+=(--mcp-config "$MARKETER_MCP_CONFIG")
+cfg=()
+[ -z "$AGENT_RUN_ZULIP" ] || cfg+=("$AGENT_RUN_ZULIP")
+[ -z "${MARKETER_MCP_CONFIG:-}" ] || cfg+=("$MARKETER_MCP_CONFIG")
+[ ${#cfg[@]} -eq 0 ] || opts+=(--mcp-config "${cfg[@]}")
 [ -z "${MARKETER_MAX_BUDGET_USD:-}" ] || opts+=(--max-budget-usd "$MARKETER_MAX_BUDGET_USD")
 
 if [ -n "${AGENT_RUN_DRY_RUN:-}" ]; then printf 'command:  claude'; printf ' %q' "${opts[@]}"; echo; return 0; fi
