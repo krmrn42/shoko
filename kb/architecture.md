@@ -185,7 +185,7 @@ erDiagram
   USER ||--o{ CONNECTION_FLOW : starts
   CONNECTION_FLOW }o--o| CONNECTION : "reconnects, then names the result"
   CONNECTION {
-    string provider "descriptor id: fake today; atlassian, notion, linear, github later"
+    string provider "descriptor id: fake (local stack), linear; atlassian, notion later"
     string external_account_id "unique with organization and provider; read with the new token"
     string display_name
     string status "active, needs_reauth, suspended, removed"

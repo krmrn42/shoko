@@ -63,4 +63,11 @@ Not verified: token lifetimes and reuse rules; the error for a revoked token; re
 | Distribution | `distribution: public`; 1 to 32 redirect URIs; no review documented; paid workspaces may require admin approval | https://linear.app/developers/oauth-app-manifests, https://linear.app/docs/third-party-application-approvals |
 | Logo | "Do not alter these files in any way"; "Monochrome usage is preferred"; integrations lists not addressed | https://linear.app/brand |
 
-Not verified: whether a non-admin member may authorize; whether revoking one token ends the whole authorization.
+| Client authentication | Basic or `client_id`/`client_secret` in the form body; Shoko sends the body | https://linear.app/developers/oauth-2-0-authentication (read 2026-12-10) |
+| Revocation | `POST https://api.linear.app/oauth/revoke`, form `token` with an optional `token_type_hint`; an `Authorization` header is still read the legacy way, so none is sent | same page (read 2026-12-10) |
+| Scope in the token answer | A string (`"read"`); applications created before 2023-12-01 get an array | same page (read 2026-12-10) |
+| Consent | `prompt=consent` shows the consent page every time, where a member of several workspaces chooses one | same page (read 2026-12-10) |
+| Repeat authorization | "Updating an authorization-code app installation replaces its current access and refresh credentials"; nothing on whether a second authorization by the same user and workspace ends the first grant | same page (read 2026-12-10) |
+| Webhook signature | `Linear-Signature`: hex HMAC-SHA256 of the raw body under the webhook's signing secret; `webhookTimestamp` (milliseconds) in the body, to be within a minute; 200 expected within 5 seconds, 3 retries | https://linear.app/developers/webhooks (read 2026-12-10) |
+
+Not verified (issue #35, 2026-12-10, nothing real was connected): whether a non-admin member may authorize; whether revoking one token ends the whole authorization; whether a second authorization by the same person and workspace (for a second Shoko organization) revokes the first grant (the shared-grant question of #47); the HTTP status Linear gives a GraphQL request with a revoked token (Shoko treats 401 and `extensions.code` `AUTHENTICATION_ERROR` alike); the exact `type` and `action` of the revocation webhook's payload (Shoko reads `OAuthApp` and `revoked`); the prefix of refresh tokens (the log sanitizer redacts every `lin_<kind>_…`).
