@@ -104,9 +104,7 @@ describe("source validation on create", () => {
     expect(await libraries(owner.organizationId)).toHaveLength(1);
 
     validate.mockRejectedValueOnce(new ConnectorError("auth", "Notion rejected the token."));
-    await expect(replaceCredential(ctx, id, "ntn_revoked")).rejects.toBeInstanceOf(
-      ValidationError,
-    );
+    await expect(replaceCredential(ctx, id, "ntn_revoked")).rejects.toBeInstanceOf(ValidationError);
   });
 
   it("says plainly when the source cannot be reached", async () => {
