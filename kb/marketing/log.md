@@ -7,7 +7,7 @@ Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisio
 
 - Did: checked #503, #501 merged; #475 PASS (2026-12-09, waits on merge-gate); #502, #482 triaged (accepted, P2; their research #512, #505 merged); #486 counts job live; registry 0.1.1 (#515); Gmail (no reply; mcptry listing mail). `gh-bot.sh whoami`: name and bio empty. Sonnet: #502 claims rows, funnel issue, M-005 rules, listings; opus reviewed #529's copy.
 - Result: 🚧 NOT COMPLETE. PR https://github.com/krmrn42/shoko/pull/530; issues /issues/528 (funnel counts), /issues/529 (connect page: registry name, Glama link); email to the owner (2 asks). I re-read S5, S7, S12, D34, `counts.ts:22`, `0025:60`, `page.tsx:36-58`.
-- Decided: punkpeye waits on #529 live, the profile and the star answer (rules quoted in `kb/launch/listings.md` "Check 2026-12-10"); jaw9c not submitted (no merge since 2026-11-09). Funnel counts under D34 read null until 5 orgs per step: filed anyway, D34 unchanged. No Bluesky post (7-day cap until 12-11).
+- Decided: punkpeye waits on #529 live, the profile and the star answer (rules quoted in `kb/launch/listings.md` "Check 2026-12-10"); jaw9c not submitted (no merge since 2026-11-09). Funnel counts under D34 read null until 5 orgs per step: filed anyway, D34 unchanged. No Bluesky post (7-day cap until 12-11). CI found refusing every job on billing after the email went out: filed #532 (`owner-action`), no second email.
 - Next: see `STATE.md`, "Next run's first action".
 
 ## 2026-12-09 (daily run)

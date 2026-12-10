@@ -1,6 +1,6 @@
 # State
 
-Last run: 2026-12-10 daily run (content PR #530 on `marketing/run-2026-12-10`; memory PR on `marketing/run-2026-12-10-memory`). NOT COMPLETE: M-005 blocked on #529 and the owner (N-17 profile, N-24 star); #528, #529 untriaged; #475 waits on merge-gate; D33 E2 and E3 not live. Rewrite this file every run; keep it under 60 lines.
+Last run: 2026-12-10 daily run (content PR #530 on `marketing/run-2026-12-10`; memory PR on `marketing/run-2026-12-10-memory`). NOT COMPLETE: **GitHub Actions starts no job (billing; #532), so PRs #530 and #531 cannot merge until the owner fixes it**; M-005 blocked on #529 and the owner (N-17 profile, N-24 star); #528, #529 untriaged; #475 waits on merge-gate; D33 E2 and E3 not live. Rewrite this file every run; keep it under 60 lines.
 
 ## Focus this week
 
@@ -43,6 +43,7 @@ Last run: 2026-12-10 daily run (content PR #530 on `marketing/run-2026-12-10`; m
 
 ## Waiting on owner
 
+- #532: GitHub Billing & plans (failed payment or Actions spending limit); since 2026-12-10 08:35 UTC no job starts, nothing merges or deploys. Not in the 2026-12-10 email (found after it; one email a day).
 - Email 2026-12-10: `stillshokobot` profile (N-17), star yes/no (N-24). PR #498 (their own strategy).
 - #262 analytics go-live; #139's two wording decisions; subprocessors fix PR #473 (owner-only path).
 - N-10 `stillshoko/mcp`; N-13 X account. Dated risks: `GITHUB_PAT` expires 2026-12-27 (N-19), `BOT_GITHUB_PAT` 2027-01-08; claude.ai sign-in (N-20).
@@ -54,4 +55,4 @@ Last run: 2026-12-10 daily run (content PR #530 on `marketing/run-2026-12-10`; m
 
 ## Next run's first action
 
-[plan.md](plan.md) "Next up" 1: PR #530 and this memory PR merged; Gmail for the owner's answers (N-17, N-24); triage of #528, #529; #475, #476, #523; D33 `## Live` cues. Then Bluesky post 7 (from 2026-12-11). If the profile and star are done and #529 is live: `post-validator` on the punkpeye entry, then submit. Monday 2026-12-14: M-029, M-008.
+[plan.md](plan.md) "Next up" 1: #532 (Actions running again? if not and the owner has not answered, it is the one ask of the next email, rule (a)); PR #530 and this memory PR merged (re-run their checks if they failed on billing); Gmail for the owner's answers (N-17, N-24); triage of #528, #529; #475, #476, #523; D33 `## Live` cues. Then Bluesky post 7 (from 2026-12-11). If the profile and star are done and #529 is live: `post-validator` on the punkpeye entry, then submit. Monday 2026-12-14: M-029, M-008.
