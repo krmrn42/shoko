@@ -62,29 +62,29 @@ describe("source validation on create", () => {
     const v = sourceValidator(() => Response.json({ errors: [] }, { status: 401 }));
     const ctx = { ...h.ctxFor(owner), validateSource: v.validate };
     const err = await createLibrary(ctx, {
-      sourceType: "linear",
+      sourceType: "notion",
       values: {},
-      credential: "lin_api_wrong",
+      credential: "ntn_wrong",
     }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ActionError);
-    expect(v.calls.some((u) => u.includes("api.linear.app"))).toBe(true);
+    expect(v.calls.some((u) => u.includes("api.notion.com"))).toBe(true);
     expect(await libraries(owner.organizationId)).toHaveLength(0);
   });
 
   it("puts a rejected token on the token field and stores nothing", async () => {
     const owner = await h.signUp("Tok");
     const validate = vi.fn(async () => {
-      throw new ConnectorError("auth", "Linear did not accept the API key.");
+      throw new ConnectorError("auth", "Notion did not accept the token.");
     });
     const ctx = { ...h.ctxFor(owner), validateSource: validate };
     const err = await createLibrary(ctx, {
-      sourceType: "linear",
+      sourceType: "notion",
       values: {},
-      credential: "lin_api_wrong",
+      credential: "ntn_wrong",
     }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ValidationError);
     expect((err as ValidationError).fieldErrors.credential).toBeTruthy();
-    expect((err as ValidationError).fieldErrors.credential).not.toContain("lin_api_wrong");
+    expect((err as ValidationError).fieldErrors.credential).not.toContain("ntn_wrong");
     expect(await libraries(owner.organizationId)).toHaveLength(0);
   });
 
@@ -93,18 +93,18 @@ describe("source validation on create", () => {
     const validate = vi.fn(async () => undefined);
     const ctx = { ...h.ctxFor(owner), validateSource: validate };
     const { id } = await createLibrary(ctx, {
-      sourceType: "linear",
+      sourceType: "notion",
       values: {},
-      credential: "lin_api_good",
+      credential: "ntn_good",
     });
-    expect(validate).toHaveBeenCalledWith("linear", {
+    expect(validate).toHaveBeenCalledWith("notion", {
       config: {},
-      credential: "lin_api_good",
+      credential: "ntn_good",
     });
     expect(await libraries(owner.organizationId)).toHaveLength(1);
 
-    validate.mockRejectedValueOnce(new ConnectorError("auth", "Linear rejected the key."));
-    await expect(replaceCredential(ctx, id, "lin_api_revoked")).rejects.toBeInstanceOf(
+    validate.mockRejectedValueOnce(new ConnectorError("auth", "Notion rejected the token."));
+    await expect(replaceCredential(ctx, id, "ntn_revoked")).rejects.toBeInstanceOf(
       ValidationError,
     );
   });

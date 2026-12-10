@@ -15,7 +15,10 @@ const MAX_BODY = 100_000;
  * secret for. The signature is checked over the exact body before anything in it is read
  * (`handleConnectionWebhook`).
  */
-export async function POST(request: Request, { params }: { params: Promise<{ provider: string }> }) {
+export async function POST(
+  request: Request,
+  { params }: { params: Promise<{ provider: string }> },
+) {
   const { provider: providerId } = await params;
   const config = getConfig();
   const provider = connectionProviders(config).get(providerId);

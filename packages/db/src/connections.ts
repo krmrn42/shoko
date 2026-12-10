@@ -33,7 +33,10 @@ export async function markNeedsReauth(
     .update(connections)
     .set({ status: "needs_reauth", lastError: message, refreshAttemptedAt: null })
     .where(
-      and(eq(connections.id, connection.id), eq(connections.organizationId, connection.organizationId)),
+      and(
+        eq(connections.id, connection.id),
+        eq(connections.organizationId, connection.organizationId),
+      ),
     );
   await tx
     .update(libraries)

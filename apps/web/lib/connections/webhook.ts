@@ -54,7 +54,12 @@ export async function handleConnectionWebhook(
       // The worker may be refreshing it: wait, then decide on the row as it is now.
       await lockConnection(tx, id);
       const [row] = await tx
-        .select({ id: C.id, organizationId: C.organizationId, status: C.status, clientId: C.clientId })
+        .select({
+          id: C.id,
+          organizationId: C.organizationId,
+          status: C.status,
+          clientId: C.clientId,
+        })
         .from(C)
         .where(eq(C.id, id))
         .limit(1);

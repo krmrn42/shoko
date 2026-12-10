@@ -188,7 +188,7 @@ describe("Linear descriptor", () => {
       json({ error: "invalid_client" }, 401),
     ];
     const { fetch, calls } = mockFetch(on("POST", "/oauth/token", () => answers.shift()!));
-    const deps = { fetch, ...fakeSleep(), maxRetries: 0 };
+    const deps = { fetch, ...fakeSleep() };
     expect(await refreshAccessToken(provider, "lin_refresh_0001", deps)).toMatchObject({
       accessToken: "lin_oauth_access_0002",
       refreshToken: "lin_refresh_0002",
@@ -230,9 +230,7 @@ describe("Linear descriptor", () => {
     // Already revoked (400) is not worth another attempt; an outage is.
     const answers = [json({}, 400), json({}, 503)];
     const again = mockFetch(on("POST", "/oauth/revoke", () => answers.shift() ?? json({}, 503)));
-    expect(
-      await revokeToken(provider, "t", "access_token", { fetch: again.fetch, maxRetries: 0 }),
-    ).toBe("failed");
+    expect(await revokeToken(provider, "t", "access_token", { fetch: again.fetch })).toBe("failed");
     expect(
       await revokeToken(provider, "t", "access_token", {
         fetch: again.fetch,
