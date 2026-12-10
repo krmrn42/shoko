@@ -201,8 +201,11 @@ export function splitCallToAction(markdown: string): { before: string; after: st
   };
 }
 
-/** Static text pages that also exist as .md: pricing summary and the agent page. */
-export function getText(name: "pricing" | "connect"): Doc | null {
+/**
+ * Static text pages that also exist as .md: the home page's twin (/index.md), the pricing
+ * summary and the agent page.
+ */
+export function getText(name: "index" | "pricing" | "connect"): Doc | null {
   return loadFile(`pages/${name}.md`, name);
 }
 

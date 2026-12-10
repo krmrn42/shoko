@@ -1,7 +1,15 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { LabeledSection, Pre, buttonClass } from "@shoko/ui";
 import { frequencies, pricing } from "./_lib/pricing";
 import { siteConfig, webUrl } from "./_lib/site";
+import { homeStructuredData, jsonLd } from "./_lib/structured-data";
+
+// Title, description and share card come from the marketing layout. Issue #79: the page's
+// markdown twin (content/pages/index.md) for agents.
+export const metadata: Metadata = {
+  alternates: { canonical: "/", types: { "text/markdown": "/index.md" } },
+};
 
 const steps = [
   {
@@ -61,6 +69,11 @@ export default function HomePage() {
   const prompt = `Set up the Shoko MCP server for me by following ${webUrl()}/connect.md`;
   return (
     <div className="mx-auto max-w-page px-6">
+      {/* Issue #79: a data block, never run, so the CSP's script nonce does not apply. */}
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: jsonLd(homeStructuredData()) }}
+      />
       <section className="pt-16 pb-16 md:pt-24 md:pb-24">
         <h1 className="max-w-text text-balance text-display font-semibold">{siteConfig.tagline}</h1>
         <p className="mt-8 max-w-text font-mono text-base text-muted md:text-lg">

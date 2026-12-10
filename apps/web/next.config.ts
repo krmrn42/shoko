@@ -54,11 +54,13 @@ const nextConfig: NextConfig = {
   async rewrites() {
     return {
       // Every docs page and every trust page is also served as raw markdown at the same
-      // path plus ".md" (research mcp-and-auth 6.2). /connect.md is the agent setup page.
+      // path plus ".md" (research mcp-and-auth 6.2). /connect.md is the agent setup page;
+      // /index.md is the home page's (issue #79).
       beforeFiles: [
         { source: "/docs/:path+.md", destination: "/md/docs/:path+" },
         {
-          source: "/:page(terms|privacy|subprocessors|security|data-processing|pricing|connect).md",
+          source:
+            "/:page(terms|privacy|subprocessors|security|data-processing|pricing|connect|index).md",
           destination: "/md/pages/:page",
         },
         // Problem pages: guideSlugs in app/(marketing)/_lib/content.ts.
