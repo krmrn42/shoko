@@ -7,8 +7,7 @@ Overall: **NOT COMPLETE.** GitHub Actions has refused every job since 2026-12-09
 ## Health
 
 - ✅ Production serves `beb4c65`: `web-00069-c6d`, `mcp-00070-xqr`, `worker-00069-l9t`, 100% each (lead, gcloud, 12-10 ~22:00). `main` is `0e174ab` (kb only). Rollback target `13390f4`: `web-00068-qxq`, `mcp-00069-pxz`, `worker-00068-vd6`.
-- ✅ `watch` daily 12-10: smoke MCP half 9/9, 0 ERROR, 0 5xx in 24 h, #246 not seen. Idle cost about $18.60 a month (estimate).
-- `oauth_clients` 5 (was 4 on 12-09): one AI client registered in between (`release`, counts job, 12-10).
+- ✅ `watch` daily 12-10: smoke MCP half 9/9, 0 ERROR, 0 5xx in 24 h, #246 not seen. Idle cost about $18.60 a month (estimate). `oauth_clients` 5 (4 on 12-09).
 
 ## Waiting on owner (asked 12-10, holding work now)
 
