@@ -306,6 +306,22 @@ describe("search", () => {
     expect(hits[0]!.snippet.find((l) => l.text.includes("graceful"))!.line).toBe(4);
   });
 
+  it("shows the words that matched on a long line, not its first 200 characters (#489)", async () => {
+    const pad = (n: number) => "Lorem ipsum dolor sit amet. ".repeat(n);
+    const long = `**D10. Auth.** ${pad(10)}**Nobody owns an OAuth client** (issue #146). ${pad(100)}`;
+    expect(long.length).toBeGreaterThan(2000); // the chunker cuts it; each piece reports line 3
+    await index().upsertDocuments("test-lib-long", [
+      { sourceId: "d", path: "kb/decisions.md", content: `# Decisions\n\n${long}\n` },
+    ]);
+    const hits = await search.search("test-lib-long", "decision: nobody owns an OAuth client", {
+      mode: "keyword",
+    });
+    const line = hits[0]!.snippet.find((l) => l.line === 3)!;
+    expect(line.text).toContain("Nobody owns an OAuth client");
+    expect(line.text.startsWith("…")).toBe(true);
+    expect(line.text.length).toBeLessThanOrEqual(202);
+  });
+
   it("semantic search finds an exact-text chunk with the fake embedder", async () => {
     const hits = await search.search(LIB, "x", { mode: "semantic", embedding: fakeSpec, limit: 3 });
     expect(hits).toHaveLength(3);
