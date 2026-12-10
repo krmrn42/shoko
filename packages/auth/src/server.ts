@@ -133,6 +133,12 @@ import {
 import { HashGate } from "./hash-gate";
 import { firstOrganizationIdForUser, personalOrganizationFor } from "./personal-org";
 import { revokeToken } from "./revocation";
+import {
+  capIssuedRefreshToken,
+  DCR_CONNECTION_LIMIT_S,
+  REFRESH_TOKEN_EXPIRES_IN_S,
+  refreshPastConnectionEnd,
+} from "./connection-limit";
 import { parseSignupSource } from "./signup-source";
 import { createTokenVerifier } from "./verify";
 
@@ -1374,6 +1380,19 @@ export function createAuth(options: CreateAuthOptions = {}) {
             },
           });
         }
+        // Issue #296 (D10): a connection of a client without a metadata document ends
+        // DCR_CONNECTION_LIMIT_S after its authorization, however often it refreshed
+        // (connection-limit.ts). Refused before Better Auth rotates anything.
+        // The token is judged by its own stored client, whatever client the request names
+        // (review of PR #342: `client_id` sent twice read differently here and in Better Auth).
+        if (ctx.path === "/oauth2/token" && ctx.body?.grant_type === "refresh_token") {
+          if (await refreshPastConnectionEnd(db, ctx.body as Record<string, unknown>)) {
+            throw new APIError("BAD_REQUEST", {
+              error: "invalid_grant",
+              error_description: `This connection ended ${DCR_CONNECTION_LIMIT_S / 86400} days after it was authorized, as every connection of a client without a Client ID Metadata Document does. Sign in to Shoko again to reconnect.`,
+            });
+          }
+        }
         // Issue #146: a registration is anonymous, whoever sends it. With a session Better
         // Auth makes the registrant the client's owner (who may manage it) and allows the
         // client_credentials grant. Shoko has no use for either, so the session's cookie is
@@ -1789,6 +1808,20 @@ export function createAuth(options: CreateAuthOptions = {}) {
             );
           }
         }
+        // Issue #296: a refresh token issued to a limited connection expires when the
+        // connection ends, not later (connection-limit.ts). Before the answer reaches the
+        // client, so the client never holds the token with a longer expiry.
+        if (ctx.path === "/oauth2/token" && !(ctx.context.returned instanceof Error)) {
+          const issued = (ctx.context.returned as { refresh_token?: unknown } | undefined)
+            ?.refresh_token;
+          if (issued !== undefined) {
+            await capIssuedRefreshToken(
+              db,
+              issued,
+              (ctx.body as { refresh_token?: unknown } | undefined)?.refresh_token,
+            );
+          }
+        }
         // Better Auth's leave endpoint runs no organization hook, so a member who left
         // would keep their group rows and get them back if invited again.
         if (ctx.path === "/organization/leave") {
@@ -1900,7 +1933,9 @@ export function createAuth(options: CreateAuthOptions = {}) {
         consentPage: "/consent",
         scopes: [...OAUTH_SCOPES],
         accessTokenExpiresIn: 60 * 60,
-        refreshTokenExpiresIn: 30 * 24 * 60 * 60,
+        // Each refresh token, from its issue; a connection of a client without a metadata
+        // document also ends DCR_CONNECTION_LIMIT_S after its authorization (#296, hooks).
+        refreshTokenExpiresIn: REFRESH_TOKEN_EXPIRES_IN_S,
         // DCR is the fallback for clients without CIMD (Cursor). CIMD is primary. Which
         // return addresses DCR accepts: registration-redirects.ts, checked in hooks.before.
         allowDynamicClientRegistration: true,

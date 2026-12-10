@@ -62,7 +62,8 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    // Everything but build assets, which next.config.ts gives the static headers.
-    "/((?!_next/static|_next/image|favicon.ico|icon.svg).*)",
+    // Everything but build assets and the logo files in public/ (issue #515), which
+    // next.config.ts gives the static headers.
+    "/((?!_next/static|_next/image|favicon.ico|favicon.svg|apple-touch-icon.png|shoko-mark.svg|shoko-mark-white.svg|mcp-icon-light-256.png|mcp-icon-dark-256.png).*)",
   ],
 };
