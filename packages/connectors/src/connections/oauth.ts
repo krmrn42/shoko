@@ -33,14 +33,28 @@ export function authorizationUrl(
   return url.href;
 }
 
+/**
+ * The bounds of one call to a token or revoke endpoint (issue #47, item 2). The worker
+ * makes these calls holding the connection's lock in an open transaction (so a rotated
+ * refresh token is stored before anyone can use the old one), which keeps one pooled
+ * database connection, and makes web's callback for that connection wait, for as long as
+ * the call lasts. Two attempts of at most 5 s, with at most 2 s between them (a backoff, or
+ * a shorter Retry-After), hold it at most `TOKEN_CALL_MAX_MS`. A call that runs out is
+ * "try again" and changes no state; a lost refresh answer is retried by the tick within
+ * the provider's reuse window.
+ */
+export const TOKEN_CALL = Object.freeze({ attempts: 2, timeoutMs: 5_000, maxWaitMs: 2_000 });
+export const TOKEN_CALL_MAX_MS =
+  TOKEN_CALL.attempts * TOKEN_CALL.timeoutMs + (TOKEN_CALL.attempts - 1) * TOKEN_CALL.maxWaitMs;
+
 function client(provider: ConnectionProvider, deps: HttpDeps) {
   return new HttpClient({
     ...deps,
     service: provider.label,
     headers: { accept: "application/json", "user-agent": "Shoko (stillshoko.com)" },
-    maxRetries: 2,
-    maxWaitMs: 10_000,
-    timeoutMs: 15_000,
+    maxRetries: TOKEN_CALL.attempts - 1,
+    maxWaitMs: TOKEN_CALL.maxWaitMs,
+    timeoutMs: TOKEN_CALL.timeoutMs,
   });
 }
 
@@ -248,9 +262,10 @@ export async function providerGet<T>(
         "user-agent": "Shoko (stillshoko.com)",
         authorization: `Bearer ${accessToken}`,
       },
-      maxRetries: 2,
-      maxWaitMs: 10_000,
-      timeoutMs: 15_000,
+      // The same bounds as the token calls: connecting and a sync's access check wait on it.
+      maxRetries: TOKEN_CALL.attempts - 1,
+      maxWaitMs: TOKEN_CALL.maxWaitMs,
+      timeoutMs: TOKEN_CALL.timeoutMs,
     }).request(url);
   } catch (error) {
     if (error instanceof ConnectorError) throw new OAuthFlowError("unavailable", error.kind);
@@ -296,9 +311,10 @@ export async function providerGraphql<T>(
         "user-agent": "Shoko (stillshoko.com)",
         authorization: `Bearer ${accessToken}`,
       },
-      maxRetries: 2,
-      maxWaitMs: 10_000,
-      timeoutMs: 15_000,
+      // The same bounds as the token calls: connecting and a sync's access check wait on it.
+      maxRetries: TOKEN_CALL.attempts - 1,
+      maxWaitMs: TOKEN_CALL.maxWaitMs,
+      timeoutMs: TOKEN_CALL.timeoutMs,
     }).request(url, { method: "POST", body: { query, variables } });
   } catch (error) {
     if (error instanceof ConnectorError) throw new OAuthFlowError("unavailable", error.kind);

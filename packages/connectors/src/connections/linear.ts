@@ -6,9 +6,12 @@ import type { ConnectionProvider, RevocationNotice } from "./provider";
  * Linear by authorization (D25, issue #35): Shoko's OAuth application at Linear, in the
  * generic connection flow. Research with sources: kb/research/connections-oauth.md, Linear.
  *
- * - One connection is one Linear workspace (Linear calls it an organization), read as the
- *   person who authorized (the default `user` actor): what they can read, private teams
- *   included. Scope `read` only; Linear documents that it is always present.
+ * - One connection is one person's authorization in one Linear workspace (Linear calls it
+ *   an organization): its external account id is `<workspace id>/<user id>`. Shoko reads
+ *   as that person (the default `user` actor), private teams included, so what a
+ *   connection can read depends on who authorized it; another person's authorization of
+ *   the same workspace is another connection, never a replacement of the first (review of
+ *   PR #540, R1). Scope `read` only; Linear documents that it is always present.
  * - PKCE S256; the client authenticates with `client_id` and `client_secret` in the form
  *   body. Not HTTP Basic: Linear's revoke endpoint still accepts the legacy revocation
  *   "via the `Authorization` header", so Shoko sends no `Authorization` header there that
@@ -21,8 +24,9 @@ import type { ConnectionProvider, RevocationNotice } from "./provider";
  * - Each team the person can read is one row of the picker and becomes one library,
  *   `<workspace>/<team name>`, read by team id; the team key is the hint that tells two
  *   teams of one name apart.
- * - The "OAuthApp revoked" webhook marks every connection to that workspace as needing
- *   reconnecting, once its signature and timestamp check out (`revocationWebhook`).
+ * - The "OAuthApp revoked" webhook, once its signature checks out, names a workspace; web
+ *   then has every connection to it renew its tokens, and Linear's answer decides
+ *   (`revocationWebhook`, apps/web/lib/connections/webhook.ts).
  *
  * The endpoints are constants (`LINEAR_ENDPOINTS`): configuration supplies only the client.
  */
@@ -86,18 +90,16 @@ export function linearProvider(settings: {
       );
       const organization = data.viewer?.organization;
       const id = organization?.id;
+      const userId = data.viewer?.id;
       if (typeof id !== "string" || !id) throw new Error("Linear: no organization id");
+      if (typeof userId !== "string" || !userId) throw new Error("Linear: no user id");
       const urlKey = typeof organization?.urlKey === "string" ? organization.urlKey : null;
       return {
-        externalAccountId: id,
+        // The workspace and the person: what the grant can read depends on both.
+        externalAccountId: `${id}/${userId}`,
         displayName: typeof organization?.name === "string" ? organization.name : (urlKey ?? id),
         externalLogin: typeof data.viewer?.name === "string" ? data.viewer.name : null,
-        metadata: {
-          ...(urlKey ? { urlKey } : {}),
-          // Who authorized, by Linear's id: what tells two people's grants to one
-          // workspace apart (kb/decisions.md D25, Linear).
-          ...(typeof data.viewer?.id === "string" ? { userId: data.viewer.id } : {}),
-        },
+        metadata: { workspaceId: id, userId, ...(urlKey ? { urlKey } : {}) },
       };
     },
 
@@ -163,9 +165,11 @@ export function linearProvider(settings: {
  * Linear's webhook request, verified as its documentation says
  * (https://linear.app/developers/webhooks, read 2026-12-10): `Linear-Signature` is the
  * hex HMAC-SHA256 of the raw body under the signing secret, compared in constant time; the
- * body's `webhookTimestamp` (milliseconds) must be within a minute of now. Only then is the
- * body read: an `OAuthApp` `revoked` event for this client names the Linear organization
- * the application was de-authorized from.
+ * body's `webhookTimestamp` (milliseconds) must be within a minute of now to be acted on.
+ * An unsigned or wrongly signed request is refused (401). A signed one is always
+ * acknowledged (200), so Linear never counts a delivery Shoko verified as failed (review of
+ * PR #540, R4): a late one is ignored, and an `OAuthApp` `revoked` event for this client
+ * names the Linear organization the application was de-authorized from.
  */
 export function readLinearWebhook(
   secret: string,
@@ -189,13 +193,16 @@ export function readLinearWebhook(
   try {
     payload = JSON.parse(input.body) as typeof payload;
   } catch {
-    return { kind: "refused" };
+    return { kind: "ignored" };
   }
   const at = payload?.webhookTimestamp;
+  // Too old (a retry, a replay) or untimed: nothing is done with it.
   if (typeof at !== "number" || Math.abs(input.now - at) > LINEAR_WEBHOOK_MAX_AGE_MS) {
-    return { kind: "refused" };
+    return { kind: "ignored" };
   }
   if (
+    payload === null ||
+    typeof payload !== "object" ||
     payload.type !== "OAuthApp" ||
     payload.action !== "revoked" ||
     payload.oauthClientId !== clientId ||

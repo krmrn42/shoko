@@ -5,10 +5,8 @@ import {
   ConnectorError,
   connectionRemovedMessage,
   connectionSuspendedMessage,
-  SOURCES,
   OAuthFlowError,
   openToken,
-  pastedKeyLibraryMessage,
   providerNotConfiguredMessage,
   reconnectMessage,
   refreshAccessToken,
@@ -20,7 +18,7 @@ import {
   type RevokeOutcome,
 } from "@shoko/connectors";
 import { schema, type Database } from "@shoko/db";
-import { lockConnection, markNeedsReauth as stopConnection } from "@shoko/db/connections";
+import { lockConnection } from "@shoko/db/connections";
 import type { LibraryAccessResult } from "./github-access";
 
 /**
@@ -234,7 +232,20 @@ export function createConnections(deps: ConnectionsDeps) {
   /** The connection and all its libraries stop, with the reconnect message. */
   async function markNeedsReauth(tx: Tx, connection: Connection, reason: string) {
     const message = reconnectMessage(labelOf(connection));
-    await stopConnection(tx, connection, message);
+    await tx
+      .update(C)
+      .set({ status: "needs_reauth", lastError: message, refreshAttemptedAt: null })
+      .where(eq(C.id, connection.id));
+    await tx
+      .update(L)
+      .set({ status: "error", lastError: message })
+      .where(
+        and(
+          eq(L.connectionId, connection.id),
+          eq(L.organizationId, connection.organizationId),
+          isNull(L.deletionRequestedAt),
+        ),
+      );
     logger.warn("connection needs reconnecting", {
       connectionId: connection.id,
       organizationId: connection.organizationId,
@@ -369,18 +380,7 @@ export function createConnections(deps: ConnectionsDeps) {
    * other library. The provider's own settings (its base URL) override the library's.
    */
   async function resolveAccess(library: Library): Promise<LibraryAccessResult | null> {
-    if (!library.connectionId) {
-      // A source that is read only through a connection, without one: added with a
-      // pasted key before its connector moved to authorization (Linear, migration 0026).
-      // Nothing is asked of the source, and no other credential is tried.
-      const source = SOURCES.find((s) => s.type === library.sourceType);
-      if (source?.connect === "authorization") {
-        throw new ConnectorError("config", pastedKeyLibraryMessage(source.label), {
-          detail: "library without its connection",
-        });
-      }
-      return null;
-    }
+    if (!library.connectionId) return null;
     const connection = await load(library);
     const credential = await accessToken(connection.id);
     return {

@@ -9,12 +9,23 @@ import type {
   SourceDocument,
   SourceDocumentRef,
 } from "./index";
-import { DELTA_OVERLAP_MS, chunks, metadataHeader, pathSegment, stringSetting } from "./util";
+import {
+  DELTA_OVERLAP_MS,
+  chunks,
+  keyList,
+  metadataHeader,
+  pathSegment,
+  requireCredential,
+  stringSetting,
+} from "./util";
 
 /**
- * Linear over GraphQL with the access token of the library's connection (D25, issue #35;
- * `Authorization: Bearer`). One library is one team: `teamId` in its settings narrows all
- * three listings. Lists issues, then projects, then documents (light fields only, 250 per
+ * Linear over GraphQL. Two kinds of library:
+ * - read through a connection (D25, issue #35): the connection's access token as Bearer,
+ *   and one team, `teamId` in its settings, narrows all three listings;
+ * - added with a personal API key (D4), until Linear's connection is switched on and those
+ *   libraries are moved (issue #35): the key, and `teamKeys` (empty for every team).
+ * Lists issues, then projects, then documents (light fields only, 250 per
  * page), and fetches changed ones in batches of 50 with `id: { in: [...] }`. An issue's
  * first 50 comments come with the batch; more are paged from `issue.comments` up to
  * MAX_COMMENTS.
@@ -60,19 +71,37 @@ type GraphQLError = { message?: string; extensions?: { code?: string; type?: str
 
 export function createLinearConnector(options: HttpDeps = {}): Connector {
   function client(ctx: ConnectorContext) {
-    const token = ctx.credential?.trim();
-    if (!token) {
-      throw new ConnectorError(
-        "config",
-        "This library has no Linear connection to read through. Connect Linear from Add library.",
-        { detail: "no access token" },
-      );
+    let authorization: string;
+    if (scopeOf(ctx).kind === "team") {
+      const token = ctx.credential?.trim();
+      if (!token) {
+        throw new ConnectorError(
+          "config",
+          "This library has no Linear connection to read through. Connect Linear from Add library.",
+          { detail: "no access token" },
+        );
+      }
+      authorization = `Bearer ${token}`;
+    } else {
+      const key = requireCredential(ctx.credential, "Linear API key").replace(/^Bearer\s+/i, "");
+      // Personal API keys go bare; OAuth tokens need Bearer.
+      authorization = key.startsWith("lin_oauth") ? `Bearer ${key}` : key;
     }
     return new HttpClient({
       ...options,
       service: "Linear",
-      headers: { authorization: `Bearer ${token}`, "user-agent": "Shoko (stillshoko.com)" },
+      headers: { authorization, "user-agent": "Shoko (stillshoko.com)" },
     });
+  }
+
+  type Scope = { kind: "team"; id: string } | { kind: "keys"; keys: string[] };
+
+  /** The library's team by Linear's id (a connection's library), else its team keys. */
+  function scopeOf(ctx: ConnectorContext): Scope {
+    const id = stringSetting(ctx.config, "teamId");
+    return id
+      ? { kind: "team", id }
+      : { kind: "keys", keys: keyList(ctx.config, "teamKeys", "team") };
   }
 
   async function gql<T>(ctx: ConnectorContext, query: string, variables: Record<string, unknown>) {
@@ -86,16 +115,23 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
     const codes = (body?.errors ?? []).map((e) => e.extensions?.code ?? e.extensions?.type ?? "");
     // Linear's refusal of the token: a 401, or its AUTHENTICATION_ERROR code. The worker
     // then asks Linear about the token itself before marking anything (accessRefused).
+    const team = scopeOf(ctx).kind === "team";
     if (res.status === 401 || codes.some((c) => /AUTHENTICATION/i.test(c))) {
       await res.body?.cancel().catch(() => undefined);
-      throw new ConnectorError("auth", "Linear did not accept the connection's access.", {
-        detail: `status ${res.status}`,
-      });
+      throw new ConnectorError(
+        "auth",
+        team
+          ? "Linear did not accept the connection's access."
+          : "Linear did not accept the API key. It may be mistyped or revoked. Create a new key in Linear → Settings → Security & access and paste it again.",
+        { detail: `status ${res.status}` },
+      );
     }
     if (res.status === 403 || codes.some((c) => /FORBIDDEN/i.test(c))) {
       throw new ConnectorError(
         "forbidden",
-        "Linear refused to show this team to the person who connected the workspace. They may have left the team, or a workspace admin may have restricted third-party applications. Shoko will try again on the next sync.",
+        team
+          ? "Linear refused to show this team to the person who connected the workspace. They may have left the team, or a workspace admin may have restricted third-party applications. Shoko will try again on the next sync."
+          : "Linear refused access with this key. A workspace admin may have disabled API keys for members.",
       );
     }
     if (!res.ok && !body?.data) throw unexpectedStatus("Linear", res, "/graphql");
@@ -114,29 +150,26 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
     return body.data;
   }
 
-  /** The library's team, by Linear's id (set when the team was picked). */
-  function teamId(ctx: ConnectorContext): string {
-    const id = stringSetting(ctx.config, "teamId");
-    if (!id) {
-      throw new ConnectorError(
-        "config",
-        "This Linear library names no team. Add the team again from Add library, Linear.",
-        { detail: "no teamId" },
-      );
-    }
-    return id;
-  }
-
-  /** The listing's filter: the library's team, or (`team` null) the listed ids only. */
-  function filterFor(phase: Phase, team: string | null, ids?: string[]) {
+  /** The listing's filter: the library's scope, or (`scope` null) the listed ids only. */
+  function filterFor(phase: Phase, scope: Scope | null, ids?: string[]) {
     const filter: Record<string, unknown> = {};
     if (ids) filter.id = { in: ids };
-    if (team === null) return filter;
-    const one = { id: { eq: team } };
-    if (phase === "issues") filter.team = one;
-    else if (phase === "projects") filter.accessibleTeams = { some: one };
-    else filter.or = [{ team: one }, { project: { accessibleTeams: { some: one } } }];
-    return filter;
+    if (scope?.kind === "team") {
+      const one = { id: { eq: scope.id } };
+      if (phase === "issues") filter.team = one;
+      else if (phase === "projects") filter.accessibleTeams = { some: one };
+      else filter.or = [{ team: one }, { project: { accessibleTeams: { some: one } } }];
+    } else if (scope?.kind === "keys" && scope.keys.length) {
+      const teams = { some: { key: { in: scope.keys } } };
+      if (phase === "issues") filter.team = { key: { in: scope.keys } };
+      else if (phase === "projects") filter.accessibleTeams = teams;
+      else
+        filter.or = [
+          { team: { key: { in: scope.keys } } },
+          { project: { accessibleTeams: teams } },
+        ];
+    }
+    return Object.keys(filter).length ? filter : null;
   }
 
   /**
@@ -144,11 +177,11 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
    * and trash set it; whether they move `updatedAt` is not documented), and are asked for in
    * every team so an issue moved out of the library's teams can be removed.
    */
-  function changesFilter(phase: Phase, team: string, after: string) {
+  function changesFilter(phase: Phase, scope: Scope, after: string) {
     if (phase === "issues") {
       return { or: [{ updatedAt: { gte: after } }, { archivedAt: { gte: after } }] };
     }
-    return { ...filterFor(phase, team), updatedAt: { gte: after } };
+    return { ...filterFor(phase, scope), updatedAt: { gte: after } };
   }
 
   const LIST_FIELDS: Record<Phase, string> = {
@@ -321,16 +354,37 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
     type: "linear",
 
     async validate(ctx) {
-      const data = await gql<{ team: { id: string } | null }>(
+      const scope = scopeOf(ctx);
+      if (scope.kind === "team") {
+        const data = await gql<{ team: { id: string } | null }>(
+          ctx,
+          `query Validate($id: String!) { team(id: $id) { id } }`,
+          { id: scope.id },
+        );
+        if (!data.team) {
+          throw new ConnectorError(
+            "not_found",
+            "Linear has no such team that the person who connected the workspace can read.",
+          );
+        }
+        return;
+      }
+      const { keys } = scope;
+      const data = await gql<{ viewer: { id: string }; teams: { nodes: Array<{ key: string }> } }>(
         ctx,
-        `query Validate($id: String!) { team(id: $id) { id } }`,
-        { id: teamId(ctx) },
+        `query Validate($filter: TeamFilter) { viewer { id } teams(first: 250, filter: $filter) { nodes { key } } }`,
+        { filter: keys.length ? { key: { in: keys } } : null },
       );
-      if (!data.team) {
+      const found = new Set(data.teams.nodes.map((t) => t.key.toUpperCase()));
+      const missing = keys.filter((k) => !found.has(k));
+      if (missing.length) {
         throw new ConnectorError(
           "not_found",
-          "Linear has no such team that the person who connected the workspace can read.",
+          `Linear has no team with the key ${missing.join(", ")} that this key can see. Team keys are the prefix of issue ids, like ENG in ENG-123.`,
         );
+      }
+      if (found.size === 0) {
+        throw new ConnectorError("not_found", "This Linear key cannot see any teams.");
       }
     },
 
@@ -339,7 +393,7 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
         phase: "issues",
         after: null,
       };
-      const team = teamId(ctx);
+      const scope = scopeOf(ctx);
       const data = await gql<Record<Phase, Connection<Node>>>(
         ctx,
         `query List($filter: ${FILTER_TYPE[state.phase]}, $after: String, $first: Int!) {
@@ -348,7 +402,7 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
             pageInfo { hasNextPage endCursor }
           }
         }`,
-        { filter: filterFor(state.phase, team), after: state.after, first: LIST_PAGE },
+        { filter: filterFor(state.phase, scope), after: state.after, first: LIST_PAGE },
       );
       const conn = data[state.phase];
       const documents = conn.nodes.map((n) => toRef(state.phase, n));
@@ -363,7 +417,7 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
     },
 
     async listChanges(ctx, since, cursor): Promise<ChangesPage> {
-      const team = teamId(ctx);
+      const scope = scopeOf(ctx);
       const after = new Date(since.lastSyncStartedAt.getTime() - DELTA_OVERLAP_MS).toISOString();
       const state = (cursor as LinearDeltaCursor | null) ?? {
         pending: PHASES.map((phase) => ({ phase, after: null })),
@@ -383,7 +437,7 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
         .join(", ");
       const variables: Record<string, unknown> = { first: LIST_PAGE };
       ask.forEach(({ phase, after: page }, i) => {
-        variables[`f${i}`] = changesFilter(phase, team, after);
+        variables[`f${i}`] = changesFilter(phase, scope, after);
         variables[`a${i}`] = page;
       });
       const data = await gql<Record<string, Connection<Node>>>(
@@ -399,9 +453,14 @@ export function createLinearConnector(options: HttpDeps = {}): Connector {
         if (!conn) return;
         for (const n of conn.nodes) {
           const ref = toRef(phase, n);
-          // Archived or trashed (Linear's delete), or an issue moved to another team: gone
-          // from the library.
-          const outOfScope = phase === "issues" && (n.team as { id?: string } | null)?.id !== team;
+          // Archived or trashed (Linear's delete), or an issue moved to a team outside the
+          // library: gone from the library.
+          const team = n.team as { id?: string; key?: string } | null;
+          const outOfScope =
+            phase === "issues" &&
+            (scope.kind === "team"
+              ? team?.id !== scope.id
+              : scope.keys.length > 0 && !scope.keys.includes(team?.key?.toUpperCase() ?? ""));
           if (n.archivedAt || n.trashed || outOfScope) {
             deletes.add(ref.sourceId);
             upserts.delete(ref.sourceId);

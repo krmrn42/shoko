@@ -216,11 +216,7 @@ describe("full-sync rules", () => {
 
   it("goes full when the source settings or the stored token change", async () => {
     const org = await makeOrg(db);
-    const lib = await makeLibrary(db, org, {
-      // A source that still takes a pasted key (Linear only reads through a connection).
-      sourceType: "notion",
-      sourceConfig: { teamKeys: ["ENG"] },
-    });
+    const lib = await makeLibrary(db, org, { sourceConfig: { teamKeys: ["ENG"] } });
     const source = new FakeSource();
     source.put("a", "a");
     const c = clock();

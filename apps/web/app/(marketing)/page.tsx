@@ -24,11 +24,7 @@ const sources: { name: string; how: string; href: string }[] = [
     how: "Install the Shoko GitHub App, tick repositories. No token.",
     href: "/docs/sources/github",
   },
-  {
-    name: "Linear",
-    how: "Authorize a workspace, tick teams. No key.",
-    href: "/docs/sources/linear",
-  },
+  { name: "Linear", how: "A personal API key.", href: "/docs/sources/linear" },
   { name: "Notion", how: "An internal integration secret.", href: "/docs/sources/notion" },
   { name: "Jira", how: "An Atlassian API token.", href: "/docs/sources/jira" },
   { name: "Confluence", how: "An Atlassian API token.", href: "/docs/sources/confluence" },

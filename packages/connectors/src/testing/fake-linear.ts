@@ -10,7 +10,9 @@ import { FakeOAuthProvider, type FakeAccount, type FakeClient } from "./fake-oau
  *
  * A token it does not accept is answered as Linear answers it: HTTP 400 with a GraphQL
  * error whose code is `AUTHENTICATION_ERROR` (the descriptor and the connector also take a
- * 401). Each workspace is one account of the authorization server.
+ * 401). Each person of a workspace is one account of the authorization server: the first,
+ * `user`, has the workspace's id as its account id; each of `members` has
+ * `<workspace id>#<user id>` (approve with that `accountId`), and reads the same teams.
  */
 
 export interface FakeLinearIssue {
@@ -34,6 +36,8 @@ export interface FakeLinearWorkspace {
   name: string;
   urlKey: string;
   user: { id: string; name: string };
+  /** Other people of the workspace who can authorize Shoko too. */
+  members?: Array<{ id: string; name: string }>;
   teams: FakeLinearTeam[];
 }
 
@@ -62,23 +66,36 @@ export function fakeLinear(options: {
 }): FakeOAuthProvider & { workspaces: FakeLinearWorkspace[] } {
   const workspaces = options.workspaces;
   const pageSize = options.teamPageSize ?? 250;
-  const byAccount = (account: FakeAccount) => workspaces.find((w) => w.id === account.id)!;
+  const byAccount = (account: FakeAccount) => {
+    const [workspaceId, userId] = account.id.split("#");
+    const workspace = workspaces.find((w) => w.id === workspaceId)!;
+    const user = userId ? workspace.members!.find((m) => m.id === userId)! : workspace.user;
+    return { workspace, user };
+  };
 
   const graphql = async (request: Request, account: FakeAccount | null) => {
     if (new URL(request.url).pathname !== "/graphql" || request.method !== "POST") return null;
     if (!account) return json(LINEAR_AUTHENTICATION_ERROR, 400);
-    const workspace = byAccount(account);
+    const { workspace, user } = byAccount(account);
     const { query, variables = {} } = (await request.json()) as {
       query: string;
       variables?: Variables;
     };
-    return json({ data: answer(workspace, query, variables, pageSize) });
+    return json({ data: answer(workspace, user, query, variables, pageSize) });
   };
 
   const provider = new FakeOAuthProvider({
     issuer: new URL(LINEAR_ENDPOINTS.authorize).origin,
     clients: options.clients,
-    accounts: workspaces.map((w) => ({ id: w.id, name: w.name, login: w.user.name, spaces: [] })),
+    accounts: workspaces.flatMap((w) => [
+      { id: w.id, name: w.name, login: w.user.name, spaces: [] },
+      ...(w.members ?? []).map((m) => ({
+        id: `${w.id}#${m.id}`,
+        name: w.name,
+        login: m.name,
+        spaces: [],
+      })),
+    ]),
     accessTtlMs: options.accessTtlMs ?? 24 * 60 * 60_000,
     reuseWindowMs: options.reuseWindowMs ?? 30 * 60_000,
     ...(options.now ? { now: options.now } : {}),
@@ -124,6 +141,7 @@ const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
 
 function answer(
   workspace: FakeLinearWorkspace,
+  user: { id: string; name: string },
   query: string,
   variables: Variables,
   pageSize: number,
@@ -131,8 +149,8 @@ function answer(
   if (query.startsWith("query Identity")) {
     return {
       viewer: {
-        id: workspace.user.id,
-        name: workspace.user.name,
+        id: user.id,
+        name: user.name,
         organization: { id: workspace.id, name: workspace.name, urlKey: workspace.urlKey },
       },
     };

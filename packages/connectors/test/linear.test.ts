@@ -293,16 +293,19 @@ describe("Linear connector", () => {
     const found = mockFetch(on("POST", "/graphql", () => json({ data: { team: { id: "t" } } })));
     await createLinearConnector({ fetch: found.fetch }).validate(ctx({ teamId: "t" }, "tok-1"));
 
-    // No connection's token, or no team: refused before any request, never as "auth".
+    // A connection's library without its token: refused before any request, never "auth".
     await expect(
       createLinearConnector().validate(ctx({ teamId: "t" }, null)),
     ).rejects.toMatchObject({
       kind: "config",
       message: expect.stringMatching(/Connect Linear from Add library/),
     });
-    await expect(createLinearConnector().list(ctx({}, "tok-1"), null)).rejects.toMatchObject({
-      kind: "config",
-      message: expect.stringMatching(/names no team/),
-    });
+    // Without a team id it is a library added with a key (linear-key.test.ts): the key goes
+    // bare, as Linear reads personal API keys.
+    const keyed = mockFetch(
+      on("POST", "/graphql", () => json({ data: { issues: { nodes: [], pageInfo: {} } } })),
+    );
+    await createLinearConnector({ fetch: keyed.fetch }).list(ctx({}, "lin_api_x"), null);
+    expect(keyed.calls[0]!.headers.authorization).toBe("lin_api_x");
   });
 });

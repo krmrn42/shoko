@@ -494,8 +494,8 @@ describe("sync engine", () => {
   it("fails clearly when the stored token cannot be decrypted, and decrypts a good one", async () => {
     const org = await makeOrg(db);
     const key = { key: randomBytes(32), keyId: "k1" };
-    const lib = await makeLibrary(db, org, { sourceType: "notion" });
-    const { ciphertext, keyId } = encryptCredential("ntn_secret", lib.id, key);
+    const lib = await makeLibrary(db, org);
+    const { ciphertext, keyId } = encryptCredential("lin_api_secret", lib.id, key);
     await db
       .update(schema.libraries)
       .set({ credentialCiphertext: ciphertext, credentialKeyId: keyId })
@@ -525,7 +525,7 @@ describe("sync engine", () => {
       },
     });
     expect((await runSyncSlice(ok, req(lib))).outcome).toBe("succeeded");
-    expect(seen).toBe("ntn_secret");
+    expect(seen).toBe("lin_api_secret");
   });
 
   it("keeps the run alive after an unexpected error so a retry resumes it", async () => {

@@ -22,6 +22,8 @@ import {
   readLinearWebhook,
   refreshAccessToken,
   revokeToken,
+  TOKEN_CALL,
+  TOKEN_CALL_MAX_MS,
 } from "../src/index";
 import { fakeSleep, json, mockFetch, on, type Call } from "./helpers";
 
@@ -214,6 +216,42 @@ describe("Linear descriptor", () => {
     expect(limited.calls.length).toBeGreaterThan(1);
   });
 
+  it("bounds every token call the worker makes under the connection's lock (#47, item 2)", async () => {
+    // Two attempts of at most 5 s and at most 2 s between them: 12 s at the most.
+    expect(TOKEN_CALL).toEqual({ attempts: 2, timeoutMs: 5_000, maxWaitMs: 2_000 });
+    expect(TOKEN_CALL_MAX_MS).toBe(12_000);
+    const down = fakeSleep();
+    let calls = 0;
+    const fetch = async () => {
+      calls++;
+      throw new TypeError("fetch failed");
+    };
+    await expect(
+      refreshAccessToken(provider, "r", { fetch, sleep: down.sleep }),
+    ).rejects.toMatchObject({ reason: "unavailable" });
+    expect(calls).toBe(2);
+    expect(down.waits.every((ms) => ms <= TOKEN_CALL.maxWaitMs)).toBe(true);
+    // A 5xx waits no longer than the bound; a Retry-After past it is not waited for at all.
+    const slow = fakeSleep();
+    const busy = mockFetch(
+      on("POST", "/oauth/token", () => json({}, 503, { "retry-after": "60" })),
+    );
+    await expect(
+      refreshAccessToken(provider, "r", { fetch: busy.fetch, sleep: slow.sleep }),
+    ).rejects.toMatchObject({ reason: "unavailable" });
+    expect(busy.calls).toHaveLength(2);
+    expect(slow.waits).toEqual([TOKEN_CALL.maxWaitMs]);
+    const limited = fakeSleep();
+    const rate = mockFetch(
+      on("POST", "/oauth/token", () => json({}, 429, { "retry-after": "60" })),
+    );
+    await expect(
+      refreshAccessToken(provider, "r", { fetch: rate.fetch, sleep: limited.sleep }),
+    ).rejects.toMatchObject({ reason: "unavailable" });
+    expect(rate.calls).toHaveLength(1);
+    expect(limited.waits).toEqual([]);
+  });
+
   it("revokes with the token in the form and no Authorization header", async () => {
     const { fetch, calls } = mockFetch(on("POST", "/oauth/revoke", () => json({})));
     expect(await revokeToken(provider, "lin_refresh_0001", "refresh_token", { fetch })).toBe(
@@ -243,7 +281,7 @@ describe("Linear descriptor", () => {
 describe("Linear account and teams", () => {
   const graphql = (reply: (call: Call) => Response) => mockFetch(on("POST", "/graphql", reply));
 
-  it("reads the workspace with the token as Bearer: the account is Linear's organization", async () => {
+  it("reads the account with the token as Bearer: the workspace and the person who authorized", async () => {
     const { fetch, calls } = graphql(() =>
       json({
         data: {
@@ -256,10 +294,12 @@ describe("Linear account and teams", () => {
       }),
     );
     expect(await provider.identity("lin_oauth_access_0001", { fetch })).toEqual({
-      externalAccountId: "org-acme",
+      // What a grant can read depends on the person, so the person is part of the account:
+      // another person's authorization of Acme is another connection (review of #540, R1).
+      externalAccountId: "org-acme/user-1",
       displayName: "Acme",
       externalLogin: "Alice Example",
-      metadata: { urlKey: "acme", userId: "user-1" },
+      metadata: { workspaceId: "org-acme", userId: "user-1", urlKey: "acme" },
     });
     expect(calls[0]!.url.href).toBe(LINEAR_ENDPOINTS.graphql);
     expect(calls[0]!.headers.authorization).toBe("Bearer lin_oauth_access_0001");
@@ -267,17 +307,21 @@ describe("Linear account and teams", () => {
       "organization { id name urlKey }",
     );
 
-    // A workspace without a name is shown by its URL key; one without an id is no account.
+    // A workspace without a name is shown by its URL key; without an id of the workspace or
+    // of the person there is no account.
     const nameless = graphql(() =>
-      json({ data: { viewer: { organization: { id: "org-x", urlKey: "x" } } } }),
+      json({ data: { viewer: { id: "u", organization: { id: "org-x", urlKey: "x" } } } }),
     );
     expect(await provider.identity("t", { fetch: nameless.fetch })).toMatchObject({
+      externalAccountId: "org-x/u",
       displayName: "x",
       externalLogin: null,
       metadata: { urlKey: "x" },
     });
-    const noId = graphql(() => json({ data: { viewer: { organization: {} } } }));
+    const noId = graphql(() => json({ data: { viewer: { id: "u", organization: {} } } }));
     await expect(provider.identity("t", { fetch: noId.fetch })).rejects.toThrow(/organization id/);
+    const noUser = graphql(() => json({ data: { viewer: { organization: { id: "org-x" } } } }));
+    await expect(provider.identity("t", { fetch: noUser.fetch })).rejects.toThrow(/user id/);
   });
 
   it("only Linear's refusal of the token reads as refused: a 401, or AUTHENTICATION_ERROR", async () => {
@@ -428,7 +472,7 @@ describe("Linear's OAuthApp revoked webhook", () => {
     ).toEqual({ kind: "revoked", externalAccountId: "org-acme" });
   });
 
-  it("believes nothing unsigned, wrongly signed, altered or stale", () => {
+  it("refuses (401) anything unsigned, wrongly signed or altered; acknowledges a signed late one without acting (R4)", () => {
     const text = body();
     expect(read(text, null)).toEqual({ kind: "refused" });
     expect(read(text, "")).toEqual({ kind: "refused" });
@@ -436,16 +480,18 @@ describe("Linear's OAuthApp revoked webhook", () => {
     expect(read(text, sign(text, "another-secret-000000"))).toEqual({ kind: "refused" });
     expect(read(text, sign(text).slice(0, 62))).toEqual({ kind: "refused" });
     expect(read(body({ organizationId: "org-other" }), sign(text))).toEqual({ kind: "refused" });
-    // Signed, but replayed after more than a minute, or from the future.
-    expect(read(text, sign(text), NOW + 61_000)).toEqual({ kind: "refused" });
-    expect(read(text, sign(text), NOW - 61_000)).toEqual({ kind: "refused" });
+    // Signed, but delivered after more than a minute (a retry after a cold start, a replay)
+    // or from the future: Linear gets its 200, and nothing is done.
+    expect(read(text, sign(text), NOW + 61_000)).toEqual({ kind: "ignored" });
+    expect(read(text, sign(text), NOW - 61_000)).toEqual({ kind: "ignored" });
     expect(read(text, sign(text), NOW + 60_000)).toMatchObject({ kind: "revoked" });
     const untimed = body({ webhookTimestamp: undefined });
-    expect(read(untimed, sign(untimed))).toEqual({ kind: "refused" });
+    expect(read(untimed, sign(untimed))).toEqual({ kind: "ignored" });
     const stringTime = body({ webhookTimestamp: String(NOW) });
-    expect(read(stringTime, sign(stringTime))).toEqual({ kind: "refused" });
-    // Signed but not JSON.
-    expect(read("not json", sign("not json"))).toEqual({ kind: "refused" });
+    expect(read(stringTime, sign(stringTime))).toEqual({ kind: "ignored" });
+    // Signed but not JSON, or JSON that is not an object.
+    expect(read("not json", sign("not json"))).toEqual({ kind: "ignored" });
+    expect(read("null", sign("null"))).toEqual({ kind: "ignored" });
   });
 
   it("acknowledges and ignores another event, another action or another application", () => {

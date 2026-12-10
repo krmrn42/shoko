@@ -46,18 +46,9 @@ Shoko reads GitHub through its own GitHub App, [Shoko on GitHub](https://github.
 - To revoke access, uninstall the app or remove repositories from it on GitHub (**Settings**, **Applications**, **Installed GitHub Apps**).
 - There is no other way in. Shoko does not read GitHub anonymously or with a credential of its own: a public repository is read through an installation its owner made, like any other.
 
-## Linear
-
-Shoko reads Linear through its own Linear application, which asks for one permission: `read`. Nobody pastes or stores a Linear API key.
-
-- An owner or admin of your Shoko organization connects a workspace on Linear's own page. Shoko then reads what that person can read in Linear, and nothing else; it never writes.
-- Shoko refuses, and asks Linear to revoke, any authorization that grants more than `read`.
-- Linear's access and refresh tokens are stored encrypted, like every source token (below), and are decrypted only inside the sync service, to sync, renew or revoke them.
-- To revoke access, remove Shoko from the workspace's authorized applications in Linear, or remove the connection in Shoko, which deletes the tokens and asks Linear to revoke them. When the application is removed in Linear, Linear tells Shoko, and Shoko stops reading that workspace and marks its libraries.
-
 ## Tokens and keys
 
-- Source tokens (the keys you paste for Notion and Atlassian, and the tokens Linear issues) are encrypted with AES-256-GCM before they are stored. The key is held in Google Cloud Secret Manager, not in the database. A token is decrypted only inside the sync service, only to sync (and for Linear, to renew or revoke it). A pasted key is never shown again after you save it.
+- Source tokens (Linear, Notion, Atlassian) are encrypted with AES-256-GCM before they are stored. The key is held in Google Cloud Secret Manager, not in the database. A token is decrypted only inside the sync service, only to sync. It is never shown again after you save it.
 - Agent API keys start with `shk_`, are shown once, and are stored only in hashed form.
 - We do not write tokens, API keys, authorization headers or search queries to our logs. Errors are logged without database query parameters, email addresses, links or the bodies of other services' responses. The per-day count of agent tool calls that we keep (see the privacy page) holds only the tool's name, never what was asked or returned.
 - Traffic to Shoko uses HTTPS. Web pages are sent with a strict Content Security Policy, cannot be framed by other sites, and tell browsers to use HTTPS only.
