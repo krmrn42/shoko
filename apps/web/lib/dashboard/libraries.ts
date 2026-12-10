@@ -423,6 +423,23 @@ export interface CreateLibraryInput {
   everyone?: boolean;
 }
 
+/**
+ * Whether a library of `sourceType` is added here with a pasted token. Never GitHub (D24).
+ * A source connected by authorization (Linear, issue #35) only while this server has no
+ * client for its provider: production keeps the key form until Linear is switched on, and
+ * libraries added with a key keep syncing with it until they are moved (issue #35).
+ */
+export function takesPastedKey(
+  ctx: Pick<DashboardContext, "config" | "connectionProviders">,
+  sourceType: string,
+): boolean {
+  const definition = sourceDefinition(sourceType);
+  if (!definition || definition.connect === "github_app") return false;
+  if (definition.connect !== "authorization") return true;
+  const providers = ctx.connectionProviders ?? connectionProviders(ctx.config);
+  return ![...providers.values()].some((p) => p.sourceTypes.includes(definition.type));
+}
+
 export async function createLibrary(ctx: DashboardContext, input: CreateLibraryInput) {
   await requireManage(ctx, "library.manage");
   await requireVerifiedEmail(ctx);
@@ -433,7 +450,7 @@ export async function createLibrary(ctx: DashboardContext, input: CreateLibraryI
     });
   }
   const definition = sourceDefinition(input.sourceType);
-  if (definition?.connect === "authorization") {
+  if (definition && !takesPastedKey(ctx, definition.type)) {
     // D25, issue #35: only through its provider's connection and picker
     // (createConnectionLibraries); no key is pasted.
     throw new ValidationError({
@@ -723,6 +740,7 @@ async function loadForWrite(ctx: DashboardContext, libraryId: string) {
       sourceConfig: L.sourceConfig,
       hasCredential: libraryColumns.hasCredential,
       lastSyncedAt: L.lastSyncedAt,
+      connectionId: L.connectionId,
     })
     .from(L)
     .where(inOrg(ctx, libraryId))
@@ -885,6 +903,10 @@ export async function replaceCredential(ctx: DashboardContext, libraryId: string
   if (!sourceDefinition(library.sourceType)?.credential) {
     // GitHub goes through the Shoko app (D24): no token to replace.
     throw new ActionError("This source does not use a token.");
+  }
+  if (library.connectionId) {
+    // D25: read through a connection, whose tokens are the connection's (Reconnect).
+    throw new ActionError("This library reads through a connection: reconnect it instead.");
   }
   const token = String(raw ?? "").trim();
   if (!token) throw new ValidationError({ credential: "Paste the new token." });

@@ -2,17 +2,19 @@
  * Issue #35: Linear through the generic connection flow, against a real database and
  * Better Auth, with a fake Linear that answers at Linear's own URLs (`fakeLinear`). The
  * journeys: connect a workspace from the tile, consent, tick teams, libraries are added;
- * two workspaces side by side in one organization; one workspace connected by two Shoko
- * organizations; a grant that is not exactly `read` refused and withdrawn; Linear's signed
- * "OAuthApp revoked" notice marks every connection to that workspace, an unsigned one
- * changes nothing, and Reconnect repairs; no pasted-key path is left.
+ * two workspaces side by side in one organization; a second person of a workspace connects
+ * their own authorization and cannot replace the first's; one workspace connected by two
+ * Shoko organizations; a grant that is not exactly `read` refused and withdrawn; Linear's
+ * signed "OAuthApp revoked" notice makes every connection to that workspace ask Linear
+ * again, an unsigned one changes nothing; the pasted-key form only while Linear has no
+ * client here.
  */
 import { createHmac } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { readableLibraryIds } from "@shoko/access";
 import { parseConfig } from "@shoko/config";
-import { connectionProviders, openToken, reconnectMessage } from "@shoko/connectors";
+import { connectionProviders, openToken } from "@shoko/connectors";
 import { fakeLinear, type FakeLinearWorkspace } from "@shoko/connectors/testing";
 import { schema } from "@shoko/db";
 import {
@@ -26,7 +28,7 @@ import {
 import { listSourceConnections } from "../lib/connections/manage";
 import { handleConnectionWebhook } from "../lib/connections/webhook";
 import type { DashboardContext } from "../lib/dashboard/context";
-import { createLibrary, replaceCredential } from "../lib/dashboard/libraries";
+import { createLibrary, replaceCredential, takesPastedKey } from "../lib/dashboard/libraries";
 import { describeSourceConfig } from "../lib/dashboard/sources";
 import { setupDashboardTest } from "./helpers";
 
@@ -36,7 +38,6 @@ afterAll(() => h.t.close());
 const CLIENT = { id: "lin-client-0001", secret: "lin-client-secret-0001" };
 const WEBHOOK_SECRET = "lin_wh_signing_secret_0001";
 const CALLBACK = "http://web.test/api/connections/linear/callback";
-const RECONNECT = reconnectMessage("Linear");
 
 const config = parseConfig({
   DATABASE_URL: "postgres://unused/unused",
@@ -57,6 +58,7 @@ const workspaces = (): FakeLinearWorkspace[] => [
     name: "Acme",
     urlKey: "acme",
     user: { id: "user-alice", name: "Alice Example" },
+    members: [{ id: "user-carol", name: "Carol Example" }],
     teams: [
       { id: "team-eng", key: "ENG", name: "Engineering", issues: [] },
       { id: "team-ops", key: "OPS", name: "Operations", issues: [] },
@@ -156,17 +158,18 @@ describe("connecting Linear", () => {
     });
     expect(exchange.authorization).toBeNull();
 
-    // The connection is the workspace; the tokens are only ciphertext bound to the row.
+    // The connection is Alice's authorization in the workspace; the tokens are only
+    // ciphertext bound to the row.
     const [connection] = await connectionsOf(alice.organizationId);
     expect(connection).toMatchObject({
       provider: "linear",
-      externalAccountId: "org-acme",
+      externalAccountId: "org-acme/user-alice",
       displayName: "Acme",
       connectedByExternalLogin: "Alice Example",
       status: "active",
       scopes: "read",
       clientId: CLIENT.id,
-      providerMetadata: { urlKey: "acme", userId: "user-alice" },
+      providerMetadata: { workspaceId: "org-acme", userId: "user-alice", urlKey: "acme" },
     });
     const access = openToken(
       connection!.accessTokenCiphertext!,
@@ -243,8 +246,8 @@ describe("connecting Linear", () => {
 
     const rows = await connectionsOf(alice.organizationId);
     expect(rows.map((r) => [r.externalAccountId, r.displayName]).sort()).toEqual([
-      ["org-acme", "Acme"],
-      ["org-beta", "Beta Labs"],
+      ["org-acme/user-alice", "Acme"],
+      ["org-beta/user-alice-beta", "Beta Labs"],
     ]);
     // Two teams called Engineering in two workspaces: the workspace tells them apart.
     expect((await librariesOf(alice.organizationId)).map((l) => l.name).sort()).toEqual([
@@ -261,7 +264,45 @@ describe("connecting Linear", () => {
     expect(await connectionsOf(alice.organizationId)).toHaveLength(2);
   });
 
-  it("lets two Shoko organizations connect the same workspace, each with its own grant", async () => {
+  it("a second person of a workspace connects their own authorization, and cannot replace the first's (review of #540, R1)", async () => {
+    const alice = await person("Alice");
+    const fake = linearFake();
+    const ctx = ctxOf(alice, fake);
+    const flowId = await connected(ctx, fake);
+    await createConnectionLibraries(ctx, { flowId, resourceIds: ["team-eng"] });
+    const [mine] = await connectionsOf(alice.organizationId);
+    const grants = fake.activeGrants().length;
+
+    // Carol, another member of Acme in Linear, presses Reconnect (or Add libraries) on
+    // Alice's connection: her grant could read other teams, so nothing changes, and her
+    // grant is withdrawn at Linear.
+    const { back } = await connect(ctx, fake, {
+      workspace: "org-acme#user-carol",
+      connectionId: mine!.id,
+    });
+    await expect(
+      finishConnection(ctx, "linear", {
+        code: back.searchParams.get("code")!,
+        state: back.searchParams.get("state")!,
+      }),
+    ).rejects.toMatchObject({ code: "different_account" });
+    expect(await connectionsOf(alice.organizationId)).toEqual([mine]);
+    expect(fake.activeGrants()).toHaveLength(grants);
+
+    // From the tile, her authorization is a connection of its own, beside Alice's.
+    await connected(ctx, fake, "org-acme#user-carol");
+    const rows = await connectionsOf(alice.organizationId);
+    expect(rows.map((r) => [r.externalAccountId, r.connectedByExternalLogin]).sort()).toEqual([
+      ["org-acme/user-alice", "Alice Example"],
+      ["org-acme/user-carol", "Carol Example"],
+    ]);
+    expect(rows.find((r) => r.id === mine!.id)).toEqual(mine);
+  });
+
+  // What the fake does: each authorization is its own grant. Whether Linear itself keeps a
+  // second grant of one person to one application, or replaces the first, is not verified
+  // (issue #47, item 1, needs the real application).
+  it("lets two Shoko organizations connect the same workspace (two grants at the fake)", async () => {
     const alice = await person("Alice");
     const bob = await person("Bob");
     const fake = linearFake();
@@ -306,16 +347,17 @@ describe("connecting Linear", () => {
     const ctx = ctxOf(alice, fake);
     fake.failNext("/graphql", 401);
     await expect(connected(ctx, fake)).rejects.toMatchObject({ code: "token_refused" });
-    fake.failNext("/graphql", 503, 3);
+    fake.failNext("/graphql", 503, 2);
     await expect(connected(ctx, fake)).rejects.toMatchObject({ code: "unavailable" });
     expect(await connectionsOf(alice.organizationId)).toEqual([]);
     expect(fake.activeGrants()).toEqual([]);
   });
 
-  it("has no pasted-key path left", async () => {
+  it("takes no pasted key once Linear has a client here, and a connection's library has no token", async () => {
     const alice = await person("Alice");
     const fake = linearFake();
     const ctx = ctxOf(alice, fake);
+    expect(takesPastedKey(ctx, "linear")).toBe(false);
     await expect(
       createLibrary(ctx, {
         sourceType: "linear",
@@ -332,7 +374,23 @@ describe("connecting Linear", () => {
     const [library] = await createConnectionLibraries(ctx, { flowId, resourceIds: ["team-eng"] });
     await expect(
       replaceCredential(ctx, library!.id, "lin_api_0123456789abcdefghij"),
-    ).rejects.toThrow(/does not use a token/);
+    ).rejects.toThrow(/reads through a connection/);
+    const [stored] = await librariesOf(alice.organizationId);
+    expect(describeSourceConfig("linear", stored!.sourceConfig)).toEqual([
+      { label: "Team", value: "Engineering (ENG)" },
+    ]);
+  });
+
+  it("without a Linear client (production until it is switched on), the pasted-key form as before", async () => {
+    const alice = await person("Alice");
+    const ctx = { ...ctxOf(alice, linearFake()), config: h.config };
+    expect(takesPastedKey(ctx, "linear")).toBe(true);
+    expect(takesPastedKey(ctx, "notion")).toBe(true);
+    expect(takesPastedKey(ctx, "github")).toBe(false);
+    // The library page shows that form's fields.
+    expect(describeSourceConfig("linear", { teamKeys: ["ENG", "OPS"] })).toEqual([
+      { label: "Teams", value: "ENG, OPS" },
+    ]);
   });
 });
 
@@ -383,46 +441,40 @@ describe("Linear's OAuthApp revoked webhook", () => {
     return { alice, bob, fake, ctx, state };
   }
 
-  it("a signed notice marks every connection to that workspace, in every organization, and its libraries", async () => {
+  it("a signed notice has every connection to that workspace, in every organization, ask Linear again; it stops nothing itself (R3)", async () => {
     const w = await world();
+    const before = await w.state();
     const body = notice();
     expect(await deliver(body, signed(body))).toEqual({
       status: 200,
-      result: "marked",
+      result: "checking",
       connections: 2,
     });
-    expect(await w.state()).toEqual({
-      connections: {
-        "alice:org-acme": "needs_reauth",
-        "alice:org-beta": "active",
-        "bob:org-acme": "needs_reauth",
-      },
-      libraries: {
-        "Acme/Engineering": ["error", RECONNECT],
-        "Beta Labs/Engineering": ["pending", null],
-        "Acme/Operations": ["error", RECONNECT],
-      },
-    });
-    // A redelivery finds nothing left to mark.
-    expect(await deliver(body, signed(body))).toMatchObject({ result: "marked", connections: 0 });
-
-    // Reconnect from Shoko: the same row is repaired and its library syncs again.
-    const [acme] = (await connectionsOf(w.alice.organizationId)).filter(
-      (c) => c.externalAccountId === "org-acme",
-    );
-    const { back } = await connect(w.ctx, w.fake, {
-      workspace: "org-acme",
-      connectionId: acme!.id,
-    });
-    const repaired = await finishConnection(w.ctx, "linear", {
-      code: back.searchParams.get("code")!,
-      state: back.searchParams.get("state")!,
-    });
-    expect(repaired).toMatchObject({ connectionId: acme!.id, repaired: { libraries: 1 } });
-    expect((await w.state()).libraries["Acme/Engineering"]).toEqual(["pending", null]);
+    // Nothing is stopped on the notice's word: the worker renews each grant now and
+    // Linear's answer decides (apps/worker/test/linear-connection.test.ts).
+    expect(await w.state()).toEqual(before);
+    const due = (await h.db.select().from(schema.connections)).map((c) => [
+      c.externalAccountId,
+      c.accessExpiresAt!.getTime() <= NOW && c.refreshExpiresAt!.getTime() <= NOW,
+    ]);
+    expect(due.sort()).toEqual([
+      ["org-acme/user-alice", true],
+      ["org-acme/user-alice", true],
+      ["org-beta/user-alice-beta", false],
+    ]);
+    // A redelivery finds nothing left to make due.
+    expect(await deliver(body, signed(body))).toMatchObject({ result: "checking", connections: 0 });
   });
 
-  it("an unsigned, wrongly signed, altered or stale notice changes nothing", async () => {
+  it("a workspace id is matched whole, never as a pattern", async () => {
+    await world();
+    for (const organizationId of ["org-%", "org_acme", "org-ac", "user-alice"]) {
+      const body = notice({ organizationId });
+      expect(await deliver(body, signed(body)), organizationId).toMatchObject({ connections: 0 });
+    }
+  });
+
+  it("an unsigned, wrongly signed or altered notice is refused; a signed late one is acknowledged and ignored (R4)", async () => {
     const w = await world();
     const before = await w.state();
     const body = notice();
@@ -433,7 +485,11 @@ describe("Linear's OAuthApp revoked webhook", () => {
     expect(await deliver(notice({ organizationId: "org-beta" }), signed(body))).toMatchObject({
       status: 401,
     });
-    expect(await deliver(body, signed(body), NOW + 5 * 60_000)).toMatchObject({ status: 401 });
+    // Linear retries a delivery it saw fail (a cold start): a late one gets its 200.
+    expect(await deliver(body, signed(body), NOW + 5 * 60_000)).toEqual({
+      status: 200,
+      result: "ignored",
+    });
     expect(await w.state()).toEqual(before);
   });
 
@@ -466,9 +522,9 @@ describe("Linear's OAuthApp revoked webhook", () => {
     const body = notice();
     expect(await deliver(body, signed(body))).toMatchObject({ connections: 0 });
     expect((await w.state()).connections).toEqual({
-      "alice:org-acme": "active",
-      "alice:org-beta": "active",
-      "bob:org-acme": "removed",
+      "alice:org-acme/user-alice": "active",
+      "alice:org-beta/user-alice-beta": "active",
+      "bob:org-acme/user-alice": "removed",
     });
   });
 

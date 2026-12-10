@@ -365,8 +365,7 @@ describe("migration chain", () => {
           source_type: "linear",
           connection_id: null,
           github_installation_id: null,
-          // 0026 (issue #35) deletes a pasted Linear key; its own test is below.
-          credential_key_id: null,
+          credential_key_id: "k1",
         },
       ]);
 
@@ -467,8 +466,7 @@ describe("migration chain", () => {
           connection_provider: "fake",
           credential_key_id: null,
         },
-        // 0026 (issue #35): a pasted Linear key is deleted (its own test is below).
-        { id: "l-key", connection_id: null, connection_provider: null, credential_key_id: null },
+        { id: "l-key", connection_id: null, connection_provider: null, credential_key_id: "k1" },
         {
           id: "l-lin",
           connection_id: "c-lin",
@@ -956,7 +954,7 @@ describe("migration chain", () => {
     }
   });
 
-  it("0026 fails the libraries added with a pasted Linear key, deletes the key, and ties linear to Linear's connections", async () => {
+  it("0026 ties linear to Linear's connections and changes no library, those with a pasted key included", async () => {
     const name = dbName("mig_step25");
     await recreate(name);
     await migrateTo(urlFor(fresh), migrationsFolder);
@@ -974,7 +972,7 @@ describe("migration chain", () => {
       await c.query(
         `INSERT INTO connections (id, organization_id, provider, external_account_id, display_name, status, client_id)
          VALUES ('c-fake', 'o-a', 'fake', 'acct', 'Acct', 'active', 'shoko-dev'),
-                ('c-lin', 'o-a', 'linear', 'ws', 'Workspace', 'active', 'lin-client')`,
+                ('c-lin', 'o-a', 'linear', 'ws/u', 'Workspace', 'active', 'lin-client')`,
       );
       await c.query(
         `INSERT INTO libraries (id, organization_id, name, source_type, status, last_error, embedding_provider, embedding_model, credential_ciphertext, credential_key_id, deletion_requested_at, last_synced_at, document_count, connection_id, connection_provider)
@@ -983,50 +981,11 @@ describe("migration chain", () => {
                 ('l-notion', 'o-a', 'Notion', 'notion', 'ready', NULL, 'fake', 'fake', '\\x0104', 'k1', NULL, now(), 3, NULL, NULL),
                 ('l-fake', 'o-a', 'Acct/Eng', 'fake', 'ready', NULL, 'fake', 'fake', NULL, NULL, NULL, now(), 2, 'c-fake', 'fake')`,
       );
+      const before = await c.query(`SELECT * FROM libraries ORDER BY id`);
       await migrateTo(urlFor(name), migrationsFolder);
       expect(await schemaOf(urlFor(name))).toEqual(await schemaOf(urlFor(fresh)));
-      const { rows } = await c.query(
-        `SELECT id, status, last_error, credential_ciphertext IS NULL AS no_key, credential_key_id, document_count
-           FROM libraries ORDER BY id`,
-      );
-      expect(rows).toEqual([
-        {
-          id: "l-fake",
-          status: "ready",
-          last_error: null,
-          no_key: true,
-          credential_key_id: null,
-          document_count: 2,
-        },
-        // Being deleted: keeps its state; its key is gone all the same.
-        {
-          id: "l-gone",
-          status: "deleting",
-          last_error: null,
-          no_key: true,
-          credential_key_id: null,
-          document_count: 0,
-        },
-        // Its index stays (still searchable); it says what to do.
-        {
-          id: "l-key",
-          status: "error",
-          // The text of `pastedKeyLibraryMessage("Linear")` (pinned in the worker's tests).
-          last_error: expect.stringMatching(/^This library was added with a pasted Linear API key/),
-          no_key: true,
-          credential_key_id: null,
-          document_count: 7,
-        },
-        // Sources that still take a pasted key are untouched.
-        {
-          id: "l-notion",
-          status: "ready",
-          last_error: null,
-          no_key: false,
-          credential_key_id: "k1",
-          document_count: 3,
-        },
-      ]);
+      // Nothing that exists changes: a library with a pasted Linear key keeps it and syncs.
+      expect((await c.query(`SELECT * FROM libraries ORDER BY id`)).rows).toEqual(before.rows);
 
       // The new rule: linear reads only through Linear, and Linear reads only linear.
       const library = (
@@ -1041,21 +1000,20 @@ describe("migration chain", () => {
            VALUES ($1, 'o-a', $1, $2, 'fake', 'fake', $3, $4, $5::bytea, $6)`,
           [id, source, connection, provider, key, key ? "k1" : null],
         );
-      await expect(library("x1", "linear", null, null, "\\x01")).rejects.toThrow(
-        /libraries_linear_connection_ck/,
-      );
       await expect(library("x2", "notion", "c-lin", "linear", null)).rejects.toThrow(
         /libraries_linear_connection_ck/,
       );
       await expect(library("x3", "linear", "c-fake", "fake", null)).rejects.toThrow(
         /libraries_(fake|linear)_connection_ck/,
       );
+      await library("ok", "linear", "c-lin", "linear", null);
       await expect(
         c.query(
-          `UPDATE libraries SET credential_ciphertext = '\\x09', credential_key_id = 'k1' WHERE id = 'l-key'`,
+          `UPDATE libraries SET credential_ciphertext = '\\x09', credential_key_id = 'k1' WHERE id = 'ok'`,
         ),
-      ).rejects.toThrow(/libraries_linear_connection_ck/);
-      await library("ok", "linear", "c-lin", "linear", null);
+      ).rejects.toThrow(/libraries_connection_ck/);
+      // A pasted key on a library without a connection, as before.
+      await library("ok-key", "linear", null, null, "\\x01");
       await library("ok-notion", "notion", null, null, "\\x01");
     } finally {
       await c.end();

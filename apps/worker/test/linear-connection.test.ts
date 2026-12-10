@@ -7,7 +7,6 @@
  * Linear turns into "needs reconnecting", a removal revokes at Linear, and a library added
  * with a pasted key before fails with its message without a request to Linear.
  */
-import { readFileSync } from "node:fs";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { parseConfig } from "@shoko/config";
@@ -17,7 +16,6 @@ import {
   createConnector,
   exchangeAuthorizationCode,
   openToken,
-  pastedKeyLibraryMessage,
   pkceChallenge,
   randomToken,
   reconnectMessage,
@@ -26,7 +24,6 @@ import {
 } from "@shoko/connectors";
 import { fakeLinear } from "@shoko/connectors/testing";
 import { schema, type Database } from "@shoko/db";
-import { migrationsFolder } from "@shoko/db/migrate";
 import { setupTestDatabase } from "@shoko/db/testing";
 import { createWorkerApp } from "../src/app";
 import { createConnections } from "../src/connections";
@@ -151,7 +148,7 @@ async function connect(w: World, organizationId: string) {
       id,
       organizationId,
       provider: "linear",
-      externalAccountId: "org-acme",
+      externalAccountId: "org-acme/user-alice",
       displayName: "Acme",
       scopes: "read",
       clientId: CLIENT.id,
@@ -211,7 +208,7 @@ describe("a Linear library", () => {
 
     // A day later the access token has expired. Linear rotates, and every answer is lost.
     w.clock.now += 24 * 60 * MINUTE;
-    w.fake.loseNextResponse("/oauth/token", 3);
+    w.fake.loseNextResponse("/oauth/token", 2);
     expect(await w.sync(org, library.id)).toMatchObject({ outcome: "failed" });
     const stuck = (await connectionRow(row.id))!;
     expect(stuck).toMatchObject({ status: "active" });
@@ -248,7 +245,7 @@ describe("a Linear library", () => {
     const org = await makeOrg(db);
     const { row, library } = await connect(w, org);
     w.clock.now += 24 * 60 * MINUTE;
-    w.fake.loseNextResponse("/oauth/token", 3);
+    w.fake.loseNextResponse("/oauth/token", 2);
     expect(await w.sync(org, library.id)).toMatchObject({ outcome: "failed" });
     w.clock.now += 31 * MINUTE;
     expect(await w.connections.refreshDue()).toMatchObject({ refreshed: 0, needsReauth: 1 });
@@ -313,29 +310,32 @@ describe("a Linear library", () => {
     });
   });
 
-  it("added with a pasted key before: fails with its message, and nothing is asked of Linear", async () => {
+  it("after Linear's revocation notice (web makes the tokens due), the tick asks Linear and only its refusal stops the connection", async () => {
     const w = world();
     const org = await makeOrg(db);
-    const legacy = await makeLibrary(db, org, {
-      name: "Linear",
-      sourceType: "linear",
-      sourceConfig: { teamKeys: ["ENG"] },
-      status: "error",
-      lastError: pastedKeyLibraryMessage("Linear"),
-    });
-    expect(await w.sync(org, legacy.id)).toMatchObject({
-      outcome: "failed",
-      error: pastedKeyLibraryMessage("Linear"),
-    });
-    expect(w.fake.calls).toEqual([]);
-    expect(await libraryRow(legacy.id)).toMatchObject({
-      status: "error",
-      lastError: pastedKeyLibraryMessage("Linear"),
-    });
-  });
+    const { row, library } = await connect(w, org);
+    // What web's webhook does with a signed notice (apps/web/lib/connections/webhook.ts).
+    const madeDue = () =>
+      db
+        .update(C)
+        .set({ accessExpiresAt: new Date(w.now()), refreshExpiresAt: new Date(w.now()) })
+        .where(eq(C.id, row.id));
 
-  it("migration 0026 writes exactly the message the worker fails these libraries with", () => {
-    const sql = readFileSync(`${migrationsFolder}/0026_linear_connections.sql`, "utf8");
-    expect(sql).toContain(`'${pastedKeyLibraryMessage("Linear").replaceAll("'", "''")}'`);
+    // The grant still stands (another person removed Shoko, or the notice was about
+    // someone else's grant): Linear renews it, nothing stops.
+    await madeDue();
+    expect(await w.connections.refreshDue()).toMatchObject({ refreshed: 1, needsReauth: 0 });
+    expect(await connectionRow(row.id)).toMatchObject({ status: "active", lastError: null });
+    expect((await connectionRow(row.id))!.refreshExpiresAt!.getTime()).toBeGreaterThan(
+      w.now() + 29 * 24 * 60 * MINUTE,
+    );
+    expect(await w.sync(org, library.id)).toMatchObject({ outcome: "succeeded" });
+
+    // The grant is gone at Linear: invalid_grant, and the connection and its library stop.
+    w.fake.revokeGrants();
+    await madeDue();
+    expect(await w.connections.refreshDue()).toMatchObject({ refreshed: 0, needsReauth: 1 });
+    expect((await connectionRow(row.id))!.status).toBe("needs_reauth");
+    expect(await libraryRow(library.id)).toMatchObject({ status: "error", lastError: RECONNECT });
   });
 });

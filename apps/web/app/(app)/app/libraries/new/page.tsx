@@ -3,6 +3,7 @@ import { SOURCES } from "@shoko/connectors";
 import { BackLink, Notice, PageHeader } from "@shoko/ui";
 import { getDashboardContext } from "@/lib/dashboard/server";
 import { listGroups, EVERYONE } from "@/lib/dashboard/groups";
+import { takesPastedKey } from "@/lib/dashboard/libraries";
 import { addLibraryBlocker, allowedFrequencies, planFor } from "@/lib/dashboard/plan";
 import { requireMember } from "@/lib/dashboard/roles";
 import { first } from "@/lib/oauth";
@@ -19,8 +20,8 @@ export const metadata = { title: "Add library" };
 
 /**
  * D25: the connector gallery. GitHub goes straight to the Shoko GitHub App on GitHub;
- * Linear (issue #35) to its authorization, when this server has a client for it, and is
- * not offered otherwise. Notion, Jira and Confluence still take a pasted token until their
+ * Linear (issue #35) to its authorization when this server has a client for it, else to
+ * the pasted-key form as before (production until Linear is switched on). Notion, Jira and Confluence still take a pasted token until their
  * authorization flows exist (issues #32 to #34), so their tiles open that form
  * (`?source=`) rather than doing nothing.
  */
@@ -32,8 +33,11 @@ export default async function NewLibraryPage({
   const params = await searchParams;
   const ctx = await getDashboardContext("/app/libraries/new");
   const me = await requireMember(ctx);
-  // Only a source that takes a pasted token has a form (never GitHub, never Linear).
-  const chosen = SOURCES.find((s) => s.type === first(params.source) && !s.connect);
+  // Only a source that takes a pasted token here has a form (never GitHub; Linear only
+  // while this server has no Linear client, issue #35).
+  const chosen = SOURCES.find(
+    (s) => s.type === first(params.source) && takesPastedKey(ctx, s.type),
+  );
   const header = (
     <>
       {chosen ? (
@@ -177,8 +181,6 @@ export default async function NewLibraryPage({
     if (!source) return [];
     const provider = providerTiles.get(type);
     if (provider) return [provider];
-    // Connected only by authorization, and this server has no client for it: no dead tile.
-    if (source.connect === "authorization") return [];
     if (source.connect === "github_app") {
       // No dead tile: without the app this server cannot add GitHub at all.
       if (!githubAvailable) return [];

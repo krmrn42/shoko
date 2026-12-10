@@ -453,7 +453,7 @@ describe("connecting", () => {
       completeConnection(ctx, "fake", { code: "fkc_wrong", state }),
     ).rejects.toMatchObject({ code: "exchange_failed" });
     // The provider is down while exchanging.
-    fake.failNext("/oauth/token", 503, 3);
+    fake.failNext("/oauth/token", 503, 2);
     await expect(connect(ctx, fake)).rejects.toMatchObject({ code: "unavailable" });
     // The provider refuses the token it just issued.
     fake.failNext("/api/me", 401);

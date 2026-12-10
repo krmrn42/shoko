@@ -151,7 +151,8 @@ export default async function LibraryPage({
       value: c.value,
       mono: true,
     })),
-    ...(def?.credential
+    // A library read through a connection has no token of its own (D25).
+    ...(def?.credential && !library.connectionId
       ? [{ label: "Token", value: library.hasCredential ? "Saved, encrypted" : "None" }]
       : []),
     ...(connection
@@ -457,7 +458,7 @@ export default async function LibraryPage({
                   allowed={[...allowedFrequencies(plan ?? "free")]}
                   free={plan !== "paid"}
                 />
-                {def?.credential ? (
+                {def?.credential && !library.connectionId ? (
                   <CredentialForm
                     action={replaceCredentialAction.bind(null, id)}
                     label={def.credential.label}

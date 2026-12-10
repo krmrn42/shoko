@@ -4203,7 +4203,7 @@
         },
         "libraries_linear_connection_ck": {
           "name": "libraries_linear_connection_ck",
-          "value": "(COALESCE(\"libraries\".\"connection_provider\", '') = 'linear') = (\"libraries\".\"source_type\"::text = 'linear' AND \"libraries\".\"connection_id\" IS NOT NULL) AND (\"libraries\".\"source_type\"::text <> 'linear' OR \"libraries\".\"connection_id\" IS NOT NULL OR \"libraries\".\"credential_ciphertext\" IS NULL)"
+          "value": "(COALESCE(\"libraries\".\"connection_provider\", '') = 'linear') = (\"libraries\".\"source_type\"::text = 'linear' AND \"libraries\".\"connection_id\" IS NOT NULL)"
         },
         "libraries_credential_key_id_ck": {
           "name": "libraries_credential_key_id_ck",

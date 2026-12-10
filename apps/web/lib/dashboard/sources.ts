@@ -111,8 +111,9 @@ export function describeSourceConfig(
       { label: "Branch", value: typeof config.ref === "string" ? config.ref : "Default branch" },
     ];
   }
-  if (def.connect === "authorization") {
-    // D25: set by the connection's picker. Linear (issue #35): the team, and its key.
+  if (def.connect === "authorization" && typeof config.team === "string") {
+    // D25: set by the connection's picker. Linear (issue #35): the team, and its key. A
+    // library added with a pasted key shows its form's fields, below.
     const team = typeof config.team === "string" ? config.team : null;
     const key = typeof config.teamKey === "string" ? config.teamKey : null;
     return team ? [{ label: "Team", value: key ? `${team} (${key})` : team }] : [];
