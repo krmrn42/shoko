@@ -33,8 +33,8 @@ Overall: **NOT COMPLETE.** GitHub Actions refuses every job since 18:50 UTC ("re
 
 ## Ready to start (not briefed)
 
-- #152 (librarian: rewrite five ❌ record lines, close). #519 (release, after item 2). #489 then #488 (one implementer; #489 with #506's excerpt fix, `kb/research/search-miss-bearer-check.md`). #516 after #477. P1 #356: re-triage after #477 (tiers removed).
-- Librarian, after #477 deploys: `kb/infra.md:56` and `kb/plan.md:23` (spending-limit email); `kb/unit-economics.md` still models D5. #515: logo live, registry not published.
+- #152 (librarian: rewrite five ❌ record lines, close). #519 (release, after item 2). #489 then #488 (one implementer; #489 with #506's excerpt fix, `kb/research/search-miss-bearer-check.md`). #516 after #477. P1 #356: re-triage after #477 (tiers removed). Connectors, after Linear #35: #32/#33, #34 can be built and tested on the fake provider now; only their merge waits on items 4 and 5 (real end-to-end test), and their release on #126/#127.
+- Librarian, after #477 deploys: `kb/infra.md:56` and `kb/plan.md:23` (spending-limit email); `kb/unit-economics.md` still models D5. #515: seven logo files 200 on stillshoko.com (lead, curl 12-09); registry not published.
 
 ## Cadence
 
