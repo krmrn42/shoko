@@ -11,11 +11,13 @@
 #          portal, webhooks; optional), GITHUB_APP_CLIENT_SECRET and
 #          GITHUB_APP_WEBHOOK_SECRET (D24: the user authorization and webhooks of the
 #          GitHub App; optional), GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (issue #62:
-#          sign-in with Google; optional, both or neither). Never the GitHub App's
+#          sign-in with Google; optional, both or neither), LINEAR_OAUTH_CLIENT_SECRET and
+#          LINEAR_WEBHOOK_SIGNING_SECRET (issue #35; optional). Never the GitHub App's
 #          private key. Records the embedding model, never calls it.
 #   mcp    API_KEY_PEPPER (checks shk_ keys), TURBOPUFFER_API_KEY, VOYAGE_API_KEY (queries).
 #   worker TOKEN_ENCRYPTION_KEY (decrypts), TURBOPUFFER_API_KEY, VOYAGE_API_KEY,
 #          GITHUB_APP_PRIVATE_KEY (D24: mints installation tokens; optional),
+#          LINEAR_OAUTH_CLIENT_SECRET (issue #35: refresh and revocation; optional),
 #          STRIPE_SECRET_KEY (daily usage to the meter; optional), RESEND_API_KEY (issue
 #          #277: the spending-limit email to owners; mounted only when
 #          var.worker_budget_email is true).
@@ -104,6 +106,15 @@ locals {
     } : k => v if v != ""
   }
 
+  # Issue #35: Linear's client id goes with its secret: only once linear-oauth-client-secret
+  # is ready (the apps refuse one without the other). Web exchanges codes, the worker
+  # refreshes and revokes. Until then Linear is switched off: no tile, no flow.
+  linear_env = {
+    for k, v in {
+      LINEAR_OAUTH_CLIENT_ID = var.linear_oauth_client_id
+    } : k => v if v != "" && contains(var.optional_secrets_ready, "linear-oauth-client-secret")
+  }
+
   # D31: analytics on web only once a project token is set; empty leaves the variable out.
   analytics_env = {
     for k, v in {
@@ -133,7 +144,7 @@ locals {
   }
 
   plain_env = {
-    web = merge(local.public_urls, local.tasks_env, local.stripe_env, local.github_app_web_env, local.analytics_env, {
+    web = merge(local.public_urls, local.tasks_env, local.stripe_env, local.github_app_web_env, local.analytics_env, local.linear_env, {
       EMBEDDING_PROVIDER = var.embedding_provider
       EMAIL_FROM         = var.email_from
       # L6: Cloud Run is reached directly, so Google's own entry in X-Forwarded-For is
@@ -143,7 +154,7 @@ locals {
     mcp = merge(local.public_urls, local.turbopuffer_env, {
       EMBEDDING_PROVIDER = var.embedding_provider
     })
-    worker = merge(local.tasks_env, local.turbopuffer_env, local.voyage_limits, local.github_app_worker_env, {
+    worker = merge(local.tasks_env, local.turbopuffer_env, local.voyage_limits, local.github_app_worker_env, local.linear_env, {
       EMBEDDING_PROVIDER     = var.embedding_provider
       FREE_DAILY_EMBED_BYTES = tostring(var.free_daily_embed_bytes)
       WEB_PUBLIC_URL         = local.web_public_url
@@ -166,6 +177,9 @@ locals {
       GITHUB_APP_WEBHOOK_SECRET = "github-app-webhook-secret"
       GOOGLE_CLIENT_ID          = "google-client-id"
       GOOGLE_CLIENT_SECRET      = "google-client-secret"
+      # Issue #35: Linear's client secret (code exchange) and webhook signing secret.
+      LINEAR_OAUTH_CLIENT_SECRET    = "linear-oauth-client-secret"
+      LINEAR_WEBHOOK_SIGNING_SECRET = "linear-webhook-signing-secret"
     }
     mcp = {
       DATABASE_URL        = "database-url"
@@ -181,6 +195,8 @@ locals {
       STRIPE_SECRET_KEY      = "stripe-secret-key"
       GITHUB_APP_PRIVATE_KEY = "github-app-private-key"
       RESEND_API_KEY         = "resend-api-key"
+      # Issue #35: refresh and revocation at Linear.
+      LINEAR_OAUTH_CLIENT_SECRET = "linear-oauth-client-secret"
     }
   }
 
@@ -198,6 +214,9 @@ locals {
     # Mounted together: web refuses to start with one of them (packages/config).
     "google-client-id",
     "google-client-secret",
+    # Issue #35: Linear. The client secret switches it on (with the client id, linear_env).
+    "linear-oauth-client-secret",
+    "linear-webhook-signing-secret",
   ]
 
   # What each service really mounts: optional secrets only once they have a version, and the

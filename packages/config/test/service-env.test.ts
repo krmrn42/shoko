@@ -87,7 +87,7 @@ describe("SERVICE_ENV", () => {
     expect(parseConfig({ ...dev, SHOKO_SERVICE: "web" }).connections.fake).toEqual(client);
     expect(parseConfig({ ...dev, SHOKO_SERVICE: "worker" }).connections.fake).toEqual(client);
     const mcp = parseConfig({ ...dev, SHOKO_SERVICE: "mcp" });
-    expect(mcp.connections).toEqual({ fake: null });
+    expect(mcp.connections).toEqual({ fake: null, linear: null });
     expect(mcp.tokenEncryption).toBeNull();
     expect(mcp.githubApp).toMatchObject({ user: null, app: null, webhookSecret: null });
     const providerSecret = /OAUTH|CLIENT_SECRET|WEBHOOK_SECRET|PRIVATE_KEY|TOKEN_ENCRYPTION/;
@@ -134,6 +134,67 @@ describe("SERVICE_ENV", () => {
       ).toThrow(/FAKE_OAUTH_URL: must be on localhost/);
     }
     expect(parseConfig(dev, { service: "worker" }).connections.fake).toBeNull();
+  });
+
+  it("gives Linear's client to web and the worker, its webhook secret to web only, both or neither (issue #35)", () => {
+    const client = {
+      clientId: "bb0b64f0bb1450c8ec193b7483a049e2",
+      clientSecret: "linear-client-secret-test",
+    };
+    expect(parseConfig({ ...everything, SHOKO_SERVICE: "web" }).connections.linear).toEqual({
+      ...client,
+      webhookSecret: "lin_wh_signing-secret-test",
+    });
+    expect(parseConfig({ ...everything, SHOKO_SERVICE: "worker" }).connections.linear).toEqual({
+      ...client,
+      webhookSecret: null,
+    });
+    expect(parseConfig({ ...everything, SHOKO_SERVICE: "mcp" }).connections.linear).toBeNull();
+    expect(SERVICE_ENV.worker).not.toContain("LINEAR_WEBHOOK_SIGNING_SECRET");
+    expect((SERVICE_ENV.mcp as string[]).filter((name) => /LINEAR/.test(name))).toEqual([]);
+    // Not configured (production until it is switched on): no Linear, and both start.
+    const linear = /^LINEAR_/;
+    for (const service of ["web", "worker"] as const) {
+      const without = Object.fromEntries(
+        Object.entries(own(service)).filter(([name]) => !linear.test(name)),
+      );
+      expect(parseConfig(without, { service }).connections.linear, service).toBeNull();
+      for (const half of [
+        { LINEAR_OAUTH_CLIENT_ID: "bb0b64f0bb1450c8ec193b7483a049e2" },
+        { LINEAR_OAUTH_CLIENT_SECRET: "linear-client-secret-test" },
+      ]) {
+        expect(() => parseConfig({ ...without, ...half }, { service }), service).toThrow(
+          /Linear needs LINEAR_OAUTH_CLIENT_ID and LINEAR_OAUTH_CLIENT_SECRET together/,
+        );
+      }
+    }
+    const webWithout = Object.fromEntries(
+      Object.entries(own("web")).filter(([name]) => !linear.test(name)),
+    );
+    // A webhook secret without the client would verify notices for nothing.
+    expect(() =>
+      parseConfig(
+        { ...webWithout, LINEAR_WEBHOOK_SIGNING_SECRET: "lin_wh_signing-secret-test" },
+        { service: "web" },
+      ),
+    ).toThrow(/LINEAR_WEBHOOK_SIGNING_SECRET/);
+    // The client without the webhook: Linear works, and has no webhook.
+    expect(
+      parseConfig(
+        {
+          ...webWithout,
+          LINEAR_OAUTH_CLIENT_ID: "abc",
+          LINEAR_OAUTH_CLIENT_SECRET: "s".repeat(16),
+        },
+        { service: "web" },
+      ).connections.linear,
+    ).toEqual({ clientId: "abc", clientSecret: "s".repeat(16), webhookSecret: null });
+    for (const bad of [
+      { LINEAR_OAUTH_CLIENT_ID: "has space", LINEAR_OAUTH_CLIENT_SECRET: "s".repeat(16) },
+      { LINEAR_OAUTH_CLIENT_ID: "abc", LINEAR_OAUTH_CLIENT_SECRET: "short" },
+    ]) {
+      expect(() => parseConfig({ ...webWithout, ...bad }, { service: "web" })).toThrow(/LINEAR_/);
+    }
   });
 
   it("gives the Google sign-in client to web only, both values or neither (issue #62)", () => {
@@ -266,6 +327,20 @@ describe("infra/services.tf", () => {
         voyage_requests_per_minute: "3",
         voyage_tokens_per_minute: "10000",
         worker_budget_email: "false",
+        // Linear switched on (issue #35): its secrets ready, with the ones ready today.
+        optional_secrets_ready: JSON.stringify([
+          "turbopuffer-api-key",
+          "voyage-api-key",
+          "stripe-secret-key",
+          "stripe-webhook-secret",
+          "github-app-private-key",
+          "github-app-client-secret",
+          "github-app-webhook-secret",
+          "google-client-id",
+          "google-client-secret",
+          "linear-oauth-client-secret",
+          "linear-webhook-signing-secret",
+        ]),
       },
     });
   }, 120_000);
@@ -329,6 +404,31 @@ describe("infra/services.tf", () => {
       expect(plain(service)).not.toContain("POSTHOG_PROJECT_KEY");
     }
     for (const service of services) expect(secrets(service)).not.toContain("POSTHOG_PROJECT_KEY");
+  });
+
+  it("ships Linear switched off, and switches it on with its secrets (issue #35)", () => {
+    for (const service of services) {
+      expect(infra.plain[service], service).not.toHaveProperty("LINEAR_OAUTH_CLIENT_ID");
+      expect(Object.keys(infra.mounted[service]).filter((n) => /LINEAR/.test(n))).toEqual([]);
+    }
+    expect(infra.optionalSecretIds).toEqual(
+      expect.arrayContaining(["linear-oauth-client-secret", "linear-webhook-signing-secret"]),
+    );
+    // Switched on: the production client id with the secret, on web and the worker; the
+    // webhook secret on web only; nothing on mcp. Each starts with what it gets.
+    for (const service of ["web", "worker"] as const) {
+      expect(variant.plain[service].LINEAR_OAUTH_CLIENT_ID).toBe(
+        "bb0b64f0bb1450c8ec193b7483a049e2",
+      );
+      expect(variant.mounted[service].LINEAR_OAUTH_CLIENT_SECRET).toBe(
+        "linear-oauth-client-secret",
+      );
+      expect(parseConfig(serviceEnv(variant, service)).connections.linear).not.toBeNull();
+    }
+    expect(variant.mounted.web.LINEAR_WEBHOOK_SIGNING_SECRET).toBe("linear-webhook-signing-secret");
+    expect(variant.mounted.worker).not.toHaveProperty("LINEAR_WEBHOOK_SIGNING_SECRET");
+    expect(variant.plain.mcp).not.toHaveProperty("LINEAR_OAUTH_CLIENT_ID");
+    expect(Object.keys(variant.mounted.mcp).filter((n) => /LINEAR/.test(n))).toEqual([]);
   });
 });
 

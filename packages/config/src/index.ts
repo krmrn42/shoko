@@ -246,6 +246,30 @@ const envObject = z.object({
   FAKE_OAUTH_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().trim().min(16).optional()),
 
   /**
+   * Issue #35: Shoko's OAuth application at Linear (D25). The client id and secret together
+   * or neither: without them Linear is not offered and its libraries' syncs fail with "not
+   * set up" (they ship off; kb/infra.md, "Linear"). Web exchanges the code and the worker
+   * refreshes and revokes, so both read them. LINEAR_WEBHOOK_SIGNING_SECRET (web only)
+   * verifies Linear's "OAuthApp revoked" webhook; without it that route answers 404 and a
+   * withdrawn authorization is found at the next sync instead. The endpoints are constants
+   * in code, never configuration.
+   */
+  LINEAR_OAUTH_CLIENT_ID: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9._-]{1,100}$/, "the Linear application's client ID")
+      .optional(),
+  ),
+  // Trimmed: a secret pasted into a file often ends with a newline.
+  LINEAR_OAUTH_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().trim().min(16).optional()),
+  LINEAR_WEBHOOK_SIGNING_SECRET: z.preprocess(
+    emptyToUndefined,
+    z.string().trim().min(16).optional(),
+  ),
+
+  /**
    * Issue #62: sign in and sign up with Google (Better Auth's Google provider). Both or
    * neither; without them the sign-in pages show no Google button and nothing else changes.
    * Only web reads them. FAKE_GOOGLE_URL points the provider at the fake Google of the local
@@ -356,6 +380,10 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "FAKE_OAUTH_URL",
     "FAKE_OAUTH_CLIENT_ID",
     "FAKE_OAUTH_CLIENT_SECRET",
+    // Issue #35: Linear. Web also verifies its revocation webhook.
+    "LINEAR_OAUTH_CLIENT_ID",
+    "LINEAR_OAUTH_CLIENT_SECRET",
+    "LINEAR_WEBHOOK_SIGNING_SECRET",
     // Issue #62: sign-in with Google. Web is the only OAuth client of Google.
     "GOOGLE_CLIENT_ID",
     "GOOGLE_CLIENT_SECRET",
@@ -423,6 +451,8 @@ export const SERVICE_ENV: Record<Service, readonly (keyof z.input<typeof envObje
     "FAKE_OAUTH_URL",
     "FAKE_OAUTH_CLIENT_ID",
     "FAKE_OAUTH_CLIENT_SECRET",
+    "LINEAR_OAUTH_CLIENT_ID",
+    "LINEAR_OAUTH_CLIENT_SECRET",
     // Daily usage to the Stripe meter (D18).
     "STRIPE_SECRET_KEY",
     "STRIPE_METER_EVENT_NAME",
@@ -547,6 +577,16 @@ function envSchemaFor(forced?: Service) {
         else if (!isLoopbackUrl(env.FAKE_OAUTH_URL))
           issue("FAKE_OAUTH_URL", "must be on localhost");
       }
+      if (Boolean(env.LINEAR_OAUTH_CLIENT_ID) !== Boolean(env.LINEAR_OAUTH_CLIENT_SECRET))
+        issue(
+          "LINEAR_OAUTH_CLIENT_ID",
+          "Linear needs LINEAR_OAUTH_CLIENT_ID and LINEAR_OAUTH_CLIENT_SECRET together",
+        );
+      if (env.LINEAR_WEBHOOK_SIGNING_SECRET && !env.LINEAR_OAUTH_CLIENT_ID)
+        issue(
+          "LINEAR_WEBHOOK_SIGNING_SECRET",
+          "the Linear webhook secret needs LINEAR_OAUTH_CLIENT_ID and LINEAR_OAUTH_CLIENT_SECRET too",
+        );
       if (Boolean(env.GOOGLE_CLIENT_ID) !== Boolean(env.GOOGLE_CLIENT_SECRET))
         issue(
           "GOOGLE_CLIENT_ID",
@@ -661,11 +701,13 @@ export interface Config {
   };
   /**
    * D25: OAuth clients of the connection providers this service is configured for, by
-   * provider id (`connectionProviders` in @shoko/connectors builds the descriptors). Only
-   * `fake` exists until the connector issues add theirs; null when not configured.
+   * provider id (`connectionProviders` in @shoko/connectors builds the descriptors); null
+   * when not configured. `fake` is the local stack's and the tests' only.
    */
   connections: {
     fake: { baseUrl: string; clientId: string; clientSecret: string } | null;
+    /** Issue #35. `webhookSecret` is web's only (null on the worker). */
+    linear: { clientId: string; clientSecret: string; webhookSecret: string | null } | null;
   };
   /**
    * Issue #62: the OAuth client for sign-in with Google; null when not configured (no
@@ -937,6 +979,14 @@ export function parseConfig(
               baseUrl: e.FAKE_OAUTH_URL,
               clientId: e.FAKE_OAUTH_CLIENT_ID,
               clientSecret: e.FAKE_OAUTH_CLIENT_SECRET,
+            }
+          : null,
+      linear:
+        e.LINEAR_OAUTH_CLIENT_ID && e.LINEAR_OAUTH_CLIENT_SECRET
+          ? {
+              clientId: e.LINEAR_OAUTH_CLIENT_ID,
+              clientSecret: e.LINEAR_OAUTH_CLIENT_SECRET,
+              webhookSecret: e.LINEAR_WEBHOOK_SIGNING_SECRET ?? null,
             }
           : null,
     },

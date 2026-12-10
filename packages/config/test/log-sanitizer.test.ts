@@ -475,7 +475,9 @@ describe("long input (issue #343)", () => {
     ...["ghp_", "gho_", "ghs_", "ghu_", "ghr_", "github_pat_", "ntn_", "secret_"].map(
       (prefix) => prefix + "Z".repeat(40),
     ),
-    ...["lin_api_", "lin_oauth_", "shk_", "fko_", "fkr_", "fkc_"].map((p) => p + "Z".repeat(43)),
+    ...["lin_api_", "lin_oauth_", "lin_refresh_", "lin_wh_", "shk_", "fko_", "fkr_", "fkc_"].map(
+      (p) => p + "Z".repeat(43),
+    ),
     "eyJZZZZZZZZZZZ.ZZZZZZZZZZZZZZ.ZZZZZZZZZZZZZZ",
     "ZZZZZZZZ.ZZZZ@ZZZZZZZZ.example",
     "Bearer ZZZZZZZZZZZZZZZZZZZZ",

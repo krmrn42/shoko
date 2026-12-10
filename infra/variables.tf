@@ -91,7 +91,7 @@ variable "mcp_public_url" {
 }
 
 variable "optional_secrets_ready" {
-  description = "Optional secret ids that have an enabled version and are mounted. Cloud Run fails to deploy a reference to a secret with no version. Add google-client-id and google-client-secret together, once both have a version (issue #62)."
+  description = "Optional secret ids that have an enabled version and are mounted. Cloud Run fails to deploy a reference to a secret with no version. Add google-client-id and google-client-secret together, once both have a version (issue #62). Adding linear-oauth-client-secret switches Linear on (issue #35); add linear-webhook-signing-secret with it."
   type        = set(string)
   default = [
     "turbopuffer-api-key",
@@ -124,6 +124,14 @@ variable "github_app_client_id" {
   description = "The GitHub App's client ID (Iv23...). Public: shown on the app's page and in every authorization URL."
   type        = string
   default     = "Iv23liJVPa8iMiyEF4xc"
+}
+
+# ---- Linear (issue #35; kb/dev-guide.md "Linear") ----
+
+variable "linear_oauth_client_id" {
+  description = "The client ID of Shoko's production application at Linear. Public: in every authorization URL. Mounted on web and the worker only while linear-oauth-client-secret is in optional_secrets_ready (the apps refuse one without the other)."
+  type        = string
+  default     = "bb0b64f0bb1450c8ec193b7483a049e2"
 }
 
 variable "embedding_provider" {

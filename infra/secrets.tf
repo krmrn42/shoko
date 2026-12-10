@@ -22,6 +22,10 @@ locals {
     # Cloud, "Web application"). Both or neither (kb/dev-guide.md, "Sign-in with Google").
     "google-client-id",
     "google-client-secret",
+    # Issue #35, optional: the client secret of Shoko's application at Linear (web and
+    # worker) and the signing secret of its "OAuthApp revoked" webhook (web only).
+    "linear-oauth-client-secret",
+    "linear-webhook-signing-secret",
     "stripe-secret-key",
     "stripe-webhook-secret",
     "worker-shared-secret", # local dev / CI only; not mounted in production (Cloud Run IAM fronts the worker)
