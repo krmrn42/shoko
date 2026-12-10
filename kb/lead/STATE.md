@@ -14,8 +14,8 @@ Overall: **NOT COMPLETE.** GitHub Actions refuses every job since 18:50 UTC ("re
 ## Waiting on owner (in the order asked)
 
 1. GitHub Billing & plans for `krmrn42/shoko`: fix the failed payment or raise the Actions limit. Blocks every merge. Then re-run refused checks on #522, #523, #524, #525, #526.
-2. Confirm in the lead session (their words were given in the inbox session only): `release` deletes #519's test organization and Stripe customer; `release` runs the live Team price setup for #477 after the gate approves.
-3. #477 (#379, P1): after the gate approves `2940b2e`: the live price (per item 2), then code-owner approval with no deploy in flight.
+2. Confirm in the lead session: `release` deletes #519's test organization and Stripe customer. (#477's live price: done 12-10 08:45, owner's yes on #379.)
+3. #477 (#379, P1): owner approved `2940b2e` 12-10; a push (branch update from `main`) dismisses it, then approve again after the gate.
 4. Atlassian (#32, #33): dev app done 12-10, scopes match production (owner); Distribution and the secret's yes before switch-on. Notion (#34): dev connection done 12-10; confirm production capabilities and redirect; workspace name.
 5. #509 (retro R-050, R-051; closes #326): after the gate. #390, #419: code-owner approval after their gates. #498: marketer adds the guardrails clause, then the owner.
 6. #515: publish `server.json` 0.1.1 to the MCP Registry.
@@ -23,7 +23,7 @@ Overall: **NOT COMPLETE.** GitHub Actions refuses every job since 18:50 UTC ("re
 ## In flight
 
 - PR #522 (#494, P1), head `36a3719`: `journey-tester` PASS at `f7d2ca9`; `reviewer` Lows settled (test-only pushes, last Low ends its review). Gate when CI runs.
-- PR #477 (#379, P1): fix push `2940b2e`, CI and Stripe green; gate re-review due (gates 2, 6, 7, 8, 9, 12; tell it the session stays to watch the deploy).
+- PR #477 (#379, P1): fix push `2940b2e`, CI and Stripe green; live price `price_1Ul2yTDerdL0GpAc6SCFfzVp` made (PR comment 7580408322; `kb/infra.md` record due with the deploy record); update from `main`, then gate re-review (gates 2, 6, 7, 8, 9, 12; tell it the session stays to watch the deploy).
 - PR #523 (#490): built, CI refused; no reviewer needed; gate when CI runs.
 
 ## Ready, not merged (one shipping merge at a time)
@@ -34,7 +34,7 @@ Overall: **NOT COMPLETE.** GitHub Actions refuses every job since 18:50 UTC ("re
 ## Ready to start (not briefed)
 
 - #152 (librarian: rewrite five ❌ record lines, close). #519 (release, after item 2). #489 then #488 (one implementer; #489 with #506's excerpt fix, `kb/research/search-miss-bearer-check.md`). #516 after #477. P1 #356: re-triage after #477 (tiers removed). Connectors, after Linear #35: #32/#33, #34 can be built and tested on the fake provider now; only their merge waits on items 4 and 5 (real end-to-end test), and their release on #126/#127.
-- Librarian, after #477 deploys: `kb/infra.md:56` and `kb/plan.md:23` (spending-limit email); `kb/unit-economics.md` still models D5. #515: seven logo files 200 on stillshoko.com (lead, curl 12-09); registry not published.
+- Librarian, after #477 deploys: `kb/infra.md:56` and `kb/plan.md:23` (spending-limit email); `kb/unit-economics.md` still models D5. #515: seven logo files 200 on stillshoko.com (lead, curl 12-09); registry 0.1.1 published 12-10, #515 closed with Live; `kb/launch/listings.md` still says 0.1.0 (marketer).
 
 ## Cadence
 
