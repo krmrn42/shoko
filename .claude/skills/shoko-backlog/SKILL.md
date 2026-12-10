@@ -153,7 +153,7 @@ Each run derives the plan again; the plan is never a stored list.
 3. Fill the free slots from `ready`, by priority, then `marketing` tickets, then what unblocks other tickets, then oldest. At most 3 implementers at once, and one per single-writer area.
 4. When the top of the queue is not `ready`, making it ready (a question to the owner, a `researcher`, a split) outranks starting lower-priority work.
 5. Each week at least one `security`, `reliability` or `kb` ticket moves, so features do not starve what keeps the service trustworthy.
-6. Owner asks are batched into one list, each with the exact step and what it unblocks.
+6. Owner asks are batched into one list (`kb/lead/README.md`, step 9).
 
 Hygiene: the Backlog hygiene workflow (`.github/workflows/backlog-hygiene.yml`, `scripts/backlog-hygiene.py`) lists every weekday what breaks these rules, as a comment on its own issue that mentions the owner, so the owner gets it by email. The lead briefs the `triager` with that list: `in-progress` with no open PR and no running agent loses the label; `blocked` whose blocker closed becomes `ready` or is re-triaged; `needs-info` unanswered for 14 days is closed with a note; `P3` older than 90 days is judged again or closed.
 
