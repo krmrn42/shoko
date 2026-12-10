@@ -15,11 +15,11 @@ Overall: **NOT COMPLETE.** GitHub Actions has refused every job since 2026-12-09
 2. #519: yes in a lead session for `release` to delete the 2026-11-23 test organization and Stripe customer "Shoko ops webhook check (no organization)" (owner chose A on 12-09 in another session).
 3. #528: question (issuecomment-7601967608): funnel counts through the `counts` job too; triager recommends A.
 4. #79: keep the plain-http 302 (a 301 needs a load balancer, about $18.25 a month, past D23)? issuecomment-7602919174.
-5. #540 (#35 Linear), when it reaches the gate: code-owner approval (infra, decisions, privacy/security text); yes for an agent to run the real end-to-end with the dev app's secret by path (criterion 7).
+5. #35 question (issuecomment-7603828291): pasted-key Linear libraries at switch-on: fail, 30-day grace (recommended) or keep. Not held. Also a yes for an agent to run the real end-to-end with the dev app's secret by path (criterion 7). #540 needs code-owner approval at the gate.
 
 ## In flight
 
-- PR #540 (#35) round 1 at `ffded92`: reviewer 2 Medium, 3 Low (issuecomment-7603434540); journey-tester FAIL (issuecomment-7603490868). Combined list sent to its implementer 23:10 UTC; `release` counting production's pasted-key Linear libraries (decides R2's rating). Then re-check both on the new head.
+- PR #540 (#35) round 2 at `54f2bf6`: every round-1 finding answered (issuecomment-7604065300); `0026` now changes no row. `reviewer` and `journey-tester` re-checking. No production count of pasted-key Linear libraries is readable (no `counts` view).
 
 ## Ready, not merged (one shipping merge at a time, once Actions runs; re-run refused checks first)
 
