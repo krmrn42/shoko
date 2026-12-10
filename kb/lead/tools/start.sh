@@ -18,6 +18,9 @@ export AGENT_RUN_BASE="${LEAD_BASE:-${AGENT_RUN_BASE:-}}" AGENT_RUN_DRY_RUN="${L
 # shellcheck source=../../../.claude/tools/agent-run/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../../../.claude/tools/agent-run/lib.sh"
 agent_run_start team-lead kb/lead/tools/start.sh "$@"
+agent_run_zulip
+zulip=()
+[ -z "$AGENT_RUN_ZULIP" ] || zulip=(--mcp-config "$AGENT_RUN_ZULIP")
 
 TODAY="$(date -u +%F)"
 PROMPT="${LEAD_PROMPT:-Daily run, $TODAY (UTC). Read kb/lead/README.md and kb/lead/STATE.md, then carry out the daily run as the team lead, steps 1 to 9. Delegate all real work to the agents. Show me the plan at step 5 and report at step 9.} You are on a new branch, $AGENT_RUN_BRANCH, from the latest ${AGENT_RUN_BASE:-origin/main}.$AGENT_RUN_NOTE"
@@ -26,7 +29,10 @@ PROMPT="${LEAD_PROMPT:-Daily run, $TODAY (UTC). Read kb/lead/README.md and kb/le
 # (--add-dir, --allowedTools, --mcp-config) it would be read as one more value.
 # --disallowedTools mcp__github: the owner's user-level GitHub MCP server would act as the owner
 # (D27). It takes several values, so --name must follow it.
-agent_run_exec claude --agent team-lead --disallowedTools mcp__github --name "lead-$TODAY" "$PROMPT" "$@"
+# --mcp-config: the lead's own Zulip bot, channel `lead` (D35). It also takes several values, so
+# --disallowedTools follows it. Never add --strict-mcp-config: it also drops the Zulip servers in
+# the frontmatter of `release` and `watch`.
+agent_run_exec claude --agent team-lead "${zulip[@]}" --disallowedTools mcp__github --name "lead-$TODAY" "$PROMPT" "$@"
 }
 
 main "$@"; exit

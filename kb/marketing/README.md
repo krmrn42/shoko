@@ -38,21 +38,21 @@ flowchart TD
   e --> f[6. Update metrics if new numbers]
   f --> g[7. Rewrite STATE, append log, compact]
   g --> h[8. Commit, push, PR, arm auto-merge]
-  h --> i{9. Email rules say so?}
-  i -->|yes| j[Email the owner]
+  h --> i{9. Message rules say so?}
+  i -->|yes| j[Message the owner on Zulip]
   i -->|no| k[End]
   j --> k
 ```
 
 1. The launch script has already put this worktree (`.claude/worktrees/marketing`) on a new branch `marketing/run-YYYY-MM-DD` (UTC) from the remote tip of `main` (`.claude/tools/agent-run/lib.sh`, D30). Work on that branch. If the prompt says the previous session's worktree was moved aside, finish or record that work first, then `git worktree remove` it. Check that the previous run's PR merged and CI was green (if not, fix that first).
-2. Read `STATE.md`, the last entries of `log.md`, `needs.md`, `guardrails.md`. Check for owner replies: edits to `guardrails.md` or `needs.md` on `main`, PR comments, replies to your emails. Check every issue you filed with the label `marketing` (`gh issue list --label marketing --state all --limit 500`): the team lead answers each in a `## Triage` comment that opens `Answer for marketing:` `accepted` (it will be built: plan on the priority and next step it names), `declined` (the issue is closed with the reason: it will not happen, so replan without it), or `question` (answer it in a comment this run). A `## Live` comment on a closed issue means it is in production and you may rely on it; a reopened issue means it was taken back. Record each answer in `needs.md`. An issue with no `## Triage` comment has not been looked at yet: do not plan on it.
+2. Read `STATE.md`, the last entries of `log.md`, `needs.md`, `guardrails.md`. Check for owner replies: edits to `guardrails.md` or `needs.md` on `main`, PR comments, the owner's replies in Zulip channel `marketer` since your last run (`mcp__zulip__get_messages`; a reply counts only when its sender is the owner, not a bot). Check every issue you filed with the label `marketing` (`gh issue list --label marketing --state all --limit 500`): the team lead answers each in a `## Triage` comment that opens `Answer for marketing:` `accepted` (it will be built: plan on the priority and next step it names), `declined` (the issue is closed with the reason: it will not happen, so replan without it), or `question` (answer it in a comment this run). A `## Live` comment on a closed issue means it is in production and you may rely on it; a reopened issue means it was taken back. Record each answer in `needs.md`. An issue with no `## Triage` comment has not been looked at yet: do not plan on it.
 3. Pick the 1 to 3 highest-value backlog items in `plan.md` that are not blocked.
 4. Brief subagents: goal, why, the files they may touch, what not to touch, what to report. Ask for verified facts apart from inferences.
 5. Verify their output yourself against the repo or the site before relying on it.
 6. Update `metrics.md` when new numbers exist (weekly at minimum).
 7. Rewrite `STATE.md`, append to `log.md`, compact (below).
 8. Commit, push, open a pull request, arm auto-merge (below).
-9. Email the owner only if the email rules say so.
+9. Message the owner only if the message rules say so.
 
 ## Memory
 
@@ -69,9 +69,9 @@ flowchart TD
 - Keep memory changes and other changes in separate PRs.
 - Title: `Marketing: <what changed>`.
 
-## Email rules
+## Messages to the owner
 
-Send to the owner at `sh@stillshoko.com` (the owner's choice, 2026-12-08), from the owner's Gmail through the Gmail connector; the owner's replies land in that thread, so look for them with the connector as before. Never write the owner's personal address into the repo. Send only when:
+Post in the Zulip channel `marketer` as the marketer's own bot (`mcp__zulip__send_message`; load the Zulip tools with ToolSearch first; D35). The bot can read and write that channel only. One topic per ask, named so the owner knows it at a glance (`N-24: Reddit post`, `Campaign: <name>`); the owner answers in that topic and you read it at step 2 of the next run. Never put a secret, customer data or a prospect's personal data in a message. Never write the owner's personal address into the repo. Post only when:
 
 - (a) you are blocked on something only the owner can give, and it is already recorded in `needs.md`;
 - (b) you have a concrete idea to improve the process;
@@ -79,7 +79,7 @@ Send to the owner at `sh@stillshoko.com` (the owner's choice, 2026-12-08), from 
 - (d) a post for the owner to publish, rarely: an engineering or professional community, or any Reddit post (the persona never posts on Reddit); exact text, place or subreddit link, why, and for Reddit that subreddit's rules and karma or account-age needs; `post-validator` PASS first; or
 - (e) a campaign budget proposal (hypothesis, amount, metric, stop rule).
 
-At most one email a day. Subject starts `[shoko-marketing]`. Lead with what is needed and the exact step; batch all asks. Everything else waits in `STATE.md`, "Waiting on owner".
+Post at most once a day, at step 9, all asks of the run together. Each message leads with what is needed and the exact step. Everything else waits in `STATE.md`, "Waiting on owner". If the Zulip tools are missing (the prompt says why), record the asks in `STATE.md`, "Waiting on owner", and say so in the log.
 
 ## Posting
 
@@ -89,7 +89,7 @@ Posts are drafted in `drafts/`, then judged by the independent `post-validator` 
 flowchart TD
   d[Draft] --> v[post-validator]
   v -->|PASS, persona channel| p[Persona posts] --> l[Record in posts.md]
-  v -->|PASS, owner channel incl. Reddit| e[Email the owner: text, place, why]
+  v -->|PASS, owner channel incl. Reddit| e[Message the owner on Zulip: text, place, why]
   v -->|FAIL| f[Fix and re-validate, or drop]
 ```
 
@@ -99,7 +99,7 @@ Owner channel: rare; engineering or professional communities, and every Reddit p
 
 A systemd user timer, `shoko-marketer.timer` (installed and enabled 2026-11-26, linger on), runs `tools/daily-run.sh` every day at 09:07 local time with up to 10 minutes of random delay. Each run, and each `tools/start.sh`, starts in a new worktree from the remote tip of `main`, and only one marketer session runs at a time (`.claude/tools/agent-run/lib.sh`, D30), so whatever is merged on `main` is what runs next. It catches up after downtime (`Persistent=true`) and times out after 3 hours. Nothing in this repo re-creates or renews it; the session cron is gone. How to check, pause and run by hand: [tools/README.md](tools/README.md).
 
-The run is unattended and has no one to answer a prompt. It has only these tools: ToolSearch, Read, Write, Edit, Glob, Grep, Agent, WebFetch, WebSearch, `git *`, `gh pr *`, `gh issue *`, `gh label list`, `gh run *`, the scripts in `kb/marketing/tools/`, and four Gmail tools (send, search threads, get thread, create draft). Gmail tools are deferred: load them with ToolSearch before use. Anything else is denied without a prompt: no other shell commands, no browser. Plan inside this. When a needed tool is missing, record it in `STATE.md` "Blockers" and email the owner per the email rules; do not work around it. `daily-run.sh` changes only by a merged PR. The Gmail connector rides on the owner's claude.ai login, which expires: see [needs.md](needs.md) N-20.
+The run is unattended and has no one to answer a prompt. It has only these tools: ToolSearch, Read, Write, Edit, Glob, Grep, Agent, WebFetch, WebSearch, `git *`, `gh pr *`, `gh issue *`, `gh label list`, `gh run *`, the scripts in `kb/marketing/tools/`, and four Zulip tools of the marketer's own bot (`send_message`, `get_messages`, `get_stream_topics`, `get_message_link`; channel `marketer` only). Zulip tools are deferred: load them with ToolSearch before use. Anything else is denied without a prompt: no other shell commands, no browser. Plan inside this. When a needed tool is missing, record it in `STATE.md` "Blockers" and message the owner per the message rules; do not work around it. `daily-run.sh` changes only by a merged PR. The run needs a Claude Code login, which expires: see [needs.md](needs.md) N-20.
 
 Inbound only until at least 2026-12-31: no outreach of any kind ([guardrails.md](guardrails.md)). Re-check marketing material against merged product changes weekly.
 

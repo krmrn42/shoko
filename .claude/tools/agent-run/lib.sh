@@ -8,20 +8,55 @@
 #      tip of main. Work of the previous session that is not on GitHub is moved aside, unchanged;
 #   4. exec of the new worktree's copy of the launcher, so the launcher, the agent definition and
 #      the instructions that run are always the merged ones, whatever copy was started;
-#   5. the launcher, now in the new worktree, starts claude with that agent's own arguments.
+#   5. the launcher, now in the new worktree, starts claude with that agent's own arguments,
+#      including the MCP server of its own Zulip bot (agent_run_zulip, D35).
 #
 # Launcher environment: AGENT_RUN_BASE (default origin/main) starts from another ref, for example to
 # try a branch before its pull request merges; AGENT_RUN_DRY_RUN=1 says what would happen and
 # changes nothing (it does set up the credential: the fetch needs it).
 
-# agent_run_profile AGENT: sets AR_ROLE (GitHub App role), AR_DIR (worktree directory name) and
-# AR_PREFIX (branch prefix). One row per agent that runs as a session of its own.
+# agent_run_profile AGENT: sets AR_ROLE (GitHub App role), AR_DIR (worktree directory name),
+# AR_PREFIX (branch prefix), AR_ZULIP_BOT (the agent's Zulip bot: its zuliprc is
+# ~/.config/shoko/<bot>.zuliprc) and AR_ZULIP_CHANNEL (the one channel it reads and writes, D35).
+# One row per agent that runs as a session of its own.
 agent_run_profile() {
   case "$1" in
-    team-lead) AR_ROLE=lead;     AR_DIR=lead;      AR_PREFIX=lead ;;
-    marketer)  AR_ROLE=marketer; AR_DIR=marketing; AR_PREFIX=marketing ;;
+    team-lead) AR_ROLE=lead;     AR_DIR=lead;      AR_PREFIX=lead;      AR_ZULIP_BOT=shoko-team-lead; AR_ZULIP_CHANNEL=lead ;;
+    marketer)  AR_ROLE=marketer; AR_DIR=marketing; AR_PREFIX=marketing; AR_ZULIP_BOT=shoko-marketer;  AR_ZULIP_CHANNEL=marketer ;;
     *) echo "error: no agent-run profile for '$1'" >&2; return 1 ;;
   esac
+}
+
+# agent_run_zulip: the agent's own Zulip bot (kb/decisions.md D35). Call it after agent_run_start.
+# Sets AGENT_RUN_ZULIP to a --mcp-config JSON string with one server, `zulip`, that acts as the
+# agent's bot and reads and writes only the agent's channel. A session started without a launcher
+# gets no such server, so it has no Zulip identity at all.
+# When the server cannot be set up, AGENT_RUN_ZULIP is empty and AGENT_RUN_NOTE says why, so the
+# session knows it cannot reach the owner on Zulip; the session still starts.
+agent_run_zulip() {
+  local rc="$HOME/.config/shoko/$AR_ZULIP_BOT.zuliprc" bin logdir why=""
+  AGENT_RUN_ZULIP=""
+  bin="$(command -v zulipmcp || true)"
+  [ -n "$bin" ] || bin="$HOME/.local/bin/zulipmcp"
+  logdir="${XDG_STATE_HOME:-$HOME/.local/state}/shoko-zulipmcp"
+  if [ ! -x "$bin" ]; then
+    why="zulipmcp is not installed; kb/decisions.md D35 says how"
+  elif [ ! -r "$rc" ]; then
+    why="the bot's zuliprc is missing: ~/.config/shoko/$AR_ZULIP_BOT.zuliprc"
+  elif [[ "$bin$rc$logdir" == *[\"\\]* ]]; then
+    why="a path holds a quote or a backslash, which this launcher does not escape into JSON"
+  fi
+  if [ -n "$why" ]; then
+    echo "warning: no Zulip this session: $why" >&2
+    AGENT_RUN_NOTE="$AGENT_RUN_NOTE Zulip is not available this session: $why. You cannot message the owner on Zulip; say so in your report."
+    export AGENT_RUN_NOTE
+    return 0
+  fi
+  # zulipmcp logs tool calls with channel, topic and message length, not message text (read at 153cd47).
+  [ -n "${AGENT_RUN_DRY_RUN:-}" ] || { mkdir -p "$logdir"; chmod 700 "$logdir"; }
+  # An empty BOT_ALLOWED_WRITE_STREAMS would allow writing to every channel; it is never empty here.
+  printf -v AGENT_RUN_ZULIP '{"mcpServers":{"zulip":{"type":"stdio","command":"%s","args":[],"env":{"ZULIP_RC_PATH":"%s","BOT_ALLOWED_PRIVATE_STREAMS":"%s","BOT_ALLOWED_WRITE_STREAMS":"%s","ZULIPMCP_TIMEZONE":"UTC","ZULIPMCP_LOG_DIR":"%s"}}}}' \
+    "$bin" "$rc" "$AR_ZULIP_CHANNEL" "$AR_ZULIP_CHANNEL" "$logdir"
 }
 
 # agent_run_start AGENT LAUNCHER [launcher args...]
