@@ -13,8 +13,8 @@ const FREQUENCIES = [
 
 /**
  * The form of one source that still connects with a pasted token (Jira, Confluence,
- * Notion, Linear, until issues #32 to #35). Reached from its tile in the gallery. GitHub
- * never comes here (D25).
+ * Notion, until issues #32 to #34). Reached from its tile in the gallery. GitHub and
+ * Linear never come here (D25, issue #35).
  */
 export function AddLibraryForm({
   source,

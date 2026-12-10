@@ -75,7 +75,7 @@ describe("Linear connector", () => {
       }),
     );
     const c = createLinearConnector({ fetch });
-    const settings = ctx({ teamKeys: ["eng"] }, "lin_api_x");
+    const settings = ctx({ teamId: "team-eng", team: "Engineering", teamKey: "ENG" }, "tok-1");
     let cursor: Record<string, unknown> | null = null;
     const paths: string[] = [];
     let pages = 0;
@@ -92,12 +92,19 @@ describe("Linear connector", () => {
       "projects/Q4 - Launch-ab12.md",
       "docs/Runbook-cd34.md",
     ]);
-    expect(calls[0]!.headers.authorization).toBe("lin_api_x");
-    expect(body(calls[0]!).variables.filter).toEqual({ team: { key: { in: ["ENG"] } } });
+    // The connection's access token, as Bearer; the team by its id, which never changes.
+    expect(calls.map((c) => c.headers.authorization)).toEqual(Array(4).fill("Bearer tok-1"));
+    expect(calls[0]!.url.href).toBe("https://api.linear.app/graphql");
+    expect(body(calls[0]!).variables.filter).toEqual({ team: { id: { eq: "team-eng" } } });
     expect(body(calls[2]!).variables.filter).toEqual({
-      accessibleTeams: { some: { key: { in: ["ENG"] } } },
+      accessibleTeams: { some: { id: { eq: "team-eng" } } },
     });
-    expect(body(calls[3]!).variables.filter).toMatchObject({ or: expect.any(Array) });
+    expect(body(calls[3]!).variables.filter).toEqual({
+      or: [
+        { team: { id: { eq: "team-eng" } } },
+        { project: { accessibleTeams: { some: { id: { eq: "team-eng" } } } } },
+      ],
+    });
   });
 
   it("fetches changed issues in one batch and renders a metadata header, body and comments", async () => {
@@ -143,7 +150,7 @@ describe("Linear connector", () => {
     );
     const c = createLinearConnector({ fetch });
     const results = await collect(
-      c.fetchMany!(ctx({}, "lin_api_x"), [
+      c.fetchMany!(ctx({ teamId: "team-eng" }, "tok-1"), [
         { sourceId: "issue:i1", path: "ENG/ENG-1.md" },
         { sourceId: "issue:i9", path: "ENG/ENG-9.md" },
       ]),
@@ -211,7 +218,7 @@ describe("Linear connector", () => {
   it("pages an issue's comments past the first 50", async () => {
     const { fetch, calls } = commentsServer(120);
     const [result] = await collect(
-      createLinearConnector({ fetch }).fetchMany!(ctx({}, "lin_api_x"), [
+      createLinearConnector({ fetch }).fetchMany!(ctx({ teamId: "team-eng" }, "tok-1"), [
         { sourceId: "issue:i1", path: "ENG/ENG-1.md" },
       ]),
     );
@@ -226,7 +233,7 @@ describe("Linear connector", () => {
   it("stops at 500 comments on an issue", async () => {
     const { fetch, calls } = commentsServer(800);
     const [result] = await collect(
-      createLinearConnector({ fetch }).fetchMany!(ctx({}, "lin_api_x"), [
+      createLinearConnector({ fetch }).fetchMany!(ctx({ teamId: "team-eng" }, "tok-1"), [
         { sourceId: "issue:i1", path: "ENG/ENG-1.md" },
       ]),
     );
@@ -237,7 +244,7 @@ describe("Linear connector", () => {
     expect(calls.slice(1).map((c) => body(c).variables.first)).toEqual([100, 100, 100, 100, 50]);
   });
 
-  it("explains a bad key, unknown team keys, and waits out a rate limit", async () => {
+  it("reports a refused token as auth (only that), a missing team, and waits out a rate limit", async () => {
     const bad = mockFetch(
       on("POST", "/graphql", () =>
         json(
@@ -246,15 +253,26 @@ describe("Linear connector", () => {
               { message: "Authentication required", extensions: { code: "AUTHENTICATION_ERROR" } },
             ],
           },
-          401,
+          400,
         ),
       ),
     );
+    // Linear's AUTHENTICATION_ERROR (it answers 400) and a 401 are the token refused; the
+    // worker then asks Linear about the token before marking anything.
     await expect(
-      createLinearConnector({ fetch: bad.fetch }).validate(ctx({}, "lin_api_bad")),
-    ).rejects.toMatchObject({
-      kind: "auth",
-    });
+      createLinearConnector({ fetch: bad.fetch }).validate(ctx({ teamId: "t" }, "tok-bad")),
+    ).rejects.toMatchObject({ kind: "auth" });
+    const unauthorized = mockFetch(on("POST", "/graphql", () => json({}, 401)));
+    await expect(
+      createLinearConnector({ fetch: unauthorized.fetch }).list(ctx({ teamId: "t" }, "x"), null),
+    ).rejects.toMatchObject({ kind: "auth" });
+    // A permission is not a refused token.
+    const forbidden = mockFetch(
+      on("POST", "/graphql", () => json({ errors: [{ extensions: { code: "FORBIDDEN" } }] }, 403)),
+    );
+    await expect(
+      createLinearConnector({ fetch: forbidden.fetch }).list(ctx({ teamId: "t" }, "x"), null),
+    ).rejects.toMatchObject({ kind: "forbidden" });
 
     const s = fakeSleep();
     let n = 0;
@@ -262,16 +280,32 @@ describe("Linear connector", () => {
       on("POST", "/graphql", () =>
         ++n === 1
           ? json({ errors: [{ extensions: { code: "RATELIMITED" } }] }, 429, { "retry-after": "3" })
-          : json({ data: { viewer: { id: "v" }, teams: { nodes: [{ key: "ENG" }] } } }),
+          : json({ data: { team: null } }),
       ),
     );
     await expect(
       createLinearConnector({ fetch: teams.fetch, sleep: s.sleep }).validate(
-        ctx({ teamKeys: "ENG, OPS" }, "lin_api_x"),
+        ctx({ teamId: "team-gone" }, "tok-1"),
       ),
-    ).rejects.toThrow(/no team with the key OPS/);
+    ).rejects.toMatchObject({ kind: "not_found" });
     expect(s.waits).toEqual([3000]);
+    expect(body(teams.calls[1]!).variables).toEqual({ id: "team-gone" });
+    const found = mockFetch(on("POST", "/graphql", () => json({ data: { team: { id: "t" } } })));
+    await createLinearConnector({ fetch: found.fetch }).validate(ctx({ teamId: "t" }, "tok-1"));
 
-    await expect(createLinearConnector().validate(ctx({}, null))).rejects.toThrow(/missing/);
+    // A connection's library without its token: refused before any request, never "auth".
+    await expect(
+      createLinearConnector().validate(ctx({ teamId: "t" }, null)),
+    ).rejects.toMatchObject({
+      kind: "config",
+      message: expect.stringMatching(/Connect Linear from Add library/),
+    });
+    // Without a team id it is a library added with a key (linear-key.test.ts): the key goes
+    // bare, as Linear reads personal API keys.
+    const keyed = mockFetch(
+      on("POST", "/graphql", () => json({ data: { issues: { nodes: [], pageInfo: {} } } })),
+    );
+    await createLinearConnector({ fetch: keyed.fetch }).list(ctx({}, "lin_api_x"), null);
+    expect(keyed.calls[0]!.headers.authorization).toBe("lin_api_x");
   });
 });

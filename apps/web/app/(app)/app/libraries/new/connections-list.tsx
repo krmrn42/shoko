@@ -9,6 +9,8 @@ export interface ConnectionItem {
   provider: string;
   providerLabel: string;
   displayName: string;
+  /** "Linear: Acme", with the person at the provider when two connections share it. */
+  title: string;
   status: "active" | "needs_reauth" | "suspended" | "removed";
   /** "Alice as alice@acme, 3 Nov 2026" */
   connectedBy: string;
@@ -108,7 +110,7 @@ function ConnectionRow({
   onRemoved: (line: string) => void;
 }) {
   const start = `/api/connections/${connection.provider}/start?connection=${connection.id}`;
-  const name = `${connection.providerLabel}: ${connection.displayName}`;
+  const name = connection.title;
   const stopped = connection.status !== "active";
   // One primary action per row: the one that makes the connection work again.
   const action = !connection.configured

@@ -27,10 +27,13 @@ export interface SourceDefinition {
   /** Null when the source needs no secret. Stored encrypted (D15), never in source_config. */
   credential: { label: string; help: string; placeholder?: string } | null;
   /**
-   * D24, D25: the source is connected through the Shoko GitHub App (install it or adjust
-   * an installation on GitHub, then tick repositories) instead of this form's fields.
+   * D24, D25: how the source is connected instead of this form's fields. `github_app`:
+   * through the Shoko GitHub App (install it or adjust an installation on GitHub, then tick
+   * repositories). `authorization`: through its provider's connection flow when this server
+   * has a client for that provider (`connectionProviders`); until then by this form, so a
+   * source keeps working while its provider is switched off (Linear, issue #35).
    */
-  connect?: "github_app";
+  connect?: "github_app" | "authorization";
 }
 
 export const SOURCES: SourceDefinition[] = [
@@ -49,6 +52,9 @@ export const SOURCES: SourceDefinition[] = [
     type: "linear",
     label: "Linear",
     summary: "Issues, projects and documents.",
+    // Issue #35: with a Linear client configured, a library is one team picked through the
+    // connection (`teamId`, `team`, `teamKey`) and this form is not offered. Without one
+    // (production until Linear is switched on), the pasted key below, as before.
     fields: [
       {
         key: "teamKeys",
@@ -63,6 +69,7 @@ export const SOURCES: SourceDefinition[] = [
       help: "Linear → Settings → Security & access → Personal API keys.",
       placeholder: "lin_api_…",
     },
+    connect: "authorization",
   },
   {
     type: "notion",

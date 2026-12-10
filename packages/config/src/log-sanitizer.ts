@@ -17,7 +17,9 @@ const QUERY_PARAMS = /(\bparams:)[\s\S]*$/i;
  * error message is not written for logs: an `Authorization` value; an OAuth parameter by
  * name (form or query `name=value` for all of them, JSON `"name":"value"` for the ones
  * that are always secret); and the token shapes of the providers Shoko talks to, wherever
- * they appear (GitHub `ghs_`/`ghu_`…, Notion `ntn_`/`secret_`, Linear `lin_…`, Shoko's own
+ * they appear (GitHub `ghs_`/`ghu_`…, Notion `ntn_`/`secret_`, Linear `lin_<kind>_…`
+ * (`lin_api_`, `lin_oauth_`, and any other kind it issues: its refresh tokens' prefix is not
+ * documented, issue #35), Shoko's own
  * `shk_`, the fake provider's `fko_`/`fkr_`/`fkc_`, and any JWT, which is what Atlassian
  * issues).
  *
@@ -46,7 +48,7 @@ const OAUTH_PARAMETER =
 const OAUTH_JSON_FIELD =
   /"(access_token|refresh_token|id_token|client_secret|code_verifier|token)"\s*:\s*"(?:[^"\\]|\\[\s\S]?)*(?:"|$)/gi;
 const TOKEN_SHAPE =
-  /gh[opsur]_(?:[A-Za-z0-9_-]|\.(?=[A-Za-z0-9_-])){20,}|github_pat_[A-Za-z0-9_]{20,}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|lin_(?:api|oauth)_[A-Za-z0-9]{20,}|shk_[A-Za-z0-9_-]{20,}|fk[ocr]_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
+  /gh[opsur]_(?:[A-Za-z0-9_-]|\.(?=[A-Za-z0-9_-])){20,}|github_pat_[A-Za-z0-9_]{20,}|ntn_[A-Za-z0-9]{20,}|secret_[A-Za-z0-9]{20,}|lin_[a-z]{2,12}_[A-Za-z0-9]{20,}|shk_[A-Za-z0-9_-]{20,}|fk[ocr]_[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 /** Field names whose string value is a secret whatever it looks like. */
 const SECRET_FIELD = /token|secret|password|authorization|verifier|credential/i;
 const MAX_MESSAGE = 500;

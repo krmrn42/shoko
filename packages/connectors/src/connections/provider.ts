@@ -58,7 +58,26 @@ export interface ConnectionProvider {
   readonly resourceNoun?: { readonly one: string; readonly many: string };
   /** Non-secret settings the worker hands the connector with the token (a base URL). */
   readonly connectorConfig?: Readonly<Record<string, unknown>>;
+  /**
+   * The provider's own notice that Shoko's application was de-authorized for an account
+   * (Linear's "OAuthApp revoked" webhook), served at `/api/connections/<id>/webhook`.
+   * Absent: that route answers 404, and a withdrawn authorization is found at the next
+   * sync (`invalid_grant` or a 401). `read` verifies the request (signature, freshness,
+   * that it is about this client) before anything in it is believed.
+   */
+  readonly revocationWebhook?: {
+    read(input: { body: string; headers: Headers; now: number }): RevocationNotice;
+  };
 }
+
+/** What a provider's webhook request says, once verified. */
+export type RevocationNotice =
+  /** Unsigned, wrongly signed, stale or unreadable: nothing is believed, nothing changes. */
+  | { kind: "refused" }
+  /** Signed, but about something else (another event, another client): acknowledged only. */
+  | { kind: "ignored" }
+  /** Shoko's application was de-authorized for this external account. */
+  | { kind: "revoked"; externalAccountId: string };
 
 export interface ConnectionIdentity {
   /** The account's id at the provider: `connections.external_account_id`. */

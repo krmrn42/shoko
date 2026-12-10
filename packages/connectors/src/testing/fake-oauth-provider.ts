@@ -62,8 +62,16 @@ export interface FakeOAuthOptions {
   /** How long a rotated-out refresh token is still accepted. */
   reuseWindowMs?: number;
   now?: () => number;
-  /** Extra API routes of a connector's fake; return null to fall through. */
-  api?: (request: Request, account: FakeAccount) => Promise<Response | null> | Response | null;
+  /**
+   * A connector's own API routes (Linear's `POST /graphql`); return null to fall through.
+   * Called for `GET /api/*` once the token is accepted, and for any other request that is
+   * not the authorization server's, with the token's account or null when it is not
+   * accepted (the vendor's fake answers that in the vendor's words).
+   */
+  api?: (
+    request: Request,
+    account: FakeAccount | null,
+  ) => Promise<Response | null> | Response | null;
 }
 
 interface Grant {
@@ -135,6 +143,8 @@ export class FakeOAuthProvider {
   issueRefreshTokens = true;
   /** Leave `expires_in` out of token responses (Notion documents no lifetime). */
   reportExpiry = true;
+  /** Send `scope` as a list of strings (Linear's applications from before 2023-12-01). */
+  scopeAsList = false;
   /**
    * Answer 401 to every request for documents while the token still verifies (`/api/me`
    * and `/api/spaces` work): a source that keeps refusing a token its provider vouches for.
@@ -266,7 +276,8 @@ export class FakeOAuthProvider {
     const url = new URL(request.url);
     const form =
       request.method === "POST"
-        ? new URLSearchParams(await request.text())
+        ? // A clone: a vendor's API route reads the body itself (JSON).
+          new URLSearchParams(await request.clone().text())
         : new URLSearchParams(url.search);
     const call: FakeCall = {
       method: request.method,
@@ -311,6 +322,10 @@ export class FakeOAuthProvider {
     }
     if (request.method === "GET" && url.pathname.startsWith("/api/")) {
       return this.serveApi(request, url);
+    }
+    if (this.api) {
+      const custom = await this.api(request, this.accountFor(request.headers.get("authorization")));
+      if (custom) return custom;
     }
     return json({ error: "not_found" }, 404);
   }
@@ -496,7 +511,7 @@ export class FakeOAuthProvider {
     return {
       access_token: accessToken,
       token_type: "Bearer",
-      scope: grant.scope,
+      scope: this.scopeAsList ? grant.scope.split(" ") : grant.scope,
       ...(this.reportExpiry ? { expires_in: Math.floor(this.accessTtlMs / 1000) } : {}),
       ...(this.issueRefreshTokens ? { refresh_token: refreshToken } : {}),
     };

@@ -21,7 +21,7 @@ const issue = (id: string, team: string, extra: Record<string, unknown> = {}) =>
   title: `Issue ${id}`,
   url: `https://linear.app/x/issue/${team}-${id}`,
   updatedAt: "2026-11-22T10:30:00.000Z",
-  team: { key: team },
+  team: { id: `team-${team.toLowerCase()}`, key: team },
   archivedAt: null,
   trashed: null,
   ...extra,
@@ -33,7 +33,7 @@ describe("Linear delta", () => {
       on("POST", "/graphql", () => json({ data: { p0: page([]), p1: page([]), p2: page([]) } })),
     );
     const c = createLinearConnector({ fetch });
-    const result = await c.listChanges!(ctx({ teamKeys: ["ENG"] }), since, null);
+    const result = await c.listChanges!(ctx({ teamId: "team-eng" }), since, null);
     expect(result).toEqual({ upserts: [], deletes: [], cursor: null, complete: false });
     expect(calls).toHaveLength(1);
     const { query, variables } = body(calls[0]!);
@@ -49,7 +49,7 @@ describe("Linear delta", () => {
       ],
     });
     expect(variables.f1).toEqual({
-      accessibleTeams: { some: { key: { in: ["ENG"] } } },
+      accessibleTeams: { some: { id: { eq: "team-eng" } } },
       updatedAt: { gte: "2026-11-22T09:50:00.000Z" },
     });
     expect(variables.f2).toMatchObject({ updatedAt: { gte: "2026-11-22T09:50:00.000Z" } });
@@ -85,7 +85,7 @@ describe("Linear delta", () => {
                 issue("1", "ENG"),
                 issue("2", "ENG", { archivedAt: "2026-11-22T10:31:00.000Z" }),
                 issue("3", "ENG", { trashed: true, archivedAt: "2026-11-22T10:32:00.000Z" }),
-                issue("4", "OPS"), // moved out of the library's teams
+                issue("4", "OPS"), // moved to another team
               ],
               "next-issues",
             ),
@@ -105,7 +105,7 @@ describe("Linear delta", () => {
       }),
     );
     const c = createLinearConnector({ fetch });
-    const first = await c.listChanges!(ctx({ teamKeys: ["eng"] }), since, null);
+    const first = await c.listChanges!(ctx({ teamId: "team-eng" }), since, null);
     if ("unavailable" in first) throw new Error();
     expect(first.upserts.map((r) => r.sourceId)).toEqual(["issue:1"]);
     expect(first.upserts[0]).toMatchObject({
@@ -120,14 +120,14 @@ describe("Linear delta", () => {
       ],
     });
 
-    const second = await c.listChanges!(ctx({ teamKeys: ["eng"] }), since, first.cursor);
+    const second = await c.listChanges!(ctx({ teamId: "team-eng" }), since, first.cursor);
     if ("unavailable" in second) throw new Error();
     expect(second.upserts.map((r) => r.sourceId)).toEqual(["issue:5"]);
     expect(second.cursor).toEqual({ pending: [{ phase: "documents", after: "next-docs" }] });
     expect(body(calls[1]!).query).toMatch(/p0: issues\(/);
     expect(body(calls[1]!).query).not.toMatch(/projects\(/);
 
-    const third = await c.listChanges!(ctx({ teamKeys: ["eng"] }), since, second.cursor);
+    const third = await c.listChanges!(ctx({ teamId: "team-eng" }), since, second.cursor);
     if ("unavailable" in third) throw new Error();
     expect(third.upserts.map((r) => r.sourceId)).toEqual(["document:d1"]);
     expect(third.cursor).toBeNull();
@@ -151,7 +151,11 @@ describe("Linear delta", () => {
         }),
       ),
     );
-    const result = await createLinearConnector({ fetch }).listChanges!(ctx({}), since, null);
+    const result = await createLinearConnector({ fetch }).listChanges!(
+      ctx({ teamId: "team-eng" }),
+      since,
+      null,
+    );
     if ("unavailable" in result) throw new Error();
     expect(result.upserts.map((r) => r.sourceId)).toEqual(["issue:2"]);
     expect(result.deletes).toEqual(["issue:1"]);

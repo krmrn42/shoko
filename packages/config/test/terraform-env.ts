@@ -65,6 +65,9 @@ export const everything: Record<string, string> = {
   GITHUB_APP_PRIVATE_KEY: "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n",
   GOOGLE_CLIENT_ID: "1234-abc.apps.googleusercontent.com",
   GOOGLE_CLIENT_SECRET: "GOCSPX-test-secret",
+  LINEAR_OAUTH_CLIENT_ID: "bb0b64f0bb1450c8ec193b7483a049e2",
+  LINEAR_OAUTH_CLIENT_SECRET: "linear-client-secret-test",
+  LINEAR_WEBHOOK_SIGNING_SECRET: "lin_wh_signing-secret-test",
   RESEND_API_KEY: "re_test",
   EMAIL_FROM: "Shoko <hello@stillshoko.com>",
   STRIPE_SECRET_KEY: "rk_live_test",
@@ -102,6 +105,8 @@ export const SECRET_CONTENTS: Record<string, string> = {
     "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n",
   "google-client-id": "1234-abc.apps.googleusercontent.com",
   "google-client-secret": "GOCSPX-test-secret",
+  "linear-oauth-client-secret": "linear-client-secret-test",
+  "linear-webhook-signing-secret": "lin_wh_signing-secret-test",
   "turbopuffer-api-key": "tpuf_test",
   "voyage-api-key": "pa-test",
 };

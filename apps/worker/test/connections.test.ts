@@ -410,7 +410,7 @@ describe("access at the start of a slice", () => {
     const { row, tokens } = await connect(w, org);
     const library = await connectedLibrary(org, row.id);
     w.clock.now += 59 * MINUTE;
-    w.fake.failNext("/oauth/token", 503, 3);
+    w.fake.failNext("/oauth/token", 503, 2);
     await expect(w.connections.resolveAccess(library)).rejects.toMatchObject({
       kind: "unavailable",
       retryable: true,
@@ -443,8 +443,8 @@ describe("access at the start of a slice", () => {
     const { row, tokens } = await connect(w, org);
     const library = await connectedLibrary(org, row.id);
     w.clock.now += 59 * MINUTE;
-    // The provider rotates, the answer never arrives (three attempts, all lost).
-    w.fake.loseNextResponse("/oauth/token", 3);
+    // The provider rotates, the answer never arrives (both attempts lost).
+    w.fake.loseNextResponse("/oauth/token", 2);
     await expect(w.connections.resolveAccess(library)).rejects.toMatchObject({
       kind: "unavailable",
     });
@@ -470,7 +470,7 @@ describe("access at the start of a slice", () => {
     const { row } = await connect(w, org);
     const library = await connectedLibrary(org, row.id);
     w.clock.now += 59 * MINUTE;
-    w.fake.loseNextResponse("/oauth/token", 3);
+    w.fake.loseNextResponse("/oauth/token", 2);
     await expect(w.connections.resolveAccess(library)).rejects.toMatchObject({
       kind: "unavailable",
     });
@@ -553,8 +553,8 @@ describe("a token the provider refuses although it has not expired", () => {
     // The provider is down, limits, or forbids (a 403 is a permission or a rate limit at
     // real providers): nothing is concluded about the grant.
     for (const status of [503, 429, 403]) {
-      // 503 and 429 are retried twice by the client; a 403 is answered once.
-      w.fake.failNext("/api/me", status, status === 403 ? 1 : 3);
+      // 503 and 429 are retried once by the client (TOKEN_CALL); a 403 is answered once.
+      w.fake.failNext("/api/me", status, status === 403 ? 1 : 2);
       expect(await w.connections.accessRefused(library)).toMatchObject({ kind: "unavailable" });
       expect((await connectionRow(row.id))!.status).toBe("active");
       expect(await libraryRow(library.id)).toMatchObject({ status: "ready", lastError: null });
@@ -902,9 +902,9 @@ describe("removing a connection", () => {
       if (providerId === "fake") await connectedLibrary(org, id, `lib-${id}`);
       else {
         // A library of a provider this worker has no client for (the schema keeps `fake`
-        // for the fake provider's connections).
+        // for the fake provider's connections, and `linear` for Linear's).
         await makeLibrary(db, org, {
-          sourceType: "linear",
+          sourceType: "notion",
           connectionId: id,
           connectionProvider: providerId,
         });
@@ -1067,7 +1067,7 @@ describe("the tick", () => {
     const org = await makeOrg(db);
     const { row } = await connect(w, org);
     w.clock.now += 25 * 24 * 60 * MINUTE;
-    w.fake.failNext("/oauth/token", 503, 3);
+    w.fake.failNext("/oauth/token", 503, 2);
     expect(await w.connections.refreshDue()).toMatchObject({ refreshed: 0, failed: 1 });
     expect((await connectionRow(row.id))!.status).toBe("active");
     // The attempt is on record, so the next tick retries it (as an interrupted refresh).

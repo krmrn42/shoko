@@ -215,11 +215,11 @@ describe("the authorization request and the code exchange", () => {
     expect(String(error.message) + String(error.stack)).not.toContain("not-the-secret-0000");
     expect(error.message).not.toContain(code);
 
-    s.fake.failNext("/oauth/token", 503, 3);
+    s.fake.failNext("/oauth/token", 503, 2);
     await expect(exchangeAuthorizationCode(provider, input, s.http)).rejects.toMatchObject(
       failure("unavailable"),
     );
-    s.fake.failNext("/oauth/token", 429, 3);
+    s.fake.failNext("/oauth/token", 429, 2);
     await expect(exchangeAuthorizationCode(provider, input, s.http)).rejects.toMatchObject(
       failure("unavailable"),
     );
@@ -335,7 +335,7 @@ describe("refresh", () => {
     );
     // A provider that is down says nothing about the grant.
     const fine = await grant(s, "acct-beta");
-    s.fake.failNext("/oauth/token", 500, 3);
+    s.fake.failNext("/oauth/token", 500, 2);
     await expect(
       refreshAccessToken(provider, fine.tokens.refreshToken!, s.http),
     ).rejects.toMatchObject(failure("unavailable"));
@@ -385,11 +385,11 @@ describe("revocation", () => {
     expect(await revokeToken(provider, "fkr_unknown", "refresh_token", s.http)).toBe("revoked");
 
     const live = await grant(s);
-    s.fake.failNext("/oauth/revoke", 503, 3);
+    s.fake.failNext("/oauth/revoke", 503, 2);
     expect(await revokeToken(provider, live.tokens.refreshToken!, "refresh_token", s.http)).toBe(
       "retry",
     );
-    s.fake.loseNextResponse("/oauth/revoke", 3);
+    s.fake.loseNextResponse("/oauth/revoke", 2);
     const other = await grant(s, "acct-beta");
     expect(await revokeToken(provider, other.tokens.accessToken, "access_token", s.http)).toBe(
       "retry",
@@ -551,7 +551,7 @@ describe("the provider descriptor and its API", () => {
     // Only a 401 means the token is refused: 403 (permission, rate limit), 429 and 5xx
     // say nothing about the grant.
     for (const status of [500, 429, 403]) {
-      s.fake.failNext("/api/me", status, status === 403 ? 1 : 3);
+      s.fake.failNext("/api/me", status, status === 403 ? 1 : 2);
       await expect(provider.identity(tokens.accessToken, s.http)).rejects.toMatchObject(
         failure("unavailable"),
       );
@@ -588,9 +588,14 @@ describe("the provider descriptor and its API", () => {
   });
 
   it("is registered only where it is configured", () => {
-    expect([...connectionProviders({ connections: { fake: null } }).keys()]).toEqual([]);
+    expect([...connectionProviders({ connections: { fake: null, linear: null } }).keys()]).toEqual(
+      [],
+    );
     const configured = connectionProviders({
-      connections: { fake: { baseUrl: ISSUER, clientId: CLIENT.id, clientSecret: CLIENT.secret } },
+      connections: {
+        fake: { baseUrl: ISSUER, clientId: CLIENT.id, clientSecret: CLIENT.secret },
+        linear: null,
+      },
     });
     expect([...configured.keys()]).toEqual(["fake"]);
     expect(configured.get("fake")).toMatchObject({
@@ -669,7 +674,7 @@ describe("the fake connector", () => {
       accounts: [{ id: "acct", name: "A", login: "a", spaces: [] }],
       api: (request, account) =>
         new URL(request.url).pathname === "/api/vendor/teams"
-          ? Response.json({ teams: [`${account.name}-team`] })
+          ? Response.json({ teams: [`${account?.name}-team`] })
           : null,
     });
     const s = { fake, http: { fetch: fake.fetch } as HttpDeps, clock: { now: 0 } };

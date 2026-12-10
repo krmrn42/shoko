@@ -83,7 +83,7 @@ export const CONNECTION_MESSAGES = {
   token_refused:
     "The provider did not accept the authorization it had just given. Nothing was connected. Start again.",
   different_account:
-    "You authorized a different account than the one this connection belongs to, so nothing was changed. Press Reconnect again and choose the same account, or connect the other account as a new connection.",
+    "You authorized a different account than the one this connection belongs to, so nothing was changed. Only the account it was connected with (its Connected by line names it) can reconnect it or add libraries through it. To use your own account, connect it from its tile as a new connection.",
   unavailable: "The provider could not be reached. Try again in a minute.",
   too_many: "Too many authorizations were started. Wait a few minutes and try again.",
   cross_site: "Start connecting from Add library in Shoko.",

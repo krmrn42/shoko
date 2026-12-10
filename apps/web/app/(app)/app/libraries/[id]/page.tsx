@@ -18,7 +18,7 @@ import {
 } from "@shoko/ui";
 import { connectionStoppedMessage } from "@shoko/connectors";
 import { getDashboardContext } from "@/lib/dashboard/server";
-import { getLibrary, libraryGroups, readersOf } from "@/lib/dashboard/libraries";
+import { getLibrary, libraryGroups, readersOf, takesPastedKey } from "@/lib/dashboard/libraries";
 import { libraryConnection } from "@/lib/connections/manage";
 import { libraryInstallation } from "@/lib/github/link";
 import { allowedFrequencies, planFor, volumeFacts } from "@/lib/dashboard/plan";
@@ -151,7 +151,8 @@ export default async function LibraryPage({
       value: c.value,
       mono: true,
     })),
-    ...(def?.credential
+    // A library read through a connection has no token of its own (D25).
+    ...(def?.credential && !library.connectionId
       ? [{ label: "Token", value: library.hasCredential ? "Saved, encrypted" : "None" }]
       : []),
     ...(connection
@@ -457,7 +458,9 @@ export default async function LibraryPage({
                   allowed={[...allowedFrequencies(plan ?? "free")]}
                   free={plan !== "paid"}
                 />
-                {def?.credential ? (
+                {def?.credential &&
+                !library.connectionId &&
+                takesPastedKey(ctx, library.sourceType) ? (
                   <CredentialForm
                     action={replaceCredentialAction.bind(null, id)}
                     label={def.credential.label}
