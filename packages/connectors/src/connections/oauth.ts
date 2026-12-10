@@ -126,8 +126,24 @@ async function tokenRequest(
       typeof body.refresh_token === "string" && body.refresh_token ? body.refresh_token : null,
     expiresInMs: seconds(body.expires_in),
     refreshExpiresInMs: seconds(body.refresh_token_expires_in ?? body.refresh_expires_in),
-    scopes: typeof body.scope === "string" ? body.scope.split(/[\s,]+/).filter(Boolean) : null,
+    scopes: grantedScopes(body.scope),
   };
+}
+
+/**
+ * The `scope` of a token response: a space-separated string (RFC 6749), or a list of
+ * strings, which some providers send (Linear for applications created before 2023-12-01).
+ * Null only when the field is absent ("as requested", RFC 6749 section 5.1). Any other
+ * shape is not an answer Shoko can check, so it reads as a scope Shoko never asked for and
+ * the grant is refused (issue #35): a list must never pass for "as requested".
+ */
+function grantedScopes(scope: unknown): string[] | null {
+  if (scope === undefined || scope === null) return null;
+  if (typeof scope === "string") return scope.split(/[\s,]+/).filter(Boolean);
+  if (Array.isArray(scope) && scope.every((s) => typeof s === "string")) {
+    return scope.flatMap((s: string) => s.split(/[\s,]+/)).filter(Boolean);
+  }
+  return ["(unreadable scope)"];
 }
 
 /** Exchange the authorization code (with the PKCE verifier where the provider has PKCE). */
@@ -252,4 +268,48 @@ export async function providerGet<T>(
     throw new OAuthFlowError("unavailable", `api ${res.status}`);
   }
   return body;
+}
+
+/**
+ * A GraphQL query of the provider's API with a token (Linear), for a descriptor's
+ * `identity` and `resources`. The same rule as `providerGet`: only a refusal of the token
+ * reads as `token_refused`, here a 401 or a GraphQL error whose code is
+ * `AUTHENTICATION_ERROR` (Linear answers a token it does not accept that way, and it is
+ * the provider's own word about the token, like a 401). A 403, a 429, a 5xx, a forbidden
+ * field, an answer without `data`: `unavailable`, which says nothing about the grant.
+ */
+export async function providerGraphql<T>(
+  service: string,
+  url: string,
+  accessToken: string,
+  query: string,
+  variables: Record<string, unknown>,
+  deps: HttpDeps = {},
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await new HttpClient({
+      ...deps,
+      service,
+      headers: {
+        accept: "application/json",
+        "user-agent": "Shoko (stillshoko.com)",
+        authorization: `Bearer ${accessToken}`,
+      },
+      maxRetries: 2,
+      maxWaitMs: 10_000,
+      timeoutMs: 15_000,
+    }).request(url, { method: "POST", body: { query, variables } });
+  } catch (error) {
+    if (error instanceof ConnectorError) throw new OAuthFlowError("unavailable", error.kind);
+    throw error;
+  }
+  const body = await readJson<{
+    data?: T | null;
+    errors?: Array<{ extensions?: { code?: unknown } }>;
+  }>(res);
+  const refused = (body?.errors ?? []).some((e) => e.extensions?.code === "AUTHENTICATION_ERROR");
+  if (res.status === 401 || refused) throw new OAuthFlowError("token_refused", `api ${res.status}`);
+  if (!res.ok || !body?.data) throw new OAuthFlowError("unavailable", `api ${res.status}`);
+  return body.data;
 }

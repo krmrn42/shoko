@@ -1,5 +1,6 @@
 import type { Config } from "@shoko/config";
 import { fakeProvider } from "./fake";
+import { linearProvider } from "./linear";
 import type { ConnectionProvider } from "./provider";
 
 /**
@@ -15,6 +16,10 @@ export function connectionProviders(
   if (config.connections.fake) {
     const fake = fakeProvider(config.connections.fake);
     providers.set(fake.id, fake);
+  }
+  if (config.connections.linear) {
+    const linear = linearProvider(config.connections.linear);
+    providers.set(linear.id, linear);
   }
   return providers;
 }

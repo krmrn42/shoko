@@ -1,7 +1,7 @@
 /**
  * What each source needs from the person connecting it (D4, D25). The dashboard renders
- * its connector gallery and, for the sources that still take a pasted token, their form
- * from this; each connector reads the same keys from
+ * its connector gallery and, for the sources that still take a pasted token (Notion, Jira,
+ * Confluence until issues #32 to #34), their form from this; each connector reads the same keys from
  * `libraries.source_config` and the decrypted credential. Phase 3: owned jointly — the
  * connector agent may refine help text, but keys and types are a contract with the dashboard.
  */
@@ -27,10 +27,12 @@ export interface SourceDefinition {
   /** Null when the source needs no secret. Stored encrypted (D15), never in source_config. */
   credential: { label: string; help: string; placeholder?: string } | null;
   /**
-   * D24, D25: the source is connected through the Shoko GitHub App (install it or adjust
-   * an installation on GitHub, then tick repositories) instead of this form's fields.
+   * D24, D25: how the source is connected instead of this form's fields. `github_app`:
+   * through the Shoko GitHub App (install it or adjust an installation on GitHub, then tick
+   * repositories). `authorization`: only through its provider's connection flow
+   * (`connectionProviders`); without that provider configured the source cannot be added.
    */
-  connect?: "github_app";
+  connect?: "github_app" | "authorization";
 }
 
 export const SOURCES: SourceDefinition[] = [
@@ -48,21 +50,12 @@ export const SOURCES: SourceDefinition[] = [
   {
     type: "linear",
     label: "Linear",
-    summary: "Issues, projects and documents.",
-    fields: [
-      {
-        key: "teamKeys",
-        label: "Teams",
-        placeholder: "ENG, OPS (empty for all)",
-        required: false,
-        kind: "list",
-      },
-    ],
-    credential: {
-      label: "Personal API key",
-      help: "Linear → Settings → Security & access → Personal API keys.",
-      placeholder: "lin_api_…",
-    },
+    summary: "Issues, projects and documents, one team per library.",
+    // D25, issue #35: the team comes from the connection's picker (`teamId`, `team`,
+    // `teamKey`); nothing is typed and no key is pasted.
+    fields: [],
+    credential: null,
+    connect: "authorization",
   },
   {
     type: "notion",
@@ -122,3 +115,13 @@ export const SOURCES: SourceDefinition[] = [
     credential: { label: "Atlassian API token", help: "id.atlassian.com → Security → API tokens." },
   },
 ];
+
+/**
+ * The error of a library of a source that is connected only by authorization but has no
+ * connection: one added with a pasted key before its connector moved to authorization
+ * (Linear, issue #35, migration 0026). The migration writes the same text; every later sync
+ * fails with it without a request to the source.
+ */
+export function pastedKeyLibraryMessage(label: string): string {
+  return `This library was added with a pasted ${label} API key, which Shoko no longer uses: ${label} is now connected by authorization, so Shoko stopped syncing this library and deleted the key. What was indexed stays searchable. To sync it again, connect ${label} from Add library, tick the team, then delete this library. The key itself still works at ${label} until you revoke it there.`;
+}

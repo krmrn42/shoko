@@ -588,9 +588,14 @@ describe("the provider descriptor and its API", () => {
   });
 
   it("is registered only where it is configured", () => {
-    expect([...connectionProviders({ connections: { fake: null } }).keys()]).toEqual([]);
+    expect([...connectionProviders({ connections: { fake: null, linear: null } }).keys()]).toEqual(
+      [],
+    );
     const configured = connectionProviders({
-      connections: { fake: { baseUrl: ISSUER, clientId: CLIENT.id, clientSecret: CLIENT.secret } },
+      connections: {
+        fake: { baseUrl: ISSUER, clientId: CLIENT.id, clientSecret: CLIENT.secret },
+        linear: null,
+      },
     });
     expect([...configured.keys()]).toEqual(["fake"]);
     expect(configured.get("fake")).toMatchObject({
@@ -669,7 +674,7 @@ describe("the fake connector", () => {
       accounts: [{ id: "acct", name: "A", login: "a", spaces: [] }],
       api: (request, account) =>
         new URL(request.url).pathname === "/api/vendor/teams"
-          ? Response.json({ teams: [`${account.name}-team`] })
+          ? Response.json({ teams: [`${account?.name}-team`] })
           : null,
     });
     const s = { fake, http: { fetch: fake.fetch } as HttpDeps, clock: { now: 0 } };
