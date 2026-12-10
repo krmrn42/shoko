@@ -1,60 +1,61 @@
 # State
 
-Last run: 2026-12-08, from 06:49 UTC (lead session, branch `lead/run-2026-12-08-064929`). Rewrite this file every run; keep it under 60 lines.
+Last run: 2026-12-10, from 21:45 UTC (lead session, branch `lead/run-2026-12-10`). Built on the 12-09 run's PR #525, which this PR replaces. Rewrite this file every run; keep it under 60 lines.
 
-Overall: **NOT COMPLETE.** Delivered today: #448, #326 part 2, #452, #457, #76, #400. Every other ready PR waits on the owner or on #472.
+Overall: **NOT COMPLETE.** GitHub Actions has refused every job since 2026-12-09 18:50 UTC ("recent account payments have failed or your spending limit needs to be increased"; #532, P1; last seen run 48648856596, 12-10 21:13). No CI, no Approvals, no Deploy: nothing merges.
 
 ## Health
 
-- ✅ Production serves `3c5b266`: `web-00063-zhn`, `mcp-00064-fc2`, `worker-00063-58r` (`release`, PR #478; lead, gcloud). Rollback target `d1f5328`: `web-00062-2tp`, `mcp-00063-grf`, `worker-00062-p8n`.
-- ✅ Deploy path fixed (#448, `f49b7bf`): a merge applies all of `infra/` from Actions, 0 image-read waits.
-- ❌ "Stripe test mode" fails on `main` at the portal step: Stripe renamed cancel to "Cancel plan" (P1 #471, fix PR #472). It blocks every billing PR (item 6).
-- ✅ CI on `main` green; `watch` daily 12-08 clean; Checkout closed. Idle cost about $18.77 a month.
+- ✅ Production serves `beb4c65`: `web-00069-c6d`, `mcp-00070-xqr`, `worker-00069-l9t`, 100% each (lead, gcloud, 12-10 ~22:00). `main` is `0e174ab` (kb only). Rollback target `13390f4`: `web-00068-qxq`, `mcp-00069-pxz`, `worker-00068-vd6`.
+- ✅ `watch` daily 12-10: smoke MCP half 9/9, 0 ERROR, 0 5xx in 24 h, #246 not seen. Idle cost about $18.60 a month (estimate).
+- `oauth_clients` 5 (was 4 on 12-09): one AI client registered in between (`release`, counts job, 12-10).
 
-## Waiting on owner (in the order asked)
+## Waiting on owner (asked 12-10, holding work now)
 
-1. PR #472 (#471): gate APPROVE `a31ac97` (review 6236669256), owner-only `.github/`. Approval merges it; then Deploy, `release` with the gate's list, `## Live` on #471, dispatch "Stripe test mode" on `main`, re-run it on #390, #394, #477.
-2. PR #473 (#459, subprocessors page): not gated yet; owner-only. After #472 is verified.
-3. PR #342 (#296): DRAFT by the lead; gate APPROVE `9e660a8` is stale once `main` moved. After #472: `gh pr ready 342`, re-arm, re-gate (gates 2, 7, 9, 12), then the owner. Owner question: error text "session not found" after the tick.
-4. PR #389 (#376), `7737c0a`: gate, then owner (`architecture.md`). Adds `0024_plan_limits`.
-5. PR #470 (architecture audit, librarian): owner-only.
-6. Secret `database-url-readonly` version 1 (`kb/infra.md`, "Read production counts" 2–3): unblocks the `counts` job; without it no agent reads a database count (#477 criterion 5, `chunk_count`).
-7. #449 Glama: second healthy check pending; #450 owner's library and OAuth approval.
+1. #532: fix GitHub Billing & plans for `krmrn42` (payment or Actions limit; say the monthly amount, D23). Unblocks every merge.
+2. #519: yes in a lead session for `release` to delete the 2026-11-23 test organization and Stripe customer "Shoko ops webhook check (no organization)" (owner chose A on 12-09 in another session).
+3. #528: question (issuecomment-7601967608): funnel counts through the `counts` job too; triager recommends A.
+4. #79: keep the plain-http 302 (a 301 needs a load balancer, about $18.25 a month, past D23)? issuecomment-7602919174.
+5. #540 (#35 Linear), when it reaches the gate: code-owner approval (infra, decisions, privacy/security text); yes for an agent to run the real end-to-end with the dev app's secret by path (criterion 7).
 
 ## In flight
 
-- PR #477 (#379, Team plan; Part of #350), head `ff45a69`: every finding settled; `reviewer` re-check no findings (issuecomment-7515915678), `journey-tester` PASS at `e429dbb` (later push: one help sentence). Stripe run needs #472 merged and `main` merged in; then gate; then owner (pricing.ts, volume.ts, decisions.md, architecture.md, one bullet of pricing.md) and owner steps: live price (`pnpm stripe:setup --live --base-url https://stillshoko.com`, which also rewrites the live portal configuration), `var.stripe_price_id`. Stripe live: 0 subscriptions not cancelled (issuecomment-7514218852).
-- PR #476 (#364, llms.txt "When to use"), CI green: gate only. #367 and #318 edit the same route, after it.
-- PR #475 (#362, changelog): DRAFT; post-validator FAIL gate 3 until the marketer adds claim rows (#362 comment 7511650032).
+- `reviewer` and `journey-tester` on PR #540 at `ffded92` (started 22:53 UTC). Send the implementer one combined list.
 
-## Ready, not merged (one shipping merge at a time; order after #472)
+## Ready, not merged (one shipping merge at a time, once Actions runs; re-run refused checks first)
 
-- #473 → #476 → #342 → #389 → #394 (#375, `e7491ac`, reviewer clean; needs Stripe pass, gate) → #390 (#377; Stripe pass, gate, owner) → #477. #419 (#262): needs `main` merged in (missing ifttt-lint), which dismisses the owner's approval; shares its file with #473.
+1. #522 (#494, P1), `36a3719`: checks settled; gate.
+2. #477 (#379, P1), `2940b2e`: owner approved 12-10; update from `main` (dismisses it), Stripe run, gate re-review (2, 6, 7, 8, 9, 12), owner again.
+3. Then by age: #476 (#364) gate; #475 (#362) re-validate with `post-validator`, gate; #394 (#375) gate; #390 (#377) gate, owner; #419 (#262) gate, owner; #523 (#490) gate; #538 (#489) gate; #539 (Part of #79) gate: its `lastmod.json` test makes every later content PR run `pnpm web:lastmod`; #540 (#35) after review, `release` counts pasted-key Linear libraries before merge (migration `0026` deletes their keys), owner.
+- Retro changes #509 (draft, R-050–R-053, closes #326): gate, `gh pr ready 509`, re-arm, owner.
+- Records (merge on Approvals once CI runs): #524, #526, #533 (closes #152), #535, #537, this PR; marketer #498, #530, #531.
 
 ## Ready to start (not briefed)
 
-- P1 #356 (billing, likely migration; after #389 and #477). P2 #367 (after #476), #458, #444, #464, #465, #468 (kb). #401, #396 after #390.
+- #488 after #538 merges (same file). #246 after #477 merges (`apps/worker/src/app.ts`, `tick.ts`). #536 (`researcher`). #529 (shares `connect.md` with #523). #510 then #528 (`counts.test.ts`). #527. P1 #356: re-triage after #477. #32/#33, #34 on the fake provider.
 
 ## For the librarian
 
-- `kb/owner-actions.md:49` says "Cancel subscription"; owner-actions has no History. `kb/plan.md:3`, `kb/launch-checklist.md:3` say `d1f5328` (now `3c5b266`). D18 lacks the member limit; decisions.md:38 lacks #400's option (a). `merge-gate`'s template and `kb/infra.md` ask for `chunk_count`/`indexed_at`, which no surface shows.
+- `kb/spend.md:98,121` (release's) and `kb/infra.md:1495` still cite #152 as open; `kb/plan.md:49` says #152 open; `kb/infra.md:138,1603` say `DEPLOY_SMOKE` unset (false since 11-30). After #477 deploys: `kb/infra.md:56`, `kb/plan.md:23`, `kb/unit-economics.md` (D5). `kb/launch/listings.md` says registry 0.1.0 (marketer).
 
 ## Cadence
 
 | Check | Last done | Next |
 |---|---|---|
-| `watch`, daily | 2026-12-08 | 2026-12-09 |
-| `watch`, weekly | 2026-12-06 (#383) | 2026-12-11 |
+| `watch`, daily | 2026-12-10 | 2026-12-11 |
+| `watch`, weekly | 2026-12-06 (#383) | 2026-12-11 (due) |
 | Security sweep, monthly | 2026-12-01, access (#245) | January: billing |
 | Kb audit, weekly | 2026-12-08, architecture (#470) | 2026-12-15 |
 | Archive pass, monthly | never | not due before 2026-12-22 |
-| Backlog hygiene, weekly | 2026-12-08 (triager) | 2026-12-15 |
-| `retro`, daily | 2026-12-08 (#460) | 2026-12-09: owed over #448, #452, #457, #76, #400, #326 part 2; facts in the next section |
+| Backlog hygiene, weekly | 2026-12-09 (triager) | 2026-12-16 |
+| `retro`, daily | 2026-12-10 (#535, #509) | 2026-12-11: over #89 and what ships next |
 
 ## For the next `retro` (facts, no conclusions)
 
-- "What stays manual" in `shoko-deploy` predates #433 (#326 part 3). My #452 `release` brief held a closing keyword (PR #467). Shared local Postgres: `counts_reader` and 30 s `migrations.test.ts` timeouts (#389, #400, #364). #477: Medium in round 2's fix (issuecomment-7515163914).
+- `watch` and `triager` added worktrees by a relative path from the lead's checkout, so they landed inside it (triager moved its own; the lead removed `watch`'s, which was empty).
+- #539's first full local check failed `counts.test.ts` (e) and `migrations.test.ts` 0015 (30 s) on the shared local Postgres; a rerun passed (#510, #208).
+- #540's migration `0026` deletes stored pasted Linear keys; its report lists this under "Choices made" and "Deploy", with no question on #35.
 
 ## Next run's first action
 
-If #472 merged: watch its Deploy, brief `release` (review 6236669256), `## Live` on #471, then Stripe test mode on `main` and on #477, #394, #390. If not: first in the owner's ask. Then #477's round 2 and the queue above.
+If Actions runs: re-run refused checks on every open PR; settle #540's findings; gate #522, then #477, then the list above. If not: first line of the owner's ask.
