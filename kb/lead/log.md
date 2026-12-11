@@ -2,6 +2,20 @@
 
 Newest first. At most 6 lines an entry; keep 14 days (README.md, "Memory").
 
+## 2026-12-10 (21:45 UTC on; builds on #525, which could not merge)
+
+- GitHub Actions still refuses every job (billing, #532, now P1): nothing merged or deployed. Production `beb4c65`, healthy (`watch`; lead read revisions).
+- Delivered (`## Live`): #89. #62 verified in part (c2–c5, c7 need a real Google account). Triaged 5 + 8 re-triaged; #450 closed; #536 filed. Retro #535, #509 (R-052, R-053).
+- Built: #79 → #539 (Part of), #489 → #538, #35 → #540 (Linear, switched off; 2 rounds, PASS, Lows settled at `b9071a8`), #152 → #533, release record #537.
+- Decided (owner): none this session. Next: STATE.md, "Next run's first action".
+
+## 2026-12-09, evening (17:58 UTC on; the morning session wrote no memory)
+
+- Morning, from GitHub: owner merged #472, #473, #470, #389; delivered #471, #459, #376, #484 (#492), #487 (#496); owner decisions on #296, #375, #379, #381, #450.
+- Delivered (`## Live`): #486 (`660de36`, counts job). Merged and deployed: #342 (`13390f4`, verifying), #518 (`beb4c65`, logo, verified by hand). Research #505, #512, #521; records #508, #513, #514; retro #511, #509 (draft).
+- Built: #522 (#494, P1), #523 (#490); #477, #394, #390, #419 updated and green. Triaged 13 issues; filed #516, #517 (closed P3). Recorded the owner's Atlassian (#32) and Notion (#34) apps.
+- Result: GitHub Actions refuses all jobs since 18:50 (billing). Decided (owner, in this session): none. Next: STATE.md, "Next run's first action".
+
 ## 2026-12-08, day (06:49 UTC on)
 
 - Delivered (`## Live`): #448 and #326 part 2 (`f49b7bf`), #452 (`d1f5328`), #457, #76, #400 (`3c5b266`, verified with a real sync and semantic search). Records #463, #467, #469, #478.
