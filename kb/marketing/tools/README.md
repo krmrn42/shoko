@@ -18,12 +18,14 @@ Never in the repo, in chat or in a command line. The tools refuse an env file th
 | `BSKY_HANDLE`, `BSKY_APP_PASSWORD` | `bsky.sh` | password: yes |
 | `BSKY_PDS` (optional, default `https://bsky.social`) | `bsky.sh` | no |
 | `DEV_TO_API_KEY` | `devto.sh` | yes |
+| `ZULIP_SITE`, `ZULIP_EMAIL`, `ZULIP_API_KEY` | `zulip.sh` | key: yes |
+| `ZULIP_NEWS_CHANNEL` (optional, default `industry-news`) | `zulip.sh` | no |
 | `GITHUB_APP_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_KEY_PATH` | `gh-app-token.sh` | no (the key file is) |
 | `SHOKO_MARKETING_ENV` | all | no |
 
 ## Tools
 
-All accept `--dry-run` (prints what would be sent; no login, no write). Every write command also requires `--validated`, your statement that `post-validator` returned PASS for that exact text.
+All accept `--dry-run` (prints what would be sent; no login, no write). Every write command (Bluesky, dev.to) also requires `--validated`, your statement that `post-validator` returned PASS for that exact text.
 
 | Tool | Does |
 |---|---|
@@ -33,6 +35,8 @@ All accept `--dry-run` (prints what would be sent; no login, no write). Every wr
 | `bsky.sh profile <bio-file> [--display-name "<name>"] [--bot-label] --validated` | Sets bio (256-grapheme limit), optionally display name and the `bot` self-label. Read-modify-write: `getRecord`, change only those fields, `putRecord` with `swapRecord` = the CID read, so the avatar and other fields survive and a concurrent change fails. Prints the `whoami` JSON after. |
 | `bsky.sh post <file> --validated` | Text post with link facets (UTF-8 byte offsets) and the 300-grapheme limit enforced (warns above persona.md's 280). |
 | `bsky.sh reply <at-uri-or-bsky.app-url> <file> --validated` | Reply with correct root and parent. Only where the persona rules allow (tagged). |
+| `zulip.sh whoami` | `GET /api/v1/users/me` as the bot: name, `is_bot`, role. Read-only. |
+| `zulip.sh news [--days N]` | Messages from the last N days (default 1, at most 31) in `ZULIP_NEWS_CHANNEL`, oldest first, raw Markdown, 4,000 characters at most each; warns when the window holds more than the 1,000 it fetches. Read-only: the tool has no command that writes. The idea source in `content/sources.md`. |
 | `devto.sh whoami` | `GET /api/users/me`. |
 | `devto.sh draft <md-file> --validated` | Creates an article with `published: false`. |
 | `devto.sh publish <id> --validated` | Sets `published: true`. No comments tool exists on purpose (persona.md). |

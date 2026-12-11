@@ -8,7 +8,7 @@ Last reviewed: 2026-12-08 (written; first week planned in [schedule.md](schedule
 - Live surface: Bluesky only (`stillshoko.com`, 5 posts, 0 followers on 2026-12-07). X ❌ not created (N-13). dev.to dropped (N-22 (c), 2026-12-09): long form goes to site guide pages. GitHub answers ❌: the classic token arrived 2026-12-09 (N-17), no tool uses it yet. No blog, no newsletter: not planned until one exists.
 - Planning: every Friday run writes next week's [schedule.md](schedule.md); every other run fills that day's slots.
 - 🚧 Tooling: `bsky.sh` can post and reply, so threads work. It cannot follow, read the timeline or read notifications (M-037).
-- 🚧 Owner asks: N-24 (archive the `daily` newsletters instead of trashing them: the connector cannot read Trash).
+- 🚧 Owner asks: N-24 (a read-only Zulip bot for the `industry-news` channel, the news source in place of Gmail).
 
 ## Read only what the step needs
 

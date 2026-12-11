@@ -1,7 +1,7 @@
 # Idea sources
 
 Purpose: where post ideas come from, per category, and how to read each source. Read on Friday (harvest) and on a day with a news slot. Strategy: [README.md](README.md).
-Last reviewed: 2026-12-08
+Last reviewed: 2026-12-11
 
 ## Rules for every source
 
@@ -16,7 +16,7 @@ Last reviewed: 2026-12-08
 
 | Category | Source | How to read it (the unattended run's tools) | State |
 |---|---|---|---|
-| News, digest, research | The owner's AI newsletters in Gmail | Gmail `search_threads`, then `get_thread` on matches only (below) | 🚧 Interim query; N-24 |
+| News, digest, research | The owner's Zulip channel `industry-news`: news the owner picks | `kb/marketing/tools/zulip.sh news` (below) | ❌ Waits on N-24 (bot and credentials) |
 | News | MCP specification changelog and releases: https://modelcontextprotocol.io, https://github.com/modelcontextprotocol/modelcontextprotocol/releases | WebFetch | Not verified: the first Friday run reads each and marks it ✅ or removes it |
 | News | Agent client release notes, only when the post is about that client (#91): Claude Code (`CHANGELOG.md` in https://github.com/anthropics/claude-code), Cursor (https://cursor.com/changelog), VS Code (https://code.visualstudio.com/updates), Codex CLI (https://github.com/openai/codex/releases) | WebFetch | Not verified, as above |
 | News | Vendor MCP servers: the list in `kb/research/vendor-mcp-servers.md`; each server's GitHub releases | WebFetch; `gh issue list -R <owner>/<repo>` for questions people ask | Not verified, as above |
@@ -27,23 +27,14 @@ Last reviewed: 2026-12-08
 | Shoko news, features | `## Live` comments on closed issues; the changelog (#362, once live); listings (`kb/launch/listings.md`) | `gh issue`, Read | ✅ |
 | Field notes, thought leadership | The evergreen topic list in `plan.md` and `brand.md` "We speak on" | Read | ✅ |
 
-## Gmail: the owner's newsletters
+## Zulip: the owner's `industry-news` channel
 
-The owner's setup (2026-12-08): a Gmail filter labels the AI newsletters `daily` and sends them to Trash, so Gmail deletes them after 30 days. In the Gmail UI, `in:trash is:daily newer_than:1d` finds them.
+The owner's choice (2026-12-11): the owner posts the industry news worth knowing to the Zulip channel `industry-news`, in place of the Gmail newsletters. Gmail is no longer an idea source; it stays only for email with the owner (`README.md`).
 
-The connector cannot see Trash (verified 2026-12-08, twice, after the owner explained the setup): `in:trash`, `in:trash label:daily`, `in:trash is:daily newer_than:1d` and `label:trash` all return no threads, with `includeTrash` on, while Trash holds about 800 threads. Mail outside Trash is found normally.
-
-**Asked (N-24):** change the filter's action from "Delete it" to "Skip the Inbox (Archive it)", keeping the label `daily`. The marketer then reads `label:daily newer_than:1d` (Friday: `newer_than:7d`). The 30-day cleanup then needs another way (the marketer has no tool to delete mail).
-
-**Until then, this query and no other** (newsletters seen in the mailbox on 2026-12-08 whose topic fits; Friday uses `newer_than:7d`):
-
-```
-in:anywhere newer_than:1d {from:lspace@mail.beehiiv.com from:xaiguy@substack.com from:turingpost@mail.beehiiv.com from:daily_papers_digest@notifications.huggingface.co from:agentic-intelligence@mail.beehiiv.com from:thenewbuilder@substack.com}
-```
-
-Tested 2026-12-08 with `newer_than:7d`: 4 threads, 3 from one sender. Too thin to carry two news slots a week alone, so the web sources above carry most news days.
-
-Rules for this source: search with this query only, and open only the threads it returns. Never read, quote or record any other mail. Never write the owner's address into the repo. Subject lines are often hype; judge the item at its primary source.
+- **Read:** `kb/marketing/tools/zulip.sh news` (the last day; Friday: `--days 7`). It is read-only and prints each message's date, topic and raw text, at most 4,000 characters each.
+- **Each message is a pointer.** Follow its link to the primary source and judge the item there (rules above). A message with no link and no named primary source is not used.
+- **Record only** the idea and the primary-source link in [ideas.md](ideas.md). Never copy a message, the sender's name or anything about the owner into the repo or a post.
+- **State:** ❌ the bot and its credentials do not exist yet (N-24). Until then, news days use the web sources above. When `zulip.sh whoami` fails, record it in `STATE.md` "Blockers"; do not fall back to Gmail.
 
 ## Bluesky: following practitioners
 
