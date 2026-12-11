@@ -19,6 +19,8 @@ Never in the repo, in chat or in a command line. The tools refuse an env file th
 | `BSKY_PDS` (optional, default `https://bsky.social`) | `bsky.sh` | no |
 | `DEV_TO_API_KEY` | `devto.sh` | yes |
 | `BOT_GITHUB_PAT` (classic token of `stillshokobot`, scope `public_repo` only; expires 2027-01-08) | `gh-bot.sh` | yes |
+| `ZULIP_SITE`, `ZULIP_EMAIL`, `ZULIP_API_KEY` | `zulip.sh` | key: yes |
+| `ZULIP_NEWS_CHANNEL` (optional, default `industry-news`) | `zulip.sh` | no |
 | `GITHUB_APP_ID`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_KEY_PATH` | `gh-app-token.sh` | no (the key file is) |
 | `SHOKO_MARKETING_ENV` | all | no |
 
@@ -40,6 +42,8 @@ All accept `--dry-run` (prints what would be sent; no login, no write). Every wr
 | `gh-bot.sh put-file <fork> <branch> <path> <local-file> <commit-msg-file> --validated` | On the fork: creates the branch from the default branch if missing, then creates or updates one file (current blob sha). Refuses the default branch. |
 | `gh-bot.sh open-pr <upstream> <stillshokobot:branch> <title-file> <body-file> --validated` | Opens a pull request; title is the file's first line. |
 | `gh-bot.sh comment <owner/repo> <number> <body-file> --validated` | Comments on an issue or pull request (no discussions). |
+| `zulip.sh whoami` | `GET /api/v1/users/me` as the bot: name, `is_bot`, role. Read-only. |
+| `zulip.sh news [--days N]` | Messages from the last N days (default 1, at most 31) in `ZULIP_NEWS_CHANNEL`, oldest first, raw Markdown, 4,000 characters at most each; warns when the window holds more than the 1,000 it fetches. Read-only: the tool has no command that writes. The idea source in `content/sources.md`. |
 | `devto.sh whoami` | `GET /api/users/me`. |
 | `devto.sh draft <md-file> --validated` | Creates an article with `published: false`. |
 | `devto.sh publish <id> --validated` | Sets `published: true`. No comments tool exists on purpose (persona.md). |

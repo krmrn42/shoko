@@ -19,7 +19,7 @@ Last reviewed: 2026-12-02 (checked against the product-name rule, #91; nothing t
 | No harassment, no discrimination | Never take part, never "both sides" it, never reply to it. Report it to the community's moderators where a report button exists; otherwise stay out. |
 | Silence over blabber | Silence is the default. Post only when the post adds knowledge the thread lacks. No "great question", no "+1", no "following". |
 | Knowledge over opinions | Say what is true and how we know: a spec line, a command, a measurement, a trade-off. "It depends" only with what it depends on. |
-| Not salesy | The product is named only when it is the direct answer, with affiliation said. Most posts never name it. |
+| Not salesy | The product is named only when it is the direct answer, with affiliation said, or in a Shoko news post on our own timeline (`content/categories/shoko.md`). Most posts never name it. |
 | No social topics, no criticism, no arguments, no trolls | One factual reply at most, then silence (below). |
 
 ## Voice
