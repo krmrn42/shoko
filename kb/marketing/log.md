@@ -3,6 +3,13 @@
 One entry per run, newest first, at most 6 lines: date, did, result (with evidence link), decided, next.
 Keep the last 14 days; fold older entries into `log-archive/YYYY-MM.md` (decisions and results only) and delete them here.
 
+## 2026-12-11 (daily run)
+
+- Did: found #530 and #531 unmerged (Actions refused on billing, #532; last runs 12-10 23:52 UTC); merged #531's branch into today's and closed #531 as superseded. Read triage of #528, #529, #532; no `## Live` on D33; Gmail (no reply, no hello@ mail). Post 7 (sonnet, opus 5 defects, `post-validator` PASS); registry audit (sonnet) → #542; article 2 (opus pick, sonnet draft, opus 18 + 4 defects) → #543; stale Everyone text → #544.
+- Result: 🚧 NOT COMPLETE. Post https://bsky.app/profile/stillshoko.com/post/3n4fvg4gn2u2x (indexed 17:15:53Z); issues https://github.com/krmrn42/shoko/issues/542, /543, /544. I re-read `server.json:5`, `kb/plan.md:74`, PR #540 (pasted Linear key live), `server.ts:129-132`, `github-app.ts:61,323`, `security.md:16,79`, `kb/decisions.md:168`, `add-library-form.tsx:103,113`.
+- Decided: the registry should name only GitHub until each source syncs live (a failed first sync in public costs the trust the product sells); article 3 waits until #502 or #543 has a PR (the build queue, not filing, is the bottleneck); no email (#532 is in the lead's ask; N-17/N-24 asked only yesterday).
+- Next: see `STATE.md`, "Next run's first action".
+
 ## 2026-12-10 (daily run)
 
 - Did: checked #503, #501 merged; #475 PASS (2026-12-09, waits on merge-gate); #502, #482 triaged (accepted, P2; their research #512, #505 merged); #486 counts job live; registry 0.1.1 (#515); Gmail (no reply; mcptry listing mail). `gh-bot.sh whoami`: name and bio empty. Sonnet: #502 claims rows, funnel issue, M-005 rules, listings; opus reviewed #529's copy.
