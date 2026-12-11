@@ -24,13 +24,16 @@ import { TEST_DATABASE_URL } from "../src/testing";
  * Issue #248 (D34): agents read production only through the views of schema `counts`, as a
  * login role whose one membership is `counts_reader`. The properties, each tested below:
  *
- * - (a) the role reads every view, and the views answer #152's questions and #350's;
+ * - (a) the role reads every view, and the views answer #152's questions, #350's and #487's;
  * - (b) in its database it is refused every table, every write to a table and every
  *   temporary object, and holds at most `COUNTS_CONNECTION_LIMIT` connections;
  * - (c) every column of every view is a number, a boolean, a date or a time, and is on the
  *   list below; a view with a text column fails here, and `readCounts` refuses to read it;
  * - (d) no view describes one organization: values over organizations are aggregates, null
- *   while fewer than 5 contribute, and sizes are coarse, never exact sums;
+ *   while fewer than 5 contribute, and sizes are coarse, never exact sums. Column by column
+ *   (`ORGANIZATION_COLUMNS`): the size of a group of organizations is shown as it is; a value
+ *   that splits a group by the organizations' own data or state is null while the group has
+ *   fewer than 5, and shown from 5;
  * - (e) `counts:login` makes the login only when none exists (rotation is #410), and writes
  *   a connection string only for a role that can do nothing beyond reading these views;
  * - (f) no entry point prints the connection string.
@@ -66,6 +69,66 @@ const ALLOWED_COLUMNS: Record<string, string[]> = {
     "release_check_one_org",
     "created_20261128_0208_0211",
   ],
+  plan_limits: [
+    "plans",
+    "free_daily_operations",
+    "free_paced_operations_per_minute",
+    "paid_daily_operations",
+    "paid_paced_operations_per_minute",
+  ],
+  subscriptions: [
+    "subscriptions",
+    "free_total",
+    "paid_total",
+    "free_active",
+    "free_past_due",
+    "free_canceled",
+    "free_incomplete",
+    "paid_active",
+    "paid_past_due",
+    "paid_canceled",
+    "paid_incomplete",
+  ],
+  tool_calls: ["day", "organizations"],
+};
+
+/**
+ * D34, column by column, for every column about organizations: `"group"`, the size of a group
+ * of organizations, shown as it is; or `{ splits }`, a value that splits the groups named (as
+ * `view.column`) by the organizations' own data or state, null while any of them has fewer
+ * than 5. A split names the smallest group whose size the reader can read. Every other column
+ * of `ALLOWED_COLUMNS` counts rows or statuses that are not organizations, or our own
+ * configuration. A new column about organizations is added here, by review.
+ */
+type OrganizationColumn = "group" | { splits: string[] };
+const PAID = { splits: ["indexing.paid_organizations"] };
+const FREE_ROWS = { splits: ["subscriptions.free_total"] };
+const PAID_ROWS = { splits: ["subscriptions.paid_total"] };
+const ORGANIZATION_COLUMNS: Record<string, Record<string, OrganizationColumn>> = {
+  indexing: {
+    paid_organizations: "group",
+    paid_indexed_over_stored: PAID,
+    paid_indexed_over_twice_stored: PAID,
+    organizations_indexing_7d: "group",
+    organizations_storing: "group",
+    indexed_7d_percent_of_stored: {
+      splits: ["indexing.organizations_indexing_7d", "indexing.organizations_storing"],
+    },
+  },
+  subscriptions: {
+    subscriptions: "group",
+    free_total: "group",
+    paid_total: "group",
+    free_active: FREE_ROWS,
+    free_past_due: FREE_ROWS,
+    free_canceled: FREE_ROWS,
+    free_incomplete: FREE_ROWS,
+    paid_active: PAID_ROWS,
+    paid_past_due: PAID_ROWS,
+    paid_canceled: PAID_ROWS,
+    paid_incomplete: PAID_ROWS,
+  },
+  tool_calls: { organizations: "group" },
 };
 
 const suffix = randomBytes(4).toString("hex");
@@ -443,6 +506,270 @@ describe("counts: what agents may read in production", () => {
       ),
     );
     expect(rows.map((r) => r.view)).toEqual(Object.keys(ALLOWED_COLUMNS).sort());
+  });
+
+  it("(d) every view: each split of organizations is null while a group it splits has fewer than 5, and shown once all have 5; a group's size is shown as it is", async () => {
+    // Every column about organizations is classified, every group a split names is a group,
+    // and only real columns are named.
+    const kinds = new Map<string, OrganizationColumn>();
+    for (const [view, columns] of Object.entries(ORGANIZATION_COLUMNS)) {
+      for (const [column, kind] of Object.entries(columns)) {
+        expect(ALLOWED_COLUMNS[view], `${view}.${column}`).toContain(column);
+        kinds.set(`${view}.${column}`, kind);
+      }
+    }
+    const groups = [...kinds].filter(([, k]) => k === "group").map(([c]) => c);
+    const splits = [...kinds].flatMap(([c, k]) => (k === "group" ? [] : [[c, k.splits] as const]));
+    for (const [column, of] of splits) {
+      for (const g of of) expect(kinds.get(g), `${column} splits ${g}`).toBe("group");
+    }
+
+    // Every view, every column, as `view.column`, read in the transaction that made the rows.
+    const readAll = async (c: pg.Client) => {
+      const out: Record<string, string | null> = {};
+      for (const view of Object.keys(ALLOWED_COLUMNS)) {
+        const { rows } = await c.query(`SELECT * FROM counts.${c.escapeIdentifier(view)}`);
+        expect(rows, view).toHaveLength(1);
+        for (const [column, value] of Object.entries(rows[0])) {
+          out[`${view}.${column}`] = value === null ? null : String(value);
+        }
+      }
+      return out;
+    };
+
+    // Each group sized on its own: `paid` and `free` organizations with a subscription,
+    // the first `indexing` organizations indexing (and calling tools) today, the first
+    // `storing` ones storing.
+    type Sizes = { paid: number; free: number; indexing: number; storing: number };
+    const build = (n: Sizes) =>
+      rolledBack(async (c) => {
+        await c.query(`SET LOCAL session_replication_role = replica`); // no users needed
+        for (const t of ["subscriptions", "libraries", "usage_days", "counters"]) {
+          await c.query(`DELETE FROM ${t}`);
+        }
+        const orgs = Array.from({ length: 20 }, (_, i) => `q${i + 1}`);
+        for (const [i, org] of orgs.entries()) {
+          await c.query(
+            `INSERT INTO organizations (id, name, slug, created_at) VALUES ($1, $1, $1, now())
+             ON CONFLICT DO NOTHING`,
+            [org],
+          );
+          const plan = i < n.paid ? "paid" : i < n.paid + n.free ? "free" : null;
+          if (plan) {
+            const state = i % 2 ? (plan === "paid" ? "past_due" : "canceled") : "active";
+            await c.query(
+              `INSERT INTO subscriptions (id, organization_id, plan, state, current_period_start)
+               VALUES ($1, $1, $2, $3, now() - interval '3 days')`,
+              [org, plan, state],
+            );
+          }
+          if (i < n.indexing) {
+            await c.query(
+              `INSERT INTO usage_days (organization_id, day, ingested_bytes)
+               VALUES ($1, (now() AT TIME ZONE 'UTC')::date, 2500)`,
+              [org],
+            );
+            await c.query(
+              `INSERT INTO counters (key, window_start, count, expires_at)
+               VALUES ('tool-calls:' || to_char((now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') || ':' || $1,
+                       now(), 1, now() + interval '2 days')`,
+              [org],
+            );
+          }
+          if (i < n.storing) {
+            await c.query(
+              `INSERT INTO libraries (id, organization_id, name, source_type, source_config, status,
+                                      stored_bytes, embedding_provider, embedding_model)
+               VALUES ($1 || '-lib', $1, $1, 'github', '{}', 'ready', 1000, 'fake', 'fake')`,
+              [org],
+            );
+          }
+        }
+        return readAll(c);
+      });
+
+    const five = { paid: 5, free: 5, indexing: 5, storing: 5 };
+    for (const sizes of [
+      five,
+      // One group at 4, the others at 5: only the splits of that group are null.
+      { ...five, paid: 4 },
+      { ...five, free: 4 },
+      { ...five, indexing: 4 },
+      { ...five, storing: 4 },
+      // Five organizations touched billing and one pays (review of 3630a4a): the paid pairs
+      // split one organization, and are null.
+      { ...five, paid: 1, free: 4 },
+      { ...five, paid: 5, free: 0 },
+      { paid: 6, free: 7, indexing: 8, storing: 9 },
+      { paid: 0, free: 0, indexing: 0, storing: 0 },
+    ]) {
+      const all = await build(sizes);
+      const label = JSON.stringify(sizes);
+      // The groups are what the fixture made.
+      expect(Object.fromEntries(groups.map((g) => [g, all[g]])), label).toEqual({
+        "indexing.paid_organizations": String(sizes.paid),
+        "indexing.organizations_indexing_7d": String(sizes.indexing),
+        "indexing.organizations_storing": String(sizes.storing),
+        "subscriptions.subscriptions": String(sizes.paid + sizes.free),
+        "subscriptions.free_total": String(sizes.free),
+        "subscriptions.paid_total": String(sizes.paid),
+        "tool_calls.organizations": String(sizes.indexing),
+      });
+      // Each split: null while a group it splits is under 5, shown once all are 5 or more.
+      for (const [column, of] of splits) {
+        const small = of.some((g) => Number(all[g]) < 5);
+        expect(all[column] === null, `${column} at ${label}`).toBe(small);
+      }
+    }
+  });
+
+  it("(a) #487: plan limits, today's tool-call counters, and subscriptions by plan and state", async () => {
+    // Plan limits as 0024 ships them: a row per plan, no daily number, 10 a minute.
+    expect((await readCounts(readerUrl)).plan_limits).toEqual([
+      {
+        plans: 2,
+        free_daily_operations: null,
+        free_paced_operations_per_minute: 10,
+        paid_daily_operations: null,
+        paid_paced_operations_per_minute: 10,
+      },
+    ]);
+    // An N set on one plan (and its pace changed): only that plan's columns move.
+    expect(
+      await rolledBack(async (c) => {
+        await c.query(
+          `UPDATE plan_limits SET daily_operations = 1000, paced_operations_per_minute = 20 WHERE plan = 'paid'`,
+        );
+        return (await c.query(`SELECT * FROM counts.plan_limits`)).rows;
+      }),
+    ).toEqual([
+      {
+        plans: "2",
+        free_daily_operations: null,
+        free_paced_operations_per_minute: 10,
+        paid_daily_operations: 1000,
+        paid_paced_operations_per_minute: 20,
+      },
+    ]);
+    // A plan without its row reads as null, and the row count says so.
+    expect(
+      await rolledBack(async (c) => {
+        await c.query(`DELETE FROM plan_limits WHERE plan = 'free'`);
+        return (await c.query(`SELECT * FROM counts.plan_limits`)).rows;
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        plans: "1",
+        free_daily_operations: null,
+        free_paced_operations_per_minute: null,
+      }),
+    ]);
+
+    // Tool calls: organizations with a counter for today (UTC), in one transaction so the
+    // day cannot turn between the rows and the read. Yesterday's counter, a far older one and
+    // a key of another prefix for today are not counted.
+    const calls = await rolledBack(async (c) => {
+      await c.query(`DELETE FROM counters`);
+      await c.query(
+        `INSERT INTO counters (key, window_start, count, expires_at)
+         SELECT k, now(), n, now() + interval '2 days'
+           FROM (VALUES ('tool-calls:' || to_char((now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') || ':o1', 7),
+                        ('tool-calls:' || to_char((now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') || ':o2', 1),
+                        ('tool-calls:' || to_char((now() AT TIME ZONE 'UTC')::date - 1, 'YYYY-MM-DD') || ':o3', 40),
+                        ('tool-calls:2026-01-01:o4', 3),
+                        ('sign-in:' || to_char((now() AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') || ':o5', 2)) v(k, n)`,
+      );
+      const { rows } = await c.query(
+        `SELECT t.organizations, t.day = (now() AT TIME ZONE 'UTC')::date AS today FROM counts.tool_calls t`,
+      );
+      return rows;
+    });
+    expect(calls).toEqual([{ organizations: "2", today: true }]);
+    // None today: 0, not null.
+    expect(
+      await rolledBack(async (c) => {
+        await c.query(`DELETE FROM counters`);
+        return (await c.query(`SELECT organizations FROM counts.tool_calls`)).rows;
+      }),
+    ).toEqual([{ organizations: "0" }]);
+
+    // Subscriptions: the total and each plan's, and one column per plan and state, null while
+    // fewer than 5 organizations are on that plan (with fewer, a pair could be one customer's
+    // failed card). Five on free; four, then five, on paid.
+    const [paidFour, paidFive] = await rolledBack(async (c) => {
+      await c.query(`SET LOCAL session_replication_role = replica`); // no users needed
+      await c.query(`DELETE FROM subscriptions`);
+      const read = async () => (await c.query(`SELECT * FROM counts.subscriptions`)).rows;
+      let four: unknown[] = [];
+      for (const [org, plan, state] of [
+        ["s1", "free", "active"],
+        ["s2", "free", "active"],
+        ["s3", "free", "active"],
+        ["s4", "free", "canceled"],
+        ["s5", "free", "incomplete"],
+        ["s6", "paid", "past_due"],
+        ["s7", "paid", "active"],
+        ["s8", "paid", "active"],
+        ["s9", "paid", "active"],
+        ["s10", "paid", "active"],
+      ]) {
+        if (org === "s10") four = await read();
+        await c.query(
+          `INSERT INTO organizations (id, name, slug, created_at) VALUES ($1, $1, $1, now())`,
+          [org],
+        );
+        await c.query(
+          `INSERT INTO subscriptions (id, organization_id, plan, state) VALUES ($1, $1, $2, $3)`,
+          [org, plan, state],
+        );
+      }
+      return [four, await read()];
+    });
+    expect(paidFour).toEqual([
+      {
+        subscriptions: "9",
+        free_total: "5",
+        paid_total: "4",
+        free_active: "3",
+        free_past_due: "0",
+        free_canceled: "1",
+        free_incomplete: "1",
+        paid_active: null,
+        paid_past_due: null,
+        paid_canceled: null,
+        paid_incomplete: null,
+      },
+    ]);
+    expect(paidFive).toEqual([
+      {
+        subscriptions: "10",
+        free_total: "5",
+        paid_total: "5",
+        free_active: "3",
+        free_past_due: "0",
+        free_canceled: "1",
+        free_incomplete: "1",
+        paid_active: "4",
+        paid_past_due: "1",
+        paid_canceled: "0",
+        paid_incomplete: "0",
+      },
+    ]);
+    // Every pair of today's enums has its column: a new plan or state fails here, and needs
+    // its column in a new view.
+    const { rows: pairs } = await withClient(ownerUrl, (c) =>
+      c.query<{ pair: string }>(
+        `SELECT p || '_' || s AS pair
+           FROM unnest(enum_range(NULL::plan)) p, unnest(enum_range(NULL::subscription_state)) s
+          ORDER BY array_position(enum_range(NULL::plan), p),
+                   array_position(enum_range(NULL::subscription_state), s)`,
+      ),
+    );
+    expect(pairs.map((r) => r.pair)).toEqual(ALLOWED_COLUMNS.subscriptions!.slice(3));
+    // The reader reads it too.
+    expect((await readCounts(readerUrl)).subscriptions).toEqual([
+      expect.objectContaining({ subscriptions: expect.any(Number) }),
+    ]);
   });
 
   it("(e) counts:login makes the login only when none exists, and refuses one that could do more than read the views", async () => {

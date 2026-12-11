@@ -8,8 +8,8 @@ Until the PR with this strategy merges, `persona.md`'s old cap holds (3 own-time
 
 | date | day | category | idea | status | URL |
 |---|---|---|---|---|---|
-| 2026-12-09 | Wed | Field notes | Fencing tool results against prompt injection (ideas.md) | ❌ planned (old cap) | |
-| 2026-12-10 | Thu | Shoko news | Listed on the Official MCP Registry and Glama (ideas.md); recheck both listings that day | ❌ planned | |
+| 2026-12-09 | Wed | Field notes | Fencing tool results against prompt injection (ideas.md) | ✅ posted (post 6, `posts.md`) | https://bsky.app/profile/stillshoko.com/post/3n4aunipwxj2f |
+| 2026-12-10 | Thu | Shoko news | Listed on the Official MCP Registry and Glama (ideas.md); recheck both listings that day | ⏭ skipped: the strategy PR had not merged, so the old cap held (no run recorded that day) | |
 | 2026-12-11 | Fri | Lightning digest | Picked on the day from the week's sources; the first digest | ❌ planned (old cap) | |
 | 2026-12-12 | Sat | Take | Tool descriptions are prompts (ideas.md) | ❌ planned | |
 | 2026-12-13 | Sun | | none | | |
