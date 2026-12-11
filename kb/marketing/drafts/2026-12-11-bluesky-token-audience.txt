@@ -1,0 +1,1 @@
+Under the MCP spec, a server that accepts OAuth tokens must check each one was issued for it. Clients must name the server in the resource parameter. Skip the check and a token issued for another service can work on yours. Worth a test: send one and expect a 401.
